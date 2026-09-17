@@ -8,3 +8,4 @@ dist/
 dist-cjs/
 *.tsbuildinfo
 build-cache/
+output/

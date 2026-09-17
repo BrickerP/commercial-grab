@@ -1,0 +1,30 @@
+# http://buildcloud.baidu.com/ci_yml/2-config_format_spec
+# 结构对齐 baidu/miaoda/medo-blog：build.command 走 sh build.sh 真实构建并组装 output/。
+# nodejs 不能写 22.latest：构建机解析成 22.1.0，达不到 Vite 8 / oxlint 要求的 >=22.12；24.4.1 是同级仓库在用的可用版本。
+# artifacts.release 把 output 交给 iPipe 的镜像构建任务，Dockerfile 只负责把 output/ 装进内网基础镜像。
+Global:
+    version: "2.0"
+    group_email: zhangbaolin@baidu.com
+
+Default:
+    profile:
+        - publish
+
+Profiles:
+    - profile:
+      name: publish
+      mode: AGENT
+      environment:
+        image: DECK_STD_CENTOS7
+        tools:
+            - nodejs: 24.4.1
+      build:
+        command: sh build.sh
+      artifacts:
+        release: true
+      check:
+        - enable: true
+          reuse: TASK
+          strategy:
+            - MULTI_BRANCH
+            - CODE_REVIEW

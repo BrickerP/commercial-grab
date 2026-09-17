@@ -16,6 +16,7 @@ apps/api/                NestJS 11（TypeScript）：采集器、打标、分析
 apps/web/                Vite + React 19 + Tailwind v4（设计令牌见 src/index.css）
 packages/shared/         前后端共用：枚举、API 类型、zod 入参 schema
 deploy/                  Kubernetes 清单、Secret 模板
+ci.yml · build.sh        iPipe 云端编译（厂内 npm registry）→ 组装 output/；Dockerfile 只把 output/ 装进内网 Node 镜像
 workflows/README.md      数字员工工作流（内网侧：打标、日报、周报）搭建说明
 scripts/ch-local.sh      本地 ClickHouse（Docker）起停
 ```
@@ -68,12 +69,17 @@ pnpm build                                     # shared → web → api
 
 ## 部署
 
-1. `docker build -t <ECR>/medo-radar:<tag> .` 并推送（单镜像：构建阶段编译三个包，运行阶段只带 api 生产依赖）。
-2. ClickHouse Cloud 执行 `apps/api/ddl/001_medo_radar.sql`（把 `{{ENGINE}}` 换成 `ReplacingMergeTree`，Cloud 会自动映射成 Shared*），或线上跑 `node dist/cli.js ddl`。
-3. `cp deploy/secret.example.yaml deploy/secret.yaml`，填值后 `kubectl -n metabase apply -f deploy/secret.yaml`。
-4. 把 `deploy/kubernetes.yaml` 里三处 `IMAGE` 替换成镜像地址，`kubectl diff -f` 后 `apply`。
-5. Route53 `medo.dev` 加 `radar.dev.medo.dev` A 别名（与 `metabase.dev.medo.dev` 同目标）。
-6. 按 `workflows/README.md` 在数字员工平台建三条工作流。
+镜像走 iPipe（与 medo-blog 相同套路，不用 CNAP）：云端编译按 `ci.yml` 执行 `sh build.sh`，
+在厂内 npm registry 装依赖、lint、类型检查、构建三个包并组装 `output/`（api 生产依赖 + 网页产物 + DDL + 提示词）；
+镜像构建任务用根目录 `Dockerfile` 把 `output/` 装进 `iregistry.baidu-int.com/baidu-base/node:22`，
+推到 iregistry 后由「推镜像到 AWS」任务同步到 ECR `miaoda-public/aws-medo-radar:<时间戳>`（流水线：iPipe 空间 baidu/miaoda/medo-radar 的 `aws-ecr`，「推镜像到 AWS」用的是 agentos-mcp-go 空间共享的 Agent 标签「aws 推送」）。
+本机复现：`sh build.sh && docker build -t medo-radar:local .`（build.sh 可用 `NPM_REGISTRY` 覆盖 registry）。
+
+1. ClickHouse Cloud 建库：执行 `apps/api/ddl/001_medo_radar.sql`（`{{ENGINE}}` 换成 `ReplacingMergeTree`，Cloud 自动映射成 Shared*），或线上跑 `node dist/cli.js ddl`；应用用独立账号，只授予 `medo_radar.*` 的 SELECT / INSERT / CREATE / ALTER / OPTIMIZE 和 `system.columns` / `system.tables` 的 SELECT。
+2. `cp deploy/secret.example.yaml deploy/secret.yaml`，填值后 `kubectl -n metabase apply -f deploy/secret.yaml`。
+3. 把 `deploy/kubernetes.yaml` 里三处 `IMAGE` 替换成 ECR 镜像地址，`kubectl diff -f` 后 `apply`。
+4. Route53 `medo.dev` 加 `radar.dev.medo.dev` A 别名（与 `metabase.dev.medo.dev` 同目标）。
+5. 按 `workflows/README.md` 在数字员工平台建三条工作流。
 
 ## 成本口径
 

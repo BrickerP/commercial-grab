@@ -1,3 +1,10 @@
 packages:
   - apps/*
   - packages/*
+
+# 云端编译（Linux x64 glibc）与本机（macOS arm64）共用一份 lockfile，显式声明两种架构，
+# 避免构建机上 libc 探测失败导致 oxlint / esbuild / lightningcss 等 Linux 二进制被当作不匹配而跳过。
+supportedArchitectures:
+  os: [current, linux]
+  cpu: [current, x64]
+  libc: [current, glibc]

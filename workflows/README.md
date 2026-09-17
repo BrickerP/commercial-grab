@@ -14,7 +14,7 @@ Header `X-Internal-Token: <MEDO_RADAR_INTERNAL_TOKEN>`（与 K8s Secret 里同�
 | 平台出口 IP 是否在 NLB 白名单 | 先建一条只有「定时触发 + HTTP 请求 `GET /api/health`」的探测工作流；返回 200 即可，超时则把平台出口 IP 加白（安全组变更需人工授权） |
 | 大模型节点 | 用平台「官方大模型」或「千帆」节点，选 DeepSeek 系列或同级模型；温度 0.1 |
 | 如流机器人 | 建应用「MeDo 雷达 通知」，加入通知群；工作流里用「如流-消息管理」节点发群消息 |
-| KU | 日报 / 周报写到指定 KU 目录，用平台的知识库 / KU 节点或 HTTP 调用 KU OpenAPI |
+| KU | 目录「MeDo 雷达日报」（`LIPeh4v3LRZbr8`）已建；固定文档「MeDo 雷达 · 最新日报」（`98ZhEg3m9c2QHF`）、「MeDo 雷达 · 最新周报」（`MbhdA4I0sqJtDd`）已建占位，工作流用平台的知识库 / KU 节点或 KU OpenAPI 覆盖它们并在目录下新建归档 |
 
 ## 1. 打标（每小时）
 
@@ -42,7 +42,7 @@ Header `X-Internal-Token: <MEDO_RADAR_INTERNAL_TOKEN>`（与 K8s Secret 里同�
 | 1 | 定时触发 | 每天 09:00（北京时间） |
 | 2 | HTTP 请求 | `GET /api/internal/report-input?report_type=daily` → 昨天的 `overview`、`top_by_signal`（按六类信号各取前 8 条）、`top_demands` |
 | 3 | 大模型 | system：见下方「日报提示词」；user：步骤 2 的 JSON |
-| 4 | KU 写入 | 两步：先把固定文档「MeDo 雷达 · 最新日报」整篇覆盖成当天内容（关注这篇的人靠 KU 的更新提醒收到），再在「MeDo 雷达日报」目录下新建归档文档 `YYYY-MM-DD 产品洞察日报`（用于回看和知识库检索）。正文都是步骤 3 输出的 Markdown，顶部加一行「订阅方式：关注本文档」 |
+| 4 | KU 写入 | 两步：先把固定文档「MeDo 雷达 · 最新日报」（doc `98ZhEg3m9c2QHF`）整篇覆盖成当天内容（关注这篇的人靠 KU 的更新提醒收到），再在「MeDo 雷达日报」目录下新建归档文档 `YYYY-MM-DD 产品洞察日报`（用于回看和知识库检索）。正文都是步骤 3 输出的 Markdown，顶部加一行「订阅方式：关注本文档」 |
 | 5 | HTTP 请求 | `POST /api/internal/reports`，body `{"report_type":"daily","period_start":"<period_start>","period_end":"<period_end>","summary_md":"<Markdown>","stats":<overview>,"ku_doc_url":"<KU 链接>","sent":true}`；服务端会顺带重建需求池 |
 | 6 | 如流-消息管理 | 群发：标题 + 三句结论 + KU 链接 + 网页链接 `https://radar.dev.medo.dev/reports` |
 
@@ -66,7 +66,7 @@ Header `X-Internal-Token: <MEDO_RADAR_INTERNAL_TOKEN>`（与 K8s Secret 里同�
 - `GET /api/internal/report-input?report_type=weekly`（上一个自然周）；
 - 提示词把「今日」改「本周」，增加一段 `## 本周需求池变化`：`top_demands` 里 `mention_count` 最高的 10 条，带状态；再增加 `## 竞品动作时间线`：按日期列竞品动作；
 - `POST /api/internal/reports` 的 `report_type` 传 `weekly`；
-- KU 同样两步：覆盖固定文档「MeDo 雷达 · 最新周报」+ 新建归档 `YYYY-MM-DD 产品洞察周报`；
+- KU 同样两步：覆盖固定文档「MeDo 雷达 · 最新周报」（doc `MbhdA4I0sqJtDd`）+ 新建归档 `YYYY-MM-DD 产品洞察周报`；
 - 如流消息发到同一个群，标题带「周报」。
 
 ## 4. 订阅方式（团队外的人）
