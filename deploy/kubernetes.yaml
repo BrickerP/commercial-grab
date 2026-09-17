@@ -1,5 +1,6 @@
 # MeDo 雷达 · EKS eks-sandbox-md-001 · 命名空间 metabase（与 Metabase 同集群同 Ingress 控制器）
-# 镜像先推到 ECR 再把下面三处 IMAGE 替换成真实地址:tag。
+# 三处 image 是占位符 __IMAGE__：日常发版由 iPipe 第四步「部署到 EKS」kubectl set image 写入本次构建的 tag；
+# 清单结构变更时用 deploy/apply.sh 渲染并 apply（默认沿用线上当前 tag，不会把版本退回去）。不要手工把某个 tag 写死进本文件。
 # 时区：CronJob 的 schedule 用 UTC；北京时间 = UTC + 8。
 apiVersion: v1
 kind: Service
@@ -62,7 +63,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: api
-          image: IMAGE
+          image: __IMAGE__
           imagePullPolicy: IfNotPresent
           envFrom:
             - secretRef: { name: medo-radar-runtime }
@@ -124,7 +125,7 @@ spec:
             seccompProfile: { type: RuntimeDefault }
           containers:
             - name: collect
-              image: IMAGE
+              image: __IMAGE__
               command: ["sh", "-ec", "node dist/cli.js collect hourly && node dist/cli.js push 2"]
               envFrom:
                 - secretRef: { name: medo-radar-runtime }
@@ -175,7 +176,7 @@ spec:
             seccompProfile: { type: RuntimeDefault }
           containers:
             - name: collect
-              image: IMAGE
+              image: __IMAGE__
               command: ["sh", "-ec", "node dist/cli.js collect daily && node dist/cli.js demands"]
               envFrom:
                 - secretRef: { name: medo-radar-runtime }

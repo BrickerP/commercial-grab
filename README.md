@@ -69,17 +69,25 @@ pnpm build                                     # shared → web → api
 
 ## 部署
 
-镜像走 iPipe（与 medo-blog 相同套路，不用 CNAP）：云端编译按 `ci.yml` 执行 `sh build.sh`，
-在厂内 npm registry 装依赖、lint、类型检查、构建三个包并组装 `output/`（api 生产依赖 + 网页产物 + DDL + 提示词）；
-镜像构建任务用根目录 `Dockerfile` 把 `output/` 装进 `iregistry.baidu-int.com/baidu-base/node:22`，
-推到 iregistry 后由「推镜像到 AWS」任务同步到 ECR `miaoda-public/aws-medo-radar:<时间戳>`（流水线：iPipe 空间 baidu/miaoda/medo-radar 的 `aws-ecr`，「推镜像到 AWS」用的是 agentos-mcp-go 空间共享的 Agent 标签「aws 推送」）。
-本机复现：`sh build.sh && docker build -t medo-radar:local .`（build.sh 可用 `NPM_REGISTRY` 覆盖 registry）。
+镜像与发布都走厂内 iPipe（空间 baidu/miaoda/medo-radar 的流水线 `aws-ecr`，master 合入自动触发；不用 CNAP）：
+
+1. 云端编译：按 `ci.yml` 执行 `sh build.sh`，在厂内 npm registry 装依赖、lint、类型检查、构建三个包并组装 `output/`（api 生产依赖 + 网页产物 + DDL + 提示词）。
+2. 镜像构建：根目录 `Dockerfile` 把 `output/` 装进 `iregistry.baidu-int.com/baidu-base/node:22`，推到 iregistry `miaoda-public/extension/medo-radar:<时间戳>`。
+3. 推镜像到 AWS：共享 Agent（agentos-mcp-go 空间的「aws 推送」标签）把镜像同步到 ECR `miaoda-public/extension/medo-radar:<同一时间戳>`（运维约定：内部小工具统一放 `miaoda-public/extension/<工具名>`）。
+4. 部署到 EKS：同一台 Agent 用 `kubectl set image` 把 Deployment 与两个 CronJob 换成本次 tag，等待滚动完成，并把 tag / commit / 构建号写进 Deployment 注解 `medo.dev/*`。
+
+因此**线上运行的版本以流水线最近一次成功构建为准**（`kubectl -n metabase get deployment/medo-radar -o jsonpath='{.metadata.annotations}'` 里的 `medo.dev/image-tag` / `medo.dev/revision` / `medo.dev/ipipe-build` 就是当前版本）。`deploy/kubernetes.yaml` 里的镜像是占位符 `__IMAGE__`，仓库里不记录任何具体 tag。第四步的脚本副本在 `deploy/ipipe-deploy-task.sh`，改动要与 iPipe 任务配置同步。回滚：在流水线构建列表找到旧构建，只重跑「部署到 EKS」阶段；或 `deploy/apply.sh <旧 tag>`。
+
+清单本身（Service / Ingress / Deployment / CronJob 的结构、环境变量、资源配额）变更时用 `deploy/apply.sh` 手工 apply：不传参数时自动沿用线上当前 tag，不会把版本退回去；首次部署或回滚传 `deploy/apply.sh <tag>`；`RENDER_ONLY=1` 只输出渲染结果。
+
+本机复现构建：`sh build.sh && docker build -t medo-radar:local .`（`NPM_REGISTRY` 可覆盖 registry）。
+
+其他一次性准备：
 
 1. ClickHouse Cloud 建库：执行 `apps/api/ddl/001_medo_radar.sql`（`{{ENGINE}}` 换成 `ReplacingMergeTree`，Cloud 自动映射成 Shared*），或线上跑 `node dist/cli.js ddl`；应用用独立账号，只授予 `medo_radar.*` 的 SELECT / INSERT / CREATE / ALTER / OPTIMIZE 和 `system.columns` / `system.tables` 的 SELECT。
 2. `cp deploy/secret.example.yaml deploy/secret.yaml`，填值后 `kubectl -n metabase apply -f deploy/secret.yaml`。
-3. 把 `deploy/kubernetes.yaml` 里三处 `IMAGE` 替换成 ECR 镜像地址，`kubectl diff -f` 后 `apply`。
-4. Route53 `medo.dev` 加 `radar.dev.medo.dev` A 别名（与 `metabase.dev.medo.dev` 同目标）。
-5. 按 `workflows/README.md` 在数字员工平台建三条工作流。
+3. 域名 `radar.dev.medo.dev` 由 Route53 里已有的 `*.dev.medo.dev` 通配别名指向 office NLB，无需新增记录；证书用通配证书。
+4. 按 `workflows/README.md` 在数字员工平台建三条工作流。
 
 ## 成本口径
 
