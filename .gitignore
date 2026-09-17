@@ -1,0 +1,10 @@
+data/
+node_modules/
+.env
+credentials.env
+.DS_Store
+deploy/secret.yaml
+dist/
+dist-cjs/
+*.tsbuildinfo
+build-cache/

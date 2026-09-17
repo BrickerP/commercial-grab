@@ -1,0 +1,37 @@
+// 运行配置：全部来自环境变量，本地开发用 ~/.config/medo-radar/credentials.env（不进仓库）。前缀 MEDO_RADAR_ 是本服务自己的配置，MEDO_CH_ / MEDO_X_ 等是共享凭据。
+import { z } from 'zod';
+
+const bool = (d: boolean) => z.string().optional().transform((v) => (v === undefined ? d : !['0', 'false', 'no'].includes(v.toLowerCase())));
+const num = (d: number) => z.string().optional().transform((v) => (v === undefined || v === '' ? d : Number(v)));
+
+export const ConfigSchema = z.object({
+  MEDO_RADAR_DB_DATABASE: z.string().default('medo_radar'),
+  MEDO_CH_HOST: z.string().default(''),
+  MEDO_CH_PORT: num(8443),
+  MEDO_CH_USER: z.string().default(''),
+  MEDO_CH_PASS: z.string().default(''),
+  MEDO_CH_SECURE: bool(true),               // 本地 Docker 测试关 TLS
+  MEDO_X_BEARER: z.string().default(''),
+  MEDO_BRIGHTDATA_TOKEN: z.string().default(''),
+  MEDO_ONEAPI_KEY: z.string().default(''),
+  MEDO_RADAR_ONEAPI_ENDPOINT: z.string().default('https://oneapi-comate.baidu-int.com/v1'),
+  MEDO_INFOFLOW_APP_KEY: z.string().default(''),
+  MEDO_INFOFLOW_APP_SECRET: z.string().default(''),
+  MEDO_INFOFLOW_GROUP_ID: num(0),
+  MEDO_RADAR_INTERNAL_TOKEN: z.string().default(''),
+  MEDO_RADAR_ADMIN_PASSWORD: z.string().default(''),
+  MEDO_RADAR_SESSION_SECRET: z.string().default(''),
+  MEDO_RADAR_WEB_DIST: z.string().default(''),
+  MEDO_RADAR_DDL_DIR: z.string().default(''),
+  MEDO_RADAR_PROMPT_DIR: z.string().default(''),
+  PORT: num(8080),
+});
+export type AppConfig = z.infer<typeof ConfigSchema>;
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const r = ConfigSchema.safeParse(env);
+  if (!r.success) throw new Error('配置非法: ' + r.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+  return r.data;
+}
+
+export const APP_CONFIG = 'APP_CONFIG';

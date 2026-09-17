@@ -1,0 +1,193 @@
+# MeDo 雷达 · EKS eks-sandbox-md-001 · 命名空间 metabase（与 Metabase 同集群同 Ingress 控制器）
+# 镜像先推到 ECR 再把下面三处 IMAGE 替换成真实地址:tag。
+# 时区：CronJob 的 schedule 用 UTC；北京时间 = UTC + 8。
+apiVersion: v1
+kind: Service
+metadata:
+  name: medo-radar
+  namespace: metabase
+  labels: { app.kubernetes.io/name: medo-radar }
+spec:
+  selector: { app.kubernetes.io/name: medo-radar }
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: medo-radar
+  namespace: metabase
+  labels: { app.kubernetes.io/name: medo-radar }
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "120"
+    nginx.ingress.kubernetes.io/proxy-body-size: "8m"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: radar.dev.medo.dev   # Route53 里加一条与 metabase.dev.medo.dev 相同目标的 A 别名记录
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: medo-radar
+                port: { number: 80 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: medo-radar
+  namespace: metabase
+  labels: { app.kubernetes.io/name: medo-radar }
+spec:
+  replicas: 1
+  strategy: { type: RollingUpdate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: medo-radar }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: medo-radar }
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: appspace-bot
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 2000
+        runAsGroup: 2000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: api
+          image: IMAGE
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - secretRef: { name: medo-radar-runtime }
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet: { path: /api/health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /api/health, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 5
+          resources:
+            requests: { cpu: 200m, memory: 256Mi }
+            limits: { cpu: "1", memory: 1Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: {}
+      terminationGracePeriodSeconds: 30
+---
+# 每小时：MeDo 的 X 提及 + 收 Bright Data 快照 + 推送新的 MeDo 提及（如流配置了才发）
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: medo-radar-hourly
+  namespace: metabase
+  labels: { app.kubernetes.io/name: medo-radar }
+spec:
+  schedule: "7 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  startingDeadlineSeconds: 600
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 1500
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels: { app.kubernetes.io/name: medo-radar, app.kubernetes.io/component: hourly }
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          imagePullSecrets:
+            - name: appspace-bot
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 2000
+            runAsGroup: 2000
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: collect
+              image: IMAGE
+              command: ["sh", "-ec", "node dist/cli.js collect hourly && node dist/cli.js push 2"]
+              envFrom:
+                - secretRef: { name: medo-radar-runtime }
+              resources:
+                requests: { cpu: 100m, memory: 128Mi }
+                limits: { cpu: 500m, memory: 512Mi }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: ["ALL"] }
+              volumeMounts:
+                - { name: tmp, mountPath: /tmp }
+          volumes:
+            - name: tmp
+              emptyDir: {}
+---
+# 每天 16:00 UTC（北京 00:00）：竞品 X + 官号 + Reddit 触发 + 免费源。
+# 放在零点是为了给打标留时间：数字员工每小时打标 40~120 条，到 09:00 日报前有 9 轮，能消化一天约 300~600 条的入量。
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: medo-radar-daily
+  namespace: metabase
+  labels: { app.kubernetes.io/name: medo-radar }
+spec:
+  schedule: "0 16 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  startingDeadlineSeconds: 1800
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 2400
+      ttlSecondsAfterFinished: 172800
+      template:
+        metadata:
+          labels: { app.kubernetes.io/name: medo-radar, app.kubernetes.io/component: daily }
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          imagePullSecrets:
+            - name: appspace-bot
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 2000
+            runAsGroup: 2000
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: collect
+              image: IMAGE
+              command: ["sh", "-ec", "node dist/cli.js collect daily && node dist/cli.js demands"]
+              envFrom:
+                - secretRef: { name: medo-radar-runtime }
+              resources:
+                requests: { cpu: 100m, memory: 128Mi }
+                limits: { cpu: 500m, memory: 512Mi }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: ["ALL"] }
+              volumeMounts:
+                - { name: tmp, mountPath: /tmp }
+          volumes:
+            - name: tmp
+              emptyDir: {}
