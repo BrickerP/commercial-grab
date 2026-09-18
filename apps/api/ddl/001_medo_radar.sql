@@ -69,29 +69,6 @@ ENGINE = {{ENGINE}}(updated_at)
 ORDER BY (platform, external_id, field)
 SETTINGS index_granularity = 8192;
 
--- 4. 需求池：归并后的需求 / 痛点条目，人工状态在这张表。
-CREATE TABLE IF NOT EXISTS medo_radar.demands
-(
-    `demand_id`       String                 COMMENT 'pain_point 规范化后的哈希',
-    `title`           String,
-    `signal_type`     LowCardinality(String),
-    `module`          LowCardinality(String),
-    `status`          LowCardinality(String) COMMENT '待评估 / 已排期 / 不做 / 已上线',
-    `status_reason`   String,
-    `icafe_card`      String,
-    `mention_count`   UInt32,
-    `author_count`    UInt32,
-    `brands`          Array(String),
-    `first_seen`      DateTime('UTC'),
-    `last_seen`       DateTime('UTC'),
-    `sample_ids`      Array(String)          COMMENT '代表性提及的 platform:external_id',
-    `updated_by`      String,
-    `updated_at`      DateTime('UTC') DEFAULT now()
-)
-ENGINE = {{ENGINE}}(updated_at)
-ORDER BY (demand_id)
-SETTINGS index_granularity = 8192;
-
 -- 5. 日报 / 周报：正文与结构化统计，KU 文档 URL 回填。
 CREATE TABLE IF NOT EXISTS medo_radar.reports
 (
@@ -123,19 +100,6 @@ CREATE TABLE IF NOT EXISTS medo_radar.usage
 )
 ENGINE = {{ENGINE}}(ran_at)
 ORDER BY (dt, provider, source, brand, run_id)
-SETTINGS index_granularity = 8192;
-
--- 7. 配置：品牌 / 关键词 / 预算 / 提示词版本等 JSON，key 唯一，按 updated_at 取最新。
---    放在 ClickHouse 而不是 PVC 上的 SQLite，是为了让 API 与 CronJob 无共享卷、可各自独立部署。
-CREATE TABLE IF NOT EXISTS medo_radar.config
-(
-    `key`             String,
-    `value`           String                 COMMENT 'JSON',
-    `updated_by`      String,
-    `updated_at`      DateTime('UTC') DEFAULT now()
-)
-ENGINE = {{ENGINE}}(updated_at)
-ORDER BY (key)
 SETTINGS index_granularity = 8192;
 
 -- 8. 采集游标与运行状态：X since_id、Bright Data 未完成的 snapshot、changelog 上次内容哈希等。

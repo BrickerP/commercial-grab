@@ -22,19 +22,19 @@ export class AnalyticsService {
     (SELECT l.platform, l.external_id,
             toUInt8(coalesce(nullIf(o_relevant, ''), toString(l.relevant)) = '1') AS relevant,
             toUInt8(coalesce(nullIf(o_useful, ''), toString(l.useful)) = '1') AS useful,
-            l.why_useful, l.confidence,
+            l.why_useful,
             coalesce(nullIf(o_brand, ''), l.brand) AS brand, l.products,
             coalesce(nullIf(o_sentiment, ''), l.sentiment) AS sentiment,
             coalesce(nullIf(o_signal, ''), l.signal_type) AS signal_type,
-            l.direction, l.impact,
+            l.impact,
             coalesce(nullIf(o_module, ''), l.module) AS module,
             l.summary_zh,
             coalesce(nullIf(o_topic, ''), l.topic) AS topic,
             l.quote, l.quote_zh, l.has_comparison, l.judged_last AS judged_at, l.prompt_version, l.model
      FROM (SELECT platform, external_id, argMax(relevant, judged_at) AS relevant, argMax(useful, judged_at) AS useful, argMax(why_useful, judged_at) AS why_useful,
-                  argMax(confidence, judged_at) AS confidence, argMax(brand, judged_at) AS brand, argMax(products, judged_at) AS products,
+                  argMax(brand, judged_at) AS brand, argMax(products, judged_at) AS products,
                   argMax(sentiment, judged_at) AS sentiment, argMax(signal_type, judged_at) AS signal_type,
-                  argMax(direction, judged_at) AS direction, argMax(impact, judged_at) AS impact, argMax(module, judged_at) AS module,
+                  argMax(impact, judged_at) AS impact, argMax(module, judged_at) AS module,
                   argMax(summary_zh, judged_at) AS summary_zh, argMax(topic, judged_at) AS topic, argMax(quote, judged_at) AS quote, argMax(quote_zh, judged_at) AS quote_zh,
                   argMax(has_comparison, judged_at) AS has_comparison, max(judged_at) AS judged_last, argMax(prompt_version, judged_at) AS prompt_version, argMax(model, judged_at) AS model
            FROM ${d}.labels GROUP BY platform, external_id) AS l
@@ -72,7 +72,7 @@ export class AnalyticsService {
     return this.db.query(`
       SELECT m.platform AS platform, m.external_id AS external_id, m.kind AS kind, m.author AS author, m.title AS title, m.text AS text, m.url AS url, m.source_id AS source_id,
              m.community AS community, m.metrics AS metrics, m.published_at AS published_at, m.brand_hint AS brand_hint,
-             v.relevant AS relevant, v.useful AS useful, v.why_useful AS why_useful, v.brand AS brand, v.products AS products, v.sentiment AS sentiment, v.signal_type AS signal_type, v.direction AS direction, v.impact AS impact,
+             v.relevant AS relevant, v.useful AS useful, v.why_useful AS why_useful, v.brand AS brand, v.products AS products, v.sentiment AS sentiment, v.signal_type AS signal_type, v.impact AS impact,
              v.module AS module, v.summary_zh AS summary_zh, v.topic AS topic, v.quote AS quote, v.quote_zh AS quote_zh, v.has_comparison AS has_comparison, ta.topic_id AS topic_id
       FROM ${this.d}.mentions AS m
       ${relevantOnly ? 'INNER' : 'LEFT'} JOIN ${this.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id

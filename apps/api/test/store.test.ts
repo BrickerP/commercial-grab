@@ -1,11 +1,7 @@
-import { writeFileSync, mkdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import type { TestingModule } from '@nestjs/testing';
 import { coreModule } from './helpers';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { StoreService } from '../src/mentions/store.service';
-import { SeedImportService } from '../src/collectors/seed-import.service';
 import { FreeSourcesService } from '../src/collectors/free-sources.service';
 import { TopicsService } from '../src/topics/topics.service';
 import { label, mention } from '../src/mentions/types';
@@ -56,19 +52,6 @@ test('normalize sources', () => {
   expect(c.external_id).toBe('p8zwfu2'); expect(c.parent_id).toBe('1wcmq75');
   const h = fromHn({ objectID: '9', title: 'Show HN', author: 'a', points: 3, created_at: '2026-09-01T00:00:00Z', _tags: ['story'] }, 'bolt', 'bolt.new');
   expect(h.url.endsWith('item?id=9')).toBe(true);
-});
-
-test('seed import smoke', async () => {
-  const root = join(tmpdir(), `xm-seed-${Date.now()}`);
-  mkdirSync(join(root, 'reddit_posts'), { recursive: true });
-  writeFileSync(join(root, 'reddit_posts', 's1.json'), JSON.stringify([
-    { post_id: 'abc', url: 'https://www.reddit.com/r/x/comments/abc/t/', title: 'Lovable vs Bolt', description: '...', discovery_input: { keyword: 'lovable.dev' }, date_posted: '2026-09-05T00:00:00Z', num_upvotes: 1 },
-    { error: 'dead page', input: { url: 'x' } },
-  ]));
-  const st = await mod.get(SeedImportService).importDir(root);
-  expect(st.reddit_posts).toEqual({ raw: 1, new: 1 });
-  const row = await db.queryOne<{ brand_hint: string }>(`SELECT brand_hint FROM radar_test_store.mentions WHERE platform='reddit' AND external_id='abc'`);
-  expect(row.brand_hint).toBe('lovable');
 });
 
 test('pages: first crawl skips undated entries, later crawls pick up new ones', async () => {

@@ -100,7 +100,7 @@ export class DigestService {
     }
     brief.headline = headline; brief.highlights = highlights;
     const period_start = period.range.start.toISOString().slice(0, 10), period_end = new Date(period.range.end.getTime() - 1).toISOString().slice(0, 10);
-    await this.db.insert('reports', [{ report_type: type, period_start, period_end, summary_md: markdown, stats: JSON.stringify(brief), ku_doc_url: '', sent_at: null, built_at: new Date() }]);
+    await this.db.insert('reports', [{ report_type: type, period_start, period_end, summary_md: markdown, stats: JSON.stringify(brief), built_at: new Date() }]);
     return { brief, markdown, period_start, period_end };
   }
 

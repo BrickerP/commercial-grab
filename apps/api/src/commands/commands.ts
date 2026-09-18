@@ -1,9 +1,7 @@
 // 命令行：本地开发与排障用。线上由进程内定时任务驱动，同一套 PipelineService。
 import { Command, CommandRunner } from 'nest-commander';
 import { ClickHouseService } from '../clickhouse/clickhouse.service';
-import { SeedImportService } from '../collectors/seed-import.service';
 import { XService } from '../collectors/x.service';
-import { SeedDownloadCommand } from './seed-download.command';
 import { PipelineService } from '../tasks/pipeline.service';
 import { TopicsService } from '../topics/topics.service';
 
@@ -15,13 +13,7 @@ export class DdlCommand extends CommandRunner {
   async run() { out({ applied: (await this.db.applyDdl()).length }); }
 }
 
-@Command({ name: 'seed', arguments: '<dir>', description: '导入 Bright Data 快照种子（data/seed）' })
-export class SeedCommand extends CommandRunner {
-  constructor(private readonly seed: SeedImportService) { super(); }
-  async run([dir]: string[]) { out(await this.seed.importDir(dir)); }
-}
-
-@Command({ name: 'run', arguments: '<kind> [json]', description: '跑一个任务：hourly / daily / morning / collect_hourly / collect_daily / label / cluster / digest / weekly_digest / review / pipeline；json 是参数' })
+@Command({ name: 'run', arguments: '<kind> [json]', description: '跑一个任务：hourly / daily / morning / collect_hourly / collect_daily / label / cluster / consolidate / digest / weekly_digest / review / pipeline；json 是参数' })
 export class RunCommand extends CommandRunner {
   constructor(private readonly pipeline: PipelineService) { super(); }
   async run([kind, json = '{}']: string[]) {
@@ -45,4 +37,4 @@ export class CountsCommand extends CommandRunner {
   async run() { out(await this.x.counts()); }
 }
 
-export const COMMANDS = [DdlCommand, SeedDownloadCommand, SeedCommand, RunCommand, TopicsRefreshCommand, CountsCommand];
+export const COMMANDS = [DdlCommand, RunCommand, TopicsRefreshCommand, CountsCommand];

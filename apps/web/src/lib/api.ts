@@ -1,6 +1,6 @@
 // MeDo 雷达 前端数据层：所有请求走同源 /api，写接口带 cookie。类型与枚举来自 @medo-radar/shared。
-import type { Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Overview, Product, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic } from '@medo-radar/shared';
-export type { Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Overview, Product, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic };
+import type { Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Product, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic } from '@medo-radar/shared';
+export type { Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Product, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic };
 
 export class ApiError extends Error { status: number; constructor(status: number, msg: string) { super(msg); this.status = status; } }
 
@@ -26,7 +26,6 @@ export type BriefView = { report: Report | null; live: Brief; period: { start: s
 export type UsageView = { month: string; total_cost: number; llm_cost: number; by_source: { provider: string; source: string; source_id: string; records: number; new_records: number; cost: number }[]; daily: { dt: string; provider: string; cost: number; records: number }[]; budget: Budget };
 
 export const api = {
-  overview: (p: { days?: number; brand?: string } = {}) => call<Overview>(`/api/overview?${qs(p)}`),
   mentions: (p: Record<string, unknown>) => call<{ items: Mention[] }>(`/api/mentions?${qs(p)}`),
   topics: (p: Record<string, unknown> = {}) => call<{ items: Topic[]; kinds: string[]; hidden: number }>(`/api/topics?${qs(p)}`),
   meta: () => call<MetaView>('/api/meta'),

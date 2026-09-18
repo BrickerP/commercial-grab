@@ -42,30 +42,6 @@ export function fromBdRedditComment(r: Raw, brand: string, keyword: string, run 
     parent_id: String(r.post_id || redditId(r.post_url ?? '')), published_at: parseDate(r.date_posted), raw: js(r), source_run: run,
   });
 }
-export function fromBdYoutube(r: Raw, brand: string, keyword: string, run = ''): Mention | null {
-  const vid = r.shortcode || ytId(r.url ?? '');
-  if (!vid) return null;
-  let text = clip(r.description, 4000);
-  const tr = r.formatted_transcript || r.transcript;
-  if (tr) text += '\n\n[transcript]\n' + clip(typeof tr === 'string' ? tr : JSON.stringify(tr), 12000);
-  return mention({
-    platform: 'youtube', external_id: String(vid), kind: 'longform', brand_hint: brand, keyword,
-    author: clip(r.handle_name || r.youtuber, 200), title: clip(r.title, 500), text, url: `https://www.youtube.com/watch?v=${vid}`,
-    metrics: { views: toInt(r.views), likes: toInt(r.likes), comments: toInt(r.num_comments), subscribers: toInt(r.subscribers) },
-    published_at: parseDate(r.date_posted), raw: js(r, 60000), source_run: run,
-  });
-}
-export function fromBdXPost(r: Raw, brand: string, keyword: string, run = ''): Mention | null {
-  const tid = r.id || xId(r.url ?? '');
-  if (!tid) return null;
-  return mention({
-    platform: 'x', external_id: String(tid), kind: 'official', brand_hint: brand, keyword, author: clip(r.user_posted, 200),
-    text: clip(r.description), url: r.url ?? '',
-    metrics: { likes: toInt(r.likes), replies: toInt(r.replies), reposts: toInt(r.reposts), views: toInt(r.views), followers: toInt(r.followers) },
-    published_at: parseDate(r.date_posted), raw: js(r), source_run: run,
-  });
-}
-
 // ---------- 免费源 ----------
 export function fromHn(h: Raw, brand: string, keyword: string, run = ''): Mention {
   const oid = String(h.objectID);
@@ -91,5 +67,3 @@ export function fromFeedEntry(e: FeedEntry, platform: string, brand: string, key
 // ---------- id 提取 ----------
 export const redditId = (url: string) => /\/comments\/([a-z0-9]+)\//.exec(url ?? '')?.[1] ?? '';
 export const redditCommentId = (url: string) => /\/comments\/[a-z0-9]+\/[^/]+\/([a-z0-9]+)\/?/.exec(url ?? '')?.[1] ?? '';
-export const ytId = (url: string) => /[?&]v=([A-Za-z0-9_-]{6,})/.exec(url ?? '')?.[1] ?? '';
-export const xId = (url: string) => /\/status\/(\d+)/.exec(url ?? '')?.[1] ?? '';

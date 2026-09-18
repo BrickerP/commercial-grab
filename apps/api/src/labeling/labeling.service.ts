@@ -12,7 +12,7 @@ import { StrategyService } from '../strategy/strategy.service';
 
 export { PROMPT_VERSION };
 export const RULE_MODEL = 'rule/no-term';
-export const PREFILTER_PLATFORMS = new Set(['reddit', 'reddit_comment', 'youtube', 'feed', 'producthunt']);
+export const PREFILTER_PLATFORMS = new Set(['reddit', 'reddit_comment', 'feed', 'producthunt']);
 
 export function termHit(row: Row, terms: readonly string[]): boolean {
   const blob = `${row.title ?? ''} ${row.text ?? ''} ${row.community ?? ''}`.toLowerCase();
@@ -24,7 +24,7 @@ export function rulePrefilter(rows: Row[], terms: readonly string[] = DOMAIN_TER
   const keep: Row[] = [], rules: Label[] = [];
   for (const r of rows) {
     if (PREFILTER_PLATFORMS.has(String(r.platform)) && !termHit(r, terms)) {
-      rules.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, confidence: 1, brand: 'other', summary_zh: '规则：正文不含任何产品或领域词', model: RULE_MODEL, prompt_version: version }));
+      rules.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, brand: 'other', summary_zh: '规则：正文不含任何产品或领域词', model: RULE_MODEL, prompt_version: version }));
     } else keep.push(r);
   }
   return [keep, rules];
@@ -61,7 +61,7 @@ export function toLabel(it: LabelItem, row: { platform: string; external_id: str
   const clusterable = (TOPIC_KINDS as readonly string[]).includes(it.signal_type);
   const useful = it.relevant && it.useful;
   return label({
-    platform: row.platform, external_id: row.external_id, relevant: it.relevant, useful, why_useful: useful ? it.why_useful : '', confidence: it.relevant ? 0.8 : 0.9,
+    platform: row.platform, external_id: row.external_id, relevant: it.relevant, useful, why_useful: useful ? it.why_useful : '',
     brand: it.relevant ? brand : 'other', products, sentiment: it.sentiment, signal_type: it.relevant ? it.signal_type : '',
     impact: Math.max(1, Math.min(10, Math.trunc(it.impact) || 2)), module: it.relevant && it.module !== '其他' ? it.module : (it.relevant ? '其他' : ''),
     summary_zh: it.summary_zh, topic: useful && clusterable ? it.topic : '', quote: it.quote, quote_zh: it.quote_zh, has_comparison: it.has_comparison, model, prompt_version: version,
@@ -130,7 +130,7 @@ export class LabelingService {
         const [labels, usage] = res.value;
         // 模型漏掉的条目：写一条低置信度的空标签，避免死循环重复送
         const got = new Set(labels.map((l) => `${l.platform}:${l.external_id}`));
-        for (const r of chunks[i]) if (!got.has(`${r.platform}:${r.external_id}`)) labels.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, confidence: 0, brand: 'other', summary_zh: '模型未返回该条', model: String(usage.model ?? 'unknown'), prompt_version: PROMPT_VERSION }));
+        for (const r of chunks[i]) if (!got.has(`${r.platform}:${r.external_id}`)) labels.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, brand: 'other', summary_zh: '模型未返回该条', model: String(usage.model ?? 'unknown'), prompt_version: PROMPT_VERSION }));
         stats.labeled += await this.store.upsertLabels(labels);
         stats.relevant += labels.filter((l) => l.relevant).length; stats.useful += labels.filter((l) => l.useful).length;
         stats.tokens_in += Number(usage.tokens_in ?? 0); stats.tokens_out += Number(usage.tokens_out ?? 0); stats.cost_usd += Number(usage.cost_usd ?? 0);

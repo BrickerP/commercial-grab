@@ -35,7 +35,7 @@ test('rulePrefilter only drops noisy platforms without terms', () => {
   const rows = [
     { platform: 'reddit', external_id: 'a', title: 'My cat', text: 'cute', community: 'cats' },
     { platform: 'reddit', external_id: 'b', title: 'Which AI app builder?', text: '', community: 'nocode' },
-    { platform: 'youtube', external_id: 'c', title: 'Cooking', text: '', community: '' },
+    { platform: 'feed', external_id: 'c', title: 'Cooking', text: '', community: '' },
     { platform: 'x', external_id: 'd', title: '', text: 'random', community: '' },
     { platform: 'changelog', external_id: 'e', title: 'v1.2', text: '', community: '' },
     { platform: 'reddit_comment', external_id: 'f', title: '', text: 'same here, deploy broke', community: 'lovable' },

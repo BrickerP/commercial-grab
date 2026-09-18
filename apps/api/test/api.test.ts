@@ -4,6 +4,8 @@ import request from 'supertest';
 import { apiApp, FakeLlm } from './helpers';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { StoreService } from '../src/mentions/store.service';
+import { AnalyticsService } from '../src/analytics/analytics.service';
+import { rangeOf } from '../src/http/public.controller';
 import { label, mention } from '../src/mentions/types';
 import { PROMPT_VERSION } from '../src/labeling/labeling.service';
 
@@ -39,12 +41,14 @@ async function waitTask(runId: string): Promise<{ status: string; output: Record
   throw new Error('任务没结束');
 }
 
-test('health, overview, mentions', async () => {
+test('health, overview (service), mentions', async () => {
+  const overview = (days: number, brand = '') => app.get(AnalyticsService).overview(rangeOf(days), brand);
   expect((await request(srv()).get('/api/health')).body.status).toBe('ok');
-  const ov = (await request(srv()).get('/api/overview?days=7')).body;
+  const ov = await overview(7);
   expect(ov).toMatchObject({ total: 3, relevant: 2, useful: 1, unlabeled: 1 }); expect(ov.by.brand).toEqual({ medo: 1, lovable: 1 }); expect(ov.by.module).toEqual({ 部署与域名: 2 });
   expect(ov.daily[0]).toMatchObject({ total: 2, useful: 1 });
-  expect((await request(srv()).get('/api/overview?days=7&brand=lovable')).body.relevant).toBe(1);
+  expect((await overview(7, 'lovable')).relevant).toBe(1);
+  expect((await request(srv()).get('/api/overview')).status).not.toBe(200); // 公开概览接口已下线
   const items = (await request(srv()).get('/api/mentions?days=7&useful_only=1')).body.items;
   expect(items).toHaveLength(1); expect(items[0]).toMatchObject({ external_id: 'r1', topic: '部署后页面白屏', quote_zh: '部署失败白屏', source_id: 'reddit_subreddit-023', topic_id: '' });
   expect((await request(srv()).get('/api/mentions?days=7&relevant_only=0')).body.items).toHaveLength(3);
@@ -65,7 +69,7 @@ test('admin session and override merge', async () => {
   const m = (await request(srv()).get('/api/mentions?days=7&brand=medo')).body.items[0];
   expect(m.sentiment).toBe('negative'); expect(m.signal_type).toBe('口碑');
   await request(srv()).post('/api/admin/overrides').set('Cookie', cookie).send({ platform: 'x', external_id: '10', field: 'useful', value: '1' });
-  expect((await request(srv()).get('/api/overview?days=7')).body.useful).toBe(2);
+  expect((await app.get(AnalyticsService).overview(rangeOf(7))).useful).toBe(2);
 });
 
 test('visitors never see money: strategy, brief, tasks and usage are gated', async () => {

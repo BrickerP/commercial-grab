@@ -5,8 +5,8 @@ export type Mention = {
   metrics: Record<string, number>; parent_id: string; published_at: Date; raw: string; source_run: string;
 };
 export type Label = {
-  platform: string; external_id: string; relevant: boolean; useful: boolean; why_useful: string; confidence: number; brand: string; products: string[];
-  sentiment: string; signal_type: string; direction: string; impact: number; module: string; summary_zh: string; topic: string; pain_point: string;
+  platform: string; external_id: string; relevant: boolean; useful: boolean; why_useful: string; brand: string; products: string[];
+  sentiment: string; signal_type: string; impact: number; module: string; summary_zh: string; topic: string;
   quote: string; quote_zh: string; has_comparison: boolean; model: string; prompt_version: string;
 };
 
@@ -18,8 +18,8 @@ export function mention(p: Partial<Mention> & { platform: string; external_id: s
 }
 export function label(p: Partial<Label> & { platform: string; external_id: string }): Label {
   return {
-    relevant: false, useful: false, why_useful: '', confidence: 0, brand: '', products: [], sentiment: 'neutral', signal_type: '', direction: 'neutral', impact: 2, module: '',
-    summary_zh: '', topic: '', pain_point: '', quote: '', quote_zh: '', has_comparison: false, model: '', prompt_version: '', ...p,
+    relevant: false, useful: false, why_useful: '', brand: '', products: [], sentiment: 'neutral', signal_type: '', impact: 2, module: '',
+    summary_zh: '', topic: '', quote: '', quote_zh: '', has_comparison: false, model: '', prompt_version: '', ...p,
   };
 }
 export const mentionKey = (m: { platform: string; external_id: string }) => `${m.platform}:${m.external_id}`;
@@ -30,5 +30,5 @@ export function mentionRow(m: Mention): Record<string, unknown> {
   return { ...m, metrics };
 }
 export function labelRow(l: Label): Record<string, unknown> {
-  return { ...l, relevant: l.relevant ? 1 : 0, useful: l.useful ? 1 : 0, has_comparison: l.has_comparison ? 1 : 0, impact: Math.max(1, Math.min(10, Math.trunc(l.impact) || 2)), pain_point: l.pain_point || l.topic };
+  return { ...l, relevant: l.relevant ? 1 : 0, useful: l.useful ? 1 : 0, has_comparison: l.has_comparison ? 1 : 0, impact: Math.max(1, Math.min(10, Math.trunc(l.impact) || 2)) };
 }

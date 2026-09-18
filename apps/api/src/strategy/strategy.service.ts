@@ -1,4 +1,4 @@
-// 策略（白盒配置）：产品名单 / 信息源 / 预算 / 提示词。存 config 表（key 唯一取最新），每次改动写一行 strategy_versions（含完整快照，可回滚）。
+// 策略（白盒配置）：产品名单 / 信息源 / 预算 / 提示词。每次改动写一行 strategy_versions（含完整快照，可回滚），读取取最新版本。
 // 提案（proposals）：复盘 Agent 或人提出的改动，批准时通过 applyChanges 落成新版本。Agent 永远不能自己批准。
 import { Inject, Injectable } from '@nestjs/common';
 import { PROMPT_NAMES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type Change, type Product, type Proposal, type Source, type Strategy, type StrategyKey, type StrategyVersion } from '@medo-radar/shared';
@@ -41,7 +41,7 @@ export class StrategyService {
   // ---------- 读 ----------
   async get(): Promise<Strategy> {
     if (this.cache && Date.now() - this.cache.at < 5_000) return this.cache.s;
-    // 以版本表为准（version 单调递增，不受同一秒内多次写入影响）；config 表只是镜像
+    // version 单调递增，不受同一秒内多次写入影响
     const rows = await this.db.query<{ snapshot: string }>(`SELECT argMax(snapshot, version) AS snapshot FROM ${this.d}.strategy_versions`);
     const got = rows.length && rows[0].snapshot ? (JSON.parse(rows[0].snapshot) as Partial<Strategy>) : {};
     if (!got.products || !got.sources) {
@@ -137,7 +137,6 @@ export class StrategyService {
   private async insertVersion(s: Strategy, by: string, reason: string, changed: readonly StrategyKey[]): Promise<number> {
     const now = new Date();
     const version = await this.nextVersion();
-    await this.db.insert('config', changed.map((key) => ({ key, value: JSON.stringify(s[key]), updated_by: by, updated_at: now })));
     await this.db.insert('strategy_versions', [{ version, created_by: by, reason, changed_keys: [...changed], snapshot: JSON.stringify(s), created_at: now }]);
     this.cache = undefined;
     return version;

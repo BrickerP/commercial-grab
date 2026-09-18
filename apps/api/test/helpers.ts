@@ -14,7 +14,7 @@ export function setTestEnv(dbName: string, extra: Record<string, string> = {}) {
     NODE_ENV: 'test',
     MEDO_CH_HOST: process.env.MEDO_CH_HOST || '127.0.0.1', MEDO_CH_PORT: process.env.MEDO_CH_PORT || '18123',
     MEDO_CH_USER: process.env.MEDO_CH_USER || 'xm', MEDO_CH_PASS: process.env.MEDO_CH_PASS || 'xmpass', MEDO_CH_SECURE: '0',
-    MEDO_RADAR_DB_DATABASE: dbName, MEDO_RADAR_ADMIN_PASSWORD: 'pw', MEDO_RADAR_SESSION_SECRET: 's3', MEDO_RADAR_SCHEDULER: '0', MEDO_RADAR_AUTO_DDL: '0', MEDO_ONEAPI_KEY: 'test-key',
+    MEDO_RADAR_DB_DATABASE: dbName, MEDO_RADAR_ADMIN_PASSWORD: 'pw', MEDO_RADAR_SESSION_SECRET: 's3', MEDO_RADAR_SCHEDULER: '0', MEDO_RADAR_AUTO_DDL: '0', MEDO_RADAR_LLM_API_KEY: 'test-key',
     ...extra,
   });
 }

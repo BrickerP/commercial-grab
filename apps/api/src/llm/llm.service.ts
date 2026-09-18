@@ -1,4 +1,4 @@
-// LLM 统一入口：Vercel AI SDK + DeepSeek 兼容 provider（DeepSeek 官方 / OneAPI 都是 OpenAI 兼容端点）。
+// LLM 统一入口：Vercel AI SDK + DeepSeek 兼容 provider（DeepSeek 官方 API，OpenAI 兼容端点）。
 // 只暴露「结构化输出」一种调用：给 zod schema，拿回对象；失败自动重试一次、再换兜底模型；
 // 严格模式解析失败时退回宽松解析（从文本里抠 JSON 再 safeParse），DeepSeek 偶尔会在 JSON 外多说一句。
 // 每次调用的 token 与费用记到当前任务上下文（TaskContext），任务页与费用页能看到。
@@ -41,10 +41,10 @@ export class LlmService implements LlmApi {
   price: LlmPrice = { in_per_1m: 0.15, out_per_1m: 0.6 };
   constructor(@Inject(APP_CONFIG) private readonly cfg: AppConfig, private readonly ctx: TaskContext) {}
 
-  get ready(): boolean { return Boolean(this.cfg.MEDO_ONEAPI_KEY); }
+  get ready(): boolean { return Boolean(this.cfg.MEDO_RADAR_LLM_API_KEY); }
   private model(id: string) {
-    if (!this.cfg.MEDO_ONEAPI_KEY) throw new Error('缺 MEDO_ONEAPI_KEY');
-    this.provider ??= createDeepSeek({ apiKey: this.cfg.MEDO_ONEAPI_KEY, baseURL: this.cfg.MEDO_RADAR_ONEAPI_ENDPOINT });
+    if (!this.cfg.MEDO_RADAR_LLM_API_KEY) throw new Error('缺 MEDO_RADAR_LLM_API_KEY');
+    this.provider ??= createDeepSeek({ apiKey: this.cfg.MEDO_RADAR_LLM_API_KEY, baseURL: this.cfg.MEDO_RADAR_LLM_ENDPOINT });
     return this.provider(id);
   }
   cost(tokensIn: number, tokensOut: number): number {

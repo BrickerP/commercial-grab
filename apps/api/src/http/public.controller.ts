@@ -37,8 +37,6 @@ export class PublicController {
   @Get('health')
   health() { return { status: 'ok', ts: new Date().toISOString().replace('Z', ''), db: 'clickhouse' }; }
 
-  @Get('overview')
-  overview(@Query() q: Record<string, string>) { return this.analytics.overview(rangeOf(num(q.days, 7), q.start, q.end), q.brand ?? ''); }
 
   @Get('mentions')
   async mentions(@Query() q: Record<string, string>) {

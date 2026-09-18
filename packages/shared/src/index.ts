@@ -27,7 +27,7 @@ export const FEEDBACK_STATUS = ['pending', 'adopted', 'dismissed'] as const;
 export const LANDSCAPE_SIGNALS = ['需求', '卡点', '产品动作', '可学做法'] as const;
 
 export const PLATFORM_LABEL: Record<string, string> = {
-  x: 'X', reddit: 'Reddit', reddit_comment: 'Reddit 评论', youtube: 'YouTube', hn: 'Hacker News', producthunt: 'Product Hunt', changelog: '更新日志', feed: '博客 / 订阅源',
+  x: 'X', reddit: 'Reddit', reddit_comment: 'Reddit 评论', hn: 'Hacker News', producthunt: 'Product Hunt', changelog: '更新日志', feed: '博客 / 订阅源',
 };
 export const SENTIMENT_LABEL: Record<string, string> = { positive: '正面', negative: '负面', neutral: '中性', mixed: '褒贬不一' };
 export const SOURCE_TYPE_LABEL: Record<SourceType, string> = {
@@ -61,7 +61,7 @@ export type Proposal = {
 export type Mention = {
   platform: string; external_id: string; kind: string; author: string; title: string; text: string; url: string; source_id: string;
   community: string; metrics: Record<string, number>; published_at: string; brand_hint: string;
-  relevant: number; useful: number; why_useful: string; brand: string; products: string[]; sentiment: string; signal_type: string; direction: string; impact: number;
+  relevant: number; useful: number; why_useful: string; brand: string; products: string[]; sentiment: string; signal_type: string; impact: number;
   module: string; summary_zh: string; topic: string; quote: string; quote_zh: string; has_comparison: number; topic_id: string;
 };
 export type Topic = {

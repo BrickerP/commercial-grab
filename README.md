@@ -5,11 +5,11 @@ X、Reddit、Hacker News、Product Hunt、竞品更新日志与博客上的内�
 把产品动作与领域事件串成时间线，每天早上出一页简报；抓什么、怎么判断、花多少钱都在网页「策略中心」里改（带版本），
 复盘 Agent 每天读采集效果并提改法，人批准后下一轮才生效。
 
-产品口径见 KU「MeDo 雷达（medo-radar）· 产品洞察方案」，v2 目标与阶段见 onboarding-site 的 `docs/plans/2026-09-17-medo-radar-v2-goal.md`。
+产品口径、架构与运维事实见 onboarding-site 的 `docs/design/features/medo-radar.md`（稳定事实源）；本文件只讲开发与部署命令。
 
 ```
 apps/api/                NestJS 11（TypeScript，CommonJS 构建）：采集、打标、归并、简报、复盘、调度、HTTP、命令行
-  src/collectors/        x（X 官方 API）、brightdata（Reddit 帖子 / 评论）、free-sources（HN / PH / 页面 / RSS）、seed-import
+  src/collectors/        x（X 官方 API）、brightdata（Reddit 帖子 / 评论）、free-sources（HN / PH / 页面 / RSS）
   src/labeling/          规则预筛 + 模型两级判断（相关 → 有用），信号类型、产品、话题短句、原文引用
   src/topics/            话题归并（模型选「归入哪个 / 新建」）、每天去重合并、统计重算、人工改名 / 状态 / 合并
   src/digest/            日报 / 近 7 天简报：结构化部分 SQL 算，正文模型写，存 reports
@@ -80,7 +80,6 @@ export MEDO_CH_HOST=127.0.0.1 MEDO_CH_PORT=18123 MEDO_CH_USER=xm MEDO_CH_PASS=xm
 export MEDO_RADAR_ADMIN_USER=dev@example.com MEDO_RADAR_ADMIN_PASSWORD=devpass MEDO_RADAR_SESSION_SECRET=devsecret MEDO_RADAR_SCHEDULER=0
 pnpm --filter @medo-radar/shared build         # api / web 的类型检查引用 shared 的 dist
 pnpm --filter api cli ddl                      # 建表（幂等；API 启动时也会自动执行）
-pnpm --filter api cli seed data/seed           # 可选：导入 Bright Data 存量快照种子
 pnpm --filter api cli run collect_daily        # 采一轮全部日源（花钱：X + Bright Data）
 pnpm --filter api cli run label '{"max_batches":10}'   # 打 10 批（每批 40 条）
 pnpm --filter api cli run cluster              # 归并话题；consolidate 做一次话题去重
@@ -106,9 +105,9 @@ Jest 因此需要 `--experimental-vm-modules`（已写进 `apps/api` 的 test �
 | `MEDO_RADAR_DB_DATABASE` | 库名，默认 `medo_radar`（测试用独立库名） |
 | `MEDO_X_BEARER` | X API Bearer（pay-per-use） |
 | `MEDO_BRIGHTDATA_TOKEN` | Bright Data API key（User 权限即可） |
-| `MEDO_ONEAPI_KEY` | LLM 密钥（OpenAI 兼容端点的 Bearer）。线上是 DeepSeek 官方 key；内网本地可换 OneAPI 令牌 |
-| `MEDO_RADAR_ONEAPI_ENDPOINT` | LLM 端点，默认 `https://api.deepseek.com/v1`；内网可改 `https://oneapi-comate.baidu-int.com/v1` |
-| `MEDO_RADAR_LLM_MODEL` / `MEDO_RADAR_LLM_FALLBACK_MODEL` | 主模型与兜底模型，默认 `deepseek-flash`（= DeepSeek-V4.1-Flash）/ 空（兜底仍用主模型）；OneAPI 时填 `DeepSeek-V4.1-Flash` / `auto-内部` |
+| `MEDO_RADAR_LLM_API_KEY` | LLM 密钥：DeepSeek 官方 key（任何 OpenAI 兼容端点的 Bearer 都行）|
+| `MEDO_RADAR_LLM_ENDPOINT` | LLM 端点，默认 `https://api.deepseek.com/v1` |
+| `MEDO_RADAR_LLM_MODEL` / `MEDO_RADAR_LLM_FALLBACK_MODEL` | 主模型与兜底模型，默认 `deepseek-flash`（= DeepSeek-V4.1-Flash）/ 空（兜底仍用主模型） |
 | `MEDO_RADAR_ADMIN_USER` | 管理员账号（邮箱，不分大小写）；设了之后只有这个账号能登录，空则只校验口令 |
 | `MEDO_RADAR_ADMIN_PASSWORD` `MEDO_RADAR_SESSION_SECRET` | 管理员口令与会话签名；同一 IP 15 分钟内输错 5 次会被锁到窗口结束 |
 | `MEDO_RADAR_SCHEDULER` | 进程内定时任务，默认开；本地开发 / 测试设 `0` |

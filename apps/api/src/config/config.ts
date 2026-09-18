@@ -13,9 +13,9 @@ export const ConfigSchema = z.object({
   MEDO_CH_SECURE: bool(true),               // 本地 Docker 测试关 TLS
   MEDO_X_BEARER: z.string().default(''),
   MEDO_BRIGHTDATA_TOKEN: z.string().default(''),
-  // LLM：任何 OpenAI 兼容端点。默认 DeepSeek 官方（EKS 可达）；内网可改回 OneAPI（endpoint + 模型名 DeepSeek-V4.1-Flash）
-  MEDO_ONEAPI_KEY: z.string().default(''),
-  MEDO_RADAR_ONEAPI_ENDPOINT: z.string().default('https://api.deepseek.com/v1'),
+  // LLM：DeepSeek 官方 API（任何 OpenAI 兼容端点都行）
+  MEDO_RADAR_LLM_API_KEY: z.string().default(''),
+  MEDO_RADAR_LLM_ENDPOINT: z.string().default('https://api.deepseek.com/v1'),
   MEDO_RADAR_LLM_MODEL: z.string().default('deepseek-flash'),
   MEDO_RADAR_LLM_FALLBACK_MODEL: z.string().default(''),   // 空 = 重试仍用主模型
   MEDO_RADAR_ADMIN_USER: z.string().trim().default(''),      // 管理员账号（邮箱）；空 = 只校验口令
