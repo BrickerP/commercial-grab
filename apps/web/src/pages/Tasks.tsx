@@ -2,11 +2,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Distribution, Empty, ErrorBox, Loading, Page, Section, Stat } from '../components/ui';
-import { api, TASK_LABEL, type Task } from '../lib/api';
+import { api, TASK_LABEL, type Task, type UsageView } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDateTime, fmtDuration, fmtUsd } from '../lib/format';
 
-const RUNNABLE = ['collect_hourly', 'collect_daily', 'label', 'cluster', 'digest', 'weekly_digest', 'review'] as const;
+const RUNNABLE = ['collect_hourly', 'collect_daily', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'review'] as const;
 const STATUS_CLS: Record<string, string> = { running: 'text-info', done: 'text-success', failed: 'text-danger' };
 
 function TaskRow({ t }: { t: Task }) {
@@ -30,10 +30,13 @@ function TaskRow({ t }: { t: Task }) {
     </li>
   );
 }
+// 历史导入（seed_*）不是采集，不计入本月抓取
+const crawled = (u: UsageView) => u.by_source.filter((r) => r.provider !== 'llm' && !r.source.startsWith('seed_'));
 const pretty = (s: string) => { try { return JSON.stringify(JSON.parse(s || '{}'), null, 2); } catch { return s; } };
 function summarize(kind: string, o: any): string {
   if (kind === 'label') return `打标 ${o.labeled ?? 0} 条（相关 ${o.relevant ?? 0}，有用 ${o.useful ?? 0}），${o.batches ?? 0} 批，还剩 ${o.remaining ?? 0}${o.errors?.length ? `，${o.errors.length} 批失败` : ''}`;
   if (kind === 'cluster') return `待归并 ${o.pending ?? 0}，归入 ${o.assigned ?? 0}，新建话题 ${o.created ?? 0}`;
+  if (kind === 'consolidate') return `合并 ${o.groups ?? 0} 组重复话题，并掉 ${o.merged ?? 0} 个${o.errors?.length ? `，${o.errors.length} 类失败` : ''}`;
   if (kind === 'digest' || kind === 'weekly_digest') return o.brief?.headline || (o.markdown ? '简报已生成' : '');
   if (kind === 'review') return `${o.assessment ? o.assessment.slice(0, 120) : ''}${o.proposals_created !== undefined ? ` · 提案 ${o.proposals_created} 条` : ''}`;
   if (kind.startsWith('collect')) {
@@ -51,6 +54,13 @@ function summarize(kind: string, o: any): string {
 }
 
 export function Tasks() {
+  const { user, loading } = useAuth();
+  if (loading) return <Page title="任务与费用"><Loading /></Page>;
+  if (!user) return <Page title="任务与费用"><Empty text="这一页只对管理员开放" hint="左下角的钥匙图标可以登录" /></Page>;
+  return <TasksAdmin />;
+}
+
+function TasksAdmin() {
   const { user } = useAuth();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ['tasks'], queryFn: () => api.tasks({ limit: 80 }), refetchInterval: 15_000 });
@@ -59,12 +69,12 @@ export function Tasks() {
   const u = usage.data;
   const running = q.data?.running ?? [];
   return (
-    <Page title="任务与费用" intro="每一轮采集、打标、归并、简报、复盘都在这里；花了多少钱按来源和模型分开算。">
+    <Page eyebrow="管理" title="任务与费用" intro="每一轮采集、打标、归并、去重、简报、复盘都在这里；花了多少钱按来源和模型分开算。">
       {usage.error && <ErrorBox error={usage.error} />}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label={`${u?.month ?? ''} 已花`} value={u ? fmtUsd(u.total_cost) : '—'} hint={u ? `预算 ${fmtUsd(u.budget.monthly_cap_usd)}` : ''} />
         <Stat label="其中模型" value={u ? fmtUsd(u.llm_cost) : '—'} hint="DeepSeek 按 token 计" />
-        <Stat label="本月抓取" value={u ? u.by_source.filter((r) => r.provider !== 'llm').reduce((a, r) => a + r.records, 0) : '—'} hint={u ? `新入库 ${u.by_source.filter((r) => r.provider !== 'llm').reduce((a, r) => a + r.new_records, 0)}` : ''} />
+        <Stat label="本月抓取" value={u ? crawled(u).reduce((a, r) => a + r.records, 0) : '—'} hint={u ? `新入库 ${crawled(u).reduce((a, r) => a + r.new_records, 0)}（不含历史导入）` : ''} />
         <Stat label="正在运行" value={running.length ? running.map((k) => TASK_LABEL[k] ?? k).join('、') : '空闲'} />
       </div>
       <div className="mt-5 grid gap-5 lg:grid-cols-[1fr_20rem]">
@@ -83,7 +93,7 @@ export function Tasks() {
             {u ? (u.by_source.length ? <Distribution data={Object.fromEntries(u.by_source.slice(0, 12).map((r) => [r.provider === 'llm' ? `模型 · ${TASK_LABEL[r.source] ?? r.source}` : `${r.provider} · ${r.source}`, Math.round(r.cost * 100) / 100]))} wide /> : <Empty text="本月还没有花费" />) : <Loading />}
           </Section>
           <div className="card p-5 text-sm text-fg-secondary">
-            <p>定时：每小时 :07 采集 MeDo 提及并打标、归并；每天北京 00:00 跑全部每日源；08:30 出简报、跑策略复盘。</p>
+            <p>定时：每小时 :07 采集 MeDo 提及并打标、归并；每天北京 00:00 跑全部每日源；08:30 话题去重、出简报、跑策略复盘。</p>
             <p className="mt-2">信息源与预算在 <Link to="/strategy" className="text-fg-link">策略中心</Link> 改。</p>
           </div>
         </div>

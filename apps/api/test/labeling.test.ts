@@ -3,7 +3,11 @@ import { coreModule, FakeLlm } from './helpers';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { BrightDataService, redditTriggerArgs, type BdApi } from '../src/collectors/brightdata.service';
 import { extractEntries, extractMarkdownEntries } from '../src/collectors/free-sources.service';
-import { periodOf } from '../src/digest/digest.service';
+import { cleanHighlights, periodOf } from '../src/digest/digest.service';
+import { RateLimiter } from '../src/common/rate-limit';
+import { stripTags } from '../src/common/util';
+import { decodeEntities } from '@medo-radar/shared';
+import { SessionService } from '../src/http/session.service';
 import { xQuery } from '../src/collectors/x.service';
 import { LabelBatchSchema, LabelingService, RULE_MODEL, rulePrefilter, toLabel } from '../src/labeling/labeling.service';
 import { StoreService } from '../src/mentions/store.service';
@@ -105,6 +109,14 @@ describe('db-backed', () => {
     // 提示词覆盖必须保留占位符
     await expect(st.set('prompts', { enrich: 'no placeholder' }, 'u')).rejects.toThrow('{{PRODUCTS}}');
     expect(await st.prompt('enrich')).toContain('{{PRODUCTS}}');
+    // 并发改不同的键：后写的不能用旧快照把先写的覆盖掉
+    const cur = await st.get();
+    await Promise.all([
+      st.set('budget', { ...cur.budget, monthly_cap_usd: 77 }, 'a'),
+      st.set('prompts', { ...cur.prompts, review: (await st.prompt('review')) + '\n并发' }, 'b'),
+    ]);
+    expect((await st.budget()).monthly_cap_usd).toBe(77);
+    expect(await st.prompt('review')).toContain('并发');
   });
 
   test('reddit trigger from sources', async () => {
@@ -171,6 +183,87 @@ describe('db-backed', () => {
     await topics.refresh();
     expect((await topics.get(list[0].topic_id))).toMatchObject({ title_override: '自定义域名', status: '已排期', mention_count: 2 });
   });
+
+  test('consolidate merges duplicate topics, keeps human-edited topics as the target, ignores unknown ids', async () => {
+    const store = mod.get(StoreService), topics = mod.get(TopicsService);
+    const now = new Date();
+    const want: Record<string, string> = { l4: '能绑定自己的域名吗', l5: '能绑定自己的域名吗', l6: '想要暗色模式' };
+    await store.upsertMentions(Object.keys(want).map((id) => mention({ platform: 'x', external_id: id, text: `lovable ${want[id]}`, published_at: now })));
+    await store.upsertLabels(Object.keys(want).map((id) => label({ platform: 'x', external_id: id, relevant: true, useful: true, brand: 'lovable', signal_type: '需求', topic: want[id], impact: 3, summary_zh: want[id], model: 'm', prompt_version: 'enrich_v2' })));
+    llm.handler = (system, user) => {
+      if (system.includes('去重')) {
+        const items = JSON.parse(user) as { id: string; title: string }[];
+        const dup = items.find((t) => t.title === '能绑定自己的域名吗')!, human = items.find((t) => t.title === '自定义域名')!;
+        return { groups: [{ title: '自定义域名绑定', target: dup.id, members: [human.id, 'not-a-topic'] }, { title: '', target: dup.id, members: [] }] };
+      }
+      const ids = [...user.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]);
+      return { items: ids.map((id) => ({ id, topic_id: 'new', title: want[id.slice(2)], description: '' })) };
+    };
+    expect(await topics.clusterPending()).toMatchObject({ assigned: 3, created: 2 });
+    expect((await topics.list({ kind: '需求' })).length).toBe(3);
+    const r = await topics.consolidate('agent:consolidate', 250, ['需求']);
+    expect(r).toMatchObject({ groups: 1, merged: 1, errors: [] });
+    const left = await topics.list({ kind: '需求', order: 'count' });
+    expect(left.map((t) => [t.title_override || t.title, t.mention_count])).toEqual([['自定义域名', 4], ['想要暗色模式', 1]]);
+    expect(left[0].status).toBe('已排期'); // 人工状态保住
+    // 目标不是人工动过的：换成组的共同标题，refresh 之后也不被覆盖；被并掉的不在列表里
+    const [a, b] = ['暗色模式开关', '夜间主题'];
+    await store.upsertMentions([a, b].map((t, i) => mention({ platform: 'x', external_id: `dk${i}`, text: `lovable ${t}`, published_at: now })));
+    await store.upsertLabels([a, b].map((t, i) => label({ platform: 'x', external_id: `dk${i}`, relevant: true, useful: true, brand: 'lovable', signal_type: '需求', topic: t, impact: 3, summary_zh: t, model: 'm', prompt_version: 'enrich_v2' })));
+    want.dk0 = a; want.dk1 = b;
+    llm.handler = (system, user) => {
+      if (system.includes('去重')) {
+        const items = JSON.parse(user) as { id: string; title: string; count: number }[];
+        const g = items.filter((t) => ['想要暗色模式', a, b].includes(t.title));
+        return { groups: [{ title: '希望支持暗色模式', target: g[0].id, members: g.slice(1).map((t) => t.id) }] };
+      }
+      const ids = [...user.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]);
+      return { items: ids.map((id) => ({ id, topic_id: 'new', title: want[id.slice(2)], description: '' })) };
+    };
+    await topics.clusterPending();
+    expect((await topics.consolidate('agent:consolidate', 250, ['需求'])).merged).toBe(2);
+    await topics.refresh();
+    const dark = (await topics.list({ kind: '需求', order: 'count' })).filter((t) => !t.title_override);
+    expect(dark.map((t) => [t.title, t.mention_count])).toEqual([['希望支持暗色模式', 3]]);
+    // 被并掉的话题再被模型「新建」时，要落回合并目标
+    await store.upsertMentions([mention({ platform: 'x', external_id: 'l7', text: 'lovable 能绑定自己的域名吗', published_at: now })]);
+    await store.upsertLabels([label({ platform: 'x', external_id: 'l7', relevant: true, useful: true, brand: 'lovable', signal_type: '需求', topic: '能绑定自己的域名吗', impact: 3, summary_zh: 'x', model: 'm', prompt_version: 'enrich_v2' })]);
+    want.l7 = '能绑定自己的域名吗';
+    await topics.clusterPending();
+    expect((await topics.list({ kind: '需求', order: 'count' }))[0]).toMatchObject({ title_override: '自定义域名', mention_count: 5 });
+  });
+});
+
+test('session: admin account is fixed when configured, password compare never throws on multibyte input', () => {
+  const s = new SessionService({ MEDO_RADAR_ADMIN_USER: 'Admin@Example.com', MEDO_RADAR_ADMIN_PASSWORD: 'pw', MEDO_RADAR_SESSION_SECRET: 's' } as never);
+  expect(s.checkLogin('admin@example.com', 'pw')).toBe('Admin@Example.com');
+  expect(s.checkLogin('someone@example.com', 'pw')).toBeNull();
+  expect(s.checkLogin('admin@example.com', '密码')).toBeNull();
+  expect(s.verify(s.issue('Admin@Example.com'))).toBe('Admin@Example.com');
+  const open = new SessionService({ MEDO_RADAR_ADMIN_USER: '', MEDO_RADAR_ADMIN_PASSWORD: 'pw', MEDO_RADAR_SESSION_SECRET: 's' } as never);
+  expect(open.checkLogin(' u ', 'pw')).toBe('u');
+  expect(s.verify(open.issue('someone-else'))).toBeNull(); // 配了固定账号后，别的名字签发的旧会话作废
+  expect(new SessionService({ MEDO_RADAR_ADMIN_USER: '', MEDO_RADAR_ADMIN_PASSWORD: '', MEDO_RADAR_SESSION_SECRET: 's' } as never).checkLogin('u', '')).toBeNull();
+});
+
+test('rate limiter: blocks after limit within window, frees after window', () => {
+  const r = new RateLimiter(2, 1000);
+  r.hit('a', 0); r.hit('a', 100);
+  expect(r.blocked('a', 200)).toBe(true); expect(r.blocked('b', 200)).toBe(false);
+  expect(r.retryAfter('a', 200)).toBe(1);
+  expect(r.blocked('a', 1101)).toBe(false);
+});
+
+test('cleanHighlights keeps only references that exist in the brief', () => {
+  const brief = { headline: '', counts: { total: 0, relevant: 0, useful: 0, cost_usd: 0, sources: 0 }, topics: [{ topic_id: 't1', kind: '卡点', title: 'x', count: 1, delta: 1, products: [], why: '' }],
+    events: [{ title: 'e', product: 'bolt', dt: '2026-09-17', url: 'https://e.example/1', summary: '' }], learnables: [], medo: [] };
+  const out = cleanHighlights([
+    { text: '  卡点结论 ', signal: '卡点', topic_id: 't1' },
+    { text: '编造的链接', signal: '产品动作', url: 'https://evil.example' },
+    { text: '真实链接', signal: '奇怪', url: 'https://e.example/1' },
+    { text: '', signal: '需求' },
+  ], brief as never);
+  expect(out).toEqual([{ text: '卡点结论', signal: '卡点', topic_id: 't1' }, { text: '编造的链接', signal: '产品动作' }, { text: '真实链接', signal: '其他', url: 'https://e.example/1' }]);
 });
 
 test('periodOf: daily is yesterday, weekly is the rolling 7 full days ending yesterday', () => {
@@ -179,4 +272,9 @@ test('periodOf: daily is yesterday, weekly is the rolling 7 full days ending yes
   expect([d.range.start.toISOString(), d.range.end.toISOString(), d.label]).toEqual(['2026-09-17T00:00:00.000Z', '2026-09-18T00:00:00.000Z', '今日']);
   expect([w.range.start.toISOString(), w.range.end.toISOString(), w.label]).toEqual(['2026-09-11T00:00:00.000Z', '2026-09-18T00:00:00.000Z', '近 7 天']);
   expect([w.prev.start.toISOString(), w.prev.end.toISOString()]).toEqual(['2026-09-04T00:00:00.000Z', '2026-09-11T00:00:00.000Z']);
+});
+
+test('decodeEntities / stripTags turn HN html into plain text', () => {
+  expect(decodeEntities('I&#x27;ve &quot;tried&quot; &amp; failed &#8212; &lt;b&gt; &bogus;')).toBe('I\'ve "tried" & failed — <b> &bogus;');
+  expect(stripTags('<p>It&#x27;s <i>fine</i></p>')).toBe(" It's  fine  ");
 });

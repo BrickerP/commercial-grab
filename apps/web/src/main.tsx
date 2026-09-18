@@ -3,27 +3,34 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createBrowserRouter, RouterProvider } from 'react-router-dom';
 import App from './App';
+import { RouteError } from './components/RouteError';
+import '@fontsource-variable/inter';
 import './index.css';
 import { Brief } from './pages/Brief';
-import { Strategy } from './pages/Strategy';
-import { Stream } from './pages/Stream';
-import { Tasks } from './pages/Tasks';
-import { Timeline } from './pages/Timeline';
-import { TopicDetail } from './pages/TopicDetail';
-import { Topics } from './pages/Topics';
+
+// 发版后旧标签页加载不到上一版的分块：自动刷新一次拿新版本（用 sessionStorage 防止死循环）
+window.addEventListener('vite:preloadError', (e) => {
+  try {
+    if (sessionStorage.getItem('radar-reloaded')) return;
+    sessionStorage.setItem('radar-reloaded', '1');
+  } catch { /* 存储不可用时照样刷新 */ }
+  e.preventDefault();
+  window.location.reload();
+});
+window.addEventListener('load', () => { setTimeout(() => { try { sessionStorage.removeItem('radar-reloaded'); } catch { /* 忽略 */ } }, 10_000); });
 
 const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000, retry: 1, refetchOnWindowFocus: false } } });
 const router = createBrowserRouter([
-  { path: '/', element: <App />, children: [
+  { path: '/', element: <App />, errorElement: <RouteError />, children: [
     { index: true, element: <Brief /> },
-    { path: 'topics', element: <Topics /> },
-    { path: 'blockers', element: <Topics blockers /> },
-    { path: 'topics/:id', element: <TopicDetail /> },
-    { path: 'timeline', element: <Timeline /> },
-    { path: 'stream', element: <Stream /> },
-    { path: 'strategy', element: <Strategy /> },
-    { path: 'strategy/:tab', element: <Strategy /> },
-    { path: 'tasks', element: <Tasks /> },
+    { path: 'topics', lazy: () => import('./pages/Topics').then((m) => ({ Component: () => <m.Topics /> })) },
+    { path: 'blockers', lazy: () => import('./pages/Topics').then((m) => ({ Component: () => <m.Topics blockers /> })) },
+    { path: 'topics/:id', lazy: () => import('./pages/TopicDetail').then((m) => ({ Component: m.TopicDetail })) },
+    { path: 'timeline', lazy: () => import('./pages/Timeline').then((m) => ({ Component: m.Timeline })) },
+    { path: 'stream', lazy: () => import('./pages/Stream').then((m) => ({ Component: m.Stream })) },
+    { path: 'strategy', lazy: () => import('./pages/Strategy').then((m) => ({ Component: m.Strategy })) },
+    { path: 'strategy/:tab', lazy: () => import('./pages/Strategy').then((m) => ({ Component: m.Strategy })) },
+    { path: 'tasks', lazy: () => import('./pages/Tasks').then((m) => ({ Component: m.Tasks })) },
   ] },
 ]);
 

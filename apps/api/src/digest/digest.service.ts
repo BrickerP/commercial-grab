@@ -1,6 +1,6 @@
 // 简报：日报 / 周报。结构化部分（Brief）由 SQL 算，正文由模型按 digest 提示词写；存 reports 表，首页直接读最新一份。
 import { Injectable } from '@nestjs/common';
-import type { Brief, Report } from '@medo-radar/shared';
+import { LANDSCAPE_SIGNALS, SIGNAL_TYPES, type Brief, type Highlight, type Report } from '@medo-radar/shared';
 import { z } from 'zod';
 import { AnalyticsService, type Range } from '../analytics/analytics.service';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
@@ -9,7 +9,25 @@ import { LlmService } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { TopicsService } from '../topics/topics.service';
 
-const DigestSchema = z.object({ headline: z.string().catch(''), markdown: z.string().catch('') });
+const DigestSchema = z.object({
+  headline: z.string().catch(''),
+  highlights: z.array(z.object({ text: z.string().catch(''), signal: z.string().catch(''), topic_id: z.string().optional().catch(undefined), url: z.string().optional().catch(undefined) })).catch([]),
+  markdown: z.string().catch(''),
+});
+
+/** 只留下指向输入里真实存在的话题 / 链接的要点；引用不存在就去掉引用但保留结论。最多 5 条。 */
+export function cleanHighlights(raw: z.infer<typeof DigestSchema>['highlights'], brief: Brief): Highlight[] {
+  const topicIds = new Set(brief.topics.map((t) => t.topic_id));
+  const urls = new Set([...brief.events.map((e) => e.url), ...brief.learnables.map((l) => l.url), ...brief.medo.map((m) => m.url)].filter(Boolean));
+  return raw.map((h) => {
+    const text = h.text.trim().slice(0, 120);
+    const signal = (SIGNAL_TYPES as readonly string[]).includes(h.signal) ? h.signal : '其他';
+    const out: Highlight = { text, signal };
+    if (h.topic_id && topicIds.has(h.topic_id)) out.topic_id = h.topic_id;
+    else if (h.url && urls.has(h.url)) out.url = h.url;
+    return out;
+  }).filter((h) => h.text).slice(0, 5);
+}
 
 export function periodOf(type: 'daily' | 'weekly', day = new Date()): { range: Range; prev: Range; label: string } {
   const d0 = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate()));
@@ -40,7 +58,7 @@ export class DigestService {
     const topicRows = [...cur.entries()].map(([id, c]) => ({ t: byId.get(id), c, delta: c - (before.get(id) ?? 0) })).filter((x) => x.t);
     const pick = (kinds: string[], n: number) => topicRows.filter((x) => kinds.includes(x.t!.kind)).sort((a, b) => b.c - a.c || b.delta - a.delta).slice(0, n)
       .map((x) => ({ topic_id: x.t!.topic_id, kind: x.t!.kind, title: x.t!.title_override || x.t!.title, count: x.c, delta: x.delta, products: x.t!.products, why: x.t!.description }));
-    const topics = [...pick(['需求'], 5), ...pick(['卡点'], 4)];
+    const topics = [...pick(['需求'], 8), ...pick(['卡点'], 8)].map((t) => ({ ...t, is_new: t.delta === t.count }));
     const mentionsIn = (extra: string, limit: number) => this.db.query<Row>(`
       SELECT m.url AS url, m.title AS title, m.published_at AS dt, v.brand AS product, v.summary_zh AS summary, v.topic AS topic, v.why_useful AS why, v.sentiment AS sentiment, v.impact AS impact, ta.topic_id AS cluster
       FROM ${this.d}.mentions AS m INNER JOIN ${this.analytics.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
@@ -55,12 +73,15 @@ export class DigestService {
       const k = String(r.cluster || r.topic || r.summary), p = String(r.product);
       if (seenEv.has(k) || (perProduct.get(p) ?? 0) >= 2) return false;
       seenEv.add(k); perProduct.set(p, (perProduct.get(p) ?? 0) + 1); return true;
-    }).slice(0, 8)
+    }).slice(0, 12)
       .map((r) => ({ title: String(r.topic || r.summary), product: String(r.product), dt: String(r.dt).slice(0, 10), url: String(r.url), summary: String(r.summary) }));
-    const learnables = (await mentionsIn(`v.useful = 1 AND v.signal_type = '可学做法'`, 3)).map((r) => ({ title: String(r.topic || r.summary), why: String(r.why), url: String(r.url) }));
+    const seenLearn = new Set<string>();
+    const learnables = (await mentionsIn(`v.useful = 1 AND v.signal_type = '可学做法'`, 20)).filter((r) => { const k = String(r.cluster || r.topic || r.summary); if (seenLearn.has(k)) return false; seenLearn.add(k); return true; }).slice(0, 6).map((r) => ({ title: String(r.topic || r.summary), why: String(r.why), url: String(r.url) }));
     const own = (await this.strategy.ownProduct())?.name ?? 'medo';
     const medo = (await mentionsIn(`v.brand = '${esc(own)}'`, 5)).map((r) => ({ summary: String(r.summary), url: String(r.url), sentiment: String(r.sentiment) }));
-    const brief: Brief = { headline: '', counts: { total: ov.total, relevant: ov.relevant, useful: ov.useful, cost_usd: Math.round(Number(cost.c ?? 0) * 100) / 100, sources: Number(sources.c ?? 0) }, topics, events, learnables, medo };
+    const land = await this.analytics.landscape(range, LANDSCAPE_SIGNALS);
+    const brief: Brief = { headline: '', highlights: [], counts: { total: ov.total, relevant: ov.relevant, useful: ov.useful, cost_usd: Math.round(Number(cost.c ?? 0) * 100) / 100, sources: Number(sources.c ?? 0), signals: land.signals },
+      landscape: land.rows, modules: land.modules, topics, events, learnables, medo };
     return { brief, period };
   }
 
@@ -68,14 +89,16 @@ export class DigestService {
   async build(type: 'daily' | 'weekly', day = new Date()): Promise<{ brief: Brief; markdown: string; period_start: string; period_end: string }> {
     const { brief, period } = await this.brief(type, day);
     const template = (await this.strategy.prompt('digest')).replace('{{PERIOD_LABEL}}', period.label);
-    const input = { period: { start: period.range.start.toISOString().slice(0, 10), end: new Date(period.range.end.getTime() - 1).toISOString().slice(0, 10) }, ...brief };
-    let headline = '', markdown = '';
+    // 给模型的输入不含花费与全景表（前者与读者无关，后者太长且模型用不上）
+    const { landscape: _l, ...forModel } = brief;
+    const input = { period: { start: period.range.start.toISOString().slice(0, 10), end: new Date(period.range.end.getTime() - 1).toISOString().slice(0, 10) }, ...forModel, counts: { ...brief.counts, cost_usd: undefined } };
+    let headline = '', markdown = '', highlights: Highlight[] = [];
     if (brief.counts.relevant === 0) { markdown = '这段时间没有抓到相关内容。'; }
     else {
       const r = await this.llm.object(DigestSchema, template, JSON.stringify(input), { maxOutputTokens: 6000, temperature: 0.3, task: 'digest', thinking: true });
-      headline = r.value.headline.slice(0, 120); markdown = r.value.markdown.slice(0, 8000);
+      headline = r.value.headline.slice(0, 120); markdown = r.value.markdown.slice(0, 8000); highlights = cleanHighlights(r.value.highlights, brief);
     }
-    brief.headline = headline;
+    brief.headline = headline; brief.highlights = highlights;
     const period_start = period.range.start.toISOString().slice(0, 10), period_end = new Date(period.range.end.getTime() - 1).toISOString().slice(0, 10);
     await this.db.insert('reports', [{ report_type: type, period_start, period_end, summary_md: markdown, stats: JSON.stringify(brief), ku_doc_url: '', sent_at: null, built_at: new Date() }]);
     return { brief, markdown, period_start, period_end };

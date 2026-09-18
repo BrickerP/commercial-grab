@@ -6,7 +6,7 @@ import { chDateTime, esc } from '../common/util';
 
 export type Range = { start: Date; end: Date };
 export type MentionFilter = {
-  brand?: string; platform?: string; signal_type?: string; source_id?: string; topic_id?: string; kind?: string; q?: string; product?: string;
+  brand?: string; platform?: string; signal_type?: string; source_id?: string; topic_id?: string; kind?: string; q?: string; product?: string; module?: string;
   relevant_only?: boolean; useful_only?: boolean; limit?: number; offset?: number; order?: string;
 };
 
@@ -65,6 +65,7 @@ export class AnalyticsService {
     if (o.platform) where.push(`m.platform = '${esc(o.platform)}'`);
     if (o.source_id) where.push(`m.source_id = '${esc(o.source_id)}'`);
     if (o.signal_type) where.push(`v.signal_type = '${esc(o.signal_type)}'`);
+    if (o.module) where.push(`v.module = '${esc(o.module)}'`);
     if (o.topic_id) where.push(`ta.topic_id = '${esc(o.topic_id)}'`);
     if (o.q) where.push(`(positionCaseInsensitive(m.text, '${esc(o.q)}') > 0 OR positionCaseInsensitive(m.title, '${esc(o.q)}') > 0 OR positionCaseInsensitive(v.summary_zh, '${esc(o.q)}') > 0 OR positionCaseInsensitive(v.topic, '${esc(o.q)}') > 0)`);
     const orderSql = o.order === 'impact' ? 'v.impact DESC, m.published_at DESC' : 'm.published_at DESC';
@@ -97,6 +98,24 @@ export class AnalyticsService {
     const daily = (await this.db.query<Row>(`SELECT toDate(m.published_at) AS dt, count() AS total, countIf(v.useful = 1) AS useful ${base} GROUP BY dt ORDER BY dt`))
       .map((x) => ({ dt: String(x.dt), total: Number(x.total), useful: Number(x.useful) }));
     return { range: [isoNaive(r.start), isoNaive(r.end)], total: Number(tot.total), relevant: Number(tot.relevant), useful: Number(tot.useful), authors: Number(tot.authors), unlabeled: Number(tot.unlabeled), by: by as Overview['by'], daily };
+  }
+
+  /** 首页全景：本期有用内容按「产品 × 信号」计数，另给卡点按模块的分布。只读已有标签，不调模型。 */
+  async landscape(r: Range, signals: readonly string[], maxProducts = 8): Promise<{ rows: { product: string; total: number; cells: Record<string, number> }[]; signals: Record<string, number>; modules: Record<string, number> }> {
+    const base = `FROM ${this.d}.mentions AS m INNER JOIN ${this.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
+      WHERE m.published_at >= '${chDateTime(r.start)}' AND m.published_at < '${chDateTime(r.end)}' AND v.useful = 1`;
+    const cells = await this.db.query<Row>(`SELECT v.brand AS product, v.signal_type AS signal, count() AS c ${base} AND v.brand NOT IN ('', 'other') GROUP BY product, signal`);
+    const byProduct = new Map<string, { product: string; total: number; cells: Record<string, number> }>();
+    for (const x of cells) {
+      const p = String(x.product), c = Number(x.c);
+      const row = byProduct.get(p) ?? { product: p, total: 0, cells: {} };
+      row.total += c;
+      if (signals.includes(String(x.signal))) row.cells[String(x.signal)] = c;
+      byProduct.set(p, row);
+    }
+    const bySignal = Object.fromEntries((await this.db.query<Row>(`SELECT v.signal_type AS k, count() AS c ${base} AND v.signal_type != '' GROUP BY k ORDER BY c DESC`)).map((x) => [String(x.k), Number(x.c)]));
+    const modules = Object.fromEntries((await this.db.query<Row>(`SELECT v.module AS k, count() AS c ${base} AND v.signal_type = '卡点' AND v.module NOT IN ('', '其他') GROUP BY k ORDER BY c DESC LIMIT 8`)).map((x) => [String(x.k), Number(x.c)]));
+    return { rows: [...byProduct.values()].sort((a, b) => b.total - a.total).slice(0, maxProducts), signals: bySignal, modules };
   }
 
   async usageSummary(month?: string): Promise<{ month: string; total_cost: number; llm_cost: number; by_source: Row[]; daily: Row[] }> {

@@ -15,8 +15,21 @@
     @apply h-8 px-3 text-xs rounded-md;
 }
 
+.btn-icon {
+    @apply btn h-9 w-9 px-0 bg-transparent text-fg-secondary hover:bg-button-ghost-hover hover:text-fg-primary;
+}
+
 .card {
     @apply rounded-2xl border border-border-l1 bg-surface-elevated;
+    box-shadow: var(--shadow-card);
+}
+
+.card-hover {
+    @apply transition-[border-color,box-shadow,transform] duration-200 hover:border-border-l2;
+}
+
+.card-hover:hover {
+    box-shadow: var(--shadow-lift);
 }
 
 .input {
@@ -35,10 +48,43 @@
     @apply inline-flex items-center gap-1.5 rounded-full border border-border-l1 bg-surface-l1 px-2.5 h-7 text-xs font-medium text-fg-secondary whitespace-nowrap;
 }
 
+.chip-sm {
+    @apply h-6 px-2 text-[11px];
+}
+
 .nav-link {
-    @apply flex h-11 items-center gap-3 rounded-xl px-3 text-[15px] font-medium transition-colors;
+    @apply flex h-10 items-center gap-3 rounded-xl px-3 text-[15px] font-medium transition-colors;
 }
 
 .kicker {
-    @apply text-xs font-semibold uppercase tracking-wider text-fg-tertiary;
+    @apply text-xs font-medium tracking-wide text-fg-tertiary;
+}
+
+.rise {
+    animation: var(--animate-rise);
+}
+
+.link-row {
+    @apply rounded-lg outline-none transition-colors hover:bg-button-ghost-hover focus-visible:bg-button-ghost-hover;
+}
+
+/* 原生 dialog：自带焦点圈定与 Esc 关闭，遮罩走令牌 */
+dialog.modal {
+    @apply m-auto w-[calc(100%-2rem)] max-w-xl rounded-2xl border border-border-l1 bg-surface-elevated p-0 text-fg-primary;
+    box-shadow: var(--shadow-pop);
+}
+
+dialog.modal[open] {
+    animation: var(--animate-rise);
+}
+
+dialog.modal::backdrop {
+    background: var(--color-overlay);
+    backdrop-filter: blur(2px);
+}
+
+.popover {
+    @apply absolute z-40 min-w-56 rounded-xl border border-border-l1 bg-surface-elevated p-1.5;
+    box-shadow: var(--shadow-pop);
+    animation: var(--animate-fade);
 }

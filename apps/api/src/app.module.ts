@@ -8,6 +8,7 @@ import { XService } from './collectors/x.service';
 import { AppConfigModule } from './config/config.module';
 import { loadConfig } from './config/config';
 import { DigestService } from './digest/digest.service';
+import { FeedbackService } from './feedback/feedback.service';
 import { AdminController } from './http/admin.controller';
 import { AdminSessionGuard } from './http/guards';
 import { PublicController } from './http/public.controller';
@@ -25,7 +26,7 @@ import { TasksService } from './tasks/tasks.service';
 import { TopicsService } from './topics/topics.service';
 
 export const CORE_PROVIDERS = [TaskContext, StrategyService, StoreService, AnalyticsService, LlmService, LabelingService, TopicsService, DigestService, ReviewService,
-  XService, BrightDataService, FreeSourcesService, SeedImportService, TasksService, PipelineService, SessionService, AdminSessionGuard];
+  XService, BrightDataService, FreeSourcesService, SeedImportService, TasksService, PipelineService, SessionService, AdminSessionGuard, FeedbackService];
 
 const scheduler = loadConfig().MEDO_RADAR_SCHEDULER && process.env.NODE_ENV !== 'test';
 

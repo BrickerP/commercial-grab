@@ -10,12 +10,18 @@ import { LlmService } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
 
 const ClusterSchema = z.object({ items: z.array(z.object({ id: z.string(), topic_id: z.string().catch('new'), title: z.string().catch(''), description: z.string().catch('') })) });
+const ConsolidateSchema = z.object({ groups: z.array(z.object({ title: z.string().catch(''), target: z.string(), members: z.array(z.string()).catch([]) })).catch([]) });
+/** 每组最多并几个：模型偶尔会把「同一产品的各种抱怨」糊成一组，硬上限把错合的代价压小。 */
+const MAX_MEMBERS = 6;
+/** 人动过的话题（改过标题 / 状态 / 说明 / 合并）只能当合并目标，不会被 Agent 并掉。 */
+const humanTouched = (t: Topic) => Boolean(t.title_override) || t.status !== '待评估' || !/^(agent:|system)/.test(t.updated_by || 'agent:');
 const TOPIC_COLS = ['kind', 'title', 'title_override', 'description', 'status', 'status_reason', 'merged_into', 'mention_count', 'author_count', 'products', 'platforms', 'first_seen', 'last_seen', 'sample_ids', 'daily', 'new_7d', 'prev_7d', 'updated_by'] as const;
 
 export function normTitle(s: string): string {
   return s.toLowerCase().replace(/[\s，。,.!！?？:：;；、「」【】()（）"'“”]/g, '').replace(/^(希望能|希望|想要|想|需要|请|求)/, '');
 }
 export const topicId = (kind: string, title: string) => sha1(`${kind}|${normTitle(title)}`).slice(0, 16);
+type ListOpts = { kind?: string; status?: string; q?: string; product?: string; limit?: number; order?: 'hot' | 'new' | 'count'; min_count?: number };
 
 @Injectable()
 export class TopicsService {
@@ -32,27 +38,54 @@ export class TopicsService {
     return { ...rest, updated_at: updated_last, mention_count: Number(r.mention_count), author_count: Number(r.author_count), new_7d: Number(r.new_7d), prev_7d: Number(r.prev_7d), daily } as unknown as Topic;
   }
 
-  async list(o: { kind?: string; status?: string; q?: string; product?: string; limit?: number; order?: 'hot' | 'new' | 'count' } = {}): Promise<Topic[]> {
-    const where = [`merged_into = ''`, `mention_count > 0`];
+  private listWhere(o: ListOpts): string[] {
+    const where = [`merged_into = ''`, `mention_count >= ${Math.max(1, Math.trunc(o.min_count ?? 1))}`];
     if (o.kind) where.push(`kind = '${esc(o.kind)}'`);
     if (o.status) where.push(`status = '${esc(o.status)}'`);
     if (o.product) where.push(`has(products, '${esc(o.product)}')`);
     if (o.q) where.push(`(positionCaseInsensitive(title, '${esc(o.q)}') > 0 OR positionCaseInsensitive(title_override, '${esc(o.q)}') > 0 OR positionCaseInsensitive(description, '${esc(o.q)}') > 0)`);
+    return where;
+  }
+  async list(o: ListOpts = {}): Promise<Topic[]> {
+    const where = this.listWhere(o);
     const order = o.order === 'new' ? 'last_seen DESC' : o.order === 'count' ? 'mention_count DESC, last_seen DESC' : 'new_7d DESC, mention_count DESC, last_seen DESC';
     const rows = await this.db.query<Row>(`${this.latestSql(where.join(' AND '))} ORDER BY ${order} LIMIT ${Math.trunc(o.limit ?? 100)}`);
     return rows.map((r) => this.parse(r));
   }
+  /** 同样条件下、条数不到 min_count 的话题有多少个（页面提示「还有 N 个单条话题」）。 */
+  async countBelow(o: ListOpts & { min_count: number }): Promise<number> {
+    const where = this.listWhere({ ...o, min_count: 1 });
+    where.push(`mention_count < ${Math.trunc(o.min_count)}`);
+    return Number((await this.db.queryOne<{ c: number | string }>(`SELECT count() AS c FROM (${this.latestSql(where.join(' AND '))})`)).c);
+  }
   async get(id: string): Promise<Topic | undefined> {
     const rows = await this.db.query<Row>(this.latestSql(`topic_id = '${esc(id)}'`));
     return rows.length ? this.parse(rows[0]) : undefined;
+  }
+  /** 顺着 merged_into 找到最终仍在用的话题（合并可能是链式的：A→B 之后 B 又并入 C）。 */
+  async root(id: string): Promise<Topic | undefined> {
+    let t = await this.get(id);
+    for (let hop = 0; t?.merged_into && hop < 10; hop++) t = await this.get(t.merged_into);
+    return t && !t.merged_into ? t : undefined;
   }
   async mentions(id: string, limit = 50): Promise<Mention[]> {
     const r: Range = { start: new Date(0), end: new Date(Date.now() + 86400_000) };
     return (await this.analytics.mentionsQuery(r, { topic_id: id, order: 'impact', limit, relevant_only: false })) as unknown as Mention[];
   }
 
+  // 归并与去重互斥：归并先读候选话题再写归属，若中途候选被去重并掉，提及会落进已隐藏的话题
+  private topicLock: Promise<unknown> = Promise.resolve();
+  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const p = this.topicLock.then(fn, fn);
+    this.topicLock = p.catch(() => undefined);
+    return p;
+  }
+
   /** 把还没归属的有用提及归并进话题。返回新建 / 归入数量。 */
-  async clusterPending(by = 'agent:cluster', maxBatches = 20): Promise<Record<string, unknown>> {
+  clusterPending(by = 'agent:cluster', maxBatches = 20): Promise<Record<string, unknown>> {
+    return this.exclusive(() => this.clusterPendingOnce(by, maxBatches));
+  }
+  private async clusterPendingOnce(by: string, maxBatches: number): Promise<Record<string, unknown>> {
     const d = this.d;
     const rows = await this.db.query<Row>(`
       SELECT m.platform AS platform, m.external_id AS external_id, v.signal_type AS kind, v.topic AS topic, v.summary_zh AS summary_zh, v.brand AS brand, v.products AS products, v.impact AS impact
@@ -98,7 +131,11 @@ export class TopicsService {
           if (newTopics.size) {
             const known = await this.db.query<Row>(this.latestSql(`topic_id IN (${[...newTopics.keys()].map((x) => `'${esc(x)}'`).join(',')})`));
             const redirect = new Map<string, string>();
-            for (const k of known) { const id = String(k.topic_id); redirect.set(id, String(k.merged_into || '') || id); newTopics.delete(id); }
+            for (const k of known) {
+              const id = String(k.topic_id);
+              newTopics.delete(id);
+              redirect.set(id, k.merged_into ? (await this.root(id))?.topic_id ?? id : id);
+            }
             for (const a of assigns) { const to = redirect.get(String(a.topic_id)); if (to) { touched.delete(String(a.topic_id)); a.topic_id = to; touched.add(to); } }
           }
           const fresh = [...newTopics.values()];
@@ -110,6 +147,67 @@ export class TopicsService {
     }
     if (touched.size) await this.refresh([...touched]);
     return stats;
+  }
+
+  /**
+   * 话题去重：归并是一批一批做的，同一个意思常被拆成几个话题（首轮 740 条归出 693 个）。
+   * 这里把一类话题（按最近活跃取前 perKind 个）整体给模型看，让它挑出「说的是同一件事」的组，组内并到目标话题。
+   * 模型只能引用输入里的 id；人工动过的话题不会被并掉；每组最多并 20 个，防止模型把整类糊成一团。
+   */
+  consolidate(by = 'agent:consolidate', perKind = 250, kinds: readonly string[] = TOPIC_KINDS): Promise<Record<string, unknown>> {
+    return this.exclusive(() => this.consolidateOnce(by, perKind, kinds));
+  }
+  private async consolidateOnce(by: string, perKind: number, kinds: readonly string[]): Promise<Record<string, unknown>> {
+    const template = await this.strategy.prompt('consolidate');
+    const stats = { kinds: 0, groups: 0, merged: 0, skipped_human: 0, errors: [] as string[] };
+    for (const kind of kinds) {
+      const topics = await this.list({ kind, limit: perKind, order: 'new' });
+      if (topics.length < 2) continue;
+      const byId = new Map(topics.map((t) => [t.topic_id, t]));
+      const user = JSON.stringify(topics.map((t) => ({ id: t.topic_id, title: t.title_override || t.title, description: t.description.slice(0, 120), count: t.mention_count, products: t.products.slice(0, 4) })));
+      try {
+        const r = await this.llm.object(ConsolidateSchema, template.replace(/\{\{KIND\}\}/g, kind), user, { maxOutputTokens: 8000, task: 'consolidate', thinking: false });
+        stats.kinds++;
+        const used = new Set<string>();
+        const plan: { target: string; members: string[]; title: string }[] = [];
+        for (const g of r.value.groups) {
+          if (!g.title.trim()) continue; // 写不出共同标题的组，按提示词约定视为不是重复
+          const ids = [g.target, ...g.members].filter((id, i, a) => byId.has(id) && !used.has(id) && a.indexOf(id) === i);
+          if (ids.length < 2) continue;
+          // 目标：人动过的优先（保住人工标题与状态），其次提及最多
+          const target = [...ids].sort((a, b) => Number(humanTouched(byId.get(b)!)) - Number(humanTouched(byId.get(a)!)) || byId.get(b)!.mention_count - byId.get(a)!.mention_count)[0];
+          const members = ids.filter((id) => id !== target && (humanTouched(byId.get(id)!) ? (stats.skipped_human++, false) : true)).slice(0, MAX_MEMBERS);
+          if (!members.length) continue;
+          [target, ...members].forEach((id) => used.add(id));
+          // 目标标题换成组的共同标题（跨产品合并后原标题往往只说了一个产品）；人改过的标题不动
+          plan.push({ target, members, title: humanTouched(byId.get(target)!) ? '' : g.title.trim().slice(0, 60) });
+        }
+        if (plan.length) { stats.merged += await this.mergeMany(plan, by); stats.groups += plan.length; }
+      } catch (e) { stats.errors.push(`${kind}: ${String((e as Error).message).slice(0, 200)}`); }
+    }
+    return stats;
+  }
+
+  /** 批量合并：一次搬归属、一次写被并话题、一次重算目标。 */
+  async mergeMany(plan: { target: string; members: string[]; title?: string }[], by: string): Promise<number> {
+    const memberTo = new Map<string, string>();
+    for (const g of plan) for (const m of g.members) memberTo.set(m, g.target);
+    if (!memberTo.size) return 0;
+    const ids = [...memberTo.keys()];
+    const inList = ids.map((x) => `'${esc(x)}'`).join(',');
+    const targets = new Map((await this.db.query<Row>(this.latestSql(`topic_id IN (${plan.map((g) => `'${esc(g.target)}'`).join(',')})`))).map((r) => [String(r.topic_id), r]));
+    const now = new Date();
+    const moved = (await this.db.query<Row>(`SELECT platform, external_id, topic_id FROM ${this.analytics.assignmentsSql()} WHERE topic_id IN (${inList})`))
+      .map((r) => ({ platform: r.platform, external_id: r.external_id, topic_id: memberTo.get(String(r.topic_id))!, kind: targets.get(memberTo.get(String(r.topic_id))!)?.kind ?? '', assigned_by: by, assigned_at: now }));
+    if (moved.length) await this.db.insert('topic_assignments', moved);
+    const members = await this.db.query<Row>(this.latestSql(`topic_id IN (${inList})`));
+    const retitled: Row[] = plan.filter((g) => g.title && targets.has(g.target)).map((g) => ({ ...targets.get(g.target)!, title: g.title! }));
+    await this.db.insert('topics', [
+      ...members.map(({ updated_last: _u, ...r }) => ({ ...r, first_seen: toDateUtc(r.first_seen), last_seen: toDateUtc(r.last_seen), merged_into: memberTo.get(String(r.topic_id))!, updated_by: by, updated_at: now })),
+      ...retitled.map(({ updated_last: _u, ...r }) => ({ ...r, first_seen: toDateUtc(r.first_seen), last_seen: toDateUtc(r.last_seen), updated_at: now })), // updated_by 保持原样：改标题的是 Agent，不算人工
+    ]);
+    await this.refresh(plan.map((g) => g.target));
+    return members.length;
   }
 
   /** 从归属表重算话题统计列；ids 为空则全量。 */
@@ -169,8 +267,8 @@ export class TopicsService {
     if (patch.status_reason !== undefined) row.status_reason = patch.status_reason;
     if (patch.description !== undefined) row.description = patch.description;
     if (patch.merge_into) {
-      const target = await this.get(patch.merge_into);
-      if (!target || target.topic_id === id) throw new Error('合并目标不存在');
+      const target = await this.root(patch.merge_into);
+      if (!target || target.topic_id === id) throw new Error('合并目标不存在或已被合并回本话题');
       const now = new Date();
       const rows = await this.db.query<Row>(`SELECT platform, external_id FROM ${this.analytics.assignmentsSql()} WHERE topic_id = '${esc(id)}'`);
       if (rows.length) await this.db.insert('topic_assignments', rows.map((r) => ({ ...r, topic_id: target.topic_id, kind: target.kind, assigned_by: by, assigned_at: now })));

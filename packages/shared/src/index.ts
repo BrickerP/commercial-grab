@@ -15,10 +15,16 @@ export const SOURCE_TYPES = ['x_search', 'x_account', 'reddit_subreddit', 'reddi
 export type SourceType = (typeof SOURCE_TYPES)[number];
 export const STRATEGY_KEYS = ['products', 'sources', 'budget', 'prompts'] as const;
 export type StrategyKey = (typeof STRATEGY_KEYS)[number];
-export const PROMPT_NAMES = ['enrich', 'cluster', 'digest', 'review'] as const;
-export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'label', 'cluster', 'digest', 'weekly_digest', 'review', 'source_test', 'pipeline'] as const;
+export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'digest', 'review'] as const;
+export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'review', 'source_test', 'pipeline'] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
 export const PROMPT_VERSION = 'enrich_v2';
+/** 访客建议：想让雷达多看什么。 */
+export const FEEDBACK_KINDS = ['信息源', '领域方向', '产品', '其他'] as const;
+export type FeedbackKind = (typeof FEEDBACK_KINDS)[number];
+export const FEEDBACK_STATUS = ['pending', 'adopted', 'dismissed'] as const;
+/** 首页全景表的列：哪些信号值得按产品横向比 */
+export const LANDSCAPE_SIGNALS = ['需求', '卡点', '产品动作', '可学做法'] as const;
 
 export const PLATFORM_LABEL: Record<string, string> = {
   x: 'X', reddit: 'Reddit', reddit_comment: 'Reddit 评论', youtube: 'YouTube', hn: 'Hacker News', producthunt: 'Product Hunt', changelog: '更新日志', feed: '博客 / 订阅源',
@@ -68,14 +74,26 @@ export type Task = {
   cost_usd: number; tokens_in: number; tokens_out: number; started_at: string; finished_at: string | null;
 };
 export type Report = { report_type: 'daily' | 'weekly'; period_start: string; period_end: string; summary_md: string; stats: string; built_at: string };
-/** 简报的结构化部分（reports.stats JSON） */
+/** AI 写的要点：一句结论 + 指向输入里真实存在的话题或原文（不在输入里的引用会被丢弃） */
+export type Highlight = { text: string; signal: string; topic_id?: string; url?: string };
+/** 简报的结构化部分（reports.stats JSON）。v3 新增的字段都是可选的，旧报告照常显示。 */
 export type Brief = {
   headline: string;
-  counts: { total: number; relevant: number; useful: number; cost_usd: number; sources: number };
-  topics: { topic_id: string; kind: string; title: string; count: number; delta: number; products: string[]; why: string }[];
+  highlights?: Highlight[];
+  /** cost_usd 只对管理员返回，访客看到的是 0 */
+  counts: { total: number; relevant: number; useful: number; cost_usd: number; sources: number; signals?: Record<string, number> };
+  /** 产品 × 信号：本期有用内容按产品分行，每行按 LANDSCAPE_SIGNALS 计数 */
+  landscape?: { product: string; total: number; cells: Record<string, number> }[];
+  /** 本期「卡点」按产品模块分布 */
+  modules?: Record<string, number>;
+  topics: { topic_id: string; kind: string; title: string; count: number; delta: number; products: string[]; why: string; is_new?: boolean }[];
   events: { title: string; product: string; dt: string; url: string; summary: string }[];
   learnables: { title: string; why: string; url: string }[];
   medo: { summary: string; url: string; sentiment: string }[];
+};
+export type Feedback = {
+  feedback_id: string; kind: FeedbackKind; text: string; url: string; contact: string; status: (typeof FEEDBACK_STATUS)[number];
+  note: string; handled_by: string; created_at: string; updated_at: string;
 };
 export type Usage = {
   month: string; total_cost: number; llm_cost: number;
@@ -92,8 +110,29 @@ export type Overview = {
   daily: { dt: string; total: number; useful: number }[];
 };
 
+/** 解 HTML 实体（HN 等来源的正文带 &#x27; &quot; 之类）。只处理实体，不处理标签。 */
+export function decodeEntities(s: string): string {
+  const named: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+  return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
+    if (e[0] === '#') {
+      const code = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    }
+    return named[e.toLowerCase()] ?? m;
+  });
+}
+
 // ---------- 入参 schema ----------
-export const LoginSchema = z.object({ user: z.string().min(1).max(64), password: z.string().min(1) });
+export const LoginSchema = z.object({ user: z.string().trim().min(1).max(100).refine((u) => !u.includes('|'), '账号不能包含 |'), password: z.string().min(1).max(200) });
+/** website 是给机器人的陷阱字段：真人看不到，填了就当垃圾丢掉 */
+export const FeedbackSchema = z.object({
+  kind: z.enum(FEEDBACK_KINDS),
+  text: z.string().trim().min(4, '多写几个字，说说为什么值得看').max(1000),
+  url: z.union([z.literal(''), z.string().trim().url('链接格式不对').max(500).refine((u) => /^https?:\/\//i.test(u), '只收 http / https 链接')]).default(''),
+  contact: z.string().trim().max(100).default(''),
+  website: z.string().max(200).default(''),
+});
+export const FeedbackDecisionSchema = z.object({ feedback_id: z.string().min(1).max(64), status: z.enum(['adopted', 'dismissed', 'pending']), note: z.string().max(500).default('') });
 export const StrategyPutSchema = z.object({ key: z.enum(STRATEGY_KEYS), value: z.unknown(), reason: z.string().max(500).default('') });
 export const StrategyRollbackSchema = z.object({ version: z.number().int().positive(), reason: z.string().max(500).default('') });
 export const OverrideSchema = z.object({ platform: z.string().min(1), external_id: z.string().min(1), field: z.enum(LABEL_OVERRIDE_FIELDS), value: z.string() });

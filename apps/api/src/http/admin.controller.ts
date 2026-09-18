@@ -1,11 +1,15 @@
 // /api/admin/* 写操作，先 POST /api/admin/login 拿会话 cookie。
-import { BadRequestException, Body, Controller, ConflictException, Get, HttpCode, Post, Put, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
-import { LoginSchema, OverrideSchema, ProposalDecisionSchema, RunTaskSchema, SourceTestSchema, StrategyPutSchema, StrategyRollbackSchema, TopicUpdateSchema, type Change, type Source, type StrategyKey } from '@medo-radar/shared';
+import { BadRequestException, Body, Controller, ConflictException, Get, HttpCode, HttpException, HttpStatus, NotFoundException, Param, Post, Put, Query, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { FeedbackDecisionSchema, LoginSchema, OverrideSchema, ProposalDecisionSchema, RunTaskSchema, SourceTestSchema, StrategyPutSchema, StrategyRollbackSchema, TopicUpdateSchema, type Change, type Source, type StrategyKey } from '@medo-radar/shared';
 import type { Request, Response } from 'express';
+import { AnalyticsService } from '../analytics/analytics.service';
 import { ClickHouseService } from '../clickhouse/clickhouse.service';
+import { RateLimiter } from '../common/rate-limit';
+import { FeedbackService } from '../feedback/feedback.service';
+import { ReviewService } from '../review/review.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { PipelineService } from '../tasks/pipeline.service';
-import { TaskBusyError } from '../tasks/tasks.service';
+import { TaskBusyError, TasksService } from '../tasks/tasks.service';
 import { TopicsService } from '../topics/topics.service';
 import { AdminSessionGuard, AdminUser } from './guards';
 import { SessionService } from './session.service';
@@ -13,14 +17,24 @@ import { ZodPipe } from './zod.pipe';
 
 @Controller('api/admin')
 export class AdminController {
-  constructor(private readonly session: SessionService, private readonly db: ClickHouseService, private readonly strategy: StrategyService, private readonly topics: TopicsService, private readonly pipeline: PipelineService) {}
+  // 登录失败：同一 IP 15 分钟内最多 5 次，之后锁到窗口过去；成功即清零
+  private readonly loginFails = new RateLimiter(5, 15 * 60_000);
+  // 换 IP 也挡住：全站每小时最多 50 次失败，超过后所有登录暂停到窗口过去
+  private readonly globalFails = new RateLimiter(50, 3600_000);
+  constructor(private readonly session: SessionService, private readonly db: ClickHouseService, private readonly strategy: StrategyService, private readonly topics: TopicsService, private readonly pipeline: PipelineService,
+    private readonly analytics: AnalyticsService, private readonly tasks: TasksService, private readonly review: ReviewService, private readonly feedback: FeedbackService) {}
 
   @Post('login') @HttpCode(200)
   login(@Body(new ZodPipe(LoginSchema)) body: { user: string; password: string }, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    if (!this.session.checkPassword(body.password)) throw new UnauthorizedException('bad password');
+    const key = this.session.hashIp(req.ip ?? '');
+    const lock = this.loginFails.blocked(key) ? this.loginFails.retryAfter(key) : this.globalFails.blocked('all') ? this.globalFails.retryAfter('all') : 0;
+    if (lock) throw new HttpException(`尝试次数太多，${Math.ceil(lock / 60)} 分钟后再试`, HttpStatus.TOO_MANY_REQUESTS);
+    const user = this.session.checkLogin(body.user, body.password);
+    if (!user) { this.loginFails.hit(key); this.globalFails.hit('all'); throw new UnauthorizedException('账号或密码不对'); }
+    this.loginFails.reset(key);
     const https = req.protocol === 'https' || req.header('x-forwarded-proto') === 'https';
-    res.cookie('radar_session', this.session.issue(body.user), { httpOnly: true, sameSite: 'lax', secure: https, maxAge: 7 * 86400_000, path: '/' });
-    return { ok: true, user: body.user };
+    res.cookie('radar_session', this.session.issue(user), { httpOnly: true, sameSite: 'lax', secure: https, maxAge: 7 * 86400_000, path: '/' });
+    return { ok: true, user };
   }
   @Post('logout') @HttpCode(200)
   logout(@Res({ passthrough: true }) res: Response) { res.clearCookie('radar_session', { path: '/' }); return { ok: true }; }
@@ -51,7 +65,30 @@ export class AdminController {
     } catch (e) { throw new BadRequestException((e as Error).message); }
   }
 
+  // ---------- 任务与费用（只给管理员） ----------
+  @Get('usage') @UseGuards(AdminSessionGuard)
+  async usage(@Query('month') month?: string) {
+    return { ...(await this.analytics.usageSummary(month || undefined)), budget: await this.strategy.budget() };
+  }
+  @Get('tasks') @UseGuards(AdminSessionGuard)
+  async tasksList(@Query() q: Record<string, string>) {
+    const limit = Math.min(500, Math.max(1, Number(q.limit) || 60));
+    return { items: await this.tasks.list(limit, q.kind ?? ''), running: ['collect_hourly', 'collect_daily', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'review'].filter((k) => this.tasks.isRunning(k)) };
+  }
+  @Get('tasks/:id') @UseGuards(AdminSessionGuard)
+  async task(@Param('id') id: string) { const t = await this.tasks.get(id); if (!t) throw new NotFoundException('task not found'); return t; }
+
+  // ---------- 访客建议 ----------
+  @Get('feedback') @UseGuards(AdminSessionGuard)
+  async feedbackList(@Query('status') status?: string) { return { items: await this.feedback.list({ status: status || undefined }), pending: await this.feedback.pendingCount() }; }
+  @Post('feedback/decide') @HttpCode(200) @UseGuards(AdminSessionGuard)
+  async feedbackDecide(@Body(new ZodPipe(FeedbackDecisionSchema)) body: { feedback_id: string; status: 'adopted' | 'dismissed' | 'pending'; note: string }, @AdminUser() user: string) {
+    try { return { ok: true, item: await this.feedback.decide(body.feedback_id, body.status, body.note, user) }; } catch (e) { throw new BadRequestException((e as Error).message); }
+  }
+
   // ---------- 提案 ----------
+  @Get('proposals') @UseGuards(AdminSessionGuard)
+  async proposals(@Query('status') status?: string) { return { items: await this.strategy.proposals(status ?? ''), last_review: await this.review.last() }; }
   @Post('proposals') @HttpCode(200) @UseGuards(AdminSessionGuard)
   async createProposal(@Body() body: { title: string; reason?: string; evidence?: string; changes: Change[] }, @AdminUser() user: string) {
     if (!body?.title || !Array.isArray(body.changes)) throw new BadRequestException('title 与 changes 必填');

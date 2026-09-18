@@ -168,7 +168,8 @@ export class BrightDataService {
       const st = await client.progress(sid);
       if (st === 'ready') break;
       if (st !== 'running') throw new Error(`Bright Data 快照 ${st}`);
-      if (Date.now() - t0 > 420_000) throw new Error('Bright Data 快照 7 分钟未就绪');
+      // 等待 + 最后一次查询 + 下载（各有 60s / 120s 超时）要落在 Ingress 600s 之内
+      if (Date.now() - t0 > 360_000) throw new Error('Bright Data 快照 6 分钟未就绪，稍后再试');
     }
     const rows = (await client.download(sid)).filter((r) => !r.error && !r.warning_code);
     return rows.map((r) => fromBdRedditPost(r, s.product, s.name, 'sample')).filter((m): m is Mention => !!m);

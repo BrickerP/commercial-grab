@@ -1,26 +1,38 @@
-// /api/* 网页读接口，办公网内网可达即可读。
-import { Controller, Get, NotFoundException, Param, Query } from '@nestjs/common';
-import { PROMPT_VERSION, SIGNAL_TYPES, TOPIC_KINDS } from '@medo-radar/shared';
+// /api/* 公开读接口 + 访客建议。花费、预算、任务记录只给管理员：公开接口按会话裁掉这些字段，任务与费用在 /api/admin 下。
+import { BadRequestException, Body, Controller, Get, HttpCode, HttpException, HttpStatus, NotFoundException, Param, Post, Query, Req } from '@nestjs/common';
+import { FeedbackSchema, PROMPT_VERSION, SIGNAL_TYPES, TOPIC_KINDS, type FeedbackKind } from '@medo-radar/shared';
+import type { Request } from 'express';
+import { RateLimiter } from '../common/rate-limit';
+import { FeedbackService } from '../feedback/feedback.service';
 import { AnalyticsService, type Range } from '../analytics/analytics.service';
 import { DigestService } from '../digest/digest.service';
 import { StoreService } from '../mentions/store.service';
-import { ReviewService } from '../review/review.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { TasksService } from '../tasks/tasks.service';
 import { TopicsService } from '../topics/topics.service';
+import { SessionService } from './session.service';
+import { ZodPipe } from './zod.pipe';
 
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
 export function rangeOf(days: number, start?: string, end?: string): Range {
+  if (start && end && (!DAY.test(start) || !DAY.test(end) || Number.isNaN(Date.parse(start)) || Number.isNaN(Date.parse(end)))) throw new BadRequestException('start / end 要是 YYYY-MM-DD');
+  days = Math.min(3650, Math.max(1, Math.trunc(days) || 7));
   if (start && end) return { start: new Date(start + 'T00:00:00Z'), end: new Date(new Date(end + 'T00:00:00Z').getTime() + 86400_000) };
   const e = new Date(Date.now() + 3600_000);
   return { start: new Date(e.getTime() - days * 86400_000), end: e };
 }
 const num = (v: unknown, d: number) => { const n = Number(v); return Number.isFinite(n) && v !== '' && v !== undefined ? n : d; };
+const clampInt = (v: unknown, d: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Math.trunc(num(v, d))));
 const bool = (v: unknown, d: boolean) => (v === undefined || v === '' ? d : !['0', 'false', 'no'].includes(String(v).toLowerCase()));
 
 @Controller('api')
 export class PublicController {
+  // 每个 IP 每小时 5 条、全站每天 300 条：挡住刷屏，正常访客碰不到
+  private readonly perIp = new RateLimiter(5, 3600_000);
+  private readonly global = new RateLimiter(300, 86400_000);
   constructor(private readonly analytics: AnalyticsService, private readonly strategy: StrategyService, private readonly store: StoreService, private readonly topics: TopicsService,
-    private readonly digest: DigestService, private readonly tasks: TasksService, private readonly review: ReviewService) {}
+    private readonly digest: DigestService, private readonly tasks: TasksService, private readonly session: SessionService, private readonly feedback: FeedbackService) {}
+  private isAdmin(req: Request): boolean { return Boolean(this.session.verify((req as Request & { cookies?: Record<string, string> }).cookies?.radar_session)); }
 
   @Get('health')
   health() { return { status: 'ok', ts: new Date().toISOString().replace('Z', ''), db: 'clickhouse' }; }
@@ -31,13 +43,17 @@ export class PublicController {
   @Get('mentions')
   async mentions(@Query() q: Record<string, string>) {
     return { items: await this.analytics.mentionsQuery(rangeOf(num(q.days, 7), q.start, q.end), {
-      brand: q.brand, product: q.product, platform: q.platform, signal_type: q.signal_type, source_id: q.source_id, topic_id: q.topic_id, q: q.q, kind: q.kind,
-      relevant_only: bool(q.relevant_only, true), useful_only: bool(q.useful_only, false), order: q.order ?? 'published_at', limit: Math.min(200, num(q.limit, 50)), offset: num(q.offset, 0) }) };
+      brand: q.brand, product: q.product, platform: q.platform, signal_type: q.signal_type, source_id: q.source_id, topic_id: q.topic_id, q: q.q, kind: q.kind, module: q.module,
+      relevant_only: bool(q.relevant_only, true), useful_only: bool(q.useful_only, false), order: q.order ?? 'published_at', limit: clampInt(q.limit, 50, 1, 200), offset: clampInt(q.offset, 0, 0, 100_000) }) };
   }
 
   @Get('topics')
   async topicsList(@Query() q: Record<string, string>) {
-    return { items: await this.topics.list({ kind: q.kind, status: q.status, q: q.q, product: q.product, limit: Math.min(500, num(q.limit, 100)), order: (q.order as 'hot' | 'new' | 'count') || 'hot' }), kinds: TOPIC_KINDS };
+    const o = { kind: q.kind, status: q.status, q: q.q, product: q.product, limit: clampInt(q.limit, 100, 1, 500), order: (q.order as 'hot' | 'new' | 'count') || 'hot' };
+    const min = clampInt(q.min_count, 0, 0, 1000);
+    // 长尾：只有 1 条的话题默认收起，另给总数让页面能提示「还有 N 个单条话题」
+    const items = await this.topics.list({ ...o, min_count: min });
+    return { items, kinds: TOPIC_KINDS, hidden: min > 1 ? await this.topics.countBelow({ ...o, min_count: min }) : 0 };
   }
   @Get('topics/:id')
   async topic(@Param('id') id: string) {
@@ -47,36 +63,65 @@ export class PublicController {
   }
 
   /** 首页：最新日报（结构化 + 正文）；没有日报时现算结构化部分。 */
+  /** 页面公共数据：产品名单（展示名）与枚举。比整份策略轻，首屏只要这个。 */
+  @Get('meta')
+  async meta() {
+    const s = await this.strategy.get();
+    return { products: s.products.filter((p) => p.enabled).map((p) => ({ name: p.name, label: p.label, is_own: p.is_own, website: p.website })), signal_types: SIGNAL_TYPES };
+  }
+
   @Get('brief')
-  async brief(@Query('type') type?: string) {
+  async brief(@Req() req: Request, @Query('type') type?: string) {
     const t: 'daily' | 'weekly' = type === 'weekly' ? 'weekly' : 'daily';
     const latest = await this.digest.latest(t);
     const live = await this.digest.brief(t);
     const [h, d] = await Promise.all([this.tasks.lastDone('collect_hourly'), this.tasks.lastDone('collect_daily')]);
     const lastCollect = [h, d].filter(Boolean).sort((a, b) => String(b!.finished_at).localeCompare(String(a!.finished_at)))[0];
-    return { report: latest ?? null, live: live.brief, period: { start: live.period.range.start.toISOString().slice(0, 10), end: new Date(live.period.range.end.getTime() - 1).toISOString().slice(0, 10), label: live.period.label },
-      updated_at: lastCollect?.finished_at ?? null, unlabeled: await this.store.unlabeledCount(PROMPT_VERSION) };
+    const admin = this.isAdmin(req);
+    // 花费只给管理员：访客拿到的实时统计与报告里的 cost_usd 都置 0
+    const report = latest && !admin ? { ...latest, stats: stripCost(latest.stats) } : latest;
+    const liveBrief = admin ? live.brief : { ...live.brief, counts: { ...live.brief.counts, cost_usd: 0 } };
+    return { report: report ?? null, live: liveBrief, period: { start: live.period.range.start.toISOString().slice(0, 10), end: new Date(live.period.range.end.getTime() - 1).toISOString().slice(0, 10), label: live.period.label },
+      updated_at: lastCollect?.finished_at ?? null, unlabeled: admin ? await this.store.unlabeledCount(PROMPT_VERSION) : 0 };
   }
   @Get('reports')
-  async reports(@Query() q: Record<string, string>) { return { items: await this.digest.list(q.report_type ?? '', Math.min(100, num(q.limit, 30))) }; }
-
-  @Get('usage')
-  async usage(@Query('month') month?: string) {
-    const u = await this.analytics.usageSummary(month || undefined);
-    return { ...u, budget: await this.strategy.budget() };
+  async reports(@Req() req: Request, @Query() q: Record<string, string>) {
+    const items = await this.digest.list(q.report_type ?? '', clampInt(q.limit, 30, 1, 100));
+    return { items: this.isAdmin(req) ? items : items.map((r) => ({ ...r, stats: stripCost(r.stats) })) };
   }
+
+  /** 策略是白盒的，谁都能看抓什么、怎么判断；预算、本月花费、每源花费只给管理员。 */
   @Get('strategy')
-  async strategyView() {
+  async strategyView(@Req() req: Request) {
+    const admin = this.isAdmin(req);
     const s = await this.strategy.get();
-    return { products: s.products, sources: s.sources, budget: s.budget, prompts: await this.strategy.promptsView(), signal_types: SIGNAL_TYPES, prompt_version: PROMPT_VERSION,
-      versions: await this.strategy.versions(30), source_stats: await this.analytics.sourceStats(7), month_spend: Math.round((await this.store.monthSpend()) * 100) / 100 };
+    const stats = await this.analytics.sourceStats(7);
+    return { products: s.products, sources: s.sources, budget: admin ? s.budget : {}, prompts: await this.strategy.promptsView(), signal_types: SIGNAL_TYPES, prompt_version: PROMPT_VERSION,
+      versions: await this.strategy.versions(30), source_stats: admin ? stats : Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, { ...v, cost: 0 }])),
+      month_spend: admin ? Math.round((await this.store.monthSpend()) * 100) / 100 : 0 };
   }
   @Get('strategy/versions/:v')
-  snapshot(@Param('v') v: string) { return this.strategy.snapshot(Number(v)); }
-  @Get('proposals')
-  async proposals(@Query('status') status?: string) { return { items: await this.strategy.proposals(status ?? ''), last_review: await this.review.last() }; }
-  @Get('tasks')
-  async tasksList(@Query() q: Record<string, string>) { return { items: await this.tasks.list(Math.min(500, num(q.limit, 60)), q.kind ?? ''), running: ['collect_hourly', 'collect_daily', 'label', 'cluster', 'digest', 'review'].filter((k) => this.tasks.isRunning(k)) }; }
-  @Get('tasks/:id')
-  async task(@Param('id') id: string) { const t = await this.tasks.get(id); if (!t) throw new NotFoundException('task not found'); return t; }
+  async snapshot(@Req() req: Request, @Param('v') v: string) {
+    const snap = await this.strategy.snapshot(Number(v));
+    return this.isAdmin(req) ? snap : { ...snap, budget: {} };
+  }
+
+  /** 访客建议：匿名、限流、带机器人陷阱字段。只写不读，列表只对管理员开放。 */
+  @Post('feedback') @HttpCode(200)
+  async submitFeedback(@Body(new ZodPipe(FeedbackSchema)) body: { kind: FeedbackKind; text: string; url: string; contact: string; website: string }, @Req() req: Request) {
+    const key = this.session.hashIp(req.ip ?? '');
+    if (this.perIp.blocked(key) || this.global.blocked('all')) throw new HttpException('提交太频繁了，过一会儿再试', HttpStatus.TOO_MANY_REQUESTS);
+    this.perIp.hit(key); this.global.hit('all');
+    if (body.website) return { ok: true }; // 机器人填了陷阱字段：假装成功，不入库
+    return { ok: true, feedback_id: await this.feedback.create(body, key) };
+  }
+}
+
+/** 报告 stats 里的花费清零（访客看不到钱）；坏 JSON 原样返回，前端会退回实时统计。 */
+export function stripCost(stats: string): string {
+  try {
+    const v = JSON.parse(stats || '{}');
+    if (v && typeof v === 'object' && v.counts && typeof v.counts === 'object') v.counts.cost_usd = 0;
+    return JSON.stringify(v);
+  } catch { return stats; }
 }

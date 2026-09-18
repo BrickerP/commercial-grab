@@ -10,7 +10,7 @@ import { esc, newRunId } from '../common/util';
 import { APP_CONFIG, type AppConfig } from '../config/config';
 import { DEFAULT_BUDGET, DEFAULT_PRODUCTS, DEFAULT_SOURCES } from './defaults';
 
-export const PROMPT_FILES: Record<string, string> = { enrich: 'enrich_v2', cluster: 'cluster_v1', digest: 'digest_v1', review: 'review_v1' };
+export const PROMPT_FILES: Record<string, string> = { enrich: 'enrich_v2', cluster: 'cluster_v2', consolidate: 'consolidate_v1', digest: 'digest_v2', review: 'review_v2' };
 
 export const ProductSchema = z.object({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/), label: z.string().min(1).max(60), is_own: z.boolean().default(false), enabled: z.boolean().default(true),
@@ -47,7 +47,9 @@ export class StrategyService {
     if (!got.products || !got.sources) {
       // 第一次启动：写默认值成第 1 版
       const s: Strategy = { products: DEFAULT_PRODUCTS, sources: DEFAULT_SOURCES, budget: { ...DEFAULT_BUDGET }, prompts: {} };
-      await this.writeAll(s, 'system', '初始化默认策略', STRATEGY_KEYS);
+      // 不走 writeAll 的锁：get() 本身会在锁内被调用，再抢同一把锁会死锁；并发的首次调用共用同一次初始化
+      this.initOnce ??= this.insertVersion(s, 'system', '初始化默认策略', STRATEGY_KEYS).finally(() => { this.initOnce = undefined; });
+      await this.initOnce;
       return s;
     }
     const s: Strategy = { products: got.products, sources: got.sources, budget: { ...DEFAULT_BUDGET, ...got.budget }, prompts: got.prompts ?? {} };
@@ -104,6 +106,8 @@ export class StrategyService {
     if (key === 'prompts') {
       const v = z.partialRecord(z.enum(PROMPT_NAMES), z.string().max(20000)).parse(value);
       if (v.enrich && !v.enrich.includes('{{PRODUCTS}}')) throw new Error('enrich 提示词必须包含 {{PRODUCTS}} 占位符');
+      if (v.cluster && !v.cluster.includes('{{KIND}}')) throw new Error('cluster 提示词必须包含 {{KIND}} 占位符');
+      if (v.consolidate && !v.consolidate.includes('{{KIND}}')) throw new Error('consolidate 提示词必须包含 {{KIND}} 占位符');
       return v;
     }
     throw new Error(`未知策略键 ${key}`);
@@ -115,6 +119,7 @@ export class StrategyService {
   }
   // 版本号 = max+1 再插入，两个并发写会拿到同一个号（strategy_versions 按 version 排序，合并后丢一版）；单副本进程内串行化即可
   private versionLock: Promise<unknown> = Promise.resolve();
+  private initOnce?: Promise<number>;
   private decideLock: Promise<unknown> = Promise.resolve();
   private serial<T>(which: 'version' | 'decide', fn: () => Promise<T>): Promise<T> {
     const key = which === 'version' ? 'versionLock' : 'decideLock';
@@ -122,28 +127,32 @@ export class StrategyService {
     this[key] = p.catch(() => undefined);
     return p;
   }
-  private writeAll(s: Strategy, by: string, reason: string, changed: readonly StrategyKey[]): Promise<number> {
+  /** 读当前策略、算出新策略、写入新版本，三步都在同一把锁里，避免并发改不同键时后写的覆盖先写的。 */
+  private writeAll(by: string, build: () => Promise<{ next: Strategy; keys: readonly StrategyKey[]; reason: string }>): Promise<number> {
     return this.serial('version', async () => {
-      const now = new Date();
-      const version = await this.nextVersion();
-      await this.db.insert('config', changed.map((key) => ({ key, value: JSON.stringify(s[key]), updated_by: by, updated_at: now })));
-      await this.db.insert('strategy_versions', [{ version, created_by: by, reason, changed_keys: [...changed], snapshot: JSON.stringify(s), created_at: now }]);
-      this.cache = undefined;
-      return version;
+      const { next, keys, reason } = await build();
+      return this.insertVersion(next, by, reason, keys);
     });
   }
+  private async insertVersion(s: Strategy, by: string, reason: string, changed: readonly StrategyKey[]): Promise<number> {
+    const now = new Date();
+    const version = await this.nextVersion();
+    await this.db.insert('config', changed.map((key) => ({ key, value: JSON.stringify(s[key]), updated_by: by, updated_at: now })));
+    await this.db.insert('strategy_versions', [{ version, created_by: by, reason, changed_keys: [...changed], snapshot: JSON.stringify(s), created_at: now }]);
+    this.cache = undefined;
+    return version;
+  }
   async set(key: StrategyKey, value: unknown, by: string, reason = ''): Promise<number> {
-    const cur = await this.get();
-    const next: Strategy = { ...cur, [key]: this.validate(key, value) } as Strategy;
-    return this.writeAll(next, by, reason || `修改 ${key}`, [key]);
+    return this.writeAll(by, async () => ({ next: { ...(await this.get()), [key]: this.validate(key, value) } as Strategy, keys: [key], reason: reason || `修改 ${key}` }));
   }
   async setMany(patch: Partial<Strategy>, by: string, reason: string): Promise<number> {
-    const cur = await this.get();
-    const next = { ...cur } as Strategy;
-    const keys: StrategyKey[] = [];
-    for (const k of STRATEGY_KEYS) if (patch[k] !== undefined) { (next as any)[k] = this.validate(k, patch[k]); keys.push(k); }
+    const keys = STRATEGY_KEYS.filter((k) => patch[k] !== undefined);
     if (!keys.length) throw new Error('没有要改的键');
-    return this.writeAll(next, by, reason, keys);
+    return this.writeAll(by, async () => {
+      const next = { ...(await this.get()) } as Strategy;
+      for (const k of keys) (next as any)[k] = this.validate(k, patch[k]);
+      return { next, keys, reason };
+    });
   }
   async versions(limit = 50): Promise<StrategyVersion[]> {
     const rows = await this.db.query<Row>(`SELECT version, argMax(created_by, created_at) AS created_by, argMax(reason, created_at) AS reason, argMax(changed_keys, created_at) AS changed_keys, max(created_at) AS created_last
@@ -157,7 +166,7 @@ export class StrategyService {
   }
   async rollback(version: number, by: string, reason = ''): Promise<number> {
     const s = await this.snapshot(version);
-    return this.writeAll({ ...s, budget: { ...DEFAULT_BUDGET, ...s.budget }, prompts: s.prompts ?? {} }, by, reason || `回滚到第 ${version} 版`, STRATEGY_KEYS);
+    return this.writeAll(by, async () => ({ next: { ...s, budget: { ...DEFAULT_BUDGET, ...s.budget }, prompts: s.prompts ?? {} }, keys: STRATEGY_KEYS, reason: reason || `回滚到第 ${version} 版` }));
   }
 
   /** 把一组改动套到当前策略上（不落库），供预览与批准共用。 */
@@ -205,8 +214,7 @@ export class StrategyService {
     return { next, keys: [...keys] };
   }
   async applyChanges(changes: Change[], by: string, reason: string): Promise<number> {
-    const { next, keys } = await this.preview(changes);
-    return this.writeAll(next, by, reason, keys);
+    return this.writeAll(by, async () => ({ ...(await this.preview(changes)), reason }));
   }
 
   // ---------- 提案 ----------

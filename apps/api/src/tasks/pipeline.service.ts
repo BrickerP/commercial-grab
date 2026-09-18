@@ -1,6 +1,7 @@
 // 管线：采集 → 打标 → 归并 → 简报 → 复盘。每一步都是一条 tasks 记录；一个源挂了不影响其它源。
 // hourly：自家产品的 X 源 + 收 Bright Data 快照 + 打标 + 归并。
-// daily：全部每日源（X 竞品 / 官号、Reddit 触发、HN、PH、更新页）+ 等快照 + 打标 + 归并 + 日报（周一加周报）+ 复盘。
+// daily：全部每日源（X 竞品 / 官号、Reddit 触发、HN、PH、更新页）+ 等快照 + 打标 + 归并。
+// morning：收快照 + 打标 + 归并 + 话题去重 + 日报 + 近 7 天简报 + 复盘。
 import { Injectable, Logger } from '@nestjs/common';
 import type { Source } from '@medo-radar/shared';
 import { BrightDataService } from '../collectors/brightdata.service';
@@ -74,6 +75,7 @@ export class PipelineService {
     out.collect = await this.step('collect_hourly', trigger, { morning: true }, async () => ({ bd_collect: await safe(() => this.bd.collect()) }));
     out.label = await this.step('label', trigger, {}, () => this.labeling.labelPending());
     out.cluster = await this.step('cluster', trigger, {}, () => this.topics.clusterPending());
+    out.consolidate = await this.step('consolidate', trigger, {}, () => this.topics.consolidate()); // 写简报前先把重复话题并掉，简报里的计数才有意义
     out.digest = await this.step('digest', trigger, {}, () => this.digest.build('daily'));
     out.weekly = await this.step('weekly_digest', trigger, {}, () => this.digest.build('weekly')); // 近 7 天简报每天滚动更新
     out.review = await this.step('review', trigger, {}, () => this.review.run());
@@ -94,6 +96,7 @@ export class PipelineService {
       });
       case 'label': return run(() => this.labeling.labelPending(params.max_batches ? Number(params.max_batches) : undefined));
       case 'cluster': return run(() => this.topics.clusterPending('agent:cluster', params.max_batches ? Number(params.max_batches) : 20));
+      case 'consolidate': return run(() => this.topics.consolidate(`agent:consolidate`, params.per_kind ? Math.min(400, Number(params.per_kind)) : 250));
       case 'digest': return run(() => this.digest.build('daily', params.day ? new Date(String(params.day) + 'T00:00:00Z') : new Date()));
       case 'weekly_digest': return run(() => this.digest.build('weekly', params.day ? new Date(String(params.day) + 'T00:00:00Z') : new Date()));
       case 'review': return run(() => this.review.run(`agent:review`, params.days ? Number(params.days) : 7));

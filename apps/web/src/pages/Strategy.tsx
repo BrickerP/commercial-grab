@@ -1,13 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { MessageSquarePlus } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { FeedbackDialog } from '../components/FeedbackDialog';
 import { Markdown } from '../components/Markdown';
 import { Empty, ErrorBox, Loading, Modal, Page, Section, Select, Stat, Tabs } from '../components/ui';
-import { api, SOURCE_TYPE_LABEL, SOURCE_TYPES, type Change, type Product, type Proposal, type Source, type SourceStat, type StrategyView } from '../lib/api';
+import { api, SOURCE_TYPE_LABEL, SOURCE_TYPES, type Change, type Feedback, type Product, type Proposal, type Source, type SourceStat, type StrategyView } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDateTime, fmtUsd, pct } from '../lib/format';
 
-const TABS = [{ value: 'proposals', label: '提案收件箱' }, { value: 'sources', label: '信息源' }, { value: 'products', label: '产品名单' }, { value: 'prompts', label: '提示词' }, { value: 'budget', label: '预算' }, { value: 'versions', label: '版本记录' }];
+// 提案、访客建议、预算只对管理员；信息源、名单、提示词、版本对所有人公开（白盒）
+const TABS: { value: string; label: string; admin?: boolean }[] = [{ value: 'proposals', label: '提案收件箱', admin: true }, { value: 'feedback', label: '访客建议', admin: true }, { value: 'sources', label: '信息源' }, { value: 'products', label: '产品名单' }, { value: 'prompts', label: '提示词' }, { value: 'budget', label: '预算', admin: true }, { value: 'versions', label: '版本记录' }];
 const PARAM_KEY: Record<string, string> = { x_search: 'query', x_account: 'handle', reddit_subreddit: 'subreddit', reddit_keyword: 'keyword', hn_query: 'query', feed: 'url', changelog: 'url', producthunt: '' };
 const PARAM_HINT: Record<string, string> = { x_search: 'X 搜索串，例如 (lovable.dev OR "lovable ai")', x_account: '账号名，不带 @', reddit_subreddit: '社区名，不带 r/', reddit_keyword: '精确关键词，最好是域名', hn_query: '搜索词', feed: 'RSS / Atom 地址', changelog: '更新日志 / 博客页地址（HTML 或 Markdown）', producthunt: '无参数' };
 const paramOf = (s: Source) => s.params[PARAM_KEY[s.type]] ?? '';
@@ -64,26 +67,26 @@ function SourcesTab({ s, admin }: { s: StrategyView; admin: boolean }) {
     <div>
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <Select label="类型" value={filter} onChange={setFilter} options={[{ value: '', label: `全部类型（${rows.length}）` }, ...SOURCE_TYPES.map((t) => ({ value: t, label: `${SOURCE_TYPE_LABEL[t]}（${rows.filter((r) => r.type === t).length}）` }))]} />
-        <span className="text-sm text-fg-tertiary">启用 {totals.enabled} · 近 7 天花费 {fmtUsd(totals.cost)}</span>
+        <span className="text-sm text-fg-tertiary">启用 {totals.enabled}{admin && ` · 近 7 天花费 ${fmtUsd(totals.cost)}`}</span>
         {admin && <button type="button" className="btn-secondary btn-sm ml-auto" onClick={() => setEditing({ isNew: true, draft: { id: `src-${Date.now().toString(36)}`, type: 'changelog', name: '', enabled: true, params: {}, product: '', cap: 10, schedule: 'daily', note: '', added_by: '', added_at: new Date().toISOString().slice(0, 10) } })}>+ 新增信息源</button>}
       </div>
       <div className="overflow-x-auto rounded-xl border border-border-l1">
-        <table className="w-full min-w-[64rem] text-sm">
-          <thead className="bg-surface-l1 text-left text-xs text-fg-tertiary"><tr>{['启用', '信息源', '类型', '参数', '产品', '上限 / 频率', '7 天抓取', '相关率', '有用率', '花费', ''].map((h) => <th key={h} scope="col" className="px-3 py-2 font-medium">{h}</th>)}</tr></thead>
+        <table className={`w-full ${admin ? 'min-w-[64rem]' : 'min-w-[48rem]'} text-sm`}>
+          <thead className="bg-surface-l1 text-left text-xs text-fg-tertiary"><tr>{['启用', '信息源', '类型', '参数', '产品', '上限 / 频率', '7 天抓取', '相关率', '有用率', ...(admin ? ['花费', '操作'] : [])].map((h) => <th key={h} scope="col" className="whitespace-nowrap px-3 py-2 font-medium">{h}</th>)}</tr></thead>
           <tbody>
             {list.map((r) => { const x = st(r.id); return (
               <tr key={r.id} className={`border-t border-border-l1 align-top ${r.enabled ? '' : 'opacity-50'}`}>
                 <td className="px-3 py-2"><input type="checkbox" aria-label={`启用 ${r.name}`} checked={r.enabled} disabled={!admin} onChange={(e) => setRows(rows.map((y) => (y.id === r.id ? { ...y, enabled: e.target.checked } : y)))} /></td>
                 <td className="px-3 py-2 font-medium"><Link to={`/stream?source=${encodeURIComponent(r.id)}&mode=all&days=30`} className="hover:underline">{r.name}</Link>{r.note && <div className="text-xs text-fg-quaternary">{r.note}</div>}</td>
-                <td className="px-3 py-2 text-fg-secondary">{SOURCE_TYPE_LABEL[r.type]}</td>
-                <td className="max-w-[18rem] truncate px-3 py-2 font-mono text-xs text-fg-secondary" title={paramOf(r)}>{paramOf(r)}</td>
-                <td className="px-3 py-2 text-fg-secondary">{r.product || <span className="text-fg-quaternary">领域</span>}</td>
-                <td className="px-3 py-2 tabular-nums text-fg-secondary">{r.cap || '不限'} · {r.schedule === 'hourly' ? '每小时' : '每天'}</td>
-                <td className="px-3 py-2 tabular-nums">{x ? `${x.records}（新 ${x.new_records}）` : <span className="text-fg-quaternary">—</span>}</td>
-                <td className="px-3 py-2 tabular-nums">{x?.labeled ? pct(x.relevant, x.labeled) : <span className="text-fg-quaternary">—</span>}</td>
-                <td className="px-3 py-2 tabular-nums">{x?.labeled ? pct(x.useful, x.labeled) : <span className="text-fg-quaternary">—</span>}</td>
-                <td className="px-3 py-2 tabular-nums">{x?.cost ? fmtUsd(x.cost) : <span className="text-fg-quaternary">免费</span>}</td>
-                <td className="px-3 py-2 whitespace-nowrap">{admin && <><button type="button" className="btn-ghost btn-sm" onClick={() => setEditing({ isNew: false, draft: r })}>编辑</button><button type="button" className="btn-ghost btn-sm text-danger" onClick={() => setRows(rows.filter((y) => y.id !== r.id))}>删除</button></>}</td>
+                <td className="whitespace-nowrap px-3 py-2 text-fg-secondary">{SOURCE_TYPE_LABEL[r.type]}</td>
+                <td className="max-w-[14rem] truncate px-3 py-2 font-mono text-xs text-fg-secondary" title={paramOf(r)}>{paramOf(r)}</td>
+                <td className="whitespace-nowrap px-3 py-2 text-fg-secondary">{r.product || <span className="text-fg-quaternary">领域</span>}</td>
+                <td className="whitespace-nowrap px-3 py-2 tabular-nums text-fg-secondary">{r.cap || '不限'} · {r.schedule === 'hourly' ? '每小时' : '每天'}</td>
+                <td className="whitespace-nowrap px-3 py-2 tabular-nums">{x ? `${x.records}（新 ${x.new_records}）` : <span className="text-fg-quaternary">—</span>}</td>
+                <td className="whitespace-nowrap px-3 py-2 tabular-nums">{x?.labeled ? pct(x.relevant, x.labeled) : <span className="text-fg-quaternary">—</span>}</td>
+                <td className="whitespace-nowrap px-3 py-2 tabular-nums">{x?.labeled ? pct(x.useful, x.labeled) : <span className="text-fg-quaternary">—</span>}</td>
+                {admin && <td className="whitespace-nowrap px-3 py-2 tabular-nums">{x?.cost ? fmtUsd(x.cost) : <span className="text-fg-quaternary">免费</span>}</td>}
+                {admin && <td className="whitespace-nowrap px-3 py-2"><><button type="button" className="btn-ghost btn-sm" onClick={() => setEditing({ isNew: false, draft: r })}>编辑</button><button type="button" className="btn-ghost btn-sm text-danger" onClick={() => setRows(rows.filter((y) => y.id !== r.id))}>删除</button></></td>}
               </tr>); })}
           </tbody>
         </table>
@@ -143,11 +146,11 @@ function PromptsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
   const mut = useSave('prompts');
   const p = s.prompts.find((x) => x.name === cur)!;
   const dirty = s.prompts.some((x) => texts[x.name] !== x.text);
-  const LABEL: Record<string, string> = { enrich: '打标（相关 / 有用 / 信号 / 话题）', cluster: '归并话题', digest: '写简报', review: '策略复盘' };
+  const LABEL: Record<string, string> = { enrich: '打标', cluster: '归并话题', consolidate: '话题去重', digest: '写简报', review: '策略复盘' };
   return (
     <div>
       <Tabs value={cur} onChange={setCur} items={s.prompts.map((x) => ({ value: x.name, label: `${LABEL[x.name] ?? x.name}${x.customized ? ' ·已改' : ''}` }))} />
-      <p className="mt-3 text-sm text-fg-secondary">{cur === 'enrich' ? '必须保留 {{PRODUCTS}} 占位符，运行时会替换成产品名单。' : cur === 'cluster' ? '{{KIND}} 会替换成话题类型。' : cur === 'digest' ? '{{PERIOD_LABEL}} 会替换成「今日」或「近 7 天」。' : '复盘 Agent 的输出必须是 JSON，改的时候保留输出格式说明。'}</p>
+      <p className="mt-3 text-sm text-fg-secondary">{cur === 'enrich' ? '判断每条内容相关不相关、有没有用、属于哪类信号。必须保留 {{PRODUCTS}} 占位符，运行时替换成产品名单。' : cur === 'cluster' ? '把新内容归进已有话题或新建话题。{{KIND}} 会替换成话题类型。' : cur === 'consolidate' ? '每天早上把说同一件事的话题并到一起。{{KIND}} 会替换成话题类型。' : cur === 'digest' ? '写简报的要点与正文。{{PERIOD_LABEL}} 会替换成「今日」或「近 7 天」。' : '复盘 Agent 看每个源的效果和访客建议，提改法。输出必须是 JSON，改的时候保留格式说明。'}</p>
       <textarea className="textarea mt-3 min-h-[28rem]" value={texts[cur] ?? ''} disabled={!admin} onChange={(e) => setTexts({ ...texts, [cur]: e.target.value })} aria-label={`${cur} 提示词`} />
       {admin && (
         <div className="flex flex-wrap items-center gap-2">
@@ -262,31 +265,87 @@ function ProposalsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
   );
 }
 
-export function Strategy() {
-  const { tab = 'proposals' } = useParams();
-  const nav = useNavigate();
-  const { user } = useAuth();
-  const q = useQuery({ queryKey: ['strategy'], queryFn: api.strategy });
-  const pend = useQuery({ queryKey: ['proposals'], queryFn: () => api.proposals() });
-  const s = q.data;
-  const admin = Boolean(user);
-  const stats = s ? Object.values(s.source_stats) : [];
+// ---------- 访客建议 ----------
+const FB_STATUS: Record<string, { label: string; cls: string }> = { pending: { label: '待处理', cls: 'text-warning' }, adopted: { label: '已采纳', cls: 'text-success' }, dismissed: { label: '已忽略', cls: 'text-fg-quaternary' } };
+function FeedbackCard({ f }: { f: Feedback }) {
+  const qc = useQueryClient();
+  const [note, setNote] = useState(f.note);
+  const mut = useMutation({ mutationFn: (st: 'adopted' | 'dismissed' | 'pending') => api.decideFeedback(f.feedback_id, st, note), onSuccess: () => qc.invalidateQueries({ queryKey: ['feedback'] }) });
   return (
-    <Page title="策略中心" intro="抓什么、怎么判断，全在这里，改了就生成新版本。复盘 Agent 的改法进提案收件箱，你批准才生效。">
+    <li className="card p-5">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="chip chip-sm">{f.kind}</span>
+        <span className={`font-medium ${FB_STATUS[f.status]?.cls ?? ''}`}>{FB_STATUS[f.status]?.label ?? f.status}</span>
+        <span className="text-fg-tertiary">{fmtDateTime(f.created_at)}</span>
+        {f.contact && <span className="text-fg-tertiary">· 联系方式：{f.contact}</span>}
+      </div>
+      <p className="mt-2 whitespace-pre-wrap break-words text-base">{f.text}</p>
+      {f.url && <a href={f.url} target="_blank" rel="noopener noreferrer" className="mt-1 block break-all text-sm text-fg-link hover:underline">{f.url}</a>}
+      {f.status !== 'pending' && f.note && <p className="mt-2 text-sm text-fg-tertiary">{f.handled_by}：{f.note}</p>}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        {f.status === 'pending' ? (
+          <>
+            <input className="input w-full sm:w-80" placeholder="处理说明（例如：已加为 Reddit 社区源）" aria-label="处理说明" value={note} onChange={(e) => setNote(e.target.value)} />
+            <button type="button" className="btn-filled btn-sm" disabled={mut.isPending} onClick={() => mut.mutate('adopted')}>采纳</button>
+            <button type="button" className="btn-secondary btn-sm" disabled={mut.isPending} onClick={() => mut.mutate('dismissed')}>忽略</button>
+            {f.kind === '信息源' && <Link to="/strategy/sources" className="btn-ghost btn-sm">去加信息源 →</Link>}
+            {f.kind === '产品' && <Link to="/strategy/products" className="btn-ghost btn-sm">去改产品名单 →</Link>}
+          </>
+        ) : <button type="button" className="btn-ghost btn-sm" disabled={mut.isPending} onClick={() => mut.mutate('pending')}>改回待处理</button>}
+        {mut.error && <span className="text-sm text-danger">{String((mut.error as Error).message)}</span>}
+      </div>
+    </li>
+  );
+}
+function FeedbackTab() {
+  const q = useQuery({ queryKey: ['feedback', 'all'], queryFn: () => api.feedback() });
+  const items = q.data?.items ?? [];
+  const pending = items.filter((f) => f.status === 'pending'), done = items.filter((f) => f.status !== 'pending');
+  return (
+    <div className="space-y-5">
+      <p className="text-sm text-fg-secondary">访客匿名提交的「还该看什么」。每天早上的策略复盘会把近 14 天待处理的建议当线索读，靠谱的会变成提案；你也可以直接在这里采纳或忽略。</p>
+      {q.error && <ErrorBox error={q.error} />}
+      {q.isLoading ? <Loading /> : pending.length ? <ul className="space-y-3">{pending.map((f) => <FeedbackCard key={f.feedback_id} f={f} />)}</ul> : <Empty text="没有待处理的建议" />}
+      {done.length > 0 && <div><h3 className="mb-3 text-base font-semibold text-fg-secondary">已处理</h3><ul className="space-y-3">{done.map((f) => <FeedbackCard key={f.feedback_id} f={f} />)}</ul></div>}
+    </div>
+  );
+}
+
+export function Strategy() {
+  const { user } = useAuth();
+  const admin = Boolean(user);
+  const { tab: raw } = useParams();
+  const nav = useNavigate();
+  const [feedback, setFeedback] = useState(false);
+  const tabs = TABS.filter((t) => !t.admin || admin);
+  const tab = tabs.some((t) => t.value === raw) ? raw! : admin ? 'proposals' : 'sources';
+  const q = useQuery({ queryKey: ['strategy'], queryFn: api.strategy });
+  const pend = useQuery({ queryKey: ['proposals'], queryFn: () => api.proposals(), enabled: admin });
+  const fb = useQuery({ queryKey: ['feedback', 'pending'], queryFn: () => api.feedback('pending'), enabled: admin });
+  const s = q.data;
+  // 只算当前策略里的源：历史导入（种子数据）和已删除的源不计入「近 7 天新入库」
+  const stats = s ? s.sources.map((x) => s.source_stats[x.id]).filter(Boolean) : [];
+  const pendingProposals = pend.data?.items.filter((p) => p.status === 'pending').length ?? 0;
+  return (
+    <Page eyebrow="白盒策略" title="策略中心" intro="雷达抓什么、怎么判断，全部公开。每天早上复盘 Agent 会看效果提改法，管理员批准后下一轮生效。"
+      actions={!admin && <button type="button" className="btn-secondary" onClick={() => setFeedback(true)}><MessageSquarePlus size={16} aria-hidden="true" />提建议</button>}>
       {q.error && <ErrorBox error={q.error} />}
       {s && (
         <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <Stat label="当前版本" value={`v${s.versions[0]?.version ?? 1}`} hint={s.versions[0] ? `${s.versions[0].created_by} · ${fmtDateTime(s.versions[0].created_at)}` : ''} />
-          <Stat label="启用的信息源" value={s.sources.filter((x) => x.enabled).length} hint={`共 ${s.sources.length} 个 · ${s.products.filter((p) => p.enabled).length} 个产品`} />
-          <Stat label="近 7 天抓取" value={stats.reduce((a, x) => a + x.records, 0)} hint={`有用 ${stats.reduce((a, x) => a + x.useful, 0)} 条`} />
-          <Stat label="待审批提案" value={pend.data?.items.filter((p) => p.status === 'pending').length ?? '—'} accent={Boolean(pend.data?.items.some((p) => p.status === 'pending'))} />
+          <Stat label="当前版本" value={`v${s.versions[0]?.version ?? 1}`} hint={s.versions[0] ? `${s.versions[0].created_by === 'system' ? '初始' : s.versions[0].created_by} · ${fmtDateTime(s.versions[0].created_at)}` : ''} />
+          <Stat label="启用的信息源" value={s.sources.filter((x) => x.enabled).length} hint={`盯着 ${s.products.filter((p) => p.enabled).length} 个产品`} />
+          <Stat label="近 7 天新入库" value={stats.reduce((a, x) => a + x.new_records, 0)} hint={`其中有用 ${stats.reduce((a, x) => a + x.useful, 0)} 条`} />
+          {admin
+            ? <Stat label="待你处理" value={pendingProposals + (fb.data?.pending ?? 0)} hint={`提案 ${pendingProposals} · 访客建议 ${fb.data?.pending ?? 0}`} accent={pendingProposals + (fb.data?.pending ?? 0) > 0} />
+            : <Stat label="策略改过" value={`${Math.max(0, (s.versions[0]?.version ?? 1) - 1)} 次`} hint="每次改动都有版本记录" />}
         </div>
       )}
-      <Tabs value={tab} onChange={(v) => nav(`/strategy/${v}`)} items={TABS.map((t) => ({ ...t, count: t.value === 'proposals' ? pend.data?.items.filter((p) => p.status === 'pending').length : undefined }))} />
+      <Tabs label="策略分区" value={tab} onChange={(v) => nav(`/strategy/${v}`)} items={tabs.map((t) => ({ ...t, count: t.value === 'proposals' ? pendingProposals : t.value === 'feedback' ? fb.data?.pending : undefined }))} />
       <div className="mt-5">
         {!s ? <Loading /> : (
           <div key={`${tab}-${s.versions[0]?.version}`}>
             {tab === 'proposals' && <ProposalsTab s={s} admin={admin} />}
+            {tab === 'feedback' && <FeedbackTab />}
             {tab === 'sources' && <SourcesTab s={s} admin={admin} />}
             {tab === 'products' && <ProductsTab s={s} admin={admin} />}
             {tab === 'prompts' && <PromptsTab s={s} admin={admin} />}
@@ -295,6 +354,7 @@ export function Strategy() {
           </div>
         )}
       </div>
+      {feedback && <FeedbackDialog onClose={() => setFeedback(false)} />}
     </Page>
   );
 }

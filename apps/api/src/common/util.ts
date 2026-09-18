@@ -1,3 +1,4 @@
+import { decodeEntities } from '@medo-radar/shared';
 import { createHash, randomBytes } from 'node:crypto';
 
 /** naive UTC 时间 → ClickHouse 字面量 'YYYY-MM-DD HH:MM:SS' */
@@ -41,8 +42,9 @@ export function parseDate(v: unknown): Date {
   const d = new Date(s);
   return Number.isNaN(d.getTime()) ? new Date() : d;
 }
+/** 去标签并解实体：<p> 换成空格，&#x27; 还原成 '。 */
 export function stripTags(s: string): string {
-  return s.replace(/<[^>]+>/g, ' ');
+  return decodeEntities(s.replace(/<[^>]+>/g, ' '));
 }
 export function daysAgo(n: number, from = new Date()): Date {
   return new Date(from.getTime() - n * 86400_000);

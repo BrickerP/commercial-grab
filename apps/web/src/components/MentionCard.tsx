@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
+import { decodeEntities } from '@medo-radar/shared';
 import { api, SIGNAL_TYPES, type Mention } from '../lib/api';
 import { engagement, platformName, timeAgo } from '../lib/format';
 import { ProductChip, SentimentChip, SignalChip } from './ui';
@@ -12,11 +13,11 @@ export function MentionCard({ m, admin, compact = false, productLabel }: { m: Me
     mutationFn: (b: { field: string; value: string }) => api.override({ platform: m.platform, external_id: m.external_id, ...b }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['mentions'] }); qc.invalidateQueries({ queryKey: ['topic'] }); },
   });
-  const body = (m.text || '').trim();
+  const body = decodeEntities(m.text || '').trim(); // 旧数据入库时没解实体
   const eng = engagement(m.metrics || {});
   const headline = m.summary_zh || m.title || body.slice(0, 80);
   return (
-    <article className={`card transition-colors hover:border-border-l2 ${compact ? 'p-4' : 'p-5'}`}>
+    <article className={`card card-hover ${compact ? 'p-4' : 'p-5'}`}>
       <div className="flex flex-wrap items-center gap-2">
         <ProductChip value={m.brand} label={productLabel?.(m.brand)} />
         <SignalChip value={m.signal_type} />

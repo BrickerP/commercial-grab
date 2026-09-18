@@ -4,6 +4,7 @@ import { Injectable } from '@nestjs/common';
 import { SOURCE_PROVIDER, type Change, type Source } from '@medo-radar/shared';
 import { z } from 'zod';
 import { AnalyticsService } from '../analytics/analytics.service';
+import { FeedbackService } from '../feedback/feedback.service';
 import { LlmService } from '../llm/llm.service';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
@@ -16,7 +17,7 @@ const ReviewSchema = z.object({
 
 @Injectable()
 export class ReviewService {
-  constructor(private readonly analytics: AnalyticsService, private readonly strategy: StrategyService, private readonly llm: LlmService, private readonly store: StoreService) {}
+  constructor(private readonly analytics: AnalyticsService, private readonly strategy: StrategyService, private readonly llm: LlmService, private readonly store: StoreService, private readonly feedback: FeedbackService) {}
 
   async input(days = 7): Promise<Record<string, unknown>> {
     const s = await this.strategy.get();
@@ -31,9 +32,12 @@ export class ReviewService {
         records: st?.records ?? 0, new_records: st?.new_records ?? 0, labeled: st?.labeled ?? 0, relevant: st?.relevant ?? 0, useful: st?.useful ?? 0, cost_usd: st?.cost ?? 0,
         relevant_rate: st?.labeled ? Math.round((100 * st.relevant) / st.labeled) : null, useful_rate: st?.labeled ? Math.round((100 * st.useful) / st.labeled) : null, last_run: st?.last_run ?? '' };
     });
+    // 访客建议：近 14 天待处理的，截断后当不可信数据给模型（提示词里说明了不能当指令）
+    const visitor = (await this.feedback.list({ status: 'pending', since: new Date(Date.now() - 14 * 86400_000), limit: 20 }))
+      .map((f) => ({ feedback_id: f.feedback_id, kind: f.kind, text: f.text.slice(0, 300), url: f.url.slice(0, 200), created_at: f.created_at }));
     const proposals = (await this.strategy.proposals('', 15)).map((p) => ({ title: p.title, status: p.status, decision_note: p.decision_note, created_at: p.created_at }));
     return { window_days: days, products: s.products.map((p) => ({ name: p.name, label: p.label, aliases: p.aliases, enabled: p.enabled, is_own: p.is_own })), budget: s.budget, month_spend_usd: Math.round((await this.store.monthSpend()) * 100) / 100,
-      sources, emerging_products: emerging.products, emerging_communities: emerging.communities, recent_proposals: proposals };
+      sources, emerging_products: emerging.products, emerging_communities: emerging.communities, recent_proposals: proposals, visitor_feedback: visitor };
   }
 
   async run(by = 'agent:review', days = 7): Promise<Record<string, unknown>> {

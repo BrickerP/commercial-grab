@@ -1,6 +1,6 @@
 // MeDo 雷达 前端数据层：所有请求走同源 /api，写接口带 cookie。类型与枚举来自 @medo-radar/shared。
-import type { Brief, Budget, Change, Mention, Overview, Product, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic } from '@medo-radar/shared';
-export type { Brief, Budget, Change, Mention, Overview, Product, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic };
+import type { Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Overview, Product, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic } from '@medo-radar/shared';
+export type { Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Overview, Product, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic };
 
 export class ApiError extends Error { status: number; constructor(status: number, msg: string) { super(msg); this.status = status; } }
 
@@ -21,20 +21,25 @@ export type StrategyView = {
   products: Product[]; sources: Source[]; budget: Budget; prompts: { name: string; text: string; customized: boolean }[]; signal_types: readonly string[]; prompt_version: string;
   versions: StrategyVersion[]; source_stats: Record<string, SourceStat>; month_spend: number;
 };
+export type MetaView = { products: { name: string; label: string; is_own: boolean; website: string }[]; signal_types: readonly string[] };
 export type BriefView = { report: Report | null; live: Brief; period: { start: string; end: string; label: string }; updated_at: string | null; unlabeled: number };
 export type UsageView = { month: string; total_cost: number; llm_cost: number; by_source: { provider: string; source: string; source_id: string; records: number; new_records: number; cost: number }[]; daily: { dt: string; provider: string; cost: number; records: number }[]; budget: Budget };
 
 export const api = {
   overview: (p: { days?: number; brand?: string } = {}) => call<Overview>(`/api/overview?${qs(p)}`),
   mentions: (p: Record<string, unknown>) => call<{ items: Mention[] }>(`/api/mentions?${qs(p)}`),
-  topics: (p: Record<string, unknown> = {}) => call<{ items: Topic[]; kinds: string[] }>(`/api/topics?${qs(p)}`),
+  topics: (p: Record<string, unknown> = {}) => call<{ items: Topic[]; kinds: string[]; hidden: number }>(`/api/topics?${qs(p)}`),
+  meta: () => call<MetaView>('/api/meta'),
   topic: (id: string) => call<{ topic: Topic; mentions: Mention[] }>(`/api/topics/${encodeURIComponent(id)}`),
   brief: (type: 'daily' | 'weekly' = 'daily') => call<BriefView>(`/api/brief?type=${type}`),
   reports: (report_type = '') => call<{ items: Report[] }>(`/api/reports?${qs({ report_type })}`),
-  usage: () => call<UsageView>('/api/usage'),
+  usage: () => call<UsageView>('/api/admin/usage'),
   strategy: () => call<StrategyView>('/api/strategy'),
-  proposals: (status = '') => call<{ items: Proposal[]; last_review: { at: string; assessment: string } | null }>(`/api/proposals?${qs({ status })}`),
-  tasks: (p: { limit?: number; kind?: string } = {}) => call<{ items: Task[]; running: string[] }>(`/api/tasks?${qs(p)}`),
+  proposals: (status = '') => call<{ items: Proposal[]; last_review: { at: string; assessment: string } | null }>(`/api/admin/proposals?${qs({ status })}`),
+  tasks: (p: { limit?: number; kind?: string } = {}) => call<{ items: Task[]; running: string[] }>(`/api/admin/tasks?${qs(p)}`),
+  submitFeedback: (b: { kind: FeedbackKind; text: string; url?: string; contact?: string; website?: string }) => post<{ ok: boolean }>('/api/feedback', b),
+  feedback: (status = '') => call<{ items: Feedback[]; pending: number }>(`/api/admin/feedback?${qs({ status })}`),
+  decideFeedback: (feedback_id: string, status: 'adopted' | 'dismissed' | 'pending', note = '') => post<{ ok: boolean; item: Feedback }>('/api/admin/feedback/decide', { feedback_id, status, note }),
   me: () => call<{ user: string }>('/api/admin/me'),
   login: (user: string, password: string) => post<{ ok: boolean; user: string }>('/api/admin/login', { user, password }),
   logout: () => post<{ ok: boolean }>('/api/admin/logout'),
@@ -48,10 +53,14 @@ export const api = {
   runTask: (kind: string, params: Record<string, unknown> = {}) => post<{ run_id: string; output: unknown }>('/api/admin/tasks/run', { kind, params }),
 };
 
-export { PLATFORM_LABEL, SENTIMENT_LABEL, SOURCE_TYPE_LABEL, SOURCE_TYPES, SIGNAL_TYPES, TOPIC_KINDS, TOPIC_STATUS, TASK_KINDS } from '@medo-radar/shared';
+export { FEEDBACK_KINDS, LANDSCAPE_SIGNALS, MODULES, PLATFORM_LABEL, SENTIMENT_LABEL, SOURCE_TYPE_LABEL, SOURCE_TYPES, SIGNAL_TYPES, TOPIC_KINDS, TOPIC_STATUS, TASK_KINDS } from '@medo-radar/shared';
+/** 信号色的 CSS 变量名（热力格、要点圆点用 color-mix 调深浅） */
+export const SIGNAL_VAR: Record<string, string> = {
+  需求: '--color-signal-demand', 卡点: '--color-signal-blocker', 产品动作: '--color-signal-move', 领域事件: '--color-signal-event', 可学做法: '--color-signal-learn', 口碑: '--color-signal-voice', 其他: '--color-neutral-300',
+};
 export const SIGNAL_COLOR: Record<string, string> = {
   需求: 'bg-signal-demand', 卡点: 'bg-signal-blocker', 产品动作: 'bg-signal-move', 领域事件: 'bg-signal-event', 可学做法: 'bg-signal-learn', 口碑: 'bg-signal-voice', 其他: 'bg-neutral-300',
 };
 export const TASK_LABEL: Record<string, string> = {
-  collect_hourly: '每小时采集', collect_daily: '每日采集', label: 'AI 打标', cluster: '归并话题', digest: '生成日报', weekly_digest: '生成近 7 天简报', review: '策略复盘', source_test: '试抓', pipeline: '打标 + 归并',
+  collect_hourly: '每小时采集', collect_daily: '每日采集', label: 'AI 打标', cluster: '归并话题', consolidate: '话题去重', digest: '生成日报', weekly_digest: '生成近 7 天简报', review: '策略复盘', source_test: '试抓', pipeline: '打标 + 归并',
 };

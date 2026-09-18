@@ -10,7 +10,7 @@
 */
 @theme {
     /* 字体 */
-    --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
     --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
     /* 字号与行高 */
     --text-xs: 12px;
@@ -27,6 +27,8 @@
     --text-2xl--line-height: 36px;
     --text-3xl: 34px;
     --text-3xl--line-height: 40px;
+    --text-4xl: 40px;
+    --text-4xl--line-height: 46px;
     /* 圆角 */
     --radius-sm: 6px;
     --radius-md: 8px;
@@ -37,6 +39,13 @@
     --tracking-tight: -0.02em;
     --default-transition-duration: 150ms;
     --default-transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+    --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+    /* 阴影：浅色下很轻，只在悬停与浮层用 */
+    --shadow-card: 0 1px 2px hsl(30 10% 10% / 4%), 0 1px 1px hsl(30 10% 10% / 2%);
+    --shadow-lift: 0 8px 24px -8px hsl(30 10% 10% / 14%), 0 2px 6px -2px hsl(30 10% 10% / 6%);
+    --shadow-pop: 0 24px 64px -16px hsl(30 10% 10% / 28%), 0 4px 12px -4px hsl(30 10% 10% / 10%);
+    --animate-rise: rise 420ms var(--ease-out-soft) both;
+    --animate-fade: fade 240ms ease-out both;
     /* 暖灰中性色 */
     --color-neutral-50: hsl(30 15% 97%);
     --color-neutral-100: hsl(20 11% 95%);
@@ -95,6 +104,28 @@
     --color-highlight: hsl(222 100% 55% / 12%);
 }
 
+@keyframes rise {
+    from {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+
+@keyframes fade {
+    from {
+        opacity: 0;
+    }
+
+    to {
+        opacity: 1;
+    }
+}
+
 /* 暗色：跟随系统，或 <html data-theme="dark">；显式 data-theme="light" 时强制浅色 */
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
@@ -129,6 +160,9 @@
         --color-warning: hsl(38 95% 60%);
         --color-success: hsl(142 45% 55%);
         --color-danger: hsl(4 80% 65%);
+        --shadow-card: 0 1px 2px hsl(0 0% 0% / 30%);
+        --shadow-lift: 0 8px 24px -8px hsl(0 0% 0% / 60%);
+        --shadow-pop: 0 24px 64px -16px hsl(0 0% 0% / 70%);
     }
 }
 
@@ -162,6 +196,9 @@
     --color-warning: hsl(38 95% 60%);
     --color-success: hsl(142 45% 55%);
     --color-danger: hsl(4 80% 65%);
+    --shadow-card: 0 1px 2px hsl(0 0% 0% / 30%);
+    --shadow-lift: 0 8px 24px -8px hsl(0 0% 0% / 60%);
+    --shadow-pop: 0 24px 64px -16px hsl(0 0% 0% / 70%);
 }
 
 /* 组件类：Tailwind v4 里 @apply 只能引用工具类，所以 btn 用 @utility 定义，其余在 components 层组合它 */

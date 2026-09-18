@@ -24,7 +24,7 @@ export function Timeline() {
   for (const m of items) byDay.set(m.published_at.slice(0, 10), [...(byDay.get(m.published_at.slice(0, 10)) ?? []), m]);
   const loading = moves.isLoading || events.isLoading;
   return (
-    <Page title="产品动态" intro="各家发了什么、改了什么价、谁融资了。来自更新日志、官号和社区讨论，AI 判定为「产品动作」或「领域事件」的内容。"
+    <Page eyebrow="各家在做什么" title="产品动态" intro="各家发了什么、改了什么价、谁融资了。来自更新日志、官号和社区讨论，AI 判定为「产品动作」或「领域事件」的内容。"
       actions={<>
         <Tabs value={kind} onChange={(v) => set('kind', v)} items={[{ value: '', label: '全部' }, { value: '产品动作', label: '产品动作' }, { value: '领域事件', label: '领域事件' }]} />
         <Select label="产品" value={product} onChange={(v) => set('product', v)} options={[{ value: '', label: '全部产品' }, ...products.map((p) => ({ value: p.name, label: p.label }))]} />
@@ -36,10 +36,10 @@ export function Timeline() {
           {[...byDay.entries()].map(([day, ms]) => (
             <li key={day} className="mb-8">
               <span className="absolute -left-1.5 mt-1.5 h-3 w-3 rounded-full border-2 border-surface-base bg-fg-secondary" aria-hidden="true" />
-              <h2 className="mb-3 text-sm font-semibold tabular-nums text-fg-tertiary">{day}</h2>
+              <h2 className="mb-3 text-sm font-semibold tabular-nums text-fg-tertiary">{Number(day.slice(5, 7))} 月 {Number(day.slice(8, 10))} 日 · {['周日', '周一', '周二', '周三', '周四', '周五', '周六'][new Date(day + 'T00:00:00Z').getUTCDay()]}</h2>
               <ul className="space-y-3">
                 {ms.map((m) => (
-                  <li key={m.platform + m.external_id} className="card p-4 sm:p-5">
+                  <li key={m.platform + m.external_id} className="card card-hover p-4 sm:p-5">
                     <div className="flex flex-wrap items-center gap-2"><ProductChip value={m.brand} label={label(m.brand)} /><SignalChip value={m.signal_type} /><span className="ml-auto text-xs text-fg-quaternary">{platformName(m.platform)} · 影响 {m.impact}</span></div>
                     <a href={m.url} target="_blank" rel="noopener noreferrer" className="mt-2 block text-base font-medium leading-snug hover:underline">{m.topic || m.summary_zh || m.title}</a>
                     {m.summary_zh && m.summary_zh !== m.topic && <p className="mt-1 text-sm text-fg-secondary">{m.summary_zh}</p>}

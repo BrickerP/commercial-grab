@@ -18,6 +18,7 @@ export const ConfigSchema = z.object({
   MEDO_RADAR_ONEAPI_ENDPOINT: z.string().default('https://api.deepseek.com/v1'),
   MEDO_RADAR_LLM_MODEL: z.string().default('deepseek-flash'),
   MEDO_RADAR_LLM_FALLBACK_MODEL: z.string().default(''),   // 空 = 重试仍用主模型
+  MEDO_RADAR_ADMIN_USER: z.string().trim().default(''),      // 管理员账号（邮箱）；空 = 只校验口令
   MEDO_RADAR_ADMIN_PASSWORD: z.string().default(''),
   MEDO_RADAR_SESSION_SECRET: z.string().default(''),
   MEDO_RADAR_WEB_DIST: z.string().default(''),
