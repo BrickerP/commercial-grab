@@ -8,7 +8,7 @@ import { RateLimiter } from '../src/common/rate-limit';
 import { stripTags } from '../src/common/util';
 import { decodeEntities } from '@medo-radar/shared';
 import { SessionService } from '../src/http/session.service';
-import { xQuery } from '../src/collectors/x.service';
+import { FIRST_RUN_HOURS, XService, xQuery, type XApi } from '../src/collectors/x.service';
 import { LabelBatchSchema, LabelingService, RULE_MODEL, rulePrefilter, toLabel } from '../src/labeling/labeling.service';
 import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
@@ -117,6 +117,27 @@ describe('db-backed', () => {
     ]);
     expect((await st.budget()).monthly_cap_usd).toBe(77);
     expect(await st.prompt('review')).toContain('并发');
+  });
+
+  test('uncapped own X source: first run only looks back 24h, later runs use since_id', async () => {
+    const calls: { since?: string; start?: string }[] = [];
+    const fake: XApi = {
+      search: async (_q, _n, sinceId, _t, startTime) => { calls.push({ since: sinceId, start: startTime }); return { data: [], meta: { newest_id: '900' } }; },
+      count: async () => 0,
+    };
+    const st = mod.get(StrategyService);
+    const own = (await st.ownProduct())!.name;
+    const src = (await st.sources()).find((s) => s.type === 'x_search' && s.product === own)!;
+    const other = (await st.sources()).find((s) => s.type === 'x_search' && s.product !== own)!;
+    const x = mod.get(XService);
+    await x.runSources([src, other], fake);
+    const ageH = (Date.now() - new Date(calls[0].start!).getTime()) / 3600_000;
+    expect(ageH).toBeGreaterThan(FIRST_RUN_HOURS - 0.1);
+    expect(ageH).toBeLessThan(FIRST_RUN_HOURS + 0.1);
+    expect(calls[1].start).toBeUndefined(); // 有上限的源首跑不限时间窗，靠 cap 控量
+    calls.length = 0;
+    await x.runSources([src], fake);
+    expect(calls[0]).toEqual({ since: '900', start: undefined });
   });
 
   test('reddit trigger from sources', async () => {

@@ -1,6 +1,7 @@
 // X 官方 API v2：按策略里的信息源跑。x_search = search/recent（游标 since_id 只取新帖）；x_account = from:handle 官号动态。
 // 预算规则：自家产品的源不设上限；其它源每次最多 cap 条（X 不支持按互动过滤，只能按时间取最新）；
 // 月度累计到 competitor_stop_usd 后只跑自家产品的源。每条读取按 x_price_per_post 记账。
+// 不设上限的源首次跑（还没有游标）只取最近 24 小时，避免把 7 天存量按条全买一遍。
 import { Inject, Injectable } from '@nestjs/common';
 import type { Source } from '@medo-radar/shared';
 import { newRunId } from '../common/util';
@@ -12,10 +13,12 @@ import { StrategyService } from '../strategy/strategy.service';
 
 const BASE = 'https://api.x.com/2';
 const FIELDS = { 'tweet.fields': 'created_at,public_metrics,lang,author_id,referenced_tweets,conversation_id', expansions: 'author_id', 'user.fields': 'username,public_metrics' };
+/** 不设上限的源首跑回看多久 */
+export const FIRST_RUN_HOURS = 24;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export interface XApi {
-  search(query: string, maxResults: number, sinceId?: string, nextToken?: string): Promise<any>;
+  search(query: string, maxResults: number, sinceId?: string, nextToken?: string, startTime?: string): Promise<any>;
   count(query: string): Promise<number>;
 }
 
@@ -28,10 +31,11 @@ export class XClient implements XApi {
     for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
     return fetch(u, { headers: { Authorization: `Bearer ${this.bearer}` }, signal: AbortSignal.timeout(30_000) });
   }
-  async search(query: string, maxResults = 100, sinceId?: string, nextToken?: string): Promise<any> {
+  async search(query: string, maxResults = 100, sinceId?: string, nextToken?: string, startTime?: string): Promise<any> {
     const params: Record<string, string> = { query, max_results: String(Math.max(10, Math.min(100, maxResults))), ...FIELDS };
     if (sinceId) params.since_id = sinceId;
     if (nextToken) params.next_token = nextToken;
+    if (startTime && !sinceId) params.start_time = startTime;
     for (let attempt = 0; attempt < 3; attempt++) {
       const r = await this.get('/tweets/search/recent', params);
       if (r.status === 429) { await sleep(15_000 * (attempt + 1)); continue; }
@@ -64,10 +68,11 @@ export class XService {
     const out: Mention[] = [];
     let token: string | undefined;
     let newest: string | undefined;
+    const startTime = !sinceId && cap === 0 ? new Date(Date.now() - FIRST_RUN_HOURS * 3600_000).toISOString() : undefined;
     for (;;) {
       const want = cap === 0 ? 100 : Math.min(100, cap - out.length);
       if (want <= 0) break;
-      const data = await client.search(query, want, sinceId, token);
+      const data = await client.search(query, want, sinceId, token, startTime);
       const users: Record<string, any> = Object.fromEntries(((data.includes ?? {}).users ?? []).map((u: any) => [u.id, u]));
       for (const t of data.data ?? []) out.push({ ...fromXTweet(t, users, s.product, query, kind, run), source_id: s.id });
       const meta = data.meta ?? {};

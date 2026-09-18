@@ -32,6 +32,21 @@ function TaskRow({ t }: { t: Task }) {
 }
 // 历史导入（seed_*）不是采集，不计入本月抓取
 const crawled = (u: UsageView) => u.by_source.filter((r) => r.provider !== 'llm' && !r.source.startsWith('seed_'));
+const PROVIDER_LABEL: Record<string, string> = { x_api: 'X API', brightdata: 'Bright Data', llm: '模型', free: '免费源' };
+const SOURCE_LABEL: Record<string, string> = { x_search: '关键词搜索', x_account: '竞品官号', x_official: '自家官号', x_mentions: 'v1 旧提及源', reddit_posts: 'Reddit 帖子', reddit_comments: 'Reddit 评论', sample: '试抓' };
+const PAID = ['x_api', 'brightdata', 'llm'];
+/** 按服务商合计（by_source 按信息源分行，同一类有多行） */
+const byProvider = (u: UsageView) => Object.fromEntries(PAID.map((p) => [p, u.by_source.filter((r) => r.provider === p).reduce((a, r) => a + r.cost, 0)]));
+/** 按「服务商 · 来源类型」合计，同类多个信息源合成一行 */
+function byKind(u: UsageView): Record<string, number> {
+  const m = new Map<string, number>();
+  for (const r of u.by_source) {
+    if (!r.cost) continue;
+    const k = r.provider === 'llm' ? `模型 · ${TASK_LABEL[r.source] ?? r.source}` : `${PROVIDER_LABEL[r.provider] ?? r.provider} · ${SOURCE_LABEL[r.source] ?? r.source}`;
+    m.set(k, (m.get(k) ?? 0) + r.cost);
+  }
+  return Object.fromEntries([...m].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([k, v]) => [k, Math.round(v * 100) / 100]));
+}
 const pretty = (s: string) => { try { return JSON.stringify(JSON.parse(s || '{}'), null, 2); } catch { return s; } };
 function summarize(kind: string, o: any): string {
   if (kind === 'label') return `打标 ${o.labeled ?? 0} 条（相关 ${o.relevant ?? 0}，有用 ${o.useful ?? 0}），${o.batches ?? 0} 批，还剩 ${o.remaining ?? 0}${o.errors?.length ? `，${o.errors.length} 批失败` : ''}`;
@@ -73,7 +88,7 @@ function TasksAdmin() {
       {usage.error && <ErrorBox error={usage.error} />}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label={`${u?.month ?? ''} 已花`} value={u ? fmtUsd(u.total_cost) : '—'} hint={u ? `预算 ${fmtUsd(u.budget.monthly_cap_usd)}` : ''} />
-        <Stat label="其中模型" value={u ? fmtUsd(u.llm_cost) : '—'} hint="DeepSeek 按 token 计" />
+        <Stat label="其中 X API" value={u ? fmtUsd(byProvider(u).x_api) : '—'} hint={u ? `Bright Data ${fmtUsd(byProvider(u).brightdata)} · 模型 ${fmtUsd(byProvider(u).llm)}` : ''} />
         <Stat label="本月抓取" value={u ? crawled(u).reduce((a, r) => a + r.records, 0) : '—'} hint={u ? `新入库 ${crawled(u).reduce((a, r) => a + r.new_records, 0)}（不含历史导入）` : ''} />
         <Stat label="正在运行" value={running.length ? running.map((k) => TASK_LABEL[k] ?? k).join('、') : '空闲'} />
       </div>
@@ -90,7 +105,8 @@ function TasksAdmin() {
         </div>
         <div className="space-y-4">
           <Section title="本月花费按来源">
-            {u ? (u.by_source.length ? <Distribution data={Object.fromEntries(u.by_source.slice(0, 12).map((r) => [r.provider === 'llm' ? `模型 · ${TASK_LABEL[r.source] ?? r.source}` : `${r.provider} · ${r.source}`, Math.round(r.cost * 100) / 100]))} wide /> : <Empty text="本月还没有花费" />) : <Loading />}
+            {u ? (Object.keys(byKind(u)).length ? <Distribution data={byKind(u)} wide /> : <Empty text="本月还没有花费" />) : <Loading />}
+            <p className="mt-3 text-xs text-fg-tertiary">X API 按条计价（每条 {u ? fmtUsd(u.budget.x_price_per_post) : '—'}），Bright Data 按每千条 {u ? fmtUsd(u.budget.bd_price_per_1k) : '—'}，模型按 token；HN、更新页、RSS、Product Hunt 免费。</p>
           </Section>
           <div className="card p-5 text-sm text-fg-secondary">
             <p>定时：每小时 :07 采集 MeDo 提及并打标、归并；每天北京 00:00 跑全部每日源；08:30 话题去重、出简报、跑策略复盘。</p>

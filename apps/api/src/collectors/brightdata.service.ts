@@ -120,7 +120,7 @@ export class BrightDataService {
   }
   private async collectOnce(client: BdApi, maxAgeHours: number): Promise<Record<string, number>> {
     const b = await this.strategy.budget();
-    const pending = await this.store.db.query<{ key: string; value: string }>(`SELECT key, argMax(value, updated_at) AS value FROM ${this.store.d}.state WHERE scope = 'bd_job' GROUP BY key`);
+    const pending = await this.store.db.query<{ key: string; value: string }>(`SELECT key, argMax(value, updated_at) AS value FROM ${this.store.d}.state WHERE scope = 'bd_job' GROUP BY key HAVING JSONExtractString(value, 'status') = 'running'`);
     const out = { collected: 0, still_running: 0, failed: 0, expired: 0, new: 0 };
     for (const p of pending) {
       const job = JSON.parse(p.value) as Job;

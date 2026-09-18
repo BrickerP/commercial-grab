@@ -165,7 +165,7 @@ export class FreeSourcesService {
       try {
         const entries = await this.fetchEntries(s, f);
         const ids = new Set(entries.map((e) => String(e.id)));
-        const prev = await this.store.getState<{ ids: string[] } | null>('page_seen', s.params.url, null) ?? await this.store.getState<{ ids: string[] } | null>('changelog_seen', s.params.url, null);
+        const prev = await this.store.getState<{ ids: string[] } | null>('page_seen', s.params.url, null);
         const prevIds = new Set(prev?.ids ?? []);
         // 首次抓取只收自带日期的条目（RSS / Atom）；HTML / Markdown 更新页的条目没有日期，
         // 若按抓取时间入库会把几个月前的旧更新当成「今天发布」，所以首次只记为已见，之后新出现的才收（那时抓取时间≈发布时间）
