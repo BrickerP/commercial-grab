@@ -72,7 +72,7 @@ function SourcesTab({ s, admin }: { s: StrategyView; admin: boolean }) {
       </div>
       <div className="overflow-x-auto rounded-xl border border-border-l1">
         <table className={`w-full ${admin ? 'min-w-[64rem]' : 'min-w-[48rem]'} text-sm`}>
-          <thead className="bg-surface-l1 text-left text-xs text-fg-tertiary"><tr>{['启用', '信息源', '类型', '参数', '产品', '上限 / 频率', '7 天抓取', '相关率', '有用率', ...(admin ? ['花费', '操作'] : [])].map((h) => <th key={h} scope="col" className="whitespace-nowrap px-3 py-2 font-medium">{h}</th>)}</tr></thead>
+          <thead className="bg-surface-l1 text-left text-xs text-fg-tertiary"><tr>{['启用', '信息源', '产品', '7 天抓取', '相关率', '有用率', ...(admin ? ['花费'] : []), '上限 / 频率', '类型', '参数', ...(admin ? ['操作'] : [])].map((h) => <th key={h} scope="col" className="whitespace-nowrap px-3 py-2 font-medium">{h}</th>)}</tr></thead>
           <tbody>
             {list.map((r) => { const x = st(r.id); return (
               <tr key={r.id} className={`border-t border-border-l1 align-top ${r.enabled ? '' : 'opacity-50'}`}>
@@ -80,14 +80,14 @@ function SourcesTab({ s, admin }: { s: StrategyView; admin: boolean }) {
                 <td className="px-3 py-2 font-medium"><Link to={`/stream?source=${encodeURIComponent(r.id)}&mode=all&days=30`} className="hover:underline">{r.name}</Link>
                   {x?.last_error_at && (!x.last_run || x.last_error_at > x.last_run) && <div className="mt-0.5 max-w-[18rem] text-xs text-danger" title={x.last_error}>正在报错：{x.last_error?.slice(0, 80)}</div>}
                   {r.note && <div className="text-xs text-fg-quaternary">{r.note}</div>}</td>
-                <td className="whitespace-nowrap px-3 py-2 text-fg-secondary">{SOURCE_TYPE_LABEL[r.type]}</td>
-                <td className="max-w-[14rem] truncate px-3 py-2 font-mono text-xs text-fg-secondary" title={paramOf(r)}>{paramOf(r)}</td>
                 <td className="whitespace-nowrap px-3 py-2 text-fg-secondary">{r.product || <span className="text-fg-quaternary">领域</span>}</td>
-                <td className="whitespace-nowrap px-3 py-2 tabular-nums text-fg-secondary">{r.cap || '不限'} · {r.schedule === 'hourly' ? '每小时' : '每天'}</td>
                 <td className="whitespace-nowrap px-3 py-2 tabular-nums">{x ? `${x.records}（新 ${x.new_records}）` : <span className="text-fg-quaternary">—</span>}</td>
                 <td className="whitespace-nowrap px-3 py-2 tabular-nums">{x?.labeled ? pct(x.relevant, x.labeled) : <span className="text-fg-quaternary">—</span>}</td>
                 <td className="whitespace-nowrap px-3 py-2 tabular-nums">{x?.labeled ? pct(x.useful, x.labeled) : <span className="text-fg-quaternary">—</span>}</td>
                 {admin && <td className="whitespace-nowrap px-3 py-2 tabular-nums">{x?.cost ? fmtUsd(x.cost) : <span className="text-fg-quaternary">免费</span>}</td>}
+                <td className="whitespace-nowrap px-3 py-2 tabular-nums text-fg-secondary">{r.cap || '不限'} · {r.schedule === 'hourly' ? '每小时' : '每天'}</td>
+                <td className="whitespace-nowrap px-3 py-2 text-fg-secondary">{SOURCE_TYPE_LABEL[r.type]}</td>
+                <td className="max-w-[14rem] truncate px-3 py-2 font-mono text-xs text-fg-secondary" title={paramOf(r)}>{paramOf(r)}</td>
                 {admin && <td className="whitespace-nowrap px-3 py-2"><><button type="button" className="btn-ghost btn-sm" onClick={() => setEditing({ isNew: false, draft: r })}>编辑</button><button type="button" className="btn-ghost btn-sm text-danger" onClick={() => setRows(rows.filter((y) => y.id !== r.id))}>删除</button></></td>}
               </tr>); })}
           </tbody>
