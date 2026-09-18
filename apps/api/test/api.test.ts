@@ -265,6 +265,20 @@ test('login: wrong passwords lock the IP for 15 minutes, even the right password
   expect((await request(srv()).get('/api/admin/me').set('Cookie', cookie)).status).toBe(200); // 已有会话不受影响
 });
 
+test('digest retries without thinking when the body is truncated, and never overwrites a good report with an empty one', async () => {
+  const before = (await request(srv()).get('/api/brief')).body.report.summary_md;
+  let n = 0;
+  llm.handler = (system) => (system.includes('简报') ? (++n === 1 ? { headline: '截断', highlights: [] } : { headline: 'h2', markdown: 'md2', highlights: [] }) : { items: [] });
+  const ok = await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'digest' })).body.run_id);
+  expect(ok.status).toBe('done'); expect(n).toBe(2);
+  expect((await request(srv()).get('/api/brief')).body.report.summary_md).toBe('md2');
+  llm.handler = (system) => (system.includes('简报') ? { headline: '截断', highlights: [] } : { items: [] });
+  const bad = await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'digest' })).body.run_id);
+  expect(bad.status).toBe('failed');
+  expect((await request(srv()).get('/api/brief')).body.report.summary_md).toBe('md2');
+  expect(before).not.toBe('');
+});
+
 test('static cache: hashed assets immutable, other files and index revalidate', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'radar-dist-'));
   mkdirSync(join(dir, 'assets'));
