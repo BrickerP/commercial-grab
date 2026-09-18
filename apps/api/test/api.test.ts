@@ -288,6 +288,18 @@ test('source stats surface sources that are failing right now', async () => {
   expect(st.last_error_at! > st.last_run).toBe(true);
 });
 
+test('visitors never see who the admin is: actor emails are masked in strategy versions and topics', async () => {
+  await request(srv()).put('/api/admin/strategy').set('Cookie', cookie).send({ key: 'budget', value: { monthly_cap_usd: 301 }, reason: 'mask test' });
+  const db = app.get(ClickHouseService);
+  await db.command(`INSERT INTO ${db.database}.strategy_versions (version, created_by, reason, changed_keys, snapshot, created_at) SELECT version + 1, 'someone@baidu.com', 'email actor', changed_keys, snapshot, now64(3) FROM ${db.database}.strategy_versions ORDER BY version DESC LIMIT 1`);
+  const pub = (await request(srv()).get('/api/strategy')).body;
+  expect(JSON.stringify(pub.versions)).not.toContain('@');
+  expect(pub.versions[0].created_by).toBe('管理员');
+  expect((await request(srv()).get('/api/strategy').set('Cookie', cookie)).body.versions[0].created_by).toBe('someone@baidu.com');
+  const topics = (await request(srv()).get('/api/topics?min_count=0')).body.items;
+  expect(JSON.stringify(topics)).not.toContain('@baidu.com');
+});
+
 test('static cache: hashed assets immutable, other files and index revalidate', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'radar-dist-'));
   mkdirSync(join(dir, 'assets'));

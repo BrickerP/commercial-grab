@@ -46,18 +46,19 @@ export class PublicController {
   }
 
   @Get('topics')
-  async topicsList(@Query() q: Record<string, string>) {
+  async topicsList(@Req() req: Request, @Query() q: Record<string, string>) {
     const o = { kind: q.kind, status: q.status, q: q.q, product: q.product, limit: clampInt(q.limit, 100, 1, 500), order: (q.order as 'hot' | 'new' | 'count') || 'hot' };
     const min = clampInt(q.min_count, 0, 0, 1000);
     // 长尾：只有 1 条的话题默认收起，另给总数让页面能提示「还有 N 个单条话题」
-    const items = await this.topics.list({ ...o, min_count: min });
+    const admin = this.isAdmin(req);
+    const items = (await this.topics.list({ ...o, min_count: min })).map((t) => (admin ? t : { ...t, updated_by: maskActor(t.updated_by) }));
     return { items, kinds: TOPIC_KINDS, hidden: min > 1 ? await this.topics.countBelow({ ...o, min_count: min }) : 0 };
   }
   @Get('topics/:id')
-  async topic(@Param('id') id: string) {
+  async topic(@Req() req: Request, @Param('id') id: string) {
     const t = await this.topics.get(id);
     if (!t) throw new NotFoundException('topic not found');
-    return { topic: t, mentions: await this.topics.mentions(id, 60) };
+    return { topic: this.isAdmin(req) ? t : { ...t, updated_by: maskActor(t.updated_by) }, mentions: await this.topics.mentions(id, 60) };
   }
 
   /** 首页：最新日报（结构化 + 正文）；没有日报时现算结构化部分。 */
@@ -95,7 +96,7 @@ export class PublicController {
     const s = await this.strategy.get();
     const stats = await this.analytics.sourceStats(7);
     return { products: s.products, sources: s.sources, budget: admin ? s.budget : {}, prompts: await this.strategy.promptsView(), signal_types: SIGNAL_TYPES, prompt_version: PROMPT_VERSION,
-      versions: await this.strategy.versions(30), source_stats: admin ? stats : Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, { ...v, cost: 0 }])),
+      versions: (await this.strategy.versions(30)).map((v) => (admin ? v : { ...v, created_by: maskActor(v.created_by) })), source_stats: admin ? stats : Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, { ...v, cost: 0 }])),
       month_spend: admin ? Math.round((await this.store.monthSpend()) * 100) / 100 : 0 };
   }
   @Get('strategy/versions/:v')
@@ -116,6 +117,11 @@ export class PublicController {
 }
 
 /** 报告 stats 里的花费清零（访客看不到钱）；坏 JSON 原样返回，前端会退回实时统计。 */
+/** 访客看不到具体是谁改的：管理员账号是邮箱，对外一律显示「管理员」；system / agent:review 这类系统身份照常显示。 */
+export function maskActor(by: string | undefined): string {
+  return by && by.includes('@') ? '管理员' : by ?? '';
+}
+
 export function stripCost(stats: string): string {
   try {
     const v = JSON.parse(stats || '{}');
