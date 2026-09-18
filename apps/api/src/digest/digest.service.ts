@@ -49,7 +49,13 @@ export class DigestService {
     const evRows = await mentionsIn(`v.useful = 1 AND v.signal_type IN ('产品动作', '领域事件')`, 40);
     const seenEv = new Set<string>();
     // 同一件事去重：优先按归并后的话题 id（两条「Manus 融资」措辞不同但归到同一话题），没归并的退回话题短句
-    const events = evRows.filter((r) => { const k = String(r.cluster || r.topic || r.summary); if (seenEv.has(k)) return false; seenEv.add(k); return true; }).slice(0, 8)
+    // 每个产品最多 2 条：归并偶尔把同一件事的不同说法拆成几个话题（如 Bolt Forge 发布），限额能把版面让给别家
+    const perProduct = new Map<string, number>();
+    const events = evRows.filter((r) => {
+      const k = String(r.cluster || r.topic || r.summary), p = String(r.product);
+      if (seenEv.has(k) || (perProduct.get(p) ?? 0) >= 2) return false;
+      seenEv.add(k); perProduct.set(p, (perProduct.get(p) ?? 0) + 1); return true;
+    }).slice(0, 8)
       .map((r) => ({ title: String(r.topic || r.summary), product: String(r.product), dt: String(r.dt).slice(0, 10), url: String(r.url), summary: String(r.summary) }));
     const learnables = (await mentionsIn(`v.useful = 1 AND v.signal_type = '可学做法'`, 3)).map((r) => ({ title: String(r.topic || r.summary), why: String(r.why), url: String(r.url) }));
     const own = (await this.strategy.ownProduct())?.name ?? 'medo';

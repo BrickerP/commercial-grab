@@ -6,6 +6,8 @@ import { coreModule } from './helpers';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { StoreService } from '../src/mentions/store.service';
 import { SeedImportService } from '../src/collectors/seed-import.service';
+import { FreeSourcesService } from '../src/collectors/free-sources.service';
+import { TopicsService } from '../src/topics/topics.service';
 import { label, mention } from '../src/mentions/types';
 import { fromBdRedditComment, fromBdRedditPost, fromHn, fromXTweet } from '../src/mentions/normalize';
 
@@ -67,4 +69,32 @@ test('seed import smoke', async () => {
   expect(st.reddit_posts).toEqual({ raw: 1, new: 1 });
   const row = await db.queryOne<{ brand_hint: string }>(`SELECT brand_hint FROM radar_test_store.mentions WHERE platform='reddit' AND external_id='abc'`);
   expect(row.brand_hint).toBe('lovable');
+});
+
+test('pages: first crawl skips undated entries, later crawls pick up new ones', async () => {
+  const free = mod.get(FreeSourcesService);
+  let html = '<html><body><h2>Custom domains launched</h2><p>Bind your own domain.</p><h2>Team workspaces</h2><p>Invite teammates.</p></body></html>';
+  const atom = '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><id>a1</id><title>v1.2 released</title><link href="https://x/1"/><updated>2026-09-01T00:00:00Z</updated><summary>fix</summary></entry></feed>';
+  const fetcher = async (url: string) => ({ ok: true, status: 200, text: async () => (url.includes('feed') ? atom : html), json: async () => ({}) });
+  const src = (id: string, type: 'changelog' | 'feed', url: string) => ({ id, type, name: id, enabled: true, product: 'lovable', params: { url }, cap: 10, schedule: 'daily' as const, note: '', added_by: '', added_at: '' });
+  const first = await free.runPages([src('changelog-1', 'changelog', 'https://example.com/changelog'), src('feed-1', 'feed', 'https://example.com/feed')], fetcher) as any;
+  // HTML 更新页的条目没有日期：首次只记为已见，不入库；Atom 自带日期照常收
+  expect(first.sources['changelog-1']).toMatchObject({ entries: 2, new: 0, baseline: true });
+  expect(first.sources['feed-1']).toMatchObject({ entries: 1, new: 1, baseline: true });
+  html = html.replace('<h2>Custom', '<h2>Brand new agent mode</h2><p>Just shipped.</p><h2>Custom');
+  const second = await free.runPages([src('changelog-1', 'changelog', 'https://example.com/changelog')], fetcher) as any;
+  expect(second.sources['changelog-1']).toMatchObject({ entries: 3, new: 1, baseline: false });
+  const titles = await db.query<{ title: string }>(`SELECT title FROM ${db.database}.mentions WHERE platform = 'changelog'`);
+  expect(titles.map((r) => r.title)).toEqual(['Brand new agent mode']);
+});
+
+test('topics: a topic whose mentions are all gone is zeroed and hidden', async () => {
+  const topics = mod.get(TopicsService);
+  const now = new Date();
+  await db.insert('topics', [{ topic_id: 'orphan1', kind: '需求', title: '孤儿话题', title_override: '', description: '', status: '待评估', status_reason: '', merged_into: '', mention_count: 3, author_count: 2, products: [], platforms: [],
+    first_seen: now, last_seen: now, sample_ids: ['x:1'], daily: '[]', new_7d: 3, prev_7d: 0, updated_by: 't', updated_at: now }]);
+  expect((await topics.list({ kind: '需求' })).map((t) => t.topic_id)).toContain('orphan1');
+  await topics.refresh();
+  expect((await topics.list({ kind: '需求' })).map((t) => t.topic_id)).not.toContain('orphan1');
+  expect(await topics.get('orphan1')).toMatchObject({ mention_count: 0, new_7d: 0 });
 });

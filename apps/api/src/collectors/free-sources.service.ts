@@ -167,7 +167,9 @@ export class FreeSourcesService {
         const ids = new Set(entries.map((e) => String(e.id)));
         const prev = await this.store.getState<{ ids: string[] } | null>('page_seen', s.params.url, null) ?? await this.store.getState<{ ids: string[] } | null>('changelog_seen', s.params.url, null);
         const prevIds = new Set(prev?.ids ?? []);
-        const fresh = prev ? entries.filter((e) => !prevIds.has(String(e.id))) : entries.slice(0, s.cap || 10);
+        // 首次抓取只收自带日期的条目（RSS / Atom）；HTML / Markdown 更新页的条目没有日期，
+        // 若按抓取时间入库会把几个月前的旧更新当成「今天发布」，所以首次只记为已见，之后新出现的才收（那时抓取时间≈发布时间）
+        const fresh = prev ? entries.filter((e) => !prevIds.has(String(e.id))) : entries.filter((e) => e.published || e.updated).slice(0, s.cap || 10);
         const [got, nw] = await this.store.upsertMentions(this.toMentions(s, fresh, run));
         await this.store.recordUsage('free', s.type, s.product, got, nw, `${run}:${s.id}`, 0, s.id);
         await this.store.setState('page_seen', s.params.url, { ids: [...new Set([...ids, ...prevIds])].sort().slice(-3000) });

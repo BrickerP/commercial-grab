@@ -130,7 +130,7 @@ test('topics: cluster via task, list, detail, update, merge', async () => {
   expect((await request(srv()).post('/api/admin/topics').set('Cookie', cookie).send({ topic_id: tid, status: '已排期', status_reason: '下个版本' })).body.topic).toMatchObject({ status: '已排期' });
   expect((await request(srv()).get('/api/topics?status=已排期')).body.items).toHaveLength(1);
   // 合并：先造第二个话题
-  await app.get(ClickHouseService).insert('topics', [{ topic_id: 'tmp2', kind: '卡点', title: '白屏', title_override: '', description: '', status: '待评估', status_reason: '', merged_into: '', mention_count: 0, author_count: 0, products: [], platforms: [], first_seen: new Date(), last_seen: new Date(), sample_ids: [], daily: '[]', new_7d: 0, prev_7d: 0, updated_by: 't', updated_at: new Date() }]);
+  await app.get(ClickHouseService).insert('topics', [{ topic_id: 'tmp2', kind: '卡点', title: '白屏', title_override: '', description: '', status: '待评估', status_reason: '', merged_into: '', mention_count: 1, author_count: 0, products: [], platforms: [], first_seen: new Date(), last_seen: new Date(), sample_ids: [], daily: '[]', new_7d: 0, prev_7d: 0, updated_by: 't', updated_at: new Date() }]);
   expect((await request(srv()).get('/api/topics?kind=卡点')).body.items).toHaveLength(2);
   const merged = (await request(srv()).post('/api/admin/topics').set('Cookie', cookie).send({ topic_id: tid, merge_into: 'tmp2' })).body.topic;
   expect(merged.topic_id).toBe('tmp2'); expect(merged.mention_count).toBe(1);
@@ -156,6 +156,13 @@ test('brief and digest', async () => {
   const b1 = (await request(srv()).get('/api/brief')).body;
   expect(b1.report.summary_md).toBe('md'); expect(b1.report.period_start).toBe(b1.period.start); expect(JSON.parse(b1.report.stats).headline).toBe('h');
   expect((await request(srv()).get('/api/reports?report_type=daily')).body.items[0].summary_md).toBe('md');
+  // 「各家在做什么」每个产品最多 2 条
+  const y = new Date(); y.setUTCDate(y.getUTCDate() - 1); y.setUTCHours(10, 0, 0, 0);
+  const store = app.get(StoreService);
+  await store.upsertMentions([1, 2, 3].map((i) => mention({ platform: 'x', external_id: `bolt${i}`, brand_hint: 'bolt', text: `bolt ships thing ${i}`, url: `https://x.com/b/status/${i}`, published_at: y })));
+  await store.upsertLabels([1, 2, 3].map((i) => label({ platform: 'x', external_id: `bolt${i}`, relevant: true, useful: true, brand: 'bolt', signal_type: '产品动作', topic: `Bolt 发布功能 ${i}`, impact: 5, summary_zh: `Bolt 发布功能 ${i}`, model: 'm', prompt_version: PROMPT_VERSION })));
+  const events = (await request(srv()).get('/api/brief')).body.live.events;
+  expect(events.filter((e: any) => e.product === 'bolt')).toHaveLength(2);
 });
 
 test('source test validation', async () => {

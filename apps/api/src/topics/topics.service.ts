@@ -33,7 +33,7 @@ export class TopicsService {
   }
 
   async list(o: { kind?: string; status?: string; q?: string; product?: string; limit?: number; order?: 'hot' | 'new' | 'count' } = {}): Promise<Topic[]> {
-    const where = [`merged_into = ''`];
+    const where = [`merged_into = ''`, `mention_count > 0`];
     if (o.kind) where.push(`kind = '${esc(o.kind)}'`);
     if (o.status) where.push(`status = '${esc(o.status)}'`);
     if (o.product) where.push(`has(products, '${esc(o.product)}')`);
@@ -127,7 +127,8 @@ export class TopicsService {
       INNER JOIN ${d}.mentions AS m ON m.platform = ta.platform AND m.external_id = ta.external_id
       LEFT JOIN ${this.analytics.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
       ${idSql} GROUP BY topic_id`);
-    if (!stats.length) return 0;
+    const zeroed = await this.zeroOrphans(ids, new Set(stats.map((s) => String(s.topic_id))));
+    if (!stats.length) return zeroed;
     const dailyRows = await this.db.query<Row>(`
       SELECT ta.topic_id AS topic_id, toDate(m.published_at) AS dt, count() AS c
       FROM ${this.analytics.assignmentsSql()} AS ta INNER JOIN ${d}.mentions AS m ON m.platform = ta.platform AND m.external_id = ta.external_id
@@ -145,7 +146,17 @@ export class TopicsService {
         new_7d: Number(s.new_7d), prev_7d: Number(s.prev_7d), updated_at: now });
     }
     if (out.length) await this.db.insert('topics', out);
-    return out.length;
+    return out.length + zeroed;
+  }
+
+  /** 提及被删光（比如清理掉日期不明的旧条目）的话题：计数归零，列表里就不再出现。ids 为空时检查全部仍有计数的话题。 */
+  private async zeroOrphans(ids: string[] | undefined, alive: Set<string>): Promise<number> {
+    const where = ids?.length ? `topic_id IN (${ids.map((x) => `'${esc(x)}'`).join(',')})` : `mention_count > 0`;
+    const dead = (await this.db.query<Row>(this.latestSql(where))).filter((r) => !alive.has(String(r.topic_id)) && Number(r.mention_count) > 0);
+    if (!dead.length) return 0;
+    const now = new Date();
+    await this.db.insert('topics', dead.map(({ updated_last: _u, ...r }) => ({ ...r, mention_count: 0, author_count: 0, sample_ids: [], daily: '[]', new_7d: 0, prev_7d: 0, updated_at: now })));
+    return dead.length;
   }
 
   async update(id: string, patch: { title?: string; status?: string; status_reason?: string; description?: string; merge_into?: string }, by: string): Promise<Topic> {
