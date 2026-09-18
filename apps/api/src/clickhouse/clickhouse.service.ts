@@ -123,6 +123,7 @@ function coerce(v: unknown, ctype: string): unknown {
   const base = ctype.replace('Nullable(', '').replace(/\)$/, '');
   if (v instanceof Date) {
     if (base === 'Date') return v.toISOString().slice(0, 10);
+    if (base.startsWith('DateTime64')) return v.toISOString().slice(0, 23).replace('T', ' ');
     return v.toISOString().slice(0, 19).replace('T', ' ');
   }
   if (typeof v === 'boolean') return v ? 1 : 0;

@@ -1,35 +1,57 @@
 // MeDo 雷达 前端数据层：所有请求走同源 /api，写接口带 cookie。类型与枚举来自 @medo-radar/shared。
-import type { Brand, Config, Demand, Mention, Overview, Report, Usage } from '@medo-radar/shared';
-export type { Brand, Config, Demand, Mention, Overview, Report, Usage };
+import type { Brief, Budget, Change, Mention, Overview, Product, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic } from '@medo-radar/shared';
+export type { Brief, Budget, Change, Mention, Overview, Product, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic };
 
 export class ApiError extends Error { status: number; constructor(status: number, msg: string) { super(msg); this.status = status; } }
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fetch(path, { credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, ...init });
-  if (!r.ok) throw new ApiError(r.status, (await r.text()) || r.statusText);
+  if (!r.ok) {
+    let msg = r.statusText;
+    try { const j = await r.json(); msg = j.message ? (Array.isArray(j.message) ? j.message.join('；') : String(j.message)) : JSON.stringify(j); } catch { /* 非 JSON */ }
+    throw new ApiError(r.status, msg);
+  }
   return r.json() as Promise<T>;
 }
 const qs = (o: Record<string, unknown>) =>
   Object.entries(o).filter(([, v]) => v !== '' && v !== undefined && v !== null && v !== false).map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join('&');
+const post = <T,>(path: string, body?: unknown) => call<T>(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) });
+
+export type StrategyView = {
+  products: Product[]; sources: Source[]; budget: Budget; prompts: { name: string; text: string; customized: boolean }[]; signal_types: readonly string[]; prompt_version: string;
+  versions: StrategyVersion[]; source_stats: Record<string, SourceStat>; month_spend: number;
+};
+export type BriefView = { report: Report | null; live: Brief; period: { start: string; end: string; label: string }; updated_at: string | null; unlabeled: number };
+export type UsageView = { month: string; total_cost: number; llm_cost: number; by_source: { provider: string; source: string; source_id: string; records: number; new_records: number; cost: number }[]; daily: { dt: string; provider: string; cost: number; records: number }[]; budget: Budget };
 
 export const api = {
   overview: (p: { days?: number; brand?: string } = {}) => call<Overview>(`/api/overview?${qs(p)}`),
   mentions: (p: Record<string, unknown>) => call<{ items: Mention[] }>(`/api/mentions?${qs(p)}`),
-  demands: (p: { status?: string; signal_type?: string } = {}) => call<{ items: Demand[] }>(`/api/demands?${qs(p)}`),
+  topics: (p: Record<string, unknown> = {}) => call<{ items: Topic[]; kinds: string[] }>(`/api/topics?${qs(p)}`),
+  topic: (id: string) => call<{ topic: Topic; mentions: Mention[] }>(`/api/topics/${encodeURIComponent(id)}`),
+  brief: (type: 'daily' | 'weekly' = 'daily') => call<BriefView>(`/api/brief?type=${type}`),
   reports: (report_type = '') => call<{ items: Report[] }>(`/api/reports?${qs({ report_type })}`),
-  usage: () => call<Usage>('/api/usage'),
-  config: () => call<Config>('/api/config'),
+  usage: () => call<UsageView>('/api/usage'),
+  strategy: () => call<StrategyView>('/api/strategy'),
+  proposals: (status = '') => call<{ items: Proposal[]; last_review: { at: string; assessment: string } | null }>(`/api/proposals?${qs({ status })}`),
+  tasks: (p: { limit?: number; kind?: string } = {}) => call<{ items: Task[]; running: string[] }>(`/api/tasks?${qs(p)}`),
   me: () => call<{ user: string }>('/api/admin/me'),
-  login: (user: string, password: string) => call<{ ok: boolean; user: string }>('/api/admin/login', { method: 'POST', body: JSON.stringify({ user, password }) }),
-  putConfig: (key: string, value: unknown) => call<{ ok: boolean }>('/api/admin/config', { method: 'PUT', body: JSON.stringify({ key, value }) }),
-  override: (b: { platform: string; external_id: string; field: string; value: string }) => call<{ ok: boolean }>('/api/admin/overrides', { method: 'POST', body: JSON.stringify(b) }),
-  updateDemand: (b: Partial<Demand> & { demand_id: string }) => call<{ ok: boolean }>('/api/admin/demands', { method: 'POST', body: JSON.stringify(b) }),
-  rebuildDemands: () => call<{ clusters: number }>('/api/admin/demands/rebuild', { method: 'POST' }),
+  login: (user: string, password: string) => post<{ ok: boolean; user: string }>('/api/admin/login', { user, password }),
+  logout: () => post<{ ok: boolean }>('/api/admin/logout'),
+  putStrategy: (key: string, value: unknown, reason = '') => call<{ ok: boolean; version: number }>('/api/admin/strategy', { method: 'PUT', body: JSON.stringify({ key, value, reason }) }),
+  rollback: (version: number, reason = '') => post<{ ok: boolean; version: number }>('/api/admin/strategy/rollback', { version, reason }),
+  sourceTest: (source: { type: string; params: Record<string, string>; cap?: number }) => post<{ items: Partial<Mention>[] }>('/api/admin/source-test', { source }),
+  createProposal: (b: { title: string; reason?: string; evidence?: string; changes: Change[] }) => post<{ ok: boolean; proposal_id: string }>('/api/admin/proposals', b),
+  decide: (proposal_id: string, decision: 'approve' | 'reject', note = '') => post<{ ok: boolean; status: string; version?: number }>('/api/admin/proposals/decide', { proposal_id, decision, note }),
+  override: (b: { platform: string; external_id: string; field: string; value: string }) => post<{ ok: boolean }>('/api/admin/overrides', b),
+  updateTopic: (b: { topic_id: string; title?: string; status?: string; status_reason?: string; description?: string; merge_into?: string }) => post<{ ok: boolean; topic: Topic }>('/api/admin/topics', b),
+  runTask: (kind: string, params: Record<string, unknown> = {}) => post<{ run_id: string; output: unknown }>('/api/admin/tasks/run', { kind, params }),
 };
 
-export { BRAND_LABEL, PLATFORM_LABEL, SENTIMENT_LABEL, DIRECTION_LABEL, DEMAND_STATUS } from '@medo-radar/shared';
-export { SIGNAL_TYPES as SIGNALS } from '@medo-radar/shared';
+export { PLATFORM_LABEL, SENTIMENT_LABEL, SOURCE_TYPE_LABEL, SOURCE_TYPES, SIGNAL_TYPES, TOPIC_KINDS, TOPIC_STATUS, TASK_KINDS } from '@medo-radar/shared';
 export const SIGNAL_COLOR: Record<string, string> = {
-  用户诉求: 'bg-signal-demand', 使用受阻: 'bg-signal-blocker', 定价与额度: 'bg-signal-pricing',
-  口碑评价: 'bg-signal-sentiment', 竞品动作: 'bg-signal-competitor', 赛道事件: 'bg-signal-industry',
+  需求: 'bg-signal-demand', 卡点: 'bg-signal-blocker', 产品动作: 'bg-signal-move', 领域事件: 'bg-signal-event', 可学做法: 'bg-signal-learn', 口碑: 'bg-signal-voice', 其他: 'bg-neutral-300',
+};
+export const TASK_LABEL: Record<string, string> = {
+  collect_hourly: '每小时采集', collect_daily: '每日采集', label: 'AI 打标', cluster: '归并话题', digest: '生成日报', weekly_digest: '生成周报', review: '策略复盘', source_test: '试抓', pipeline: '打标 + 归并',
 };

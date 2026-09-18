@@ -26,7 +26,4 @@ export class SessionService {
     if (!eq(sig, this.sign(`${user}|${exp}`)) || Number(exp) < Date.now() / 1000) return null;
     return user;
   }
-  checkInternal(token: string | undefined): boolean {
-    return Boolean(this.cfg.MEDO_RADAR_INTERNAL_TOKEN) && Boolean(token) && eq(token as string, this.cfg.MEDO_RADAR_INTERNAL_TOKEN);
-  }
 }

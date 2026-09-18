@@ -4,23 +4,26 @@ import { createRoot } from 'react-dom/client';
 import { createBrowserRouter, RouterProvider } from 'react-router-dom';
 import App from './App';
 import './index.css';
-import { Brands } from './pages/Brands';
-import { Demands } from './pages/Demands';
-import { Overview } from './pages/Overview';
-import { Reports } from './pages/Reports';
-import { Settings } from './pages/Settings';
+import { Brief } from './pages/Brief';
+import { Strategy } from './pages/Strategy';
 import { Stream } from './pages/Stream';
+import { Tasks } from './pages/Tasks';
+import { Timeline } from './pages/Timeline';
+import { TopicDetail } from './pages/TopicDetail';
+import { Topics } from './pages/Topics';
 
 const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000, retry: 1, refetchOnWindowFocus: false } } });
 const router = createBrowserRouter([
   { path: '/', element: <App />, children: [
-    { index: true, element: <Overview /> },
+    { index: true, element: <Brief /> },
+    { path: 'topics', element: <Topics /> },
+    { path: 'blockers', element: <Topics blockers /> },
+    { path: 'topics/:id', element: <TopicDetail /> },
+    { path: 'timeline', element: <Timeline /> },
     { path: 'stream', element: <Stream /> },
-    { path: 'demands', element: <Demands /> },
-    { path: 'brands', element: <Brands /> },
-    { path: 'brands/:name', element: <Brands /> },
-    { path: 'reports', element: <Reports /> },
-    { path: 'settings', element: <Settings /> },
+    { path: 'strategy', element: <Strategy /> },
+    { path: 'strategy/:tab', element: <Strategy /> },
+    { path: 'tasks', element: <Tasks /> },
   ] },
 ]);
 

@@ -37,6 +37,11 @@ test('upsert dedup, unlabeled, state, usage', async () => {
   await store.recordUsage('brightdata', 'reddit_posts', 'lovable', 100, 90, 'run2', 0.15);
   expect(await store.monthSpend()).toBeCloseTo(0.2, 6);
   expect(await store.monthSpend('x_api')).toBeCloseTo(0.05, 6);
+  // usage 排序键是 (dt, provider, source, brand, run_id)：同一轮多个源必须各带唯一 run_id，否则合并后只剩一行
+  await store.recordUsage('free', 'hn_query', '', 5, 5, 'runX:hn_query-001', 0.01, 'hn_query-001');
+  await store.recordUsage('free', 'hn_query', '', 7, 7, 'runX:hn_query-002', 0.02, 'hn_query-002');
+  await db.command(`OPTIMIZE TABLE ${db.database}.usage FINAL`);
+  expect(await store.monthSpend('free')).toBeCloseTo(0.03, 6);
 });
 
 test('normalize sources', () => {

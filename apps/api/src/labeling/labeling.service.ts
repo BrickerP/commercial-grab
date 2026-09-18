@@ -1,33 +1,30 @@
-// AI 打标：提示词版本化（prompts/enrich_vN.md），批量调 OpenAI 兼容接口，解析成 Label。
-// 数字员工工作流走 /api/internal/{unlabeled,prompt,labels}；本地开发（公司网络）直接调 OneAPI（labelBatch）。
-// DeepSeek 是推理模型：max_tokens 太小会返回空内容，每条给 ~220 token 预算。
-import { Inject, Injectable } from '@nestjs/common';
-import { BRAND_KEYS, DIRECTIONS, MODULES, PROMPT_VERSION, SENTIMENTS, SIGNAL_TYPES } from '@medo-radar/shared';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+// AI 打标 v2：相关 → 有用 → 信号类型 / 话题短句 / 产品 / 摘要 / 原话。提示词在策略中心可改（{{PRODUCTS}} 由产品名单渲染）。
+// 规则预筛：正文和标题都不含任何产品别名 / 领域词的 Reddit / YouTube / 订阅源记录不送模型，直接记一条 relevant=0 的规则标签，省钱。
+import { Injectable } from '@nestjs/common';
+import { MODULES, PROMPT_VERSION, SENTIMENTS, SIGNAL_TYPES, TOPIC_KINDS } from '@medo-radar/shared';
+import { z } from 'zod';
 import type { Row } from '../clickhouse/clickhouse.service';
-import { APP_CONFIG, type AppConfig } from '../config/config';
+import { LlmService } from '../llm/llm.service';
 import { StoreService } from '../mentions/store.service';
 import { label, type Label } from '../mentions/types';
+import { DOMAIN_TERMS } from '../strategy/defaults';
+import { StrategyService } from '../strategy/strategy.service';
 
 export { PROMPT_VERSION };
-// 规则预筛：正文和标题都不含任何品牌词 / 赛道词的记录不送模型，直接记一条 relevant=0 的规则标签。
 export const RULE_MODEL = 'rule/no-term';
-export const TERMS = ['medo', 'miaoda', '秒哒', 'lovable', 'bolt.new', 'boltnew', 'bolt new', 'v0.dev', 'v0.app', 'v0 ', 'replit', 'base44',
-  'manus', 'emergent', 'vibe cod', 'vibecod', 'app builder', 'ai builder', 'no-code', 'nocode', 'no code', 'website builder',
-  'generate an app', 'build an app', 'build apps', 'ai coding', 'cursor', 'claude code', 'codex', 'windsurf', 'copilot'];
+export const PREFILTER_PLATFORMS = new Set(['reddit', 'reddit_comment', 'youtube', 'feed', 'producthunt']);
 
-export function termHit(row: Row): boolean {
+export function termHit(row: Row, terms: readonly string[]): boolean {
   const blob = `${row.title ?? ''} ${row.text ?? ''} ${row.community ?? ''}`.toLowerCase();
-  return TERMS.some((t) => blob.includes(t));
+  return terms.some((t) => blob.includes(t));
 }
 
-/** 拆成 [送模型的行, 直接写规则标签的 Label]。评论继承父帖相关性，changelog / 官号 / X 一律送模型。 */
-export function rulePrefilter(rows: Row[], version = PROMPT_VERSION): [Row[], Label[]] {
+/** 拆成 [送模型的行, 直接写规则标签的 Label]。X / 更新日志 / HN 一律送模型（本身就是按词抓的）。 */
+export function rulePrefilter(rows: Row[], terms: readonly string[] = DOMAIN_TERMS, version = PROMPT_VERSION): [Row[], Label[]] {
   const keep: Row[] = [], rules: Label[] = [];
   for (const r of rows) {
-    if ((r.platform === 'reddit' || r.platform === 'youtube') && !termHit(r)) {
-      rules.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, confidence: 1, brand: 'other', summary_zh: '规则：正文不含任何品牌或赛道词', model: RULE_MODEL, prompt_version: version }));
+    if (PREFILTER_PLATFORMS.has(String(r.platform)) && !termHit(r, terms)) {
+      rules.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, confidence: 1, brand: 'other', summary_zh: '规则：正文不含任何产品或领域词', model: RULE_MODEL, prompt_version: version }));
     } else keep.push(r);
   }
   return [keep, rules];
@@ -39,59 +36,62 @@ export function packItems(rows: Row[], maxChars = 1200): string {
     let metrics: any = r.metrics ?? {};
     if (typeof metrics === 'string') { try { metrics = JSON.parse(metrics); } catch { metrics = {}; } }
     return {
-      id: `${r.platform}:${r.external_id}`, platform: r.platform, kind: r.kind ?? '', hint_brand: r.brand_hint ?? '', community: r.community ?? '',
+      id: `${r.platform}:${r.external_id}`, platform: r.platform, kind: r.kind ?? '', hint_product: r.brand_hint ?? '', community: r.community ?? '', author: String(r.author ?? '').slice(0, 40),
       engagement: Object.fromEntries(Object.entries(metrics).filter(([, v]) => v)), title: String(r.title ?? '').slice(0, 200), text: String(r.text ?? '').slice(0, maxChars),
     };
   }));
 }
 
-export function parseLabels(raw: string, rows: { platform: string; external_id: string }[], model: string, version = PROMPT_VERSION): Label[] {
-  const m = /\[[\s\S]*\]/.exec(raw);
-  if (!m) return [];
-  let arr: any[];
-  try { arr = JSON.parse(m[0]); } catch { return []; }
-  if (!Array.isArray(arr)) return [];
-  const byId = new Map(rows.map((r) => [`${r.platform}:${r.external_id}`, r]));
-  const out: Label[] = [];
-  for (const it of arr) {
-    const r = byId.get(String(it?.id ?? ''));
-    if (!r) continue;
-    const brand = String(it.brand ?? '').toLowerCase();
-    out.push(label({
-      platform: r.platform, external_id: r.external_id, relevant: Boolean(it.relevant), confidence: Number(it.confidence ?? 0) || 0,
-      brand: (BRAND_KEYS as readonly string[]).includes(brand) ? brand : 'other',
-      sentiment: (SENTIMENTS as readonly string[]).includes(it.sentiment) ? it.sentiment : 'neutral',
-      signal_type: (SIGNAL_TYPES as readonly string[]).includes(it.signal_type) ? it.signal_type : '',
-      direction: (DIRECTIONS as readonly string[]).includes(it.direction) ? it.direction : 'neutral',
-      impact: Math.trunc(Number(it.impact ?? 2)) || 2, module: (MODULES as readonly string[]).includes(it.module) ? it.module : '',
-      summary_zh: String(it.summary_zh ?? '').slice(0, 120), pain_point: String(it.pain_point ?? '').slice(0, 120),
-      has_comparison: Boolean(it.has_comparison), model, prompt_version: version,
-    }));
-  }
-  return out;
+const str = (n: number) => z.string().catch('').transform((s) => s.slice(0, n));
+export const LabelItemSchema = z.object({
+  id: z.string(),
+  relevant: z.boolean().catch(false), useful: z.boolean().catch(false), why_useful: str(120),
+  brand: z.string().catch('other'), products: z.array(z.string()).catch([]),
+  sentiment: z.enum(SENTIMENTS).catch('neutral'), signal_type: z.enum(SIGNAL_TYPES).catch('其他'),
+  topic: str(120), module: z.enum(MODULES).catch('其他'), impact: z.number().catch(2),
+  summary_zh: str(160), quote: str(300), quote_zh: str(300), has_comparison: z.boolean().catch(false),
+});
+export const LabelBatchSchema = z.object({ items: z.array(LabelItemSchema) });
+export type LabelItem = z.infer<typeof LabelItemSchema>;
+
+export function toLabel(it: LabelItem, row: { platform: string; external_id: string }, aliases: Map<string, string>, model: string, version: string): Label {
+  const products = [...new Set(it.products.map((p) => p.toLowerCase().trim()).filter(Boolean))].map((p) => aliases.get(p) ?? p).slice(0, 10);
+  let brand = it.brand.toLowerCase().trim();
+  if (brand !== 'industry' && brand !== 'other') brand = aliases.get(brand) ?? (products.find((p) => aliases.has(p)) ?? 'other');
+  const clusterable = (TOPIC_KINDS as readonly string[]).includes(it.signal_type);
+  const useful = it.relevant && it.useful;
+  return label({
+    platform: row.platform, external_id: row.external_id, relevant: it.relevant, useful, why_useful: useful ? it.why_useful : '', confidence: it.relevant ? 0.8 : 0.9,
+    brand: it.relevant ? brand : 'other', products, sentiment: it.sentiment, signal_type: it.relevant ? it.signal_type : '',
+    impact: Math.max(1, Math.min(10, Math.trunc(it.impact) || 2)), module: it.relevant && it.module !== '其他' ? it.module : (it.relevant ? '其他' : ''),
+    summary_zh: it.summary_zh, topic: useful && clusterable ? it.topic : '', quote: it.quote, quote_zh: it.quote_zh, has_comparison: it.has_comparison, model, prompt_version: version,
+  });
 }
 
 @Injectable()
 export class LabelingService {
-  private readonly promptDir: string;
-  constructor(@Inject(APP_CONFIG) private readonly cfg: AppConfig, private readonly store: StoreService) {
-    this.promptDir = cfg.MEDO_RADAR_PROMPT_DIR || join(__dirname, '..', '..', 'prompts');
+  constructor(private readonly store: StoreService, private readonly llm: LlmService, private readonly strategy: StrategyService) {}
+
+  async terms(): Promise<string[]> {
+    const out = new Set(DOMAIN_TERMS);
+    for (const p of await this.strategy.products(false)) { out.add(p.name); out.add(p.label.toLowerCase()); for (const a of p.aliases) out.add(a.toLowerCase()); }
+    return [...out].filter((t) => t.length >= 3);
+  }
+  async systemPrompt(): Promise<string> {
+    const products = (await this.strategy.products(false)).map((p) => `- ${p.name}：${p.label}${p.is_own ? '（我们自己）' : ''}，别名 ${p.aliases.join(' / ') || '无'}`).join('\n');
+    return (await this.strategy.prompt('enrich')).replace('{{PRODUCTS}}', products);
   }
 
-  promptText(version = PROMPT_VERSION): string {
-    if (!/^enrich_v\d+$/.test(version)) throw new Error('bad prompt version');
-    const p = join(this.promptDir, `${version}.md`);
-    if (!existsSync(p)) throw new Error('unknown prompt version');
-    return readFileSync(p, 'utf8');
-  }
-
-  /** 取 limit 条需要模型判定的记录：先规则预筛，不含任何品牌 / 赛道词的直接写规则标签，最多 maxRounds 轮。 */
-  async unlabeledForModel(limit = 40, promptVersion?: string, maxRounds = 8): Promise<Row[]> {
+  /** 取 limit 条需要模型判定的记录：先规则预筛，不含任何产品 / 领域词的直接写规则标签，最多 maxRounds 轮。 */
+  async unlabeledForModel(limit = 40, maxRounds = 8): Promise<Row[]> {
+    const terms = await this.terms();
     const out: Row[] = [];
+    const seen = new Set<string>();
     for (let i = 0; i < maxRounds; i++) {
-      const rows = await this.store.unlabeled(Math.max(limit * 4, 200), promptVersion);
+      const rows = (await this.store.unlabeled(Math.max(limit * 4, 200), PROMPT_VERSION)).filter((r) => !seen.has(`${r.platform}:${r.external_id}`));
       if (!rows.length) break;
-      const [keep, rules] = rulePrefilter(rows);
+      for (const r of rows) seen.add(`${r.platform}:${r.external_id}`);
+      const [keep, rules] = rulePrefilter(rows, terms);
       if (rules.length) await this.store.upsertLabels(rules);
       out.push(...keep);
       if (out.length >= limit || !rules.length) break;
@@ -99,25 +99,45 @@ export class LabelingService {
     return out.slice(0, limit);
   }
 
-  /** 直接调 OpenAI 兼容接口（OneAPI）。主模型偶发超时 / 5xx，重试一次再兜底。 */
-  async labelBatch(rows: Row[], model = 'DeepSeek-V4.1-Flash', fallback = 'auto-内部', version = PROMPT_VERSION): Promise<[Label[], Record<string, unknown>]> {
-    if (!this.cfg.MEDO_ONEAPI_KEY) throw new Error('缺 MEDO_ONEAPI_KEY');
-    const body: Record<string, unknown> = { model, temperature: 0.1, max_tokens: 220 * rows.length + 400,
-      messages: [{ role: 'system', content: this.promptText(version) }, { role: 'user', content: packItems(rows) }] };
-    let lastErr = '';
-    for (const m of [model, model, fallback]) {
-      body.model = m;
-      let r: Response;
-      try {
-        r = await fetch(`${this.cfg.MEDO_RADAR_ONEAPI_ENDPOINT}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${this.cfg.MEDO_ONEAPI_KEY}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(240_000) });
-      } catch (e) { lastErr = `${m}: ${(e as Error).message}`; continue; }
-      if (!r.ok) { lastErr = `${m}: HTTP ${r.status} ${(await r.text()).slice(0, 200)}`; continue; }
-      const d: any = await r.json();
-      const content: string = d.choices?.[0]?.message?.content ?? '';
-      const labels = parseLabels(content, rows as any, d.model ?? m, version);
-      if (labels.length) return [labels, { ...d.usage, model: d.model ?? m }];
-      lastErr = `${m}: 无法解析输出 ${JSON.stringify(content.slice(0, 120))}`;
+  async labelBatch(rows: Row[]): Promise<[Label[], Record<string, unknown>]> {
+    if (!rows.length) return [[], {}];
+    const aliases = await this.strategy.aliasMap();
+    const system = await this.systemPrompt();
+    const r = await this.llm.object(LabelBatchSchema, system, packItems(rows), { maxOutputTokens: Math.min(16000, 320 * rows.length + 800), task: 'label', thinking: false });
+    const byId = new Map(rows.map((x) => [`${x.platform}:${x.external_id}`, x as { platform: string; external_id: string }]));
+    const labels: Label[] = [];
+    for (const it of r.value.items) { const row = byId.get(it.id); if (row) labels.push(toLabel(it, row, aliases, r.usage.model, PROMPT_VERSION)); }
+    return [labels, { ...r.usage, returned: r.value.items.length, matched: labels.length }];
+  }
+
+  /** 把积压的全部打完：每轮取 label_batch × label_concurrency 条，切成几批并行调模型，最多 maxBatches 批。 */
+  async labelPending(maxBatches?: number): Promise<Record<string, unknown>> {
+    const b = await this.strategy.budget();
+    const batch = Number(b.label_batch || 40), max = maxBatches ?? Number(b.label_max_batches_per_run || 40), conc = Math.max(1, Math.min(8, Number(b.label_concurrency || 4)));
+    const stats = { batches: 0, labeled: 0, relevant: 0, useful: 0, tokens_in: 0, tokens_out: 0, cost_usd: 0, errors: [] as string[] };
+    const cap = Number(b.monthly_cap_usd || 0);
+    if (cap > 0 && (await this.store.monthSpend()) >= cap) return { ...stats, skipped: 'budget', remaining: await this.store.unlabeledCount(PROMPT_VERSION) };
+    while (stats.batches < max && stats.errors.length < 3) {
+      const want = Math.min(conc, max - stats.batches);
+      const rows = await this.unlabeledForModel(batch * want);
+      if (!rows.length) break;
+      const chunks: Row[][] = [];
+      for (let i = 0; i < rows.length; i += batch) chunks.push(rows.slice(i, i + batch));
+      const results = await Promise.allSettled(chunks.map((c) => this.labelBatch(c)));
+      for (let i = 0; i < chunks.length; i++) {
+        const res = results[i];
+        if (res.status === 'rejected') { stats.errors.push(String((res.reason as Error)?.message ?? res.reason).slice(0, 300)); continue; }
+        const [labels, usage] = res.value;
+        // 模型漏掉的条目：写一条低置信度的空标签，避免死循环重复送
+        const got = new Set(labels.map((l) => `${l.platform}:${l.external_id}`));
+        for (const r of chunks[i]) if (!got.has(`${r.platform}:${r.external_id}`)) labels.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, confidence: 0, brand: 'other', summary_zh: '模型未返回该条', model: String(usage.model ?? 'unknown'), prompt_version: PROMPT_VERSION }));
+        stats.labeled += await this.store.upsertLabels(labels);
+        stats.relevant += labels.filter((l) => l.relevant).length; stats.useful += labels.filter((l) => l.useful).length;
+        stats.tokens_in += Number(usage.tokens_in ?? 0); stats.tokens_out += Number(usage.tokens_out ?? 0); stats.cost_usd += Number(usage.cost_usd ?? 0);
+        stats.batches++;
+      }
     }
-    return [[], { error: lastErr }];
+    stats.cost_usd = Math.round(stats.cost_usd * 1e4) / 1e4;
+    return { ...stats, remaining: await this.store.unlabeledCount(PROMPT_VERSION) };
   }
 }

@@ -1,0 +1,69 @@
+// 任务记录：每次采集 / 打标 / 归并 / 简报 / 复盘一行 tasks，跑的时候 status=running，结束回填输出、耗时、费用与 token。
+// 同类任务不并行（进程内锁；线上单副本 Recreate，够用）。
+import { Injectable } from '@nestjs/common';
+import type { Task } from '@medo-radar/shared';
+import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
+import { esc, newRunId } from '../common/util';
+import { LlmService } from '../llm/llm.service';
+import { StoreService } from '../mentions/store.service';
+import { TaskContext, type RunState } from './task-context';
+
+export class TaskBusyError extends Error { constructor(kind: string) { super(`任务 ${kind} 正在运行`); } }
+
+@Injectable()
+export class TasksService {
+  private readonly running = new Set<string>();
+  constructor(private readonly db: ClickHouseService, private readonly store: StoreService, private readonly ctx: TaskContext, private readonly llm: LlmService) {}
+  private get d() { return this.db.database; }
+
+  isRunning(kind: string): boolean { return this.running.has(kind); }
+
+  /**
+   * 跑一个任务。detached=true 时只等「running」行写完就返回 run_id，任务在后台继续（网页手动触发用，避免被 Ingress 120s 超时切断）；
+   * 锁的加与释放在同一个 try/finally 里，首次写库失败也不会把 kind 永久锁死。
+   */
+  async run<T>(kind: string, trigger: string, input: unknown, fn: (state: RunState) => Promise<T>, opts: { detached?: boolean } = {}): Promise<{ run_id: string; output: T; cost_usd: number; ms: number; detached?: boolean }> {
+    if (this.running.has(kind)) throw new TaskBusyError(kind);
+    this.running.add(kind);
+    const state: RunState = { runId: newRunId(kind.replace(/_/g, '')), kind, tokens_in: 0, tokens_out: 0, cost_usd: 0, llm_calls: 0, notes: [] };
+    const started = new Date();
+    try { await this.write(state, 'running', trigger, input, null, '', started, null); } catch (e) { this.running.delete(kind); throw e; }
+    const body = async () => {
+      try {
+        const output = await this.ctx.run(state, () => fn(state));
+        if (state.llm_calls) await this.store.recordUsage('llm', kind, '', state.llm_calls, 0, state.runId, this.llmCost(state), '', [state.tokens_in, state.tokens_out]);
+        await this.write(state, 'done', trigger, input, output, '', started, new Date());
+        return { run_id: state.runId, output, cost_usd: state.cost_usd, ms: Date.now() - started.getTime() };
+      } catch (e) {
+        const msg = `${(e as Error).name}: ${String((e as Error).message).slice(0, 1000)}`;
+        if (state.llm_calls) await this.store.recordUsage('llm', kind, '', state.llm_calls, 0, state.runId, this.llmCost(state), '', [state.tokens_in, state.tokens_out]).catch(() => undefined);
+        await this.write(state, 'failed', trigger, input, null, msg, started, new Date()).catch(() => undefined);
+        throw e;
+      } finally { this.running.delete(kind); }
+    };
+    if (!opts.detached) return body();
+    body().catch(() => undefined);
+    return { run_id: state.runId, output: null as T, cost_usd: 0, ms: 0, detached: true };
+  }
+  /** LLM 费用按当前预算里的单价算（state.cost_usd 还含采集费用，不能直接用）。 */
+  private llmCost(s: RunState): number { return this.llm.cost(s.tokens_in, s.tokens_out); }
+
+  private write(s: RunState, status: string, trigger: string, input: unknown, output: unknown, error: string, started: Date, finished: Date | null) {
+    return this.db.insert('tasks', [{ run_id: s.runId, kind: s.kind, status, trigger, input: JSON.stringify(input ?? {}).slice(0, 20000), output: JSON.stringify(output ?? {}).slice(0, 60000),
+      error, cost_usd: Math.round(s.cost_usd * 1e5) / 1e5, tokens_in: s.tokens_in, tokens_out: s.tokens_out, started_at: started, finished_at: finished, updated_at: new Date() }]);
+  }
+
+  async list(limit = 50, kind = ''): Promise<Task[]> {
+    const rows = await this.db.query<Row>(`SELECT run_id, argMax(kind, updated_at) AS kind, argMax(status, updated_at) AS status, argMax(trigger, updated_at) AS trigger, argMax(input, updated_at) AS input,
+        argMax(output, updated_at) AS output, argMax(error, updated_at) AS error, argMax(cost_usd, updated_at) AS cost_usd, argMax(tokens_in, updated_at) AS tokens_in, argMax(tokens_out, updated_at) AS tokens_out,
+        min(started_at) AS started_first, argMax(finished_at, updated_at) AS finished_at
+      FROM ${this.d}.tasks GROUP BY run_id ${kind ? `HAVING kind = '${esc(kind)}'` : ''} ORDER BY started_first DESC LIMIT ${Math.trunc(limit)}`);
+    return rows.map(({ started_first, ...r }) => ({ ...r, started_at: started_first, cost_usd: Number(r.cost_usd), tokens_in: Number(r.tokens_in), tokens_out: Number(r.tokens_out) })) as unknown as Task[];
+  }
+  async get(runId: string): Promise<Task | undefined> {
+    const rows = await this.list(1000);
+    return rows.find((t) => t.run_id === runId);
+  }
+  /** 最近一次成功的某类任务，简报页 / 首页显示「数据更新于」。 */
+  async lastDone(kind: string): Promise<Task | undefined> { return (await this.list(1, kind)).find((t) => t.status === 'done'); }
+}

@@ -1,0 +1,47 @@
+// 进程内定时任务（替代 K8s CronJob）。线上单副本 Recreate，MEDO_RADAR_SCHEDULER=0 时不注册（见 app.module）。
+// 不依赖 cron 库：每分钟醒一次，按 UTC 的「时:分」匹配。时间全是 UTC：
+//   每小时 :07 跑 hourly；16:00（北京 00:00）跑 daily 采集；00:30（北京 08:30）出简报 + 复盘。
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { PipelineService } from './pipeline.service';
+
+export type Schedule = { name: string; hour: number | '*'; minute: number; run: () => Promise<unknown> };
+
+export function due(s: Schedule, now: Date): boolean {
+  return now.getUTCMinutes() === s.minute && (s.hour === '*' || now.getUTCHours() === s.hour);
+}
+
+@Injectable()
+export class SchedulerService implements OnModuleInit, OnModuleDestroy {
+  private readonly log = new Logger('scheduler');
+  private timer?: NodeJS.Timeout;
+  private lastKey = '';
+  readonly schedules: Schedule[];
+  constructor(private readonly pipeline: PipelineService) {
+    this.schedules = [
+      { name: 'hourly', hour: '*', minute: 7, run: () => this.pipeline.hourly() },
+      { name: 'daily', hour: 16, minute: 0, run: () => this.pipeline.daily() },
+      { name: 'morning', hour: 0, minute: 30, run: () => this.pipeline.morning() },
+    ];
+  }
+
+  onModuleInit() {
+    this.timer = setInterval(() => this.tick(new Date()), 20_000);
+    this.timer.unref();
+    this.log.log('定时任务已注册：hourly :07 / daily 16:00Z / morning 00:30Z');
+  }
+  onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
+
+  /** 同一分钟只触发一次；任务本身不 await，互相不阻塞（同类任务由 TasksService 的锁防并发）。 */
+  tick(now: Date): string[] {
+    const key = now.toISOString().slice(0, 16);
+    if (key === this.lastKey) return [];
+    this.lastKey = key;
+    const fired: string[] = [];
+    for (const s of this.schedules) {
+      if (!due(s, now)) continue;
+      fired.push(s.name);
+      s.run().then((r) => this.log.log(`${s.name} 完成 ${JSON.stringify(r).slice(0, 300)}`)).catch((e) => this.log.error(`${s.name} 失败: ${(e as Error).message}`));
+    }
+    return fired;
+  }
+}

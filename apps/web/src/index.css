@@ -1,116 +1,155 @@
 @import "tailwindcss";
+@import "./styles/base.css" layer(base);
+@import "./styles/components.css" layer(components);
 
 /*
   MeDo 雷达 设计系统 · 令牌
-  参考 grok.com（2026-09-17 抓取的 Tailwind v4 主题）：暖灰中性色、按层级命名的 surface / border / fg、
-  按钮用透明底 + 悬停淡黑，圆角 12px 为主，正文 15px/1.5。
-  字体不复制 grok 的私有字体，用 Inter；等宽用 IBM Plex Mono，都本地或系统回退。
-  颜色统一用 HSL 三元组存在 --*-raw，再用 hsl() 组合，方便透明度变体。
+  色板 / 圆角 / 字体参考 grok.com（暖灰中性色、按层级命名的 surface / border / fg、透明底按钮）。
+  尺寸层级按 C 端产品定：正文 16px、侧栏项 44px 高 + 20px 图标、卡片留白 20/24、页面最大宽 1200。
+  字体用 Inter（系统回退），等宽 IBM Plex Mono。颜色统一 HSL，方便透明度变体。
 */
 @theme {
-  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-
-  --text-xs: 12px;  --text-xs--line-height: 16px;
-  --text-sm: 13px;  --text-sm--line-height: 18px;
-  --text-base: 15px; --text-base--line-height: 22.5px;
-  --text-lg: 17px;  --text-lg--line-height: 24px;
-  --text-xl: 20px;  --text-xl--line-height: 28px;
-  --text-2xl: 24px; --text-2xl--line-height: 32px;
-  --text-3xl: 30px; --text-3xl--line-height: 36px;
-
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
-  --radius-xl: 16px;
-  --radius-2xl: 24px;
-
-  --tracking-tight: -0.025em;
-  --default-transition-duration: 150ms;
-  --default-transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
-
-  /* 暖灰中性色（来自 grok neutral / warm-gray 家族，HSL 三元组） */
-  --color-neutral-50: hsl(30 15% 97%);
-  --color-neutral-100: hsl(20 11% 95%);
-  --color-neutral-150: hsl(24 8% 92%);
-  --color-neutral-200: hsl(30 3% 87%);
-  --color-neutral-250: hsl(30 3% 80%);
-  --color-neutral-300: hsl(30 1% 62%);
-  --color-neutral-400: hsl(30 2% 52%);
-  --color-neutral-500: hsl(30 1% 38%);
-  --color-neutral-600: hsl(30 1% 29%);
-  --color-neutral-700: hsl(30 1% 21%);
-  --color-neutral-800: hsl(30 1% 14%);
-  --color-neutral-900: hsl(30 1% 10%);
-  --color-neutral-950: hsl(30 1% 6%);
-  --color-neutral-1000: hsl(30 1% 2%);
-
-  /* 功能色（grok 的 fg-* 语义色对应色阶） */
-  --color-success: hsl(142 45% 38%);
-  --color-danger: hsl(4 72% 50%);
-  --color-warning: hsl(45 100% 29%);
-  --color-info: hsl(222 100% 55%);
-  --color-accent: hsl(22 100% 52%);          /* grok --solar，用于强调与 MeDo 自有品牌 */
-
-  /* 信号类型六色，以及品牌区分色（图表与标签用，符合暗色模式下可读） */
-  --color-signal-demand: hsl(222 90% 56%);
-  --color-signal-blocker: hsl(4 72% 50%);
-  --color-signal-pricing: hsl(45 100% 40%);
-  --color-signal-sentiment: hsl(142 45% 40%);
-  --color-signal-competitor: hsl(262 60% 55%);
-  --color-signal-industry: hsl(190 70% 40%);
-
-  /* 语义层：浅色默认 */
-  --color-surface-base: hsl(0 0% 99%);
-  --color-surface-inset: hsl(30 15% 97%);
-  --color-surface-l1: hsl(30 15% 97%);
-  --color-surface-l1-hover: hsl(20 11% 95%);
-  --color-surface-l2: hsl(20 11% 95%);
-  --color-surface-l3: hsl(24 8% 92%);
-  --color-surface-elevated: hsl(0 0% 100%);
-  --color-surface-invert: hsl(30 1% 2%);
-  --color-border-l1: hsl(0 0% 2% / 6%);
-  --color-border-l2: hsl(0 0% 2% / 10%);
-  --color-border-l3: hsl(0 0% 2% / 15%);
-  --color-fg-primary: hsl(30 1% 2%);
-  --color-fg-secondary: hsl(30 1% 38%);
-  --color-fg-tertiary: hsl(30 2% 52%);
-  --color-fg-quaternary: hsl(30 1% 62%);
-  --color-fg-invert: hsl(0 0% 99%);
-  --color-fg-link: hsl(222 100% 45%);
-  --color-ring: hsl(30 2% 52%);
-  --color-button-filled: hsl(30 1% 2%);
-  --color-button-filled-hover: hsl(30 1% 14%);
-  --color-button-ghost-hover: hsl(0 0% 2% / 4%);
-  --color-button-ghost-active: hsl(0 0% 2% / 8%);
-  --color-button-secondary: hsl(0 0% 2% / 4%);
-  --color-button-secondary-hover: hsl(0 0% 2% / 6%);
-  --color-overlay: hsl(0 0% 2% / 20%);
-  --color-highlight: hsl(222 100% 55% / 12%);
+    /* 字体 */
+    --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    /* 字号与行高 */
+    --text-xs: 12px;
+    --text-xs--line-height: 16px;
+    --text-sm: 14px;
+    --text-sm--line-height: 20px;
+    --text-base: 16px;
+    --text-base--line-height: 24px;
+    --text-lg: 18px;
+    --text-lg--line-height: 26px;
+    --text-xl: 22px;
+    --text-xl--line-height: 30px;
+    --text-2xl: 28px;
+    --text-2xl--line-height: 36px;
+    --text-3xl: 34px;
+    --text-3xl--line-height: 40px;
+    /* 圆角 */
+    --radius-sm: 6px;
+    --radius-md: 8px;
+    --radius-lg: 12px;
+    --radius-xl: 16px;
+    --radius-2xl: 20px;
+    /* 字距与动效 */
+    --tracking-tight: -0.02em;
+    --default-transition-duration: 150ms;
+    --default-transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+    /* 暖灰中性色 */
+    --color-neutral-50: hsl(30 15% 97%);
+    --color-neutral-100: hsl(20 11% 95%);
+    --color-neutral-150: hsl(24 8% 92%);
+    --color-neutral-200: hsl(30 3% 87%);
+    --color-neutral-250: hsl(30 3% 80%);
+    --color-neutral-300: hsl(30 1% 62%);
+    --color-neutral-400: hsl(30 2% 52%);
+    --color-neutral-500: hsl(30 1% 38%);
+    --color-neutral-600: hsl(30 1% 29%);
+    --color-neutral-700: hsl(30 1% 21%);
+    --color-neutral-800: hsl(30 1% 14%);
+    --color-neutral-900: hsl(30 1% 10%);
+    --color-neutral-950: hsl(30 1% 6%);
+    --color-neutral-1000: hsl(30 1% 2%);
+    /* 功能色 */
+    --color-success: hsl(142 45% 38%);
+    --color-danger: hsl(4 72% 50%);
+    --color-warning: hsl(38 95% 40%);
+    --color-info: hsl(222 100% 55%);
+    /* grok --solar：强调与 MeDo 自有品牌 */
+    --color-accent: hsl(22 100% 52%);
+    /* 信号类型色 */
+    --color-signal-demand: hsl(222 90% 56%);
+    --color-signal-blocker: hsl(4 72% 50%);
+    --color-signal-move: hsl(262 60% 55%);
+    --color-signal-event: hsl(190 70% 40%);
+    --color-signal-learn: hsl(142 45% 40%);
+    --color-signal-voice: hsl(38 95% 45%);
+    /* 语义层：浅色默认 */
+    --color-surface-base: hsl(0 0% 99%);
+    --color-surface-inset: hsl(30 15% 97%);
+    --color-surface-l1: hsl(30 15% 97%);
+    --color-surface-l1-hover: hsl(20 11% 95%);
+    --color-surface-l2: hsl(20 11% 95%);
+    --color-surface-l3: hsl(24 8% 92%);
+    --color-surface-elevated: hsl(0 0% 100%);
+    --color-surface-invert: hsl(30 1% 2%);
+    --color-border-l1: hsl(0 0% 2% / 6%);
+    --color-border-l2: hsl(0 0% 2% / 10%);
+    --color-border-l3: hsl(0 0% 2% / 15%);
+    --color-fg-primary: hsl(30 1% 2%);
+    --color-fg-secondary: hsl(30 1% 38%);
+    --color-fg-tertiary: hsl(30 2% 52%);
+    --color-fg-quaternary: hsl(30 1% 62%);
+    --color-fg-invert: hsl(0 0% 99%);
+    --color-fg-link: hsl(222 100% 45%);
+    --color-ring: hsl(30 2% 52%);
+    --color-button-filled: hsl(30 1% 2%);
+    --color-button-filled-hover: hsl(30 1% 14%);
+    --color-button-ghost-hover: hsl(0 0% 2% / 4%);
+    --color-button-ghost-active: hsl(0 0% 2% / 8%);
+    --color-button-secondary: hsl(0 0% 2% / 4%);
+    --color-button-secondary-hover: hsl(0 0% 2% / 6%);
+    --color-overlay: hsl(0 0% 2% / 20%);
+    --color-highlight: hsl(222 100% 55% / 12%);
 }
 
 /* 暗色：跟随系统，或 <html data-theme="dark">；显式 data-theme="light" 时强制浅色 */
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 :root:not([data-theme="light"]) {
-  @media (prefers-color-scheme: dark) {
+    @media (prefers-color-scheme: dark) {
+        --color-surface-base: hsl(30 1% 6%);
+        --color-surface-inset: hsl(30 1% 2%);
+        --color-surface-l1: hsl(30 1% 8%);
+        --color-surface-l1-hover: hsl(30 1% 14%);
+        --color-surface-l2: hsl(30 1% 10%);
+        --color-surface-l3: hsl(30 1% 21%);
+        --color-surface-elevated: hsl(30 1% 10%);
+        --color-surface-invert: hsl(0 0% 99%);
+        --color-border-l1: hsl(0 0% 99% / 8%);
+        --color-border-l2: hsl(0 0% 99% / 14%);
+        --color-border-l3: hsl(0 0% 99% / 20%);
+        --color-fg-primary: hsl(0 0% 99%);
+        --color-fg-secondary: hsl(30 1% 70%);
+        --color-fg-tertiary: hsl(30 2% 55%);
+        --color-fg-quaternary: hsl(30 1% 40%);
+        --color-fg-invert: hsl(30 1% 2%);
+        --color-fg-link: hsl(221 100% 72%);
+        --color-ring: hsl(30 1% 38%);
+        --color-button-filled: hsl(0 0% 99%);
+        --color-button-filled-hover: hsl(30 3% 87%);
+        --color-button-ghost-hover: hsl(0 0% 99% / 8%);
+        --color-button-ghost-active: hsl(0 0% 99% / 10%);
+        --color-button-secondary: hsl(0 0% 99% / 8%);
+        --color-button-secondary-hover: hsl(0 0% 99% / 10%);
+        --color-overlay: hsl(0 0% 2% / 50%);
+        --color-highlight: hsl(0 0% 99% / 20%);
+        --color-warning: hsl(38 95% 60%);
+        --color-success: hsl(142 45% 55%);
+        --color-danger: hsl(4 80% 65%);
+    }
+}
+
+:root[data-theme="dark"] {
     --color-surface-base: hsl(30 1% 6%);
     --color-surface-inset: hsl(30 1% 2%);
     --color-surface-l1: hsl(30 1% 8%);
     --color-surface-l1-hover: hsl(30 1% 14%);
     --color-surface-l2: hsl(30 1% 10%);
     --color-surface-l3: hsl(30 1% 21%);
-    --color-surface-elevated: hsl(30 1% 21%);
+    --color-surface-elevated: hsl(30 1% 10%);
     --color-surface-invert: hsl(0 0% 99%);
     --color-border-l1: hsl(0 0% 99% / 8%);
     --color-border-l2: hsl(0 0% 99% / 14%);
     --color-border-l3: hsl(0 0% 99% / 20%);
     --color-fg-primary: hsl(0 0% 99%);
-    --color-fg-secondary: hsl(30 1% 62%);
-    --color-fg-tertiary: hsl(30 2% 52%);
-    --color-fg-quaternary: hsl(30 1% 38%);
+    --color-fg-secondary: hsl(30 1% 70%);
+    --color-fg-tertiary: hsl(30 2% 55%);
+    --color-fg-quaternary: hsl(30 1% 40%);
     --color-fg-invert: hsl(30 1% 2%);
-    --color-fg-link: hsl(221 100% 70%);
+    --color-fg-link: hsl(221 100% 72%);
     --color-ring: hsl(30 1% 38%);
     --color-button-filled: hsl(0 0% 99%);
     --color-button-filled-hover: hsl(30 3% 87%);
@@ -120,72 +159,90 @@
     --color-button-secondary-hover: hsl(0 0% 99% / 10%);
     --color-overlay: hsl(0 0% 2% / 50%);
     --color-highlight: hsl(0 0% 99% / 20%);
-  }
-}
-:root[data-theme="dark"] {
-  --color-surface-base: hsl(30 1% 6%);
-  --color-surface-inset: hsl(30 1% 2%);
-  --color-surface-l1: hsl(30 1% 8%);
-  --color-surface-l1-hover: hsl(30 1% 14%);
-  --color-surface-l2: hsl(30 1% 10%);
-  --color-surface-l3: hsl(30 1% 21%);
-  --color-surface-elevated: hsl(30 1% 21%);
-  --color-surface-invert: hsl(0 0% 99%);
-  --color-border-l1: hsl(0 0% 99% / 8%);
-  --color-border-l2: hsl(0 0% 99% / 14%);
-  --color-border-l3: hsl(0 0% 99% / 20%);
-  --color-fg-primary: hsl(0 0% 99%);
-  --color-fg-secondary: hsl(30 1% 62%);
-  --color-fg-tertiary: hsl(30 2% 52%);
-  --color-fg-quaternary: hsl(30 1% 38%);
-  --color-fg-invert: hsl(30 1% 2%);
-  --color-fg-link: hsl(221 100% 70%);
-  --color-ring: hsl(30 1% 38%);
-  --color-button-filled: hsl(0 0% 99%);
-  --color-button-filled-hover: hsl(30 3% 87%);
-  --color-button-ghost-hover: hsl(0 0% 99% / 8%);
-  --color-button-ghost-active: hsl(0 0% 99% / 10%);
-  --color-button-secondary: hsl(0 0% 99% / 8%);
-  --color-button-secondary-hover: hsl(0 0% 99% / 10%);
-  --color-overlay: hsl(0 0% 2% / 50%);
-  --color-highlight: hsl(0 0% 99% / 20%);
-}
-
-@layer base {
-  html { color-scheme: light dark; }
-  body {
-    @apply bg-surface-base text-fg-primary font-sans text-base antialiased;
-    -webkit-font-smoothing: antialiased;
-  }
-  ::selection { background: var(--color-highlight); }
-  :focus-visible { outline: 2px solid var(--color-ring); outline-offset: 2px; border-radius: var(--radius-sm); }
-  @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
-  }
+    --color-warning: hsl(38 95% 60%);
+    --color-success: hsl(142 45% 55%);
+    --color-danger: hsl(4 80% 65%);
 }
 
 /* 组件类：Tailwind v4 里 @apply 只能引用工具类，所以 btn 用 @utility 定义，其余在 components 层组合它 */
 @utility btn {
-  @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 h-9 text-sm font-medium tracking-tight transition-colors select-none disabled:opacity-50 disabled:pointer-events-none;
-}
-@layer components {
-  .btn-filled { @apply btn bg-button-filled text-fg-invert hover:bg-button-filled-hover; }
-  .btn-secondary { @apply btn bg-button-secondary text-fg-primary hover:bg-button-secondary-hover; }
-  .btn-ghost { @apply btn bg-transparent text-fg-secondary hover:bg-button-ghost-hover hover:text-fg-primary active:bg-button-ghost-active; }
-  .card { @apply rounded-2xl border border-border-l1 bg-surface-elevated; }
-  .input { @apply h-9 w-full rounded-lg border border-border-l2 bg-surface-elevated px-3 text-sm text-fg-primary placeholder:text-fg-quaternary focus:border-border-l3 focus:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-60; }
-  .chip { @apply inline-flex items-center gap-1 rounded-full border border-border-l1 bg-surface-l1 px-2.5 h-7 text-xs font-medium text-fg-secondary; }
+    @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-4 h-10 text-sm font-medium tracking-tight transition-colors select-none disabled:opacity-50 disabled:pointer-events-none;
 }
 
-/* 日报 / 周报正文（marked 输出） */
-.prose-xm { @apply text-sm leading-relaxed text-fg-primary; }
-.prose-xm h1, .prose-xm h2, .prose-xm h3 { @apply mt-5 mb-2 font-semibold tracking-tight; }
-.prose-xm h1 { @apply text-xl; } .prose-xm h2 { @apply text-lg; } .prose-xm h3 { @apply text-base; }
-.prose-xm p { @apply my-2; }
-.prose-xm ul { @apply my-2 list-disc pl-5; } .prose-xm ol { @apply my-2 list-decimal pl-5; }
-.prose-xm a { @apply text-fg-link underline-offset-2 hover:underline break-words; }
-.prose-xm code { @apply rounded bg-surface-l2 px-1 py-0.5 font-mono text-xs; }
-.prose-xm table { @apply my-3 w-full border-collapse text-xs; }
-.prose-xm th, .prose-xm td { @apply border border-border-l1 px-2 py-1 text-left align-top; }
-.prose-xm blockquote { @apply my-2 border-l-2 border-border-l3 pl-3 text-fg-secondary; }
-.line-clamp-3 { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+/* 简报 / 报告正文（marked 输出） */
+.prose-xm {
+    @apply text-base leading-relaxed text-fg-primary;
+}
+
+.prose-xm h1,
+.prose-xm h2,
+.prose-xm h3 {
+    @apply mt-6 mb-2 font-semibold tracking-tight;
+}
+
+.prose-xm h1 {
+    @apply text-xl;
+}
+
+.prose-xm h2 {
+    @apply text-lg;
+}
+
+.prose-xm h3 {
+    @apply text-base;
+}
+
+.prose-xm h2:first-child {
+    @apply mt-0;
+}
+
+.prose-xm p {
+    @apply my-2;
+}
+
+.prose-xm ul {
+    @apply my-2 list-disc pl-5;
+}
+
+.prose-xm ol {
+    @apply my-2 list-decimal pl-5;
+}
+
+.prose-xm li {
+    @apply my-1;
+}
+
+.prose-xm a {
+    @apply text-fg-link underline-offset-2 hover:underline break-words;
+}
+
+.prose-xm code {
+    @apply rounded bg-surface-l2 px-1 py-0.5 font-mono text-sm;
+}
+
+.prose-xm table {
+    @apply my-3 w-full border-collapse text-sm;
+}
+
+.prose-xm th,
+.prose-xm td {
+    @apply border border-border-l1 px-2 py-1 text-left align-top;
+}
+
+.prose-xm blockquote {
+    @apply my-2 border-l-2 border-border-l3 pl-3 text-fg-secondary;
+}
+
+.line-clamp-2 {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.line-clamp-3 {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}

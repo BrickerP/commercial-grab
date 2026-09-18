@@ -1,0 +1,55 @@
+// 复盘 Agent：读近期每个信息源的相关率 / 有用率 / 单位成本、名单外冒出来的产品与社区、上一轮提案的裁决，
+// 判断当前策略抓得对不对，产出评估 + 提案（进收件箱，等人批）。它不能自己改策略。
+import { Injectable } from '@nestjs/common';
+import { SOURCE_PROVIDER, type Change, type Source } from '@medo-radar/shared';
+import { z } from 'zod';
+import { AnalyticsService } from '../analytics/analytics.service';
+import { LlmService } from '../llm/llm.service';
+import { StoreService } from '../mentions/store.service';
+import { StrategyService } from '../strategy/strategy.service';
+
+const ChangeSchema = z.object({ key: z.enum(['sources', 'products', 'budget', 'prompts']), op: z.enum(['add', 'update', 'remove', 'set']).catch('update'), id: z.string().optional(), field: z.string().optional(), value: z.unknown().optional() });
+const ReviewSchema = z.object({
+  assessment: z.string().catch(''),
+  proposals: z.array(z.object({ title: z.string(), reason: z.string().catch(''), evidence: z.string().catch(''), changes: z.array(ChangeSchema).catch([]) })).catch([]),
+});
+
+@Injectable()
+export class ReviewService {
+  constructor(private readonly analytics: AnalyticsService, private readonly strategy: StrategyService, private readonly llm: LlmService, private readonly store: StoreService) {}
+
+  async input(days = 7): Promise<Record<string, unknown>> {
+    const s = await this.strategy.get();
+    const stats = await this.analytics.sourceStats(days);
+    const known = new Set<string>();
+    for (const p of s.products) { known.add(p.name); known.add(p.label.toLowerCase()); for (const a of p.aliases) known.add(a.toLowerCase()); }
+    const knownSubs = new Set(s.sources.filter((x) => x.type === 'reddit_subreddit').map((x) => x.params.subreddit.toLowerCase()));
+    const emerging = await this.analytics.emerging(14, known, knownSubs);
+    const sources = s.sources.map((x: Source) => {
+      const st = stats[x.id];
+      return { id: x.id, type: x.type, name: x.name, product: x.product, enabled: x.enabled, cap: x.cap, schedule: x.schedule, paid: SOURCE_PROVIDER[x.type] !== 'free', params: x.params,
+        records: st?.records ?? 0, new_records: st?.new_records ?? 0, labeled: st?.labeled ?? 0, relevant: st?.relevant ?? 0, useful: st?.useful ?? 0, cost_usd: st?.cost ?? 0,
+        relevant_rate: st?.labeled ? Math.round((100 * st.relevant) / st.labeled) : null, useful_rate: st?.labeled ? Math.round((100 * st.useful) / st.labeled) : null, last_run: st?.last_run ?? '' };
+    });
+    const proposals = (await this.strategy.proposals('', 15)).map((p) => ({ title: p.title, status: p.status, decision_note: p.decision_note, created_at: p.created_at }));
+    return { window_days: days, products: s.products.map((p) => ({ name: p.name, label: p.label, aliases: p.aliases, enabled: p.enabled, is_own: p.is_own })), budget: s.budget, month_spend_usd: Math.round((await this.store.monthSpend()) * 100) / 100,
+      sources, emerging_products: emerging.products, emerging_communities: emerging.communities, recent_proposals: proposals };
+  }
+
+  async run(by = 'agent:review', days = 7): Promise<Record<string, unknown>> {
+    const input = await this.input(days);
+    const template = await this.strategy.prompt('review');
+    const r = await this.llm.object(ReviewSchema, template, JSON.stringify(input), { maxOutputTokens: 10000, temperature: 0.2, task: 'review', thinking: true });
+    const created: string[] = [], rejected: string[] = [];
+    for (const p of r.value.proposals.slice(0, 5)) {
+      try {
+        const id = await this.strategy.createProposal({ title: p.title, reason: p.reason, evidence: p.evidence, changes: p.changes as Change[] }, by);
+        created.push(id);
+      } catch (e) { rejected.push(`${p.title}: ${String((e as Error).message).slice(0, 160)}`); }
+    }
+    await this.store.setState('review', 'last', { at: new Date().toISOString(), assessment: r.value.assessment, created, rejected });
+    return { assessment: r.value.assessment, proposals_created: created.length, proposals_invalid: rejected, usage: r.usage };
+  }
+
+  async last(): Promise<{ at: string; assessment: string } | null> { return this.store.getState('review', 'last', null); }
+}

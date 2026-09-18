@@ -1,13 +1,14 @@
-// X 官方 API v2：用户提及（search/recent）与官号动态（from:）。
-// 预算规则：MeDo 自有词每小时一次不设上限（since_id 只取新帖）；竞品每天一次每品牌 x_daily_cap 条 -is:reply；
-// 官号 from:handle 全抓；月度累计到 competitor_stop_usd 后只抓 MeDo。每条读取按 x_price_per_post 记账。
+// X 官方 API v2：按策略里的信息源跑。x_search = search/recent（游标 since_id 只取新帖）；x_account = from:handle 官号动态。
+// 预算规则：自家产品的源不设上限；其它源每次最多 cap 条（X 不支持按互动过滤，只能按时间取最新）；
+// 月度累计到 competitor_stop_usd 后只跑自家产品的源。每条读取按 x_price_per_post 记账。
 import { Inject, Injectable } from '@nestjs/common';
-import { BrandsService } from '../brands/brands.service';
+import type { Source } from '@medo-radar/shared';
 import { newRunId } from '../common/util';
 import { APP_CONFIG, type AppConfig } from '../config/config';
 import { fromXTweet } from '../mentions/normalize';
 import { StoreService } from '../mentions/store.service';
 import type { Mention } from '../mentions/types';
+import { StrategyService } from '../strategy/strategy.service';
 
 const BASE = 'https://api.x.com/2';
 const FIELDS = { 'tweet.fields': 'created_at,public_metrics,lang,author_id,referenced_tweets,conversation_id', expansions: 'author_id', 'user.fields': 'username,public_metrics' };
@@ -46,13 +47,20 @@ export class XClient implements XApi {
   }
 }
 
+export function xQuery(s: Source, own: boolean): string {
+  const base = s.type === 'x_account' ? `from:${s.params.handle} -is:retweet -is:reply` : s.params.query;
+  let q = base.includes('-is:retweet') ? base : `${base} -is:retweet`;
+  if (!own && s.type === 'x_search' && !q.includes('-is:reply')) q += ' -is:reply';
+  return q;
+}
+
 @Injectable()
 export class XService {
-  constructor(@Inject(APP_CONFIG) private readonly cfg: AppConfig, private readonly store: StoreService, private readonly brands: BrandsService) {}
+  constructor(@Inject(APP_CONFIG) private readonly cfg: AppConfig, private readonly store: StoreService, private readonly strategy: StrategyService) {}
   client(): XApi { return new XClient(this.cfg.MEDO_X_BEARER); }
 
   /** 按 cap 拉取；cap=0 表示不限（仍受 since_id 限制）。 */
-  private async pull(client: XApi, query: string, brand: string, keyword: string, kind: string, cap: number, sinceId: string | undefined, run: string): Promise<[Mention[], string | undefined]> {
+  private async pull(client: XApi, query: string, s: Source, kind: string, cap: number, sinceId: string | undefined, run: string): Promise<[Mention[], string | undefined]> {
     const out: Mention[] = [];
     let token: string | undefined;
     let newest: string | undefined;
@@ -61,7 +69,7 @@ export class XService {
       if (want <= 0) break;
       const data = await client.search(query, want, sinceId, token);
       const users: Record<string, any> = Object.fromEntries(((data.includes ?? {}).users ?? []).map((u: any) => [u.id, u]));
-      for (const t of data.data ?? []) out.push(fromXTweet(t, users, brand, keyword, kind, run));
+      for (const t of data.data ?? []) out.push({ ...fromXTweet(t, users, s.product, query, kind, run), source_id: s.id });
       const meta = data.meta ?? {};
       newest = newest ?? meta.newest_id;
       token = meta.next_token;
@@ -70,48 +78,41 @@ export class XService {
     return [cap ? out.slice(0, cap) : out, newest];
   }
 
-  /** hourly=true 只跑 x_hourly 品牌（MeDo）；false 跑每日一次的竞品。 */
-  async runMentions(hourly: boolean, client: XApi = this.client()): Promise<Record<string, unknown>> {
-    const b = await this.brands.budget();
+  async runSources(sources: Source[], client: XApi = this.client()): Promise<Record<string, unknown>> {
+    const b = await this.strategy.budget();
+    const own = (await this.strategy.ownProduct())?.name ?? '';
     const run = newRunId('x');
     const spent = await this.store.monthSpend();
-    const stop = spent >= Number(b.competitor_stop_usd);
-    const result: Record<string, any> = { run, brands: {}, month_spend_before: Math.round(spent * 1000) / 1000, competitors_stopped: stop };
-    for (const br of await this.brands.brands()) {
-      if (Boolean(br.x_hourly) !== hourly) continue;
-      if (stop && !br.is_own) { result.brands[br.name] = 'skipped: budget'; continue; }
-      const cursor = await this.store.getState<{ since_id?: string }>('x_cursor', br.name, {});
-      const query = `${br.x_query} -is:retweet` + (br.is_own ? '' : ' -is:reply');
-      const cap = br.is_own ? 0 : Number(br.x_daily_cap || b.x_competitor_daily_cap);
-      const [ms, newest] = await this.pull(client, query, br.name, br.x_query, 'mention', cap, cursor.since_id, run);
-      const [got, nw] = await this.store.upsertMentions(ms);
-      await this.store.recordUsage('x_api', 'x_mentions', br.name, got, nw, run, got * Number(b.x_price_per_post));
-      if (newest) await this.store.setState('x_cursor', br.name, { since_id: newest });
-      result.brands[br.name] = { got, new: nw };
+    const cap = Number(b.monthly_cap_usd || 0);
+    // 到 competitor_stop_usd 只留自家产品的源；到月度总预算（cap>0 时）同样只留自家
+    const stop = spent >= Number(b.competitor_stop_usd) || (cap > 0 && spent >= cap);
+    const result: Record<string, any> = { run, sources: {}, month_spend_before: Math.round(spent * 1000) / 1000, competitors_stopped: stop };
+    for (const s of sources.filter((x) => x.type === 'x_search' || x.type === 'x_account')) {
+      const isOwn = Boolean(own) && s.product === own;
+      if (stop && !isOwn) { result.sources[s.id] = 'skipped: budget'; continue; }
+      const scope = s.type === 'x_account' ? 'x_official_cursor' : 'x_cursor';
+      const cursor = await this.store.getState<{ since_id?: string }>(scope, s.id, {});
+      const cap = isOwn && s.type === 'x_search' ? 0 : Number(s.cap || 60);
+      try {
+        const [ms, newest] = await this.pull(client, xQuery(s, isOwn), s, s.type === 'x_account' ? 'official' : 'mention', cap, cursor.since_id, run);
+        const [got, nw] = await this.store.upsertMentions(ms);
+        await this.store.recordUsage('x_api', s.type, s.product, got, nw, `${run}:${s.id}`, got * Number(b.x_price_per_post), s.id);
+        if (newest) await this.store.setState(scope, s.id, { since_id: newest });
+        result.sources[s.id] = { got, new: nw };
+      } catch (e) { result.sources[s.id] = { error: (e as Error).message.slice(0, 200) }; result.failed = (result.failed ?? 0) + 1; }
     }
     return result;
   }
 
-  async runOfficial(client: XApi = this.client()): Promise<Record<string, unknown>> {
-    const b = await this.brands.budget();
-    const run = newRunId('xo');
-    const result: Record<string, any> = { run, accounts: {} };
-    for (const br of await this.brands.brands()) {
-      for (const handle of br.x_official ?? []) {
-        const cursor = await this.store.getState<{ since_id?: string }>('x_official_cursor', handle, {});
-        const [ms, newest] = await this.pull(client, `from:${handle} -is:retweet -is:reply`, br.name, `from:${handle}`, 'official', 100, cursor.since_id, run);
-        const [got, nw] = await this.store.upsertMentions(ms);
-        await this.store.recordUsage('x_api', 'x_official', br.name, got, nw, run, got * Number(b.x_price_per_post));
-        if (newest) await this.store.setState('x_official_cursor', handle, { since_id: newest });
-        result.accounts[handle] = { got, new: nw };
-      }
-    }
-    return result;
+  /** 试抓：不写库、不动游标，最多 cap 条。 */
+  async sample(s: Source, cap = 10, client: XApi = this.client()): Promise<Mention[]> {
+    const [ms] = await this.pull(client, xQuery(s, false), s, s.type === 'x_account' ? 'official' : 'mention', Math.min(100, cap), undefined, 'sample');
+    return ms;
   }
 
   async counts(client: XApi = this.client()): Promise<Record<string, number>> {
     const out: Record<string, number> = {};
-    for (const br of await this.brands.brands()) out[br.name] = await client.count(`${br.x_query} -is:retweet`);
+    for (const s of await this.strategy.sources()) if (s.type === 'x_search') out[s.id] = await client.count(xQuery(s, false));
     return out;
   }
 }

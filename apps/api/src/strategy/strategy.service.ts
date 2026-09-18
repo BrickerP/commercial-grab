@@ -1,0 +1,247 @@
+// 策略（白盒配置）：产品名单 / 信息源 / 预算 / 提示词。存 config 表（key 唯一取最新），每次改动写一行 strategy_versions（含完整快照，可回滚）。
+// 提案（proposals）：复盘 Agent 或人提出的改动，批准时通过 applyChanges 落成新版本。Agent 永远不能自己批准。
+import { Inject, Injectable } from '@nestjs/common';
+import { PROMPT_NAMES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type Change, type Product, type Proposal, type Source, type Strategy, type StrategyKey, type StrategyVersion } from '@medo-radar/shared';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { z } from 'zod';
+import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
+import { esc, newRunId } from '../common/util';
+import { APP_CONFIG, type AppConfig } from '../config/config';
+import { DEFAULT_BUDGET, DEFAULT_PRODUCTS, DEFAULT_SOURCES } from './defaults';
+
+export const PROMPT_FILES: Record<string, string> = { enrich: 'enrich_v2', cluster: 'cluster_v1', digest: 'digest_v1', review: 'review_v1' };
+
+export const ProductSchema = z.object({
+  name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/), label: z.string().min(1).max(60), is_own: z.boolean().default(false), enabled: z.boolean().default(true),
+  aliases: z.array(z.string().min(1).max(60)).default([]), website: z.string().max(200).default(''), note: z.string().max(500).default(''),
+});
+export const SourceSchema = z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,60}$/), type: z.enum(SOURCE_TYPES), name: z.string().min(1).max(120), enabled: z.boolean().default(true),
+  params: z.record(z.string(), z.string()).default({}), product: z.string().max(40).default(''), cap: z.number().int().min(0).max(1000).default(0),
+  schedule: z.enum(['hourly', 'daily']).default('daily'), note: z.string().max(500).default(''), added_by: z.string().max(64).default(''), added_at: z.string().max(32).default(''),
+});
+const REQUIRED_PARAM: Record<string, string | null> = { x_search: 'query', x_account: 'handle', reddit_subreddit: 'subreddit', reddit_keyword: 'keyword', hn_query: 'query', feed: 'url', changelog: 'url', producthunt: null };
+export function validateSource(s: Source): string | null {
+  const p = REQUIRED_PARAM[s.type];
+  if (p && !s.params[p]) return `${s.type} 需要参数 ${p}`;
+  if ((s.type === 'feed' || s.type === 'changelog') && !/^https?:\/\//.test(s.params.url)) return 'url 必须以 http(s):// 开头';
+  return null;
+}
+
+@Injectable()
+export class StrategyService {
+  private readonly promptDir: string;
+  private cache?: { at: number; s: Strategy };
+  constructor(private readonly db: ClickHouseService, @Inject(APP_CONFIG) cfg: AppConfig) {
+    this.promptDir = cfg.MEDO_RADAR_PROMPT_DIR || join(__dirname, '..', '..', 'prompts');
+  }
+  private get d() { return this.db.database; }
+
+  // ---------- 读 ----------
+  async get(): Promise<Strategy> {
+    if (this.cache && Date.now() - this.cache.at < 5_000) return this.cache.s;
+    // 以版本表为准（version 单调递增，不受同一秒内多次写入影响）；config 表只是镜像
+    const rows = await this.db.query<{ snapshot: string }>(`SELECT argMax(snapshot, version) AS snapshot FROM ${this.d}.strategy_versions`);
+    const got = rows.length && rows[0].snapshot ? (JSON.parse(rows[0].snapshot) as Partial<Strategy>) : {};
+    if (!got.products || !got.sources) {
+      // 第一次启动：写默认值成第 1 版
+      const s: Strategy = { products: DEFAULT_PRODUCTS, sources: DEFAULT_SOURCES, budget: { ...DEFAULT_BUDGET }, prompts: {} };
+      await this.writeAll(s, 'system', '初始化默认策略', STRATEGY_KEYS);
+      return s;
+    }
+    const s: Strategy = { products: got.products, sources: got.sources, budget: { ...DEFAULT_BUDGET, ...got.budget }, prompts: got.prompts ?? {} };
+    this.cache = { at: Date.now(), s };
+    return s;
+  }
+  async products(enabledOnly = true): Promise<Product[]> { const p = (await this.get()).products; return enabledOnly ? p.filter((x) => x.enabled) : p; }
+  async sources(enabledOnly = true, schedule?: 'hourly' | 'daily'): Promise<Source[]> {
+    let s = (await this.get()).sources;
+    if (enabledOnly) s = s.filter((x) => x.enabled);
+    if (schedule) s = s.filter((x) => (x.schedule || 'daily') === schedule);
+    return s;
+  }
+  async budget(): Promise<Budget> { return (await this.get()).budget; }
+  async ownProduct(): Promise<Product | undefined> { return (await this.get()).products.find((p) => p.is_own); }
+  /** 产品别名 → slug 的查找表（小写）。 */
+  async aliasMap(): Promise<Map<string, string>> {
+    const m = new Map<string, string>();
+    for (const p of (await this.get()).products) { m.set(p.name, p.name); m.set(p.label.toLowerCase(), p.name); for (const a of p.aliases) m.set(a.toLowerCase(), p.name); }
+    return m;
+  }
+
+  promptDefault(name: string): string {
+    const file = PROMPT_FILES[name];
+    if (!file) throw new Error(`未知提示词 ${name}`);
+    const p = join(this.promptDir, `${file}.md`);
+    if (!existsSync(p)) throw new Error(`提示词文件不存在 ${p}`);
+    return readFileSync(p, 'utf8');
+  }
+  async prompt(name: string): Promise<string> {
+    const s = await this.get();
+    return (s.prompts[name] ?? '').trim() || this.promptDefault(name);
+  }
+  async promptsView(): Promise<{ name: string; text: string; customized: boolean }[]> {
+    const s = await this.get();
+    return PROMPT_NAMES.map((name) => ({ name, text: (s.prompts[name] ?? '').trim() || this.promptDefault(name), customized: Boolean((s.prompts[name] ?? '').trim()) }));
+  }
+
+  // ---------- 写 ----------
+  private validate(key: StrategyKey, value: unknown): unknown {
+    if (key === 'products') {
+      const v = z.array(ProductSchema).parse(value);
+      if (new Set(v.map((p) => p.name)).size !== v.length) throw new Error('产品 slug 重复');
+      if (v.filter((p) => p.is_own).length !== 1) throw new Error('必须且只能有一个 is_own 的产品');
+      return v;
+    }
+    if (key === 'sources') {
+      const v = z.array(SourceSchema).parse(value);
+      if (new Set(v.map((s) => s.id)).size !== v.length) throw new Error('信息源 id 重复');
+      for (const s of v) { const err = validateSource(s); if (err) throw new Error(`${s.id}: ${err}`); }
+      return v;
+    }
+    if (key === 'budget') return z.record(z.string(), z.number()).parse(value);
+    if (key === 'prompts') {
+      const v = z.partialRecord(z.enum(PROMPT_NAMES), z.string().max(20000)).parse(value);
+      if (v.enrich && !v.enrich.includes('{{PRODUCTS}}')) throw new Error('enrich 提示词必须包含 {{PRODUCTS}} 占位符');
+      return v;
+    }
+    throw new Error(`未知策略键 ${key}`);
+  }
+
+  private async nextVersion(): Promise<number> {
+    const r = await this.db.query<{ v: number | string }>(`SELECT max(version) AS v FROM ${this.d}.strategy_versions`);
+    return Number(r[0]?.v ?? 0) + 1;
+  }
+  // 版本号 = max+1 再插入，两个并发写会拿到同一个号（strategy_versions 按 version 排序，合并后丢一版）；单副本进程内串行化即可
+  private versionLock: Promise<unknown> = Promise.resolve();
+  private decideLock: Promise<unknown> = Promise.resolve();
+  private serial<T>(which: 'version' | 'decide', fn: () => Promise<T>): Promise<T> {
+    const key = which === 'version' ? 'versionLock' : 'decideLock';
+    const p = this[key].then(fn, fn);
+    this[key] = p.catch(() => undefined);
+    return p;
+  }
+  private writeAll(s: Strategy, by: string, reason: string, changed: readonly StrategyKey[]): Promise<number> {
+    return this.serial('version', async () => {
+      const now = new Date();
+      const version = await this.nextVersion();
+      await this.db.insert('config', changed.map((key) => ({ key, value: JSON.stringify(s[key]), updated_by: by, updated_at: now })));
+      await this.db.insert('strategy_versions', [{ version, created_by: by, reason, changed_keys: [...changed], snapshot: JSON.stringify(s), created_at: now }]);
+      this.cache = undefined;
+      return version;
+    });
+  }
+  async set(key: StrategyKey, value: unknown, by: string, reason = ''): Promise<number> {
+    const cur = await this.get();
+    const next: Strategy = { ...cur, [key]: this.validate(key, value) } as Strategy;
+    return this.writeAll(next, by, reason || `修改 ${key}`, [key]);
+  }
+  async setMany(patch: Partial<Strategy>, by: string, reason: string): Promise<number> {
+    const cur = await this.get();
+    const next = { ...cur } as Strategy;
+    const keys: StrategyKey[] = [];
+    for (const k of STRATEGY_KEYS) if (patch[k] !== undefined) { (next as any)[k] = this.validate(k, patch[k]); keys.push(k); }
+    if (!keys.length) throw new Error('没有要改的键');
+    return this.writeAll(next, by, reason, keys);
+  }
+  async versions(limit = 50): Promise<StrategyVersion[]> {
+    const rows = await this.db.query<Row>(`SELECT version, argMax(created_by, created_at) AS created_by, argMax(reason, created_at) AS reason, argMax(changed_keys, created_at) AS changed_keys, max(created_at) AS created_last
+      FROM ${this.d}.strategy_versions GROUP BY version ORDER BY version DESC LIMIT ${Math.trunc(limit)}`);
+    return rows.map(({ created_last, ...r }) => ({ ...r, created_at: created_last, version: Number(r.version) })) as unknown as StrategyVersion[];
+  }
+  async snapshot(version: number): Promise<Strategy> {
+    const r = await this.db.query<{ snapshot: string }>(`SELECT argMax(snapshot, created_at) AS snapshot FROM ${this.d}.strategy_versions WHERE version = ${Math.trunc(version)}`);
+    if (!r.length || !r[0].snapshot) throw new Error(`没有第 ${version} 版`);
+    return JSON.parse(r[0].snapshot) as Strategy;
+  }
+  async rollback(version: number, by: string, reason = ''): Promise<number> {
+    const s = await this.snapshot(version);
+    return this.writeAll({ ...s, budget: { ...DEFAULT_BUDGET, ...s.budget }, prompts: s.prompts ?? {} }, by, reason || `回滚到第 ${version} 版`, STRATEGY_KEYS);
+  }
+
+  /** 把一组改动套到当前策略上（不落库），供预览与批准共用。 */
+  async preview(changes: Change[]): Promise<{ next: Strategy; keys: StrategyKey[] }> {
+    const cur = await this.get();
+    const next: Strategy = JSON.parse(JSON.stringify(cur));
+    const keys = new Set<StrategyKey>();
+    for (const c of changes) {
+      keys.add(c.key);
+      if (c.key === 'budget') {
+        if (!c.field) throw new Error('budget 改动需要 field');
+        next.budget[c.field] = Number(c.value);
+      } else if (c.key === 'prompts') {
+        if (!c.field) throw new Error('prompts 改动需要 field');
+        next.prompts[c.field] = String(c.value ?? '');
+      } else {
+        const list = next[c.key] as (Product | Source)[];
+        const idOf = (x: Product | Source) => ('id' in x ? x.id : x.name);
+        if (c.op === 'add') {
+          const v = c.value as Record<string, unknown>;
+          if (c.key === 'sources') {
+            const s = SourceSchema.parse({ id: c.id || newId(String(v.type ?? 'src')), added_by: 'proposal', added_at: new Date().toISOString().slice(0, 10), ...v });
+            if (list.some((x) => idOf(x) === s.id)) throw new Error(`信息源 ${s.id} 已存在`);
+            list.push(s);
+          } else {
+            const p = ProductSchema.parse({ name: c.id, ...v });
+            if (list.some((x) => idOf(x) === p.name)) throw new Error(`产品 ${p.name} 已存在`);
+            list.push(p);
+          }
+        } else if (c.op === 'update') {
+          const i = list.findIndex((x) => idOf(x) === c.id);
+          if (i < 0) throw new Error(`${c.key} 里没有 ${c.id}`);
+          const patch = (c.field ? { [c.field]: c.value } : (c.value as Record<string, unknown>)) ?? {};
+          list[i] = { ...list[i], ...patch, ...(c.key === 'sources' ? { id: (list[i] as Source).id } : { name: (list[i] as Product).name }) } as Product | Source;
+        } else if (c.op === 'remove') {
+          const i = list.findIndex((x) => idOf(x) === c.id);
+          if (i < 0) throw new Error(`${c.key} 里没有 ${c.id}`);
+          list.splice(i, 1);
+        } else if (c.op === 'set') {
+          (next as any)[c.key] = c.value;
+        }
+      }
+    }
+    for (const k of keys) (next as any)[k] = this.validate(k, next[k]);
+    return { next, keys: [...keys] };
+  }
+  async applyChanges(changes: Change[], by: string, reason: string): Promise<number> {
+    const { next, keys } = await this.preview(changes);
+    return this.writeAll(next, by, reason, keys);
+  }
+
+  // ---------- 提案 ----------
+  async createProposal(p: Pick<Proposal, 'title' | 'reason' | 'evidence' | 'changes'>, by: string): Promise<string> {
+    await this.preview(p.changes); // 提案本身必须能套上去，否则不收
+    const id = newRunId('prop');
+    const now = new Date();
+    await this.db.insert('proposals', [{ proposal_id: id, created_by: by, status: 'pending', title: p.title.slice(0, 200), reason: p.reason.slice(0, 2000), evidence: p.evidence.slice(0, 8000),
+      changes: JSON.stringify(p.changes), decided_by: '', decision_note: '', applied_version: 0, created_at: now, updated_at: now }]);
+    return id;
+  }
+  async proposals(status = '', limit = 100): Promise<Proposal[]> {
+    const rows = await this.db.query<Row>(`SELECT proposal_id, argMax(created_by, updated_at) AS created_by, argMax(status, updated_at) AS status, argMax(title, updated_at) AS title, argMax(reason, updated_at) AS reason,
+        argMax(evidence, updated_at) AS evidence, argMax(changes, updated_at) AS changes, argMax(decided_by, updated_at) AS decided_by, argMax(decision_note, updated_at) AS decision_note,
+        argMax(applied_version, updated_at) AS applied_version, min(created_at) AS created_first, max(updated_at) AS updated_last
+      FROM ${this.d}.proposals GROUP BY proposal_id ${status ? `HAVING status = '${esc(status)}'` : ''} ORDER BY created_first DESC LIMIT ${Math.trunc(limit)}`);
+    return rows.map(({ created_first, updated_last, ...r }) => ({ ...r, created_at: created_first, updated_at: updated_last, changes: JSON.parse(String(r.changes || '[]')), applied_version: Number(r.applied_version) })) as unknown as Proposal[];
+  }
+  async proposal(id: string): Promise<Proposal | undefined> { return (await this.proposals('', 1000)).find((p) => p.proposal_id === id); }
+  decide(id: string, decision: 'approve' | 'reject', by: string, note = ''): Promise<{ status: string; version?: number }> {
+    return this.serial('decide', () => this.decideOnce(id, decision, by, note));
+  }
+  private async decideOnce(id: string, decision: 'approve' | 'reject', by: string, note = ''): Promise<{ status: string; version?: number }> {
+    const p = await this.proposal(id);
+    if (!p) throw new Error('提案不存在');
+    if (p.status !== 'pending') throw new Error(`提案已经是 ${p.status}`);
+    let version: number | undefined;
+    if (decision === 'approve') version = await this.applyChanges(p.changes, by, `批准提案「${p.title}」${note ? '：' + note : ''}`);
+    const status = decision === 'approve' ? 'approved' : 'rejected';
+    await this.db.insert('proposals', [{ proposal_id: id, created_by: p.created_by, status, title: p.title, reason: p.reason, evidence: p.evidence, changes: JSON.stringify(p.changes),
+      decided_by: by, decision_note: note, applied_version: version ?? 0, created_at: new Date(p.created_at.replace(' ', 'T') + (p.created_at.endsWith('Z') ? '' : 'Z')), updated_at: new Date() }]);
+    return { status, version };
+  }
+}
+
+function newId(type: string): string {
+  return `${type}-${Date.now().toString(36)}`;
+}

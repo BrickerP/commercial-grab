@@ -1,7 +1,7 @@
 // 运行配置：全部来自环境变量，本地开发用 ~/.config/medo-radar/credentials.env（不进仓库）。前缀 MEDO_RADAR_ 是本服务自己的配置，MEDO_CH_ / MEDO_X_ 等是共享凭据。
 import { z } from 'zod';
 
-const bool = (d: boolean) => z.string().optional().transform((v) => (v === undefined ? d : !['0', 'false', 'no'].includes(v.toLowerCase())));
+const bool = (d: boolean) => z.string().optional().transform((v) => (v === undefined || v === '' ? d : !['0', 'false', 'no'].includes(v.toLowerCase())));
 const num = (d: number) => z.string().optional().transform((v) => (v === undefined || v === '' ? d : Number(v)));
 
 export const ConfigSchema = z.object({
@@ -13,17 +13,18 @@ export const ConfigSchema = z.object({
   MEDO_CH_SECURE: bool(true),               // 本地 Docker 测试关 TLS
   MEDO_X_BEARER: z.string().default(''),
   MEDO_BRIGHTDATA_TOKEN: z.string().default(''),
+  // LLM：任何 OpenAI 兼容端点。默认 DeepSeek 官方（EKS 可达）；内网可改回 OneAPI（endpoint + 模型名 DeepSeek-V4.1-Flash）
   MEDO_ONEAPI_KEY: z.string().default(''),
-  MEDO_RADAR_ONEAPI_ENDPOINT: z.string().default('https://oneapi-comate.baidu-int.com/v1'),
-  MEDO_INFOFLOW_APP_KEY: z.string().default(''),
-  MEDO_INFOFLOW_APP_SECRET: z.string().default(''),
-  MEDO_INFOFLOW_GROUP_ID: num(0),
-  MEDO_RADAR_INTERNAL_TOKEN: z.string().default(''),
+  MEDO_RADAR_ONEAPI_ENDPOINT: z.string().default('https://api.deepseek.com/v1'),
+  MEDO_RADAR_LLM_MODEL: z.string().default('deepseek-flash'),
+  MEDO_RADAR_LLM_FALLBACK_MODEL: z.string().default(''),   // 空 = 重试仍用主模型
   MEDO_RADAR_ADMIN_PASSWORD: z.string().default(''),
   MEDO_RADAR_SESSION_SECRET: z.string().default(''),
   MEDO_RADAR_WEB_DIST: z.string().default(''),
   MEDO_RADAR_DDL_DIR: z.string().default(''),
   MEDO_RADAR_PROMPT_DIR: z.string().default(''),
+  MEDO_RADAR_SCHEDULER: bool(true),        // 进程内定时任务；本地开发 / 测试设 0
+  MEDO_RADAR_AUTO_DDL: bool(true),         // 启动时执行幂等 DDL
   PORT: num(8080),
 });
 export type AppConfig = z.infer<typeof ConfigSchema>;

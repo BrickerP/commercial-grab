@@ -1,0 +1,28 @@
+/* 基础层：以 @import "./styles/base.css" layer(base) 引入，优先级低于组件与工具类 */
+html {
+    color-scheme: light dark;
+}
+
+body {
+    @apply bg-surface-base text-fg-primary font-sans text-base antialiased;
+    -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+    background: var(--color-highlight);
+}
+
+:focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 2px;
+    border-radius: var(--radius-sm);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+    }
+}

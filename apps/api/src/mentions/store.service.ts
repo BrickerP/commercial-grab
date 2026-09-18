@@ -2,11 +2,12 @@
 import { Injectable } from '@nestjs/common';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { chDate, esc } from '../common/util';
+import { TaskContext } from '../tasks/task-context';
 import { labelRow, mentionKey, mentionRow, type Label, type Mention } from './types';
 
 @Injectable()
 export class StoreService {
-  constructor(readonly db: ClickHouseService) {}
+  constructor(readonly db: ClickHouseService, private readonly ctx: TaskContext) {}
   get d() { return this.db.database; }
 
   async existingKeys(platform: string, ids: Iterable<string>): Promise<Set<string>> {
@@ -40,8 +41,11 @@ export class StoreService {
     return [ms.length, rows.length];
   }
 
-  async recordUsage(provider: string, source: string, brand: string, records: number, newRecords: number, runId: string, costUsd: number): Promise<void> {
-    await this.db.insert('usage', [{ dt: chDate(new Date()), provider, source, brand, records, new_records: newRecords, cost_usd: Math.round(costUsd * 1e4) / 1e4, run_id: runId }]);
+  /** 采集记账：provider 是计费方（x_api / brightdata / free / llm），source 是动作名，source_id 指向策略里的信息源。 */
+  /** usage 表排序键是 (dt, provider, source, brand, run_id)，同一轮里多个源要各自带唯一 run_id（`${run}:${source_id}`），否则 ReplacingMergeTree 合并后只剩一行、费用静默偏小。 */
+  async recordUsage(provider: string, source: string, brand: string, records: number, newRecords: number, runId: string, costUsd: number, sourceId = '', tokens: [number, number] = [0, 0]): Promise<void> {
+    await this.db.insert('usage', [{ dt: chDate(new Date()), provider, source, brand, records, new_records: newRecords, cost_usd: Math.round(costUsd * 1e5) / 1e5, run_id: runId, source_id: sourceId, tokens_in: tokens[0], tokens_out: tokens[1] }]);
+    if (provider !== 'llm') this.ctx.addCost(costUsd);
   }
 
   async monthSpend(provider?: string, month?: string): Promise<number> {
@@ -67,11 +71,11 @@ export class StoreService {
     return this.db.insert('labels', labels.map((l) => ({ ...labelRow(l), judged_at: now })));
   }
 
-  /** 还没有标签的提及。 */
+  /** 还没有（该提示词版本）标签的提及。换提示词版本后全部历史会重新排队，这就是「重洗」。 */
   async unlabeled(limit = 200, promptVersion?: string): Promise<Row[]> {
-    const cond = promptVersion ? ` AND l.prompt_version = '${esc(promptVersion)}'` : '';
+    const cond = promptVersion ? ` AND prompt_version = '${esc(promptVersion)}'` : '';
     return this.db.query(`
-      SELECT m.platform AS platform, m.external_id AS external_id, m.kind AS kind, m.brand_hint AS brand_hint, m.keyword AS keyword,
+      SELECT m.platform AS platform, m.external_id AS external_id, m.kind AS kind, m.brand_hint AS brand_hint, m.keyword AS keyword, m.source_id AS source_id,
              m.author AS author, m.title AS title, m.text AS text, m.url AS url, m.lang AS lang, m.community AS community,
              m.metrics AS metrics, m.published_at AS published_at
       FROM ${this.d}.mentions AS m
@@ -80,5 +84,12 @@ export class StoreService {
       WHERE l.has = 0 OR l.has IS NULL
       ORDER BY m.published_at DESC
       LIMIT ${Math.trunc(limit)}`);
+  }
+  async unlabeledCount(promptVersion?: string): Promise<number> {
+    const cond = promptVersion ? ` WHERE prompt_version = '${esc(promptVersion)}'` : '';
+    const r = await this.db.queryOne<{ c: number | string }>(`SELECT count() AS c FROM ${this.d}.mentions AS m
+      LEFT JOIN (SELECT DISTINCT platform, external_id, 1 AS h FROM ${this.d}.labels${cond}) AS l ON l.platform = m.platform AND l.external_id = m.external_id
+      WHERE l.h = 0 OR l.h IS NULL`);
+    return Number(r.c);
   }
 }

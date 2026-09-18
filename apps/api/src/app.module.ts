@@ -1,33 +1,42 @@
 import { Module } from '@nestjs/common';
 import { AnalyticsService } from './analytics/analytics.service';
-import { BrandsService } from './brands/brands.service';
 import { ClickHouseModule } from './clickhouse/clickhouse.module';
 import { BrightDataService } from './collectors/brightdata.service';
 import { FreeSourcesService } from './collectors/free-sources.service';
 import { SeedImportService } from './collectors/seed-import.service';
 import { XService } from './collectors/x.service';
 import { AppConfigModule } from './config/config.module';
+import { loadConfig } from './config/config';
+import { DigestService } from './digest/digest.service';
 import { AdminController } from './http/admin.controller';
-import { AdminSessionGuard, InternalTokenGuard } from './http/guards';
-import { InternalController } from './http/internal.controller';
+import { AdminSessionGuard } from './http/guards';
 import { PublicController } from './http/public.controller';
 import { SessionService } from './http/session.service';
 import { SpaController } from './http/spa.controller';
 import { LabelingService } from './labeling/labeling.service';
+import { LlmService } from './llm/llm.service';
 import { StoreService } from './mentions/store.service';
-import { InfoflowService } from './notify/infoflow.service';
-import { PushService } from './notify/push.service';
+import { ReviewService } from './review/review.service';
+import { StrategyService } from './strategy/strategy.service';
+import { PipelineService } from './tasks/pipeline.service';
+import { SchedulerService } from './tasks/scheduler.service';
+import { TaskContext } from './tasks/task-context';
+import { TasksService } from './tasks/tasks.service';
+import { TopicsService } from './topics/topics.service';
 
-export const CORE_PROVIDERS = [BrandsService, StoreService, AnalyticsService, LabelingService, XService, BrightDataService, FreeSourcesService, SeedImportService, InfoflowService, PushService, SessionService, InternalTokenGuard, AdminSessionGuard];
+export const CORE_PROVIDERS = [TaskContext, StrategyService, StoreService, AnalyticsService, LlmService, LabelingService, TopicsService, DigestService, ReviewService,
+  XService, BrightDataService, FreeSourcesService, SeedImportService, TasksService, PipelineService, SessionService, AdminSessionGuard];
 
-/** HTTP 应用：控制器顺序决定路由优先级，SPA 兜底放最后。 */
+const scheduler = loadConfig().MEDO_RADAR_SCHEDULER && process.env.NODE_ENV !== 'test';
+
+/** HTTP 应用：控制器顺序决定路由优先级，SPA 兜底放最后。定时任务只在这里注册。 */
 @Module({
   imports: [AppConfigModule, ClickHouseModule],
-  controllers: [PublicController, AdminController, InternalController, SpaController],
-  providers: CORE_PROVIDERS,
+  controllers: [PublicController, AdminController, SpaController],
+  providers: [...CORE_PROVIDERS, ...(scheduler ? [SchedulerService] : [])],
 })
 export class AppModule {}
 
-/** 命令行：没有控制器。 */
+/** 命令行 / 测试：没有控制器、没有定时任务。 */
 @Module({ imports: [AppConfigModule, ClickHouseModule], providers: CORE_PROVIDERS, exports: CORE_PROVIDERS })
 export class CoreModule {}

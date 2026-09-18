@@ -1,0 +1,300 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Markdown } from '../components/Markdown';
+import { Empty, ErrorBox, Loading, Modal, Page, Section, Select, Stat, Tabs } from '../components/ui';
+import { api, SOURCE_TYPE_LABEL, SOURCE_TYPES, type Change, type Product, type Proposal, type Source, type SourceStat, type StrategyView } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { fmtDateTime, fmtUsd, pct } from '../lib/format';
+
+const TABS = [{ value: 'proposals', label: '提案收件箱' }, { value: 'sources', label: '信息源' }, { value: 'products', label: '产品名单' }, { value: 'prompts', label: '提示词' }, { value: 'budget', label: '预算' }, { value: 'versions', label: '版本记录' }];
+const PARAM_KEY: Record<string, string> = { x_search: 'query', x_account: 'handle', reddit_subreddit: 'subreddit', reddit_keyword: 'keyword', hn_query: 'query', feed: 'url', changelog: 'url', producthunt: '' };
+const PARAM_HINT: Record<string, string> = { x_search: 'X 搜索串，例如 (lovable.dev OR "lovable ai")', x_account: '账号名，不带 @', reddit_subreddit: '社区名，不带 r/', reddit_keyword: '精确关键词，最好是域名', hn_query: '搜索词', feed: 'RSS / Atom 地址', changelog: '更新日志 / 博客页地址（HTML 或 Markdown）', producthunt: '无参数' };
+const paramOf = (s: Source) => s.params[PARAM_KEY[s.type]] ?? '';
+const useSave = (key: string) => {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: (v: { value: unknown; reason: string }) => api.putStrategy(key, v.value, v.reason), onSuccess: () => { qc.invalidateQueries({ queryKey: ['strategy'] }); qc.invalidateQueries({ queryKey: ['proposals'] }); } });
+};
+function SaveBar({ mut, dirty, onSave, label = '保存并生成新版本' }: { mut: ReturnType<typeof useSave>; dirty: boolean; onSave: (reason: string) => void; label?: string }) {
+  const [reason, setReason] = useState('');
+  return (
+    <div className="mt-4 flex flex-wrap items-center gap-2">
+      <input className="input w-full sm:w-72" placeholder="改动原因（写进版本记录）" aria-label="改动原因" value={reason} onChange={(e) => setReason(e.target.value)} />
+      <button type="button" className="btn-filled" disabled={!dirty || mut.isPending} onClick={() => { onSave(reason); setReason(''); }}>{label}</button>
+      {mut.isSuccess && !dirty && <span className="text-sm text-success">已保存为第 {mut.data?.version} 版，下一轮生效</span>}
+      {mut.error && <span className="text-sm text-danger">{String((mut.error as Error).message)}</span>}
+    </div>
+  );
+}
+
+// ---------- 信息源 ----------
+function SourceEditor({ s, setS, onTest }: { s: Source; setS: (s: Source) => void; onTest: (s: Source) => void }) {
+  const key = PARAM_KEY[s.type];
+  return (
+    <div className="grid gap-3 sm:grid-cols-2">
+      <label className="text-sm text-fg-tertiary">类型<select className="input mt-1" value={s.type} onChange={(e) => setS({ ...s, type: e.target.value as Source['type'], params: {} })}>{SOURCE_TYPES.map((t) => <option key={t} value={t}>{SOURCE_TYPE_LABEL[t]}</option>)}</select></label>
+      <label className="text-sm text-fg-tertiary">名称<input className="input mt-1" value={s.name} onChange={(e) => setS({ ...s, name: e.target.value })} /></label>
+      {key && <label className="text-sm text-fg-tertiary sm:col-span-2">{PARAM_HINT[s.type]}<input className="input mt-1 font-mono" value={s.params[key] ?? ''} onChange={(e) => setS({ ...s, params: { ...s.params, [key]: e.target.value } })} /></label>}
+      <label className="text-sm text-fg-tertiary">归属产品（slug，空 = 领域）<input className="input mt-1" value={s.product} onChange={(e) => setS({ ...s, product: e.target.value })} /></label>
+      <div className="grid grid-cols-2 gap-3">
+        <label className="text-sm text-fg-tertiary">每次上限<input className="input mt-1" type="number" value={s.cap} onChange={(e) => setS({ ...s, cap: Number(e.target.value) })} /></label>
+        <label className="text-sm text-fg-tertiary">频率<select className="input mt-1" value={s.schedule} onChange={(e) => setS({ ...s, schedule: e.target.value as 'hourly' | 'daily' })}><option value="daily">每天</option><option value="hourly">每小时</option></select></label>
+      </div>
+      <label className="text-sm text-fg-tertiary sm:col-span-2">备注<input className="input mt-1" value={s.note} onChange={(e) => setS({ ...s, note: e.target.value })} /></label>
+      <div className="sm:col-span-2"><button type="button" className="btn-secondary btn-sm" onClick={() => onTest(s)}>试抓 10 条（不入库）</button></div>
+    </div>
+  );
+}
+
+function SourcesTab({ s, admin }: { s: StrategyView; admin: boolean }) {
+  const [rows, setRows] = useState(s.sources);
+  const [editing, setEditing] = useState<{ draft: Source; isNew: boolean } | null>(null);
+  const [test, setTest] = useState<{ s: Source; items?: Partial<{ title: string; text: string; url: string; author: string; community: string }>[]; error?: string; loading: boolean } | null>(null);
+  const [filter, setFilter] = useState('');
+  const mut = useSave('sources');
+  const dirty = JSON.stringify(rows) !== JSON.stringify(s.sources);
+  const st = (id: string): SourceStat | undefined => s.source_stats[id];
+  const runTest = async (src: Source) => {
+    setTest({ s: src, loading: true });
+    try { const r = await api.sourceTest({ type: src.type, params: src.params, cap: 10 }); setTest({ s: src, items: r.items as any, loading: false }); } catch (e) { setTest({ s: src, error: (e as Error).message, loading: false }); }
+  };
+  const list = rows.filter((r) => !filter || r.type === filter);
+  const totals = { enabled: rows.filter((r) => r.enabled).length, cost: Object.values(s.source_stats).reduce((a, x) => a + x.cost, 0) };
+  return (
+    <div>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <Select label="类型" value={filter} onChange={setFilter} options={[{ value: '', label: `全部类型（${rows.length}）` }, ...SOURCE_TYPES.map((t) => ({ value: t, label: `${SOURCE_TYPE_LABEL[t]}（${rows.filter((r) => r.type === t).length}）` }))]} />
+        <span className="text-sm text-fg-tertiary">启用 {totals.enabled} · 近 7 天花费 {fmtUsd(totals.cost)}</span>
+        {admin && <button type="button" className="btn-secondary btn-sm ml-auto" onClick={() => setEditing({ isNew: true, draft: { id: `src-${Date.now().toString(36)}`, type: 'changelog', name: '', enabled: true, params: {}, product: '', cap: 10, schedule: 'daily', note: '', added_by: '', added_at: new Date().toISOString().slice(0, 10) } })}>+ 新增信息源</button>}
+      </div>
+      <div className="overflow-x-auto rounded-xl border border-border-l1">
+        <table className="w-full min-w-[64rem] text-sm">
+          <thead className="bg-surface-l1 text-left text-xs text-fg-tertiary"><tr>{['启用', '信息源', '类型', '参数', '产品', '上限 / 频率', '7 天抓取', '相关率', '有用率', '花费', ''].map((h) => <th key={h} scope="col" className="px-3 py-2 font-medium">{h}</th>)}</tr></thead>
+          <tbody>
+            {list.map((r) => { const x = st(r.id); return (
+              <tr key={r.id} className={`border-t border-border-l1 align-top ${r.enabled ? '' : 'opacity-50'}`}>
+                <td className="px-3 py-2"><input type="checkbox" aria-label={`启用 ${r.name}`} checked={r.enabled} disabled={!admin} onChange={(e) => setRows(rows.map((y) => (y.id === r.id ? { ...y, enabled: e.target.checked } : y)))} /></td>
+                <td className="px-3 py-2 font-medium"><Link to={`/stream?source=${encodeURIComponent(r.id)}&mode=all&days=30`} className="hover:underline">{r.name}</Link>{r.note && <div className="text-xs text-fg-quaternary">{r.note}</div>}</td>
+                <td className="px-3 py-2 text-fg-secondary">{SOURCE_TYPE_LABEL[r.type]}</td>
+                <td className="max-w-[18rem] truncate px-3 py-2 font-mono text-xs text-fg-secondary" title={paramOf(r)}>{paramOf(r)}</td>
+                <td className="px-3 py-2 text-fg-secondary">{r.product || <span className="text-fg-quaternary">领域</span>}</td>
+                <td className="px-3 py-2 tabular-nums text-fg-secondary">{r.cap || '不限'} · {r.schedule === 'hourly' ? '每小时' : '每天'}</td>
+                <td className="px-3 py-2 tabular-nums">{x ? `${x.records}（新 ${x.new_records}）` : <span className="text-fg-quaternary">—</span>}</td>
+                <td className="px-3 py-2 tabular-nums">{x?.labeled ? pct(x.relevant, x.labeled) : <span className="text-fg-quaternary">—</span>}</td>
+                <td className="px-3 py-2 tabular-nums">{x?.labeled ? pct(x.useful, x.labeled) : <span className="text-fg-quaternary">—</span>}</td>
+                <td className="px-3 py-2 tabular-nums">{x?.cost ? fmtUsd(x.cost) : <span className="text-fg-quaternary">免费</span>}</td>
+                <td className="px-3 py-2 whitespace-nowrap">{admin && <><button type="button" className="btn-ghost btn-sm" onClick={() => setEditing({ isNew: false, draft: r })}>编辑</button><button type="button" className="btn-ghost btn-sm text-danger" onClick={() => setRows(rows.filter((y) => y.id !== r.id))}>删除</button></>}</td>
+              </tr>); })}
+          </tbody>
+        </table>
+      </div>
+      {admin && <SaveBar mut={mut} dirty={dirty} onSave={(reason) => mut.mutate({ value: rows, reason })} />}
+      {editing && (
+        <Modal title={editing.isNew ? '新增信息源' : '编辑信息源'} onClose={() => setEditing(null)}>
+          <SourceEditor s={editing.draft} setS={(draft) => setEditing({ ...editing, draft })} onTest={runTest} />
+          <div className="mt-4 flex gap-2"><button type="button" className="btn-filled" onClick={() => { const v = editing.draft; setRows(editing.isNew ? [...rows, v] : rows.map((r) => (r.id === v.id ? v : r))); setEditing(null); }}>确定（还需点保存）</button></div>
+        </Modal>
+      )}
+      {test && (
+        <Modal title={`试抓：${test.s.name || paramOf(test.s)}`} onClose={() => setTest(null)}>
+          {test.loading ? <p className="text-sm text-fg-secondary">抓取中…Reddit 源要等快照就绪，约 2～3 分钟。</p> : test.error ? <ErrorBox error={test.error} /> : test.items?.length ? (
+            <ul className="space-y-3">{test.items.map((it, i) => <li key={i} className="rounded-lg bg-surface-l1 p-3 text-sm"><a href={it.url} target="_blank" rel="noopener noreferrer" className="font-medium hover:underline">{it.title || (it.text ?? '').slice(0, 80)}</a><p className="mt-1 text-fg-secondary line-clamp-2">{it.text}</p><p className="mt-1 text-xs text-fg-quaternary">{it.author} {it.community && `· ${it.community}`}</p></li>)}</ul>
+          ) : <Empty text="没抓到内容，检查参数" />}
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+// ---------- 产品 ----------
+function ProductsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
+  const [rows, setRows] = useState(s.products);
+  const mut = useSave('products');
+  const dirty = JSON.stringify(rows) !== JSON.stringify(s.products);
+  const upd = (i: number, patch: Partial<Product>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  return (
+    <div>
+      <p className="mb-3 text-sm text-fg-secondary">打标时模型按这份名单识别产品；别名用来做规则预筛和归属。名单外的产品会出现在复盘 Agent 的「新冒出来的产品」里。</p>
+      <div className="overflow-x-auto rounded-xl border border-border-l1">
+        <table className="w-full min-w-[48rem] text-sm">
+          <thead className="bg-surface-l1 text-left text-xs text-fg-tertiary"><tr>{['启用', 'slug', '名称', '别名（逗号分隔）', '官网', ''].map((h) => <th key={h} scope="col" className="px-3 py-2 font-medium">{h}</th>)}</tr></thead>
+          <tbody>{rows.map((p, i) => (
+            <tr key={p.name} className="border-t border-border-l1">
+              <td className="px-3 py-2"><input type="checkbox" aria-label={`启用 ${p.label}`} checked={p.enabled} disabled={!admin} onChange={(e) => upd(i, { enabled: e.target.checked })} /></td>
+              <td className="px-3 py-2 font-mono text-xs">{p.name}{p.is_own && <span className="ml-1 text-accent">我们</span>}</td>
+              <td className="px-3 py-2"><input className="input input-sm w-36" aria-label="名称" value={p.label} disabled={!admin} onChange={(e) => upd(i, { label: e.target.value })} /></td>
+              <td className="px-3 py-2"><input className="input input-sm min-w-64 font-mono" aria-label="别名" value={p.aliases.join(', ')} disabled={!admin} onChange={(e) => upd(i, { aliases: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} /></td>
+              <td className="px-3 py-2"><input className="input input-sm w-48" aria-label="官网" value={p.website} disabled={!admin} onChange={(e) => upd(i, { website: e.target.value })} /></td>
+              <td className="px-3 py-2">{admin && !p.is_own && <button type="button" className="btn-ghost btn-sm text-danger" onClick={() => setRows(rows.filter((_, j) => j !== i))}>删除</button>}</td>
+            </tr>))}
+          </tbody>
+        </table>
+      </div>
+      {admin && <div className="mt-3"><button type="button" className="btn-secondary btn-sm" onClick={() => { const slug = prompt('新产品 slug（小写字母数字连字符）'); if (slug && /^[a-z0-9][a-z0-9-]*$/.test(slug) && !rows.some((r) => r.name === slug)) setRows([...rows, { name: slug, label: slug, is_own: false, enabled: true, aliases: [], website: '', note: '' }]); }}>+ 新增产品</button></div>}
+      {admin && <SaveBar mut={mut} dirty={dirty} onSave={(reason) => mut.mutate({ value: rows, reason })} />}
+    </div>
+  );
+}
+
+// ---------- 提示词 ----------
+function PromptsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
+  const [cur, setCur] = useState('enrich');
+  const [texts, setTexts] = useState<Record<string, string>>(Object.fromEntries(s.prompts.map((p) => [p.name, p.text])));
+  const mut = useSave('prompts');
+  const p = s.prompts.find((x) => x.name === cur)!;
+  const dirty = s.prompts.some((x) => texts[x.name] !== x.text);
+  const LABEL: Record<string, string> = { enrich: '打标（相关 / 有用 / 信号 / 话题）', cluster: '归并话题', digest: '写简报', review: '策略复盘' };
+  return (
+    <div>
+      <Tabs value={cur} onChange={setCur} items={s.prompts.map((x) => ({ value: x.name, label: `${LABEL[x.name] ?? x.name}${x.customized ? ' ·已改' : ''}` }))} />
+      <p className="mt-3 text-sm text-fg-secondary">{cur === 'enrich' ? '必须保留 {{PRODUCTS}} 占位符，运行时会替换成产品名单。' : cur === 'cluster' ? '{{KIND}} 会替换成话题类型。' : cur === 'digest' ? '{{PERIOD_LABEL}} 会替换成「今日」或「本周」。' : '复盘 Agent 的输出必须是 JSON，改的时候保留输出格式说明。'}</p>
+      <textarea className="textarea mt-3 min-h-[28rem]" value={texts[cur] ?? ''} disabled={!admin} onChange={(e) => setTexts({ ...texts, [cur]: e.target.value })} aria-label={`${cur} 提示词`} />
+      {admin && (
+        <div className="flex flex-wrap items-center gap-2">
+          <SaveBar mut={mut} dirty={dirty} onSave={(reason) => mut.mutate({ value: Object.fromEntries(s.prompts.map((x) => [x.name, texts[x.name] === defaultOf(s, x.name) ? '' : texts[x.name]])), reason })} />
+          {p.customized && <button type="button" className="btn-ghost btn-sm mt-4" onClick={() => mut.mutate({ value: Object.fromEntries(s.prompts.map((x) => [x.name, x.name === cur ? '' : (x.customized ? texts[x.name] : '')])), reason: `恢复 ${cur} 默认提示词` })}>恢复默认</button>}
+        </div>
+      )}
+    </div>
+  );
+}
+const defaultOf = (_s: StrategyView, _name: string) => ' '; // 默认文本不在前端，只在被改过时才提交非空
+
+// ---------- 预算 ----------
+const BUDGET_LABEL: Record<string, string> = { monthly_cap_usd: '每月总预算（美元）', competitor_stop_usd: '停止非自家采集的线（美元）', x_price_per_post: 'X 每条价格', bd_price_per_1k: 'Bright Data 每千条价格', llm_in_per_1m: '模型输入价 / 百万 token', llm_out_per_1m: '模型输出价 / 百万 token', reddit_comment_posts_per_day: '每天抓评论的帖子数', label_batch: '每批打标条数', label_max_batches_per_run: '每轮最多批数', label_concurrency: '打标并发批数' };
+function BudgetTab({ s, admin }: { s: StrategyView; admin: boolean }) {
+  const [b, setB] = useState(s.budget);
+  const mut = useSave('budget');
+  const dirty = JSON.stringify(b) !== JSON.stringify(s.budget);
+  return (
+    <div>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {Object.keys(b).map((k) => <label key={k} className="text-sm text-fg-tertiary">{BUDGET_LABEL[k] ?? k}<input className="input mt-1" type="number" step="any" value={b[k]} disabled={!admin} onChange={(e) => setB({ ...b, [k]: Number(e.target.value) })} /></label>)}
+      </div>
+      <p className="mt-3 text-sm text-fg-secondary">本月已花 {fmtUsd(s.month_spend)}。到「停止线」后只跑自家产品的付费源；模型调用不受预算限制。</p>
+      {admin && <SaveBar mut={mut} dirty={dirty} onSave={(reason) => mut.mutate({ value: b, reason })} />}
+    </div>
+  );
+}
+
+// ---------- 版本 ----------
+function VersionsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
+  const qc = useQueryClient();
+  const rb = useMutation({ mutationFn: (v: number) => api.rollback(v, `回滚到第 ${v} 版`), onSuccess: () => qc.invalidateQueries({ queryKey: ['strategy'] }) });
+  const KEY_LABEL: Record<string, string> = { products: '产品', sources: '信息源', budget: '预算', prompts: '提示词' };
+  return (
+    <div>
+      {rb.error && <ErrorBox error={rb.error} />}
+      <ul className="divide-y divide-border-l1 rounded-xl border border-border-l1">
+        {s.versions.map((v, i) => (
+          <li key={v.version} className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm">
+            <span className="w-14 font-mono tabular-nums">v{v.version}</span>
+            <span className="flex-1 min-w-48">{v.reason || '—'}<span className="ml-2 text-xs text-fg-tertiary">改了 {v.changed_keys.map((k) => KEY_LABEL[k] ?? k).join('、')}</span></span>
+            <span className="text-xs text-fg-tertiary">{v.created_by} · {fmtDateTime(v.created_at)}</span>
+            {admin && i > 0 && <button type="button" className="btn-ghost btn-sm" disabled={rb.isPending} onClick={() => { if (confirm(`回滚到第 ${v.version} 版？会生成一个新版本。`)) rb.mutate(v.version); }}>回滚到这版</button>}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+// ---------- 提案 ----------
+function ChangeLine({ c, s }: { c: Change; s: StrategyView }) {
+  const name = c.key === 'sources' ? s.sources.find((x) => x.id === c.id)?.name : c.key === 'products' ? s.products.find((x) => x.name === c.id)?.label : c.field;
+  const KEY: Record<string, string> = { sources: '信息源', products: '产品', budget: '预算', prompts: '提示词' };
+  const OP: Record<string, string> = { add: '新增', update: '修改', remove: '删除', set: '整体替换' };
+  return (
+    <li className="rounded-lg bg-surface-l1 p-3 text-sm">
+      <span className="font-medium">{OP[c.op]}{KEY[c.key]}</span>{name || c.id ? <span className="ml-1">「{name || c.id}」</span> : null}
+      {c.value !== undefined && <pre className="mt-1 whitespace-pre-wrap break-words font-mono text-xs text-fg-secondary">{typeof c.value === 'object' ? JSON.stringify(c.value, null, 1) : String(c.value)}</pre>}
+    </li>
+  );
+}
+function ProposalCard({ p, s, admin }: { p: Proposal; s: StrategyView; admin: boolean }) {
+  const qc = useQueryClient();
+  const [note, setNote] = useState('');
+  const [open, setOpen] = useState(p.status === 'pending');
+  const mut = useMutation({ mutationFn: (d: 'approve' | 'reject') => api.decide(p.proposal_id, d, note), onSuccess: () => { qc.invalidateQueries({ queryKey: ['proposals'] }); qc.invalidateQueries({ queryKey: ['strategy'] }); } });
+  const STATUS: Record<string, string> = { pending: '待审批', approved: '已批准', rejected: '已拒绝' };
+  return (
+    <li className="card p-5">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={`text-xs font-medium ${p.status === 'pending' ? 'text-warning' : p.status === 'approved' ? 'text-success' : 'text-fg-quaternary'}`}>{STATUS[p.status]}</span>
+        <span className="text-xs text-fg-tertiary">{p.created_by === 'agent:review' ? '复盘 Agent' : p.created_by} · {fmtDateTime(p.created_at)}</span>
+        {p.applied_version > 0 && <span className="text-xs text-fg-tertiary">→ v{p.applied_version}</span>}
+        <button type="button" className="ml-auto text-xs text-fg-link" onClick={() => setOpen(!open)}>{open ? '收起' : '展开'}</button>
+      </div>
+      <h3 className="mt-1 text-base font-semibold">{p.title}</h3>
+      <p className="mt-1 text-sm text-fg-secondary">{p.reason}</p>
+      {open && (
+        <div className="mt-3 space-y-3">
+          {p.evidence && <div className="rounded-lg border border-border-l1 p-3 text-sm"><div className="kicker mb-1">依据</div><Markdown text={p.evidence} /></div>}
+          <div><div className="kicker mb-1">改动</div><ul className="space-y-2">{p.changes.map((c, i) => <ChangeLine key={i} c={c} s={s} />)}</ul></div>
+          {p.status !== 'pending' && <p className="text-sm text-fg-tertiary">{p.decided_by} 于 {fmtDateTime(p.updated_at)} {p.status === 'approved' ? '批准' : '拒绝'}{p.decision_note && `：${p.decision_note}`}</p>}
+          {p.status === 'pending' && admin && (
+            <div className="flex flex-wrap items-center gap-2">
+              <input className="input w-full sm:w-72" placeholder="备注（拒绝时写原因，Agent 下次会看）" value={note} onChange={(e) => setNote(e.target.value)} />
+              <button type="button" className="btn-filled" disabled={mut.isPending} onClick={() => mut.mutate('approve')}>批准，下一轮生效</button>
+              <button type="button" className="btn-secondary" disabled={mut.isPending} onClick={() => mut.mutate('reject')}>拒绝</button>
+              {mut.error && <span className="text-sm text-danger">{String((mut.error as Error).message)}</span>}
+            </div>
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+function ProposalsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
+  const q = useQuery({ queryKey: ['proposals'], queryFn: () => api.proposals() });
+  const items = q.data?.items ?? [];
+  const pending = items.filter((p) => p.status === 'pending'), done = items.filter((p) => p.status !== 'pending');
+  return (
+    <div className="space-y-5">
+      {q.data?.last_review && <Section title="上一次复盘怎么说" kicker={`复盘 Agent · ${fmtDateTime(q.data.last_review.at)}`}><Markdown text={q.data.last_review.assessment} /></Section>}
+      {q.error && <ErrorBox error={q.error} />}
+      <div>
+        <h3 className="mb-3 text-lg font-semibold">待审批（{pending.length}）</h3>
+        {q.isLoading ? <Loading /> : pending.length ? <ul className="space-y-3">{pending.map((p) => <ProposalCard key={p.proposal_id} p={p} s={s} admin={admin} />)}</ul> : <Empty text="没有待审批的提案" hint="复盘 Agent 每天早上跑一次；也可以在任务页手动跑「策略复盘」" />}
+      </div>
+      {done.length > 0 && <div><h3 className="mb-3 text-lg font-semibold">历史</h3><ul className="space-y-3">{done.map((p) => <ProposalCard key={p.proposal_id} p={p} s={s} admin={admin} />)}</ul></div>}
+    </div>
+  );
+}
+
+export function Strategy() {
+  const { tab = 'proposals' } = useParams();
+  const nav = useNavigate();
+  const { user } = useAuth();
+  const q = useQuery({ queryKey: ['strategy'], queryFn: api.strategy });
+  const pend = useQuery({ queryKey: ['proposals'], queryFn: () => api.proposals() });
+  const s = q.data;
+  const admin = Boolean(user);
+  const stats = s ? Object.values(s.source_stats) : [];
+  return (
+    <Page title="策略中心" intro="抓什么、怎么判断，全在这里，改了就生成新版本。复盘 Agent 的改法进提案收件箱，你批准才生效。">
+      {q.error && <ErrorBox error={q.error} />}
+      {s && (
+        <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <Stat label="当前版本" value={`v${s.versions[0]?.version ?? 1}`} hint={s.versions[0] ? `${s.versions[0].created_by} · ${fmtDateTime(s.versions[0].created_at)}` : ''} />
+          <Stat label="启用的信息源" value={s.sources.filter((x) => x.enabled).length} hint={`共 ${s.sources.length} 个 · ${s.products.filter((p) => p.enabled).length} 个产品`} />
+          <Stat label="近 7 天抓取" value={stats.reduce((a, x) => a + x.records, 0)} hint={`有用 ${stats.reduce((a, x) => a + x.useful, 0)} 条`} />
+          <Stat label="待审批提案" value={pend.data?.items.filter((p) => p.status === 'pending').length ?? '—'} accent={Boolean(pend.data?.items.some((p) => p.status === 'pending'))} />
+        </div>
+      )}
+      <Tabs value={tab} onChange={(v) => nav(`/strategy/${v}`)} items={TABS.map((t) => ({ ...t, count: t.value === 'proposals' ? pend.data?.items.filter((p) => p.status === 'pending').length : undefined }))} />
+      <div className="mt-5">
+        {!s ? <Loading /> : (
+          <div key={`${tab}-${s.versions[0]?.version}`}>
+            {tab === 'proposals' && <ProposalsTab s={s} admin={admin} />}
+            {tab === 'sources' && <SourcesTab s={s} admin={admin} />}
+            {tab === 'products' && <ProductsTab s={s} admin={admin} />}
+            {tab === 'prompts' && <PromptsTab s={s} admin={admin} />}
+            {tab === 'budget' && <BudgetTab s={s} admin={admin} />}
+            {tab === 'versions' && <VersionsTab s={s} admin={admin} />}
+          </div>
+        )}
+      </div>
+    </Page>
+  );
+}

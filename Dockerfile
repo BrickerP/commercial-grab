@@ -16,5 +16,7 @@ COPY output/web ./web/dist
 RUN addgroup -g 2000 radar && adduser -u 2000 -G radar -S -D -H radar
 USER 2000
 ENV PORT=8080 MEDO_RADAR_WEB_DIST=/app/web/dist MEDO_RADAR_DDL_DIR=/app/ddl MEDO_RADAR_PROMPT_DIR=/app/prompts
+# 有些更新页（如 webflow.com/updates）响应头超过 Node 默认 16KB，fetch 会报 UND_ERR_HEADERS_OVERFLOW；放宽到 64KB
+ENV NODE_OPTIONS=--max-http-header-size=65536
 EXPOSE 8080
 CMD ["node", "dist/main.js"]

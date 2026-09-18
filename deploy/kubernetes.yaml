@@ -1,7 +1,8 @@
 # MeDo 雷达 · EKS eks-sandbox-md-001 · 命名空间 metabase（与 Metabase 同集群同 Ingress 控制器）
-# 三处 image 是占位符 __IMAGE__：日常发版由 iPipe 第四步「部署到 EKS」kubectl set image 写入本次构建的 tag；
+# image 是占位符 __IMAGE__：日常发版由 iPipe 第四步「部署到 EKS」kubectl set image 写入本次构建的 tag；
 # 清单结构变更时用 deploy/apply.sh 渲染并 apply（默认沿用线上当前 tag，不会把版本退回去）。不要手工把某个 tag 写死进本文件。
-# 时区：CronJob 的 schedule 用 UTC；北京时间 = UTC + 8。
+# v2 起没有 CronJob：采集 / 打标 / 归并 / 简报 / 复盘由 API 进程内的调度器跑（tasks/scheduler.service.ts，UTC），
+# 所以 Deployment 必须单副本 + Recreate，避免滚动更新时两个进程同时跑任务；DDL 在启动时幂等执行。
 apiVersion: v1
 kind: Service
 metadata:
@@ -22,8 +23,9 @@ metadata:
   namespace: metabase
   labels: { app.kubernetes.io/name: medo-radar }
   annotations:
-    nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
-    nginx.ingress.kubernetes.io/proxy-send-timeout: "120"
+    # 「试抓」Reddit 源要同步等 Bright Data 快照（2～3 分钟），放到 600s；手动任务已改为后台跑不受此限
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "600"
     nginx.ingress.kubernetes.io/proxy-body-size: "8m"
 spec:
   ingressClassName: nginx
@@ -46,7 +48,7 @@ metadata:
   labels: { app.kubernetes.io/name: medo-radar }
 spec:
   replicas: 1
-  strategy: { type: RollingUpdate }
+  strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: medo-radar }
   template:
@@ -67,6 +69,9 @@ spec:
           imagePullPolicy: IfNotPresent
           envFrom:
             - secretRef: { name: medo-radar-runtime }
+          env:
+            - { name: MEDO_RADAR_SCHEDULER, value: "1" }
+            - { name: MEDO_RADAR_AUTO_DDL, value: "1" }
           ports:
             - name: http
               containerPort: 8080
@@ -79,8 +84,8 @@ spec:
             periodSeconds: 30
             timeoutSeconds: 5
           resources:
-            requests: { cpu: 200m, memory: 256Mi }
-            limits: { cpu: "1", memory: 1Gi }
+            requests: { cpu: 300m, memory: 512Mi }
+            limits: { cpu: "2", memory: 2Gi }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -91,104 +96,3 @@ spec:
         - name: tmp
           emptyDir: {}
       terminationGracePeriodSeconds: 30
----
-# 每小时：MeDo 的 X 提及 + 收 Bright Data 快照 + 推送新的 MeDo 提及（如流配置了才发）
-apiVersion: batch/v1
-kind: CronJob
-metadata:
-  name: medo-radar-hourly
-  namespace: metabase
-  labels: { app.kubernetes.io/name: medo-radar }
-spec:
-  schedule: "7 * * * *"
-  concurrencyPolicy: Forbid
-  successfulJobsHistoryLimit: 3
-  failedJobsHistoryLimit: 3
-  startingDeadlineSeconds: 600
-  jobTemplate:
-    spec:
-      backoffLimit: 1
-      activeDeadlineSeconds: 1500
-      ttlSecondsAfterFinished: 86400
-      template:
-        metadata:
-          labels: { app.kubernetes.io/name: medo-radar, app.kubernetes.io/component: hourly }
-        spec:
-          restartPolicy: Never
-          automountServiceAccountToken: false
-          imagePullSecrets:
-            - name: appspace-bot
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 2000
-            runAsGroup: 2000
-            seccompProfile: { type: RuntimeDefault }
-          containers:
-            - name: collect
-              image: __IMAGE__
-              command: ["sh", "-ec", "node dist/cli.js collect hourly && node dist/cli.js push 2"]
-              envFrom:
-                - secretRef: { name: medo-radar-runtime }
-              resources:
-                requests: { cpu: 100m, memory: 128Mi }
-                limits: { cpu: 500m, memory: 512Mi }
-              securityContext:
-                allowPrivilegeEscalation: false
-                readOnlyRootFilesystem: true
-                capabilities: { drop: ["ALL"] }
-              volumeMounts:
-                - { name: tmp, mountPath: /tmp }
-          volumes:
-            - name: tmp
-              emptyDir: {}
----
-# 每天 16:00 UTC（北京 00:00）：竞品 X + 官号 + Reddit 触发 + 免费源。
-# 放在零点是为了给打标留时间：数字员工每小时打标 40~120 条，到 09:00 日报前有 9 轮，能消化一天约 300~600 条的入量。
-apiVersion: batch/v1
-kind: CronJob
-metadata:
-  name: medo-radar-daily
-  namespace: metabase
-  labels: { app.kubernetes.io/name: medo-radar }
-spec:
-  schedule: "0 16 * * *"
-  concurrencyPolicy: Forbid
-  successfulJobsHistoryLimit: 3
-  failedJobsHistoryLimit: 3
-  startingDeadlineSeconds: 1800
-  jobTemplate:
-    spec:
-      backoffLimit: 1
-      activeDeadlineSeconds: 2400
-      ttlSecondsAfterFinished: 172800
-      template:
-        metadata:
-          labels: { app.kubernetes.io/name: medo-radar, app.kubernetes.io/component: daily }
-        spec:
-          restartPolicy: Never
-          automountServiceAccountToken: false
-          imagePullSecrets:
-            - name: appspace-bot
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 2000
-            runAsGroup: 2000
-            seccompProfile: { type: RuntimeDefault }
-          containers:
-            - name: collect
-              image: __IMAGE__
-              command: ["sh", "-ec", "node dist/cli.js collect daily && node dist/cli.js demands"]
-              envFrom:
-                - secretRef: { name: medo-radar-runtime }
-              resources:
-                requests: { cpu: 100m, memory: 128Mi }
-                limits: { cpu: 500m, memory: 512Mi }
-              securityContext:
-                allowPrivilegeEscalation: false
-                readOnlyRootFilesystem: true
-                capabilities: { drop: ["ALL"] }
-              volumeMounts:
-                - { name: tmp, mountPath: /tmp }
-          volumes:
-            - name: tmp
-              emptyDir: {}

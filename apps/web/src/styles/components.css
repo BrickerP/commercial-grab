@@ -1,0 +1,44 @@
+/* 组件层：以 @import "./styles/components.css" layer(components) 引入；btn 是 index.css 里的 @utility */
+.btn-filled {
+    @apply btn bg-button-filled text-fg-invert hover:bg-button-filled-hover;
+}
+
+.btn-secondary {
+    @apply btn bg-button-secondary text-fg-primary hover:bg-button-secondary-hover;
+}
+
+.btn-ghost {
+    @apply btn bg-transparent text-fg-secondary hover:bg-button-ghost-hover hover:text-fg-primary active:bg-button-ghost-active;
+}
+
+.btn-sm {
+    @apply h-8 px-3 text-xs rounded-md;
+}
+
+.card {
+    @apply rounded-2xl border border-border-l1 bg-surface-elevated;
+}
+
+.input {
+    @apply h-10 w-full rounded-lg border border-border-l2 bg-surface-elevated px-3 text-sm text-fg-primary placeholder:text-fg-quaternary focus:border-border-l3 focus:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-60;
+}
+
+.input-sm {
+    @apply h-8 text-xs px-2;
+}
+
+.textarea {
+    @apply w-full rounded-lg border border-border-l2 bg-surface-elevated px-3 py-2 text-sm leading-relaxed text-fg-primary font-mono focus:border-border-l3 focus:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-60;
+}
+
+.chip {
+    @apply inline-flex items-center gap-1.5 rounded-full border border-border-l1 bg-surface-l1 px-2.5 h-7 text-xs font-medium text-fg-secondary whitespace-nowrap;
+}
+
+.nav-link {
+    @apply flex h-11 items-center gap-3 rounded-xl px-3 text-[15px] font-medium transition-colors;
+}
+
+.kicker {
+    @apply text-xs font-semibold uppercase tracking-wider text-fg-tertiary;
+}

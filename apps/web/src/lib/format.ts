@@ -1,18 +1,21 @@
 import { PLATFORM_LABEL } from '@medo-radar/shared';
 
 export const platformName = (p: string) => PLATFORM_LABEL[p] ?? p;
+const toMs = (iso: string) => new Date(iso.endsWith('Z') || iso.includes('+') ? iso : iso.replace(' ', 'T') + 'Z').getTime();
 export function timeAgo(iso: string): string {
-  const t = new Date(iso.endsWith('Z') || iso.includes('+') ? iso : iso + 'Z').getTime();
-  const s = Math.max(0, (Date.now() - t) / 1000);
+  if (!iso) return '';
+  const s = Math.max(0, (Date.now() - toMs(iso)) / 1000);
   if (s < 60) return '刚刚';
   if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
   if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
   if (s < 86400 * 30) return `${Math.floor(s / 86400)} 天前`;
   return iso.slice(0, 10);
 }
-export const fmtDate = (iso: string) => iso.slice(0, 10);
+export const fmtDate = (iso: string) => (iso ? iso.slice(0, 10) : '');
+export const fmtDateTime = (iso: string) => (iso ? new Date(toMs(iso)).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '');
 export const fmtNum = (n: number) => (n >= 10000 ? `${(n / 1000).toFixed(1)}k` : String(n));
-export const fmtUsd = (n: number) => `$${n.toFixed(2)}`;
+export const fmtUsd = (n: number) => `$${(Number(n) || 0).toFixed(2)}`;
+export const fmtDuration = (ms: number) => (ms < 1000 ? `${ms}ms` : ms < 60_000 ? `${(ms / 1000).toFixed(0)}s` : `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`);
 export function engagement(m: Record<string, number>): string {
   const parts: string[] = [];
   if (m.likes) parts.push(`♥ ${fmtNum(m.likes)}`);
@@ -24,3 +27,4 @@ export function engagement(m: Record<string, number>): string {
   if (m.views) parts.push(`👁 ${fmtNum(m.views)}`);
   return parts.join(' · ');
 }
+export const pct = (a: number, b: number) => (b ? `${Math.round((100 * a) / b)}%` : '—');

@@ -1,14 +1,17 @@
-// 免费来源：Hacker News（Algolia）、Product Hunt（Atom）、竞品官网更新日志（HTML / Atom 逐日对比）。全部从 AWS 直连实测可达。
+// 免费来源：Hacker News（Algolia）、Product Hunt（Atom）、任意网页更新页 / 博客（HTML 标题块逐日对比）、RSS / Atom、原始 Markdown 更新日志。
+// 全部从 AWS 直连实测可达。首次抓一个页面只入库最新 cap 条并建基线，之后只入新条目。
 import { Injectable } from '@nestjs/common';
+import type { Source } from '@medo-radar/shared';
 import * as cheerio from 'cheerio';
 import Parser from 'rss-parser';
-import { BrandsService } from '../brands/brands.service';
 import { newRunId, sha1 } from '../common/util';
 import { fromFeedEntry, fromHn, type FeedEntry } from '../mentions/normalize';
 import { StoreService } from '../mentions/store.service';
 import type { Mention } from '../mentions/types';
+import { DOMAIN_TERMS } from '../strategy/defaults';
+import { StrategyService } from '../strategy/strategy.service';
 
-const UA = 'medo-radar/0.1 (+https://medo.dev; internal product research)';
+const UA = 'medo-radar/0.2 (+https://medo.dev; internal product research)';
 const BROWSER_UA = 'Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/128 Safari/537.36';
 const HN = 'https://hn.algolia.com/api/v1/search_by_date';
 const PH_FEED = 'https://www.producthunt.com/feed';
@@ -17,19 +20,56 @@ const parser = new Parser({ customFields: { item: [['summary', 'summary'], ['con
 export type Fetcher = (url: string, headers?: Record<string, string>) => Promise<{ ok: boolean; status: number; text: () => Promise<string>; json: () => Promise<any> }>;
 const defaultFetch: Fetcher = (url, headers = {}) => fetch(url, { headers, redirect: 'follow', signal: AbortSignal.timeout(40_000) });
 
-async function parseFeed(xml: string): Promise<FeedEntry[]> {
+/** xml2js 对带属性的节点会给出原型为 null 的对象（例如 blog.google 的 <author> 带 xmlns），String() 会直接抛错；这里把任何形状都收成字符串。 */
+export function feedText(v: unknown): string {
+  if (v == null) return '';
+  if (typeof v === 'string') return v;
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+  if (Array.isArray(v)) return feedText(v[0]);
+  if (typeof v === 'object') {
+    const o = v as Record<string, unknown>;
+    for (const k of ['_', 'name', 'href', '$text']) if (o[k] != null) return feedText(o[k]);
+    return '';
+  }
+  return '';
+}
+
+export function stripHtml(html: string): string {
+  return html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, ' ').trim();
+}
+
+/** Product Hunt 每条正文结尾都是「Discussion | Link」两个链接的文字，去掉，只留一句话介绍。 */
+export const phEntries = (es: FeedEntry[]): FeedEntry[] => es.map((e) => ({ ...e, summary: (e.summary ?? '').replace(/\s*Discussion\s*\|\s*Link\s*$/, '') }));
+
+export async function parseFeed(xml: string): Promise<FeedEntry[]> {
   const feed = await parser.parseString(xml);
   return (feed.items ?? []).map((e: any) => ({
-    id: e.id || e.guid || e.link, link: e.link, title: e.title ?? '', summary: e.summary ?? e.contentSnippet ?? e.content ?? '',
-    author: typeof e.author === 'string' ? e.author : e.creator ?? '', published: e.pubDate ?? e.isoDate ?? null, updated: e.updated ?? null,
+    // Product Hunt 这类 Atom 把一句话介绍放在 <content type="html"> 里（customFields 映射成 content_text），要先于 rss-parser 自己截的 contentSnippet
+    id: feedText(e.id) || feedText(e.guid) || feedText(e.link), link: feedText(e.link), title: feedText(e.title), summary: feedText(e.summary) || stripHtml(feedText(e.content_text)) || feedText(e.contentSnippet) || stripHtml(feedText(e.content)),
+    author: feedText(e.author) || feedText(e.creator), published: feedText(e.pubDate) || feedText(e.isoDate) || null, updated: feedText(e.updated) || null,
   }));
 }
 
-/** 更新页 HTML → 条目列表。Atom 直接解析；否则取带标题的块（h1/h2/h3 + 后续文本），按标题去重。 */
-export async function extractEntries(url: string, html: string): Promise<FeedEntry[]> {
-  const head = html.slice(0, 2000);
-  if (head.includes('<feed') || head.includes('<rss')) return parseFeed(html);
-  const $ = cheerio.load(html);
+/** 原始 Markdown（比如 GitHub 上的 CHANGELOG.md）：每个 ## / ### 标题一条。 */
+export function extractMarkdownEntries(url: string, md: string): FeedEntry[] {
+  const out: FeedEntry[] = [];
+  const lines = md.split('\n');
+  let cur: { title: string; body: string[] } | null = null;
+  const flush = () => { if (cur && cur.title.length >= 3) out.push({ id: sha1(url + '|' + cur.title).slice(0, 20), title: cur.title, summary: cur.body.join(' ').replace(/\s+/g, ' ').trim().slice(0, 3000), link: url, published: null }); };
+  for (const line of lines) {
+    const m = /^#{2,3}\s+(.+)$/.exec(line);
+    if (m) { flush(); cur = { title: m[1].trim().slice(0, 300), body: [] }; } else if (cur && line.trim()) cur.body.push(line.replace(/^[-*]\s+/, '').trim());
+  }
+  flush();
+  return out.slice(0, 80);
+}
+
+/** 更新页 HTML → 条目列表。Atom / RSS 直接解析；Markdown 按标题；否则取带标题的块（h1/h2/h3 + 后续文本），按标题去重。 */
+export async function extractEntries(url: string, body: string): Promise<FeedEntry[]> {
+  const head = body.slice(0, 2000);
+  if (head.includes('<feed') || head.includes('<rss')) return parseFeed(body);
+  if (/\.md(\?|$)/.test(url) || (!head.includes('<') && /^#{1,3}\s/m.test(head))) return extractMarkdownEntries(url, body);
+  const $ = cheerio.load(body);
   $('script, style, nav, footer, header, svg').remove();
   const out: FeedEntry[] = [];
   const seen = new Set<string>();
@@ -55,71 +95,100 @@ export async function extractEntries(url: string, html: string): Promise<FeedEnt
 
 @Injectable()
 export class FreeSourcesService {
-  constructor(private readonly store: StoreService, private readonly brands: BrandsService) {}
+  constructor(private readonly store: StoreService, private readonly strategy: StrategyService) {}
 
-  async runHn(f: Fetcher = defaultFetch): Promise<Record<string, unknown>> {
-    const run = newRunId('hn');
-    const res: Record<string, any> = { run, brands: {} };
-    const since = Math.floor(Date.now() / 1000) - 3 * 86400;
-    for (const br of await this.brands.brands()) {
-      const q = br.hn_query || br.name;
-      const ms: Mention[] = [];
-      for (const tags of ['story', 'comment']) {
-        const u = new URL(HN);
-        u.searchParams.set('query', q); u.searchParams.set('tags', tags); u.searchParams.set('hitsPerPage', '50'); u.searchParams.set('numericFilters', `created_at_i>${since}`);
-        const r = await f(u.toString(), { 'User-Agent': UA });
-        if (!r.ok) throw new Error(`HN ${r.status}`);
-        for (const h of ((await r.json()).hits ?? []) as any[]) {
-          const text = ['title', 'story_title', 'story_text', 'comment_text'].map((k) => String(h[k] ?? '')).join(' ').toLowerCase();
-          if (text.includes(q.toLowerCase().split(' ')[0])) ms.push(fromHn(h, br.name, q, run)); // Algolia 是模糊搜索，要求首词命中
-        }
+  private async hnHits(q: string, f: Fetcher, days = 3): Promise<any[]> {
+    const since = Math.floor(Date.now() / 1000) - days * 86400;
+    const hits: any[] = [];
+    for (const tags of ['story', 'comment']) {
+      const u = new URL(HN);
+      u.searchParams.set('query', q); u.searchParams.set('tags', tags); u.searchParams.set('hitsPerPage', '50'); u.searchParams.set('numericFilters', `created_at_i>${since}`);
+      const r = await f(u.toString(), { 'User-Agent': UA });
+      if (!r.ok) throw new Error(`HN ${r.status}`);
+      for (const h of ((await r.json()).hits ?? []) as any[]) {
+        const text = ['title', 'story_title', 'story_text', 'comment_text'].map((k) => String(h[k] ?? '')).join(' ').toLowerCase();
+        if (text.includes(q.toLowerCase().split(' ')[0])) hits.push(h); // Algolia 是模糊搜索，要求首词命中
       }
-      const [got, nw] = await this.store.upsertMentions(ms);
-      await this.store.recordUsage('free', 'hn', br.name, got, nw, run, 0);
-      res.brands[br.name] = { got, new: nw };
+    }
+    return hits;
+  }
+
+  async runHn(sources: Source[], f: Fetcher = defaultFetch): Promise<Record<string, unknown>> {
+    const run = newRunId('hn');
+    const res: Record<string, any> = { run, sources: {} };
+    for (const s of sources.filter((x) => x.type === 'hn_query')) {
+      try {
+        const ms = (await this.hnHits(s.params.query, f)).map((h) => ({ ...fromHn(h, s.product, s.params.query, run), source_id: s.id }));
+        const [got, nw] = await this.store.upsertMentions(ms);
+        await this.store.recordUsage('free', 'hn', s.product, got, nw, `${run}:${s.id}`, 0, s.id);
+        res.sources[s.id] = { got, new: nw };
+      } catch (e) { res.sources[s.id] = { error: (e as Error).message.slice(0, 200) }; res.failed = (res.failed ?? 0) + 1; }
     }
     return res;
   }
 
-  async runProductHunt(f: Fetcher = defaultFetch): Promise<Record<string, unknown>> {
+  async runProductHunt(source: Source | undefined, f: Fetcher = defaultFetch): Promise<Record<string, unknown>> {
+    if (!source) return { skipped: 'no source' };
     const run = newRunId('ph');
     const r = await f(PH_FEED, { 'User-Agent': UA });
     if (!r.ok) throw new Error(`Product Hunt ${r.status}`);
-    const words = ['ai', 'app builder', 'vibe', 'no-code', 'agent', 'build', 'generate', 'website'];
+    const words = ['ai', 'app builder', 'vibe', 'no-code', 'nocode', 'agent', 'build', 'generate', 'website', 'saas'];
     const ms: Mention[] = [];
-    for (const e of await parseFeed(await r.text())) {
+    for (const e of phEntries(await parseFeed(await r.text()))) {
       const blob = `${e.title ?? ''} ${e.summary ?? ''}`.toLowerCase();
-      if (words.some((w) => blob.includes(w))) ms.push(fromFeedEntry(e, 'producthunt', '', '', 'longform', run, 'producthunt'));
+      if (words.some((w) => blob.includes(w))) ms.push({ ...fromFeedEntry(e, 'producthunt', '', '', 'longform', run, 'producthunt'), source_id: source.id });
     }
     const [got, nw] = await this.store.upsertMentions(ms);
-    await this.store.recordUsage('free', 'producthunt', '', got, nw, run, 0);
+    await this.store.recordUsage('free', 'producthunt', '', got, nw, `${run}:${source.id}`, 0, source.id);
     return { run, got, new: nw };
   }
 
-  /** 逐页抓取，和上次条目 id 集合比对；新条目入库为 kind=changelog。首次运行只建基线不入库。 */
-  async runChangelogs(f: Fetcher = defaultFetch): Promise<Record<string, unknown>> {
-    const run = newRunId('cl');
-    const res: Record<string, any> = { run, pages: {} };
-    for (const br of await this.brands.brands()) {
-      for (const url of br.changelog_urls ?? []) {
-        let html: string;
-        try {
-          const r = await f(url, { 'User-Agent': BROWSER_UA });
-          if (!r.ok) throw new Error(`HTTP ${r.status}`);
-          html = await r.text();
-        } catch (e) { res.pages[url] = `error: ${(e as Error).message}`; continue; }
-        const entries = await extractEntries(url, html);
+  private async fetchEntries(s: Source, f: Fetcher): Promise<FeedEntry[]> {
+    const url = s.params.url;
+    const r = await f(url, { 'User-Agent': s.type === 'feed' ? UA : BROWSER_UA, Accept: s.type === 'feed' ? 'application/atom+xml, application/rss+xml, application/xml, text/xml, */*' : 'text/html,*/*' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return extractEntries(url, await r.text());
+  }
+  private toMentions(s: Source, entries: FeedEntry[], run: string): Mention[] {
+    const platform = s.type === 'feed' ? 'feed' : 'changelog';
+    const kind = s.type === 'feed' ? 'longform' : 'changelog';
+    const community = s.params.url.replace(/^https?:\/\//, '').slice(0, 80);
+    return entries.map((e) => ({ ...fromFeedEntry(e, platform, s.product, s.params.url, kind, run, community), source_id: s.id }));
+  }
+
+  /** 网页更新页 / 博客 / RSS：和上次条目 id 集合比对，新条目入库。首次只入最新 cap 条。 */
+  async runPages(sources: Source[], f: Fetcher = defaultFetch): Promise<Record<string, unknown>> {
+    const run = newRunId('pg');
+    const res: Record<string, any> = { run, sources: {} };
+    for (const s of sources.filter((x) => x.type === 'changelog' || x.type === 'feed')) {
+      // 一个源出错只记到它自己头上，不能拖垮整轮
+      try {
+        const entries = await this.fetchEntries(s, f);
         const ids = new Set(entries.map((e) => String(e.id)));
-        const prev = await this.store.getState<{ ids: string[] } | null>('changelog_seen', url, null);
-        if (!prev) { await this.store.setState('changelog_seen', url, { ids: [...ids].sort() }); res.pages[url] = { baseline: ids.size }; continue; }
-        const prevIds = new Set(prev.ids ?? []);
-        const ms = entries.filter((e) => !prevIds.has(String(e.id))).map((e) => fromFeedEntry(e, 'changelog', br.name, url, 'changelog', run, url.replace(/^https?:\/\//, '').slice(0, 80)));
-        const [got, nw] = await this.store.upsertMentions(ms);
-        await this.store.recordUsage('free', 'changelog', br.name, got, nw, run, 0);
-        await this.store.setState('changelog_seen', url, { ids: [...new Set([...ids, ...prevIds])].sort().slice(-2000) });
-        res.pages[url] = { entries: entries.length, new: nw };
-      }
+        const prev = await this.store.getState<{ ids: string[] } | null>('page_seen', s.params.url, null) ?? await this.store.getState<{ ids: string[] } | null>('changelog_seen', s.params.url, null);
+        const prevIds = new Set(prev?.ids ?? []);
+        const fresh = prev ? entries.filter((e) => !prevIds.has(String(e.id))) : entries.slice(0, s.cap || 10);
+        const [got, nw] = await this.store.upsertMentions(this.toMentions(s, fresh, run));
+        await this.store.recordUsage('free', s.type, s.product, got, nw, `${run}:${s.id}`, 0, s.id);
+        await this.store.setState('page_seen', s.params.url, { ids: [...new Set([...ids, ...prevIds])].sort().slice(-3000) });
+        res.sources[s.id] = { entries: entries.length, new: nw, baseline: !prev };
+      } catch (e) { res.sources[s.id] = { error: String((e as Error).message ?? e).slice(0, 200) }; res.failed = (res.failed ?? 0) + 1; }
     }
     return res;
+  }
+
+  /** 试抓：不写库。 */
+  async sample(s: Source, cap = 10, f: Fetcher = defaultFetch): Promise<Mention[]> {
+    if (s.type === 'hn_query') return (await this.hnHits(s.params.query, f, 30)).slice(0, cap).map((h) => fromHn(h, s.product, s.params.query, 'sample'));
+    if (s.type === 'producthunt') { const r = await f(PH_FEED, { 'User-Agent': UA }); if (!r.ok) throw new Error(`Product Hunt ${r.status}`); return phEntries(await parseFeed(await r.text())).slice(0, cap).map((e) => fromFeedEntry(e, 'producthunt', '', '', 'longform', 'sample', 'producthunt')); }
+    if (s.type === 'changelog' || s.type === 'feed') return this.toMentions(s, (await this.fetchEntries(s, f)).slice(0, cap), 'sample');
+    throw new Error(`不支持试抓 ${s.type}`);
+  }
+
+  /** 领域词 + 产品别名：规则预筛用。 */
+  async terms(): Promise<string[]> {
+    const out = new Set(DOMAIN_TERMS);
+    for (const p of await this.strategy.products(false)) { out.add(p.name); out.add(p.label.toLowerCase()); for (const a of p.aliases) out.add(a.toLowerCase()); }
+    return [...out].filter((t) => t.length >= 3);
   }
 }

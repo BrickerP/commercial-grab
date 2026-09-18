@@ -3,16 +3,6 @@ import type { Request } from 'express';
 import { SessionService } from './session.service';
 
 @Injectable()
-export class InternalTokenGuard implements CanActivate {
-  constructor(private readonly session: SessionService) {}
-  canActivate(ctx: ExecutionContext): boolean {
-    const req = ctx.switchToHttp().getRequest<Request>();
-    if (!this.session.checkInternal(req.header('x-internal-token'))) throw new UnauthorizedException('internal token required');
-    return true;
-  }
-}
-
-@Injectable()
 export class AdminSessionGuard implements CanActivate {
   constructor(private readonly session: SessionService) {}
   canActivate(ctx: ExecutionContext): boolean {

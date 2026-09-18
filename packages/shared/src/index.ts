@@ -1,67 +1,106 @@
 // 前后端共用的枚举、类型与校验。后端 zod 校验入参，前端拿类型。
 import { z } from 'zod';
 
-export const SIGNAL_TYPES = ['用户诉求', '使用受阻', '定价与额度', '口碑评价', '竞品动作', '赛道事件'] as const;
+// ---------- 枚举 ----------
+/** 信号类型：一条内容「是什么」。前五类会归并成话题。 */
+export const SIGNAL_TYPES = ['需求', '卡点', '产品动作', '领域事件', '可学做法', '口碑', '其他'] as const;
 export type SignalType = (typeof SIGNAL_TYPES)[number];
+export const TOPIC_KINDS = ['需求', '卡点', '产品动作', '领域事件', '可学做法'] as const;
+export type TopicKind = (typeof TOPIC_KINDS)[number];
 export const SENTIMENTS = ['positive', 'negative', 'neutral', 'mixed'] as const;
-export const DIRECTIONS = ['bull', 'bear', 'neutral'] as const;
-export const MODULES = ['生成质量', '部署与域名', '数据库与后端', '集成与接口', '计费与额度', '编辑与协作', '移动端', '模型与能力', '其他'] as const;
-export const BRAND_KEYS = ['medo', 'lovable', 'bolt', 'v0', 'replit', 'base44', 'manus', 'emergent', 'other', 'industry'] as const;
-export const DEMAND_STATUS = ['待评估', '已确认', '已排期', '已上线', '不做'] as const;
-export const LABEL_OVERRIDE_FIELDS = ['relevant', 'brand', 'sentiment', 'signal_type', 'module', 'pain_point'] as const;
-export const CONFIG_KEYS = ['brands', 'budget', 'industry_subreddits'] as const;
-export const PROMPT_VERSION = 'enrich_v1';
+export const MODULES = ['生成质量', '部署与域名', '数据库与后端', '集成与接口', '计费与额度', '编辑与协作', '移动端', '模型与能力', '设计与界面', '其他'] as const;
+export const TOPIC_STATUS = ['待评估', '已确认', '已排期', '已上线', '不做'] as const;
+export const LABEL_OVERRIDE_FIELDS = ['relevant', 'useful', 'brand', 'sentiment', 'signal_type', 'module', 'topic'] as const;
+export const SOURCE_TYPES = ['x_search', 'x_account', 'reddit_subreddit', 'reddit_keyword', 'hn_query', 'feed', 'changelog', 'producthunt'] as const;
+export type SourceType = (typeof SOURCE_TYPES)[number];
+export const STRATEGY_KEYS = ['products', 'sources', 'budget', 'prompts'] as const;
+export type StrategyKey = (typeof STRATEGY_KEYS)[number];
+export const PROMPT_NAMES = ['enrich', 'cluster', 'digest', 'review'] as const;
+export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'label', 'cluster', 'digest', 'weekly_digest', 'review', 'source_test', 'pipeline'] as const;
+export type TaskKind = (typeof TASK_KINDS)[number];
+export const PROMPT_VERSION = 'enrich_v2';
 
-export const BRAND_LABEL: Record<string, string> = {
-  medo: 'MeDo', lovable: 'Lovable', bolt: 'Bolt', v0: 'v0', replit: 'Replit', base44: 'Base44', manus: 'Manus', emergent: 'Emergent', industry: '赛道', other: '其他',
-};
 export const PLATFORM_LABEL: Record<string, string> = {
-  x: 'X', reddit: 'Reddit', reddit_comment: 'Reddit 评论', youtube: 'YouTube', hn: 'Hacker News', producthunt: 'Product Hunt', changelog: '更新日志',
+  x: 'X', reddit: 'Reddit', reddit_comment: 'Reddit 评论', youtube: 'YouTube', hn: 'Hacker News', producthunt: 'Product Hunt', changelog: '更新日志', feed: '博客 / 订阅源',
 };
 export const SENTIMENT_LABEL: Record<string, string> = { positive: '正面', negative: '负面', neutral: '中性', mixed: '褒贬不一' };
-export const DIRECTION_LABEL: Record<string, string> = { bull: '对我们利多', bear: '对我们利空', neutral: '中性' };
+export const SOURCE_TYPE_LABEL: Record<SourceType, string> = {
+  x_search: 'X 搜索', x_account: 'X 账号', reddit_subreddit: 'Reddit 社区', reddit_keyword: 'Reddit 关键词', hn_query: 'Hacker News 搜索', feed: 'RSS / Atom', changelog: '更新日志页', producthunt: 'Product Hunt',
+};
+export const SOURCE_PROVIDER: Record<SourceType, 'x_api' | 'brightdata' | 'free'> = {
+  x_search: 'x_api', x_account: 'x_api', reddit_subreddit: 'brightdata', reddit_keyword: 'brightdata', hn_query: 'free', feed: 'free', changelog: 'free', producthunt: 'free',
+};
 
-// ---------- API 响应类型 ----------
-export type Overview = {
-  total: number; authors: number; unlabeled: number; range: [string, string];
-  by: Record<'brand' | 'signal_type' | 'sentiment' | 'direction' | 'platform' | 'module', Record<string, number>>;
-  daily: { dt: string; brand: string; c: number }[];
+// ---------- 策略（白盒配置） ----------
+export type Product = { name: string; label: string; is_own: boolean; enabled: boolean; aliases: string[]; website: string; note: string };
+export type Source = {
+  id: string; type: SourceType; name: string; enabled: boolean;
+  /** 类型相关参数：x_search.query / x_account.handle / reddit_subreddit.subreddit / reddit_keyword.keyword / hn_query.query / feed.url / changelog.url */
+  params: Record<string, string>;
+  product: string;            // 归属产品 slug；'' = 领域
+  cap: number;                // 每次最多取多少条（0 = 不限）
+  schedule: 'hourly' | 'daily';
+  note: string; added_by: string; added_at: string;
 };
+export type Budget = Record<string, number>;
+export type Strategy = { products: Product[]; sources: Source[]; budget: Budget; prompts: Record<string, string> };
+export type StrategyVersion = { version: number; created_by: string; reason: string; changed_keys: string[]; created_at: string };
+export type Change = { key: StrategyKey; op: 'add' | 'update' | 'remove' | 'set'; id?: string; field?: string; value?: unknown };
+export type Proposal = {
+  proposal_id: string; created_by: string; status: 'pending' | 'approved' | 'rejected'; title: string; reason: string; evidence: string;
+  changes: Change[]; decided_by: string; decision_note: string; applied_version: number; created_at: string; updated_at: string;
+};
+
+// ---------- 数据 ----------
 export type Mention = {
-  platform: string; external_id: string; kind: string; author: string; title: string; text: string; url: string;
+  platform: string; external_id: string; kind: string; author: string; title: string; text: string; url: string; source_id: string;
   community: string; metrics: Record<string, number>; published_at: string; brand_hint: string;
-  relevant: number; brand: string; sentiment: string; signal_type: string; direction: string; impact: number;
-  module: string; summary_zh: string; pain_point: string; has_comparison: number;
+  relevant: number; useful: number; why_useful: string; brand: string; products: string[]; sentiment: string; signal_type: string; direction: string; impact: number;
+  module: string; summary_zh: string; topic: string; quote: string; quote_zh: string; has_comparison: number; topic_id: string;
 };
-export type Demand = {
-  demand_id: string; title: string; signal_type: string; module: string; status: string; status_reason: string; icafe_card: string;
-  mention_count: number; author_count: number; brands: string[]; first_seen: string; last_seen: string; sample_ids: string[];
+export type Topic = {
+  topic_id: string; kind: string; title: string; title_override: string; description: string; status: string; status_reason: string; merged_into: string;
+  mention_count: number; author_count: number; products: string[]; platforms: string[]; first_seen: string; last_seen: string; sample_ids: string[];
+  daily: { dt: string; c: number }[]; new_7d: number; prev_7d: number; updated_by: string; updated_at: string;
 };
-export type Report = { report_type: 'daily' | 'weekly'; period_start: string; period_end: string; summary_md: string; stats: string; ku_doc_url: string; built_at: string };
+export type Task = {
+  run_id: string; kind: string; status: string; trigger: string; input: string; output: string; error: string;
+  cost_usd: number; tokens_in: number; tokens_out: number; started_at: string; finished_at: string | null;
+};
+export type Report = { report_type: 'daily' | 'weekly'; period_start: string; period_end: string; summary_md: string; stats: string; built_at: string };
+/** 简报的结构化部分（reports.stats JSON） */
+export type Brief = {
+  headline: string;
+  counts: { total: number; relevant: number; useful: number; cost_usd: number; sources: number };
+  topics: { topic_id: string; kind: string; title: string; count: number; delta: number; products: string[]; why: string }[];
+  events: { title: string; product: string; dt: string; url: string; summary: string }[];
+  learnables: { title: string; why: string; url: string }[];
+  medo: { summary: string; url: string; sentiment: string }[];
+};
 export type Usage = {
-  month: string; total_cost: number; competitors_stopped: boolean;
-  by_source: { provider: string; source: string; records: number; new_records: number; cost: number }[];
+  month: string; total_cost: number; llm_cost: number;
+  by_source: { provider: string; source: string; source_id: string; records: number; new_records: number; cost: number }[];
   daily: { dt: string; provider: string; cost: number; records: number }[];
-  budget: Record<string, number>;
+  budget: Budget;
 };
-export type Brand = {
-  name: string; label: string; is_own: boolean; enabled: boolean; x_query: string; x_hourly: boolean; x_daily_cap: number;
-  x_official: string[]; reddit_keywords: string[]; reddit_subreddits: string[]; changelog_urls: string[]; hn_query: string;
+export type SourceStat = {
+  source_id: string; records: number; new_records: number; labeled: number; relevant: number; useful: number; cost: number; last_run: string;
 };
-export type Config = { brands: Brand[]; budget: Record<string, number>; industry_subreddits: string[]; prompt_version: string; signal_types: readonly string[] };
+export type Overview = {
+  range: [string, string]; total: number; relevant: number; useful: number; unlabeled: number; authors: number;
+  by: Record<'brand' | 'signal_type' | 'sentiment' | 'platform' | 'module', Record<string, number>>;
+  daily: { dt: string; total: number; useful: number }[];
+};
 
 // ---------- 入参 schema ----------
 export const LoginSchema = z.object({ user: z.string().min(1).max(64), password: z.string().min(1) });
-export const ConfigPutSchema = z.object({ key: z.enum(CONFIG_KEYS), value: z.unknown() });
+export const StrategyPutSchema = z.object({ key: z.enum(STRATEGY_KEYS), value: z.unknown(), reason: z.string().max(500).default('') });
+export const StrategyRollbackSchema = z.object({ version: z.number().int().positive(), reason: z.string().max(500).default('') });
 export const OverrideSchema = z.object({ platform: z.string().min(1), external_id: z.string().min(1), field: z.enum(LABEL_OVERRIDE_FIELDS), value: z.string() });
-export const DemandUpdateSchema = z.object({
-  demand_id: z.string().min(1), status: z.string().optional(), status_reason: z.string().optional(), icafe_card: z.string().optional(), title: z.string().optional(),
+export const TopicUpdateSchema = z.object({
+  topic_id: z.string().min(1), title: z.string().max(200).optional(), status: z.enum(TOPIC_STATUS).optional(), status_reason: z.string().max(500).optional(),
+  merge_into: z.string().optional(), description: z.string().max(1000).optional(),
 });
-export const LabelsInSchema = z.object({
-  model: z.string().default(''), prompt_version: z.string().default(PROMPT_VERSION),
-  raw: z.string().optional(), labels: z.array(z.record(z.string(), z.unknown())).optional(), ids: z.array(z.string()).optional(),
-});
-export const ReportInSchema = z.object({
-  report_type: z.enum(['daily', 'weekly']), period_start: z.string(), period_end: z.string(), summary_md: z.string(),
-  stats: z.record(z.string(), z.unknown()).default({}), ku_doc_url: z.string().default(''), sent: z.boolean().default(false),
-});
+export const ProposalDecisionSchema = z.object({ proposal_id: z.string().min(1), decision: z.enum(['approve', 'reject']), note: z.string().max(500).default('') });
+export const RunTaskSchema = z.object({ kind: z.enum(TASK_KINDS), params: z.record(z.string(), z.unknown()).default({}) });
+export const SourceTestSchema = z.object({ source: z.object({ type: z.enum(SOURCE_TYPES), params: z.record(z.string(), z.string()), cap: z.number().int().min(1).max(50).default(10) }) });

@@ -3,6 +3,8 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import cookieParser from 'cookie-parser';
 import { AppModule } from './app.module';
+import { ClickHouseService } from './clickhouse/clickhouse.service';
+import { loadConfig } from './config/config';
 
 export async function createApp(): Promise<NestExpressApplication> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger: process.env.NODE_ENV === 'test' ? ['error'] : ['error', 'warn', 'log'] });
@@ -14,6 +16,11 @@ export async function createApp(): Promise<NestExpressApplication> {
 
 async function bootstrap() {
   const app = await createApp();
+  if (loadConfig().MEDO_RADAR_AUTO_DDL) {
+    // DDL 全部幂等（CREATE IF NOT EXISTS / ADD COLUMN IF NOT EXISTS），每次启动跑一遍，发版不需要人工执行迁移
+    const applied = await app.get(ClickHouseService).applyDdl();
+    console.log(`ddl applied: ${applied.length} statements`);
+  }
   const port = Number(process.env.PORT || 8080);
   await app.listen(port, '0.0.0.0');
   console.log(`medo-radar api listening on ${port}`);
