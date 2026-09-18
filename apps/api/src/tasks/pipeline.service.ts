@@ -75,7 +75,7 @@ export class PipelineService {
     out.label = await this.step('label', trigger, {}, () => this.labeling.labelPending());
     out.cluster = await this.step('cluster', trigger, {}, () => this.topics.clusterPending());
     out.digest = await this.step('digest', trigger, {}, () => this.digest.build('daily'));
-    if (new Date().getUTCDay() === 1) out.weekly = await this.step('weekly_digest', trigger, {}, () => this.digest.build('weekly'));
+    out.weekly = await this.step('weekly_digest', trigger, {}, () => this.digest.build('weekly')); // 近 7 天简报每天滚动更新
     out.review = await this.step('review', trigger, {}, () => this.review.run());
     return out;
   }

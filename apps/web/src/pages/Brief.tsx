@@ -44,13 +44,13 @@ export function Brief() {
   const b: BriefT | undefined = d ? (stats ?? d.live) : undefined;
   const demands = b?.topics.filter((t) => t.kind === '需求') ?? [], blockers = b?.topics.filter((t) => t.kind === '卡点') ?? [];
   return (
-    <Page title={type === 'daily' ? '今日简报' : '本周简报'} intro={d ? `${d.period.start}${type === 'weekly' ? ` ～ ${d.period.end}` : ''}${d.updated_at ? ` · 更新于 ${fmtDateTime(d.updated_at)}` : ''}` : ' '}
-      actions={<Tabs value={type} onChange={(v) => setType(v as 'daily' | 'weekly')} items={[{ value: 'daily', label: '今日' }, { value: 'weekly', label: '本周' }]} />}>
+    <Page title={type === 'daily' ? '今日简报' : '近 7 天简报'} intro={d ? `${d.period.start}${type === 'weekly' ? ` ～ ${d.period.end}` : ''}${d.updated_at ? ` · 更新于 ${fmtDateTime(d.updated_at)}` : ''}` : ' '}
+      actions={<Tabs value={type} onChange={(v) => setType(v as 'daily' | 'weekly')} items={[{ value: 'daily', label: '今日' }, { value: 'weekly', label: '近 7 天' }]} />}>
       {q.error && <ErrorBox error={q.error} />}
       {!d || !b ? <Loading /> : (
         <>
           <div className="card p-6 sm:p-8">
-            <div className="kicker mb-2">{fromReport ? 'AI 一句话' : type === 'daily' ? '今日概况' : '本周概况'}</div>
+            <div className="kicker mb-2">{fromReport ? 'AI 一句话' : type === 'daily' ? '今日概况' : '近 7 天概况'}</div>
             <p className="text-xl font-semibold leading-snug tracking-tight sm:text-2xl">
               {b.headline || (b.counts.useful ? `${b.counts.useful} 条有用情报${demands.length ? `，最热的需求是「${demands[0].title}」` : ''}` : '暂时还没有新的有用情报')}
             </p>

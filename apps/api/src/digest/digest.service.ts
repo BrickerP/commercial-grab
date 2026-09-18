@@ -14,9 +14,9 @@ const DigestSchema = z.object({ headline: z.string().catch(''), markdown: z.stri
 export function periodOf(type: 'daily' | 'weekly', day = new Date()): { range: Range; prev: Range; label: string } {
   const d0 = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate()));
   if (type === 'weekly') {
-    const weekday = (d0.getUTCDay() + 6) % 7; // 周一 = 0
-    const start = new Date(d0.getTime() - (weekday + 7) * 86400_000), end = new Date(start.getTime() + 7 * 86400_000);
-    return { range: { start, end }, prev: { start: new Date(start.getTime() - 7 * 86400_000), end: start }, label: '本周' };
+    // 滚动的近 7 天：截至昨天的 7 个完整日（不按自然周，否则周中看到的是上周、刚上线时是空的）
+    const start = new Date(d0.getTime() - 7 * 86400_000);
+    return { range: { start, end: d0 }, prev: { start: new Date(start.getTime() - 7 * 86400_000), end: start }, label: '近 7 天' };
   }
   const start = new Date(d0.getTime() - 86400_000);
   return { range: { start, end: d0 }, prev: { start: new Date(start.getTime() - 86400_000), end: start }, label: '今日' };

@@ -39,7 +39,7 @@ const S = (type: SourceType, name: string, params: Record<string, string>, produ
 
 export const DEFAULT_SOURCES: Source[] = [
   // X：MeDo 每小时全抓；竞品与领域话题每天取最新 cap 条（X 不支持按互动过滤）
-  S('x_search', 'X · MeDo 提及', { query: '(medo.dev OR "medo ai" OR miaoda OR @Medo_CodeFree)' }, 'medo', 0, 'hourly'),
+  S('x_search', 'X · MeDo 提及', { query: '(medo.dev OR "medo ai" OR miaoda OR @Medo_CodeFree) -lang:pt -lang:es -lang:in' } /* "medo ai" 在葡语里是常见短语（medo=害怕），不排除语言会抓回大量噪音 */, 'medo', 0, 'hourly'),
   S('x_search', 'X · Lovable 提及', { query: '(lovable.dev OR "lovable ai" OR "lovable app" OR "lovable dev" OR @Lovable)' }, 'lovable', 60),
   S('x_search', 'X · Bolt 提及', { query: '(bolt.new OR @boltdotnew)' }, 'bolt', 60),
   S('x_search', 'X · v0 提及', { query: '(v0.dev OR v0.app OR "v0 by vercel" OR "vercel v0")' }, 'v0', 60),

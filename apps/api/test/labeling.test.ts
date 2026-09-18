@@ -3,6 +3,7 @@ import { coreModule, FakeLlm } from './helpers';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { BrightDataService, redditTriggerArgs, type BdApi } from '../src/collectors/brightdata.service';
 import { extractEntries, extractMarkdownEntries } from '../src/collectors/free-sources.service';
+import { periodOf } from '../src/digest/digest.service';
 import { xQuery } from '../src/collectors/x.service';
 import { LabelBatchSchema, LabelingService, RULE_MODEL, rulePrefilter, toLabel } from '../src/labeling/labeling.service';
 import { StoreService } from '../src/mentions/store.service';
@@ -170,4 +171,12 @@ describe('db-backed', () => {
     await topics.refresh();
     expect((await topics.get(list[0].topic_id))).toMatchObject({ title_override: '自定义域名', status: '已排期', mention_count: 2 });
   });
+});
+
+test('periodOf: daily is yesterday, weekly is the rolling 7 full days ending yesterday', () => {
+  const day = new Date('2026-09-18T05:00:00Z'); // 周五
+  const d = periodOf('daily', day), w = periodOf('weekly', day);
+  expect([d.range.start.toISOString(), d.range.end.toISOString(), d.label]).toEqual(['2026-09-17T00:00:00.000Z', '2026-09-18T00:00:00.000Z', '今日']);
+  expect([w.range.start.toISOString(), w.range.end.toISOString(), w.label]).toEqual(['2026-09-11T00:00:00.000Z', '2026-09-18T00:00:00.000Z', '近 7 天']);
+  expect([w.prev.start.toISOString(), w.prev.end.toISOString()]).toEqual(['2026-09-04T00:00:00.000Z', '2026-09-11T00:00:00.000Z']);
 });

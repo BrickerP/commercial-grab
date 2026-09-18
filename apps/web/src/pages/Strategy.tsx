@@ -147,7 +147,7 @@ function PromptsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
   return (
     <div>
       <Tabs value={cur} onChange={setCur} items={s.prompts.map((x) => ({ value: x.name, label: `${LABEL[x.name] ?? x.name}${x.customized ? ' ·已改' : ''}` }))} />
-      <p className="mt-3 text-sm text-fg-secondary">{cur === 'enrich' ? '必须保留 {{PRODUCTS}} 占位符，运行时会替换成产品名单。' : cur === 'cluster' ? '{{KIND}} 会替换成话题类型。' : cur === 'digest' ? '{{PERIOD_LABEL}} 会替换成「今日」或「本周」。' : '复盘 Agent 的输出必须是 JSON，改的时候保留输出格式说明。'}</p>
+      <p className="mt-3 text-sm text-fg-secondary">{cur === 'enrich' ? '必须保留 {{PRODUCTS}} 占位符，运行时会替换成产品名单。' : cur === 'cluster' ? '{{KIND}} 会替换成话题类型。' : cur === 'digest' ? '{{PERIOD_LABEL}} 会替换成「今日」或「近 7 天」。' : '复盘 Agent 的输出必须是 JSON，改的时候保留输出格式说明。'}</p>
       <textarea className="textarea mt-3 min-h-[28rem]" value={texts[cur] ?? ''} disabled={!admin} onChange={(e) => setTexts({ ...texts, [cur]: e.target.value })} aria-label={`${cur} 提示词`} />
       {admin && (
         <div className="flex flex-wrap items-center gap-2">

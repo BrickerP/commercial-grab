@@ -12,7 +12,7 @@ apps/api/                NestJS 11（TypeScript，CommonJS 构建）：采集、
   src/collectors/        x（X 官方 API）、brightdata（Reddit 帖子 / 评论）、free-sources（HN / PH / 页面 / RSS）、seed-import
   src/labeling/          规则预筛 + 模型两级判断（相关 → 有用），信号类型、产品、话题短句、原文引用
   src/topics/            话题归并（模型选「归入哪个 / 新建」）、统计重算、人工改名 / 状态 / 合并
-  src/digest/            日报 / 周报：结构化部分 SQL 算，正文模型写，存 reports
+  src/digest/            日报 / 近 7 天简报：结构化部分 SQL 算，正文模型写，存 reports
   src/review/            复盘 Agent：读信息源效果 + 名单外冒头的产品 / 社区 → 评估 + 提案（进收件箱，不能自己改策略）
   src/strategy/          策略（信息源 / 产品名单 / 提示词 / 预算）：默认值、版本快照、回滚、提案预览与应用
   src/tasks/             任务运行记录与费用归集（TaskContext）、进程内调度器
@@ -50,7 +50,7 @@ AWS（EKS ns `metabase`，与 Metabase 同集群）跑一个 API 进程：它同
   模型：relevant → useful，信号类型（需求 / 卡点 / 产品动作 / 领域事件 / 可学做法 / 口碑 / 其他），产品，话题短句，摘要，原文引用
         │
         ├─ 归并（topics / topic_assignments）：有用且带话题短句的 → 归入已有话题或新建；统计列重算
-        ├─ 简报（reports）：日报 / 周报，结构化部分 + 模型正文
+        ├─ 简报（reports）：日报 / 近 7 天（滚动），结构化部分 + 模型正文
         └─ 复盘（proposals）：信息源相关率 / 有用率 / 单位成本 + 冒头的产品 / 社区 → 提案，人批准后写入 strategy_versions
 ```
 
@@ -60,7 +60,7 @@ AWS（EKS ns `metabase`，与 Metabase 同集群）跑一个 API 进程：它同
 | --- | --- | --- |
 | 每小时 :07 | hourly | 采 `hourly` 频率的信息源（默认只有 MeDo 提及）+ 收 Bright Data 快照 → 打标 → 归并 |
 | 16:00（北京 00:00） | daily | 采全部 `daily` 频率的信息源（竞品 X、官号、Reddit 触发、免费源）→ 打标 → 归并 |
-| 00:30（北京 08:30） | morning | 出日报（周一同时出周报）→ 复盘 Agent 出提案 |
+| 00:30（北京 08:30） | morning | 出日报与近 7 天简报（滚动）→ 复盘 Agent 出提案 |
 
 调度器在 API 进程内，同一种任务同时只跑一个（`TaskBusyError`）；每次运行写 `tasks` 表，token 与费用归到该任务，网页「任务与费用」能看。
 `MEDO_RADAR_SCHEDULER=0` 关掉（本地开发 / 测试）。
@@ -81,7 +81,7 @@ pnpm --filter api cli seed data/seed           # 可选：导入 Bright Data 存
 pnpm --filter api cli run collect_daily        # 采一轮全部日源（花钱：X + Bright Data）
 pnpm --filter api cli run label '{"max_batches":10}'   # 打 10 批（每批 40 条）
 pnpm --filter api cli run cluster              # 归并话题
-pnpm --filter api cli run digest               # 出日报；weekly_digest 出周报
+pnpm --filter api cli run digest               # 出日报；weekly_digest 出近 7 天简报
 pnpm --filter api cli run review               # 复盘 Agent 出提案
 PORT=8791 pnpm dev:api                         # API（同时托管 apps/web/dist，若已构建）
 pnpm dev:web                                   # 网页开发服务器 5180，/api 代理到 8791
