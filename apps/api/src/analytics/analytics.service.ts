@@ -142,6 +142,17 @@ export class AnalyticsService {
     const at = (id: string) => (out[id] ??= { source_id: id, records: 0, new_records: 0, labeled: 0, relevant: 0, useful: 0, cost: 0, last_run: '' });
     for (const r of u) { const s = at(String(r.source_id)); s.records = Number(r.records); s.new_records = Number(r.new_records); s.cost = Math.round(Number(r.cost) * 1e4) / 1e4; s.last_run = String(r.last_run); }
     for (const r of l) { const s = at(String(r.source_id)); s.labeled = Number(r.labeled); s.relevant = Number(r.relevant); s.useful = Number(r.useful); }
+    // 失败的源不记用量，只写在采集任务的输出里（{x|pages|…: {sources: {id: {error}}}}）：汇总出来，否则源断了在统计里只是一片空白
+    const runs = await this.db.query<Row>(`SELECT argMax(output, updated_at) AS output, min(started_at) AS started FROM ${d}.tasks
+      WHERE kind IN ('collect_hourly', 'collect_daily') AND started_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY run_id ORDER BY started`);
+    for (const r of runs) {
+      let o: unknown;
+      try { o = JSON.parse(String(r.output || '{}')); } catch { continue; }
+      for (const [id, e] of sourceErrors(o)) {
+        const s = at(id);
+        s.failed_runs = (s.failed_runs ?? 0) + 1; s.last_error = e.slice(0, 300); s.last_error_at = String(r.started);
+      }
+    }
     return out;
   }
 
@@ -164,4 +175,13 @@ export function toDate(v: unknown): Date {
   if (v instanceof Date) return v;
   const s = String(v).replace(' ', 'T');
   return new Date(/[Z+]/.test(s.slice(10)) ? s : s + 'Z');
+}
+
+/** 从采集任务输出里找出各信息源的报错：任意层级的 {sources: {<id>: {error}}}。 */
+export function sourceErrors(o: unknown, out: [string, string][] = []): [string, string][] {
+  if (!o || typeof o !== 'object') return out;
+  const srcs = (o as Record<string, unknown>).sources;
+  if (srcs && typeof srcs === 'object') for (const [id, v] of Object.entries(srcs as Record<string, unknown>)) if (v && typeof v === 'object' && typeof (v as any).error === 'string') out.push([id, (v as any).error]);
+  for (const [k, v] of Object.entries(o as Record<string, unknown>)) if (k !== 'sources' && v && typeof v === 'object') sourceErrors(v, out);
+  return out;
 }

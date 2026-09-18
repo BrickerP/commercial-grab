@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { decodeEntities } from '@medo-radar/shared';
 import { api, SIGNAL_TYPES, type Mention } from '../lib/api';
-import { engagement, platformName, timeAgo } from '../lib/format';
+import { engagement, platformName, spaced, timeAgo } from '../lib/format';
 import { ProductChip, SentimentChip, SignalChip } from './ui';
 
 export function MentionCard({ m, admin, compact = false, productLabel }: { m: Mention; admin?: string; compact?: boolean; productLabel?: (k: string) => string }) {
@@ -15,7 +15,7 @@ export function MentionCard({ m, admin, compact = false, productLabel }: { m: Me
   });
   const body = decodeEntities(m.text || '').trim(); // 旧数据入库时没解实体
   const eng = engagement(m.metrics || {});
-  const headline = m.summary_zh || m.title || body.slice(0, 80);
+  const headline = m.summary_zh ? spaced(m.summary_zh) : m.title || body.slice(0, 80);
   return (
     <article className={`card card-hover ${compact ? 'p-4' : 'p-5'}`}>
       <div className="flex flex-wrap items-center gap-2">
@@ -26,14 +26,14 @@ export function MentionCard({ m, admin, compact = false, productLabel }: { m: Me
         <span className="ml-auto text-xs tabular-nums text-fg-tertiary" title="影响力 1–10">影响 {m.impact}</span>
       </div>
       <p className="mt-2 text-base font-medium leading-snug text-fg-primary">{headline}</p>
-      {m.why_useful && <p className="mt-1 text-sm text-fg-secondary">有用在：{m.why_useful}</p>}
+      {m.why_useful && <p className="mt-1 text-sm text-fg-secondary">有用在：{spaced(m.why_useful)}</p>}
       {(m.quote_zh || m.quote) && !compact && (
         <blockquote className="mt-2 border-l-2 border-border-l3 pl-3 text-sm text-fg-secondary">
           <span>{m.quote_zh || m.quote}</span>
           {m.quote_zh && m.quote && <span className="mt-0.5 block text-xs text-fg-quaternary">{m.quote}</span>}
         </blockquote>
       )}
-      {m.topic_id && <Link to={`/topics/${m.topic_id}`} className="mt-2 inline-block text-sm text-fg-link hover:underline">话题：{m.topic} →</Link>}
+      {m.topic_id && <Link to={`/topics/${m.topic_id}`} className="mt-2 inline-block text-sm text-fg-link hover:underline">话题：{spaced(m.topic)} →</Link>}
       {!compact && body && (
         <div className="mt-2">
           <p className={`whitespace-pre-wrap break-words text-sm text-fg-secondary ${open ? '' : 'line-clamp-3'}`}>{m.title && m.title !== headline ? `${m.title}\n` : ''}{body}</p>

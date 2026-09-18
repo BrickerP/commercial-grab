@@ -10,7 +10,7 @@ import { esc, newRunId } from '../common/util';
 import { APP_CONFIG, type AppConfig } from '../config/config';
 import { DEFAULT_BUDGET, DEFAULT_PRODUCTS, DEFAULT_SOURCES } from './defaults';
 
-export const PROMPT_FILES: Record<string, string> = { enrich: 'enrich_v2', cluster: 'cluster_v3', consolidate: 'consolidate_v1', digest: 'digest_v3', review: 'review_v2' };
+export const PROMPT_FILES: Record<string, string> = { enrich: 'enrich_v2', cluster: 'cluster_v3', consolidate: 'consolidate_v1', digest: 'digest_v3', review: 'review_v3' };
 
 export const ProductSchema = z.object({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/), label: z.string().min(1).max(60), is_own: z.boolean().default(false), enabled: z.boolean().default(true),

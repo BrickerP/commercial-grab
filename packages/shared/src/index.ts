@@ -103,6 +103,8 @@ export type Usage = {
 };
 export type SourceStat = {
   source_id: string; records: number; new_records: number; labeled: number; relevant: number; useful: number; cost: number; last_run: string;
+  /** 窗口内失败的轮数、最近一次报错与时间；last_error_at 晚于 last_run 表示现在还在失败 */
+  failed_runs?: number; last_error?: string; last_error_at?: string;
 };
 export type Overview = {
   range: [string, string]; total: number; relevant: number; useful: number; unlabeled: number; authors: number;

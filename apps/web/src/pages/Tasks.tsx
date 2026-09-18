@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { Distribution, Empty, ErrorBox, Loading, Page, Section, Stat } from '../components/ui';
 import { api, TASK_LABEL, type Task, type UsageView } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { fmtDateTime, fmtDuration, fmtUsd } from '../lib/format';
+import { fmtDateTime, fmtDuration, fmtUsd, fmtPrice } from '../lib/format';
 
 const RUNNABLE = ['collect_hourly', 'collect_daily', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'review'] as const;
 const STATUS_CLS: Record<string, string> = { running: 'text-info', done: 'text-success', failed: 'text-danger' };
@@ -106,7 +106,7 @@ function TasksAdmin() {
         <div className="space-y-4">
           <Section title="本月花费按来源">
             {u ? (Object.keys(byKind(u)).length ? <Distribution data={byKind(u)} wide /> : <Empty text="本月还没有花费" />) : <Loading />}
-            <p className="mt-3 text-xs text-fg-tertiary">X API 按条计价（每条 {u ? fmtUsd(u.budget.x_price_per_post) : '—'}），Bright Data 按每千条 {u ? fmtUsd(u.budget.bd_price_per_1k) : '—'}，模型按 token；HN、更新页、RSS、Product Hunt 免费。</p>
+            <p className="mt-3 text-xs text-fg-tertiary">X API 按条计价（每条 {u ? fmtPrice(u.budget.x_price_per_post) : '—'}），Bright Data 按每千条 {u ? fmtPrice(u.budget.bd_price_per_1k) : '—'}，模型按 token；HN、更新页、RSS、Product Hunt 免费。</p>
           </Section>
           <div className="card p-5 text-sm text-fg-secondary">
             <p>定时：每小时 :07 采集 MeDo 提及并打标、归并；每天北京 00:00 跑全部每日源；08:30 话题去重、出简报、跑策略复盘。</p>

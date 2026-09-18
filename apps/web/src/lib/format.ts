@@ -15,6 +15,8 @@ export const fmtDate = (iso: string) => (iso ? iso.slice(0, 10) : '');
 export const fmtDateTime = (iso: string) => (iso ? new Date(toMs(iso)).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '');
 export const fmtNum = (n: number) => (n >= 10000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 export const fmtUsd = (n: number) => `$${(Number(n) || 0).toFixed(2)}`;
+/** 单价：不足 1 美分时保留有效位（$0.005 不能显示成 $0.01） */
+export const fmtPrice = (n: number) => { const v = Number(n) || 0; return v > 0 && v < 0.01 ? `$${Number(v.toPrecision(2))}` : fmtUsd(v); };
 export const fmtDuration = (ms: number) => (ms < 1000 ? `${ms}ms` : ms < 60_000 ? `${(ms / 1000).toFixed(0)}s` : `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`);
 export function engagement(m: Record<string, number>): string {
   const parts: string[] = [];

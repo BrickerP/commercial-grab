@@ -77,7 +77,9 @@ function SourcesTab({ s, admin }: { s: StrategyView; admin: boolean }) {
             {list.map((r) => { const x = st(r.id); return (
               <tr key={r.id} className={`border-t border-border-l1 align-top ${r.enabled ? '' : 'opacity-50'}`}>
                 <td className="px-3 py-2"><input type="checkbox" aria-label={`启用 ${r.name}`} checked={r.enabled} disabled={!admin} onChange={(e) => setRows(rows.map((y) => (y.id === r.id ? { ...y, enabled: e.target.checked } : y)))} /></td>
-                <td className="px-3 py-2 font-medium"><Link to={`/stream?source=${encodeURIComponent(r.id)}&mode=all&days=30`} className="hover:underline">{r.name}</Link>{r.note && <div className="text-xs text-fg-quaternary">{r.note}</div>}</td>
+                <td className="px-3 py-2 font-medium"><Link to={`/stream?source=${encodeURIComponent(r.id)}&mode=all&days=30`} className="hover:underline">{r.name}</Link>
+                  {x?.last_error_at && (!x.last_run || x.last_error_at > x.last_run) && <div className="mt-0.5 max-w-[18rem] text-xs text-danger" title={x.last_error}>正在报错：{x.last_error?.slice(0, 80)}</div>}
+                  {r.note && <div className="text-xs text-fg-quaternary">{r.note}</div>}</td>
                 <td className="whitespace-nowrap px-3 py-2 text-fg-secondary">{SOURCE_TYPE_LABEL[r.type]}</td>
                 <td className="max-w-[14rem] truncate px-3 py-2 font-mono text-xs text-fg-secondary" title={paramOf(r)}>{paramOf(r)}</td>
                 <td className="whitespace-nowrap px-3 py-2 text-fg-secondary">{r.product || <span className="text-fg-quaternary">领域</span>}</td>

@@ -23,7 +23,7 @@ apps/api/                NestJS 11（TypeScript，CommonJS 构建）：采集、
   src/http/              public（公开读 + 访客建议）/ admin（登录后）控制器、Guard、SPA 兜底；花费与任务只对管理员
   src/commands/          nest-commander 命令（本地手工跑任务）
   ddl/                   001 首版表结构；002 v2 增量；003 访客建议表。全部幂等，启动时自动执行
-  prompts/               enrich_v2 / cluster_v3 / consolidate_v1 / digest_v3 / review_v2 提示词默认值；线上可在策略中心覆盖
+  prompts/               enrich_v2 / cluster_v3 / consolidate_v1 / digest_v3 / review_v3 提示词默认值；线上可在策略中心覆盖
   test/                  Jest，对着本地 Docker ClickHouse 跑，每个文件独立库，模型用 FakeLlm
 apps/web/                Vite + React 19 + Tailwind v4；页面：简报 / 需求与话题 / 卡点 / 产品动态 / 内容流 / 策略中心 / 任务与费用
 packages/shared/         前后端共用：枚举、API 类型、zod 入参 schema

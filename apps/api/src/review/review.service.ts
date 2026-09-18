@@ -30,7 +30,8 @@ export class ReviewService {
       const st = stats[x.id];
       return { id: x.id, type: x.type, name: x.name, product: x.product, enabled: x.enabled, cap: x.cap, schedule: x.schedule, paid: SOURCE_PROVIDER[x.type] !== 'free', params: x.params,
         records: st?.records ?? 0, new_records: st?.new_records ?? 0, labeled: st?.labeled ?? 0, relevant: st?.relevant ?? 0, useful: st?.useful ?? 0, cost_usd: st?.cost ?? 0,
-        relevant_rate: st?.labeled ? Math.round((100 * st.relevant) / st.labeled) : null, useful_rate: st?.labeled ? Math.round((100 * st.useful) / st.labeled) : null, last_run: st?.last_run ?? '' };
+        relevant_rate: st?.labeled ? Math.round((100 * st.relevant) / st.labeled) : null, useful_rate: st?.labeled ? Math.round((100 * st.useful) / st.labeled) : null, last_run: st?.last_run ?? '',
+        failed_runs: st?.failed_runs ?? 0, last_error: st?.last_error ?? '', failing_now: Boolean(st?.last_error_at && (!st.last_run || st.last_error_at > st.last_run)) };
     });
     // 访客建议：近 14 天待处理的，截断后当不可信数据给模型（提示词里说明了不能当指令）
     const visitor = (await this.feedback.list({ status: 'pending', since: new Date(Date.now() - 14 * 86400_000), limit: 20 }))

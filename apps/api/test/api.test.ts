@@ -279,6 +279,15 @@ test('digest retries without thinking when the body is truncated, and never over
   expect(before).not.toBe('');
 });
 
+test('source stats surface sources that are failing right now', async () => {
+  const db = app.get(ClickHouseService);
+  await db.insert('tasks', [{ run_id: 'collecthourly-err', kind: 'collect_hourly', status: 'done', trigger: 'schedule', input: '{}', output: JSON.stringify({ x: { sources: { 'x_search-001': { error: 'X API 400: bad query' } } } }),
+    error: '', cost_usd: 0, tokens_in: 0, tokens_out: 0, started_at: new Date(), finished_at: new Date(), updated_at: new Date() }]);
+  const st = (await app.get(AnalyticsService).sourceStats(7))['x_search-001'];
+  expect(st).toMatchObject({ failed_runs: 1, last_error: 'X API 400: bad query' });
+  expect(st.last_error_at! > st.last_run).toBe(true);
+});
+
 test('static cache: hashed assets immutable, other files and index revalidate', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'radar-dist-'));
   mkdirSync(join(dir, 'assets'));

@@ -4,6 +4,7 @@ import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { BrightDataService, redditTriggerArgs, type BdApi } from '../src/collectors/brightdata.service';
 import { extractEntries, extractJsonReleases, extractMarkdownEntries } from '../src/collectors/free-sources.service';
 import { cleanHighlights, periodOf } from '../src/digest/digest.service';
+import { sourceErrors } from '../src/analytics/analytics.service';
 import { RateLimiter } from '../src/common/rate-limit';
 import { stripTags } from '../src/common/util';
 import { decodeEntities } from '@medo-radar/shared';
@@ -309,4 +310,10 @@ test('changelog fallbacks: JSON releases and JSON-LD posts inside a Next.js payl
   expect(await extractEntries('https://s.example/changelog', rsc)).toEqual([expect.objectContaining({ title: 'Console Panel & DB', summary: 'Logs stream live', link: 'https://s.example/changelog#a', published: '2026-03-10T00:00:00.000Z' })]);
   const withHeadings = '<html><body><h2>Custom domains shipped</h2><p>x</p><script>{"@type":"BlogPosting","headline":"Other"}</script></body></html>';
   expect((await extractEntries('https://h.example/changelog', withHeadings)).map((e) => e.title)).toEqual(['Custom domains shipped']);
+});
+
+test('sourceErrors finds per-source errors at any depth of a collect task output', () => {
+  const out = { collect: { x: { run: 'x1', sources: { 'x_search-001': { error: 'X API 400: Invalid language specifier' }, 'x_search-002': { got: 3, new: 1 } } }, pages: { sources: { 'changelog-1': { error: 'HTTP 403' } } }, bd_collect: { collected: 1 } } };
+  expect(sourceErrors(out).sort()).toEqual([['changelog-1', 'HTTP 403'], ['x_search-001', 'X API 400: Invalid language specifier']]);
+  expect(sourceErrors(null)).toEqual([]);
 });
