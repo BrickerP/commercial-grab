@@ -2,7 +2,7 @@ import type { TestingModule } from '@nestjs/testing';
 import { coreModule, FakeLlm } from './helpers';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { BrightDataService, redditTriggerArgs, type BdApi } from '../src/collectors/brightdata.service';
-import { extractEntries, extractMarkdownEntries } from '../src/collectors/free-sources.service';
+import { extractEntries, extractJsonReleases, extractMarkdownEntries } from '../src/collectors/free-sources.service';
 import { cleanHighlights, periodOf } from '../src/digest/digest.service';
 import { RateLimiter } from '../src/common/rate-limit';
 import { stripTags } from '../src/common/util';
@@ -298,4 +298,15 @@ test('periodOf: daily is yesterday, weekly is the rolling 7 full days ending yes
 test('decodeEntities / stripTags turn HN html into plain text', () => {
   expect(decodeEntities('I&#x27;ve &quot;tried&quot; &amp; failed &#8212; &lt;b&gt; &bogus;')).toBe('I\'ve "tried" & failed — <b> &bogus;');
   expect(stripTags('<p>It&#x27;s <i>fine</i></p>')).toBe(" It's  fine  ");
+});
+
+test('changelog fallbacks: JSON releases and JSON-LD posts inside a Next.js payload; heading pages keep their parser', async () => {
+  const json = JSON.stringify({ releases: [{ version: '0.0.109', date: 'Sep 16', items: [{ category: 'new', text: 'Canvas pixel grid' }, { category: 'fixed', text: 'Storyboard recovery' }] }, { version: '0.0.1', date: 'Dec 30', items: [{ text: 'first' }] }] });
+  const r = extractJsonReleases('https://t.example/changelog', json, new Date('2026-09-18T00:00:00Z'));
+  expect(r.map((e) => [e.title, e.published])).toEqual([['v0.0.109：Canvas pixel grid', '2026-09-16T00:00:00.000Z'], ['v0.0.1：first', '2025-12-30T00:00:00.000Z']]); // 没年份且晚于今天 → 去年
+  expect((await extractEntries('https://t.example/changelog', json)).length).toBe(2);
+  const rsc = '<html><body><div id="app"></div><script>self.__next_f.push([1,"{\\"@type\\":\\"BlogPosting\\",\\"headline\\":\\"Console Panel \\u0026 DB\\",\\"description\\":\\"Logs stream live\\",\\"url\\":\\"https://s.example/changelog#a\\",\\"datePublished\\":\\"2026-03-10T00:00:00.000Z\\"}"])</script></body></html>';
+  expect(await extractEntries('https://s.example/changelog', rsc)).toEqual([expect.objectContaining({ title: 'Console Panel & DB', summary: 'Logs stream live', link: 'https://s.example/changelog#a', published: '2026-03-10T00:00:00.000Z' })]);
+  const withHeadings = '<html><body><h2>Custom domains shipped</h2><p>x</p><script>{"@type":"BlogPosting","headline":"Other"}</script></body></html>';
+  expect((await extractEntries('https://h.example/changelog', withHeadings)).map((e) => e.title)).toEqual(['Custom domains shipped']);
 });

@@ -69,6 +69,54 @@ export async function extractEntries(url: string, body: string): Promise<FeedEnt
   const head = body.slice(0, 2000);
   if (head.includes('<feed') || head.includes('<rss')) return parseFeed(body);
   if (/\.md(\?|$)/.test(url) || (!head.includes('<') && /^#{1,3}\s/m.test(head))) return extractMarkdownEntries(url, body);
+  if (head.trimStart().startsWith('{')) return extractJsonReleases(url, body);
+  const byHeading = extractHeadingEntries(url, body);
+  // 标题一条都拿不到（客户端渲染的页面）时才退回 JSON-LD；已能按标题解析的页面不换算法，条目 id 保持不变
+  return byHeading.length ? byHeading : extractJsonLdPosts(url, body);
+}
+
+/** JSON 格式的更新页：{"releases":[{"version","date":"Sep 16","items":[{"category","text"}]}]}（如 tempo.new/changelog）。日期没有年份，按不晚于今天推断。 */
+export function extractJsonReleases(url: string, body: string, now = new Date()): FeedEntry[] {
+  let d: any;
+  try { d = JSON.parse(body); } catch { return []; }
+  const releases: any[] = Array.isArray(d?.releases) ? d.releases : [];
+  return releases.slice(0, 80).map((r) => {
+    const items: string[] = (Array.isArray(r.items) ? r.items : []).map((i: any) => String(i?.text ?? '')).filter(Boolean);
+    const title = `${r.version ? `v${r.version}` : String(r.title ?? '')}${items[0] ? `：${items[0]}` : ''}`.slice(0, 300);
+    return { id: sha1(url + '|' + String(r.version ?? r.title ?? title)).slice(0, 20), title, summary: items.join(' ').slice(0, 3000), link: url, published: yearless(String(r.date ?? ''), now)?.toISOString() ?? null };
+  }).filter((e) => e.title.length >= 3);
+}
+function yearless(s: string, now: Date): Date | null {
+  if (!s) return null;
+  const withYear = /\d{4}/.test(s) ? new Date(s) : new Date(`${s} ${now.getUTCFullYear()} 00:00:00 UTC`);
+  if (Number.isNaN(withYear.getTime())) return null;
+  if (withYear.getTime() > now.getTime() + 86400_000) withYear.setUTCFullYear(withYear.getUTCFullYear() - 1);
+  return withYear;
+}
+
+/** 页面里任意位置的 JSON-LD BlogPosting（含 Next.js 内嵌数据流里转义过的），取标题、摘要、链接、发布日期。 */
+export function extractJsonLdPosts(url: string, body: string): FeedEntry[] {
+  const text = body.replace(/\\"/g, '"');
+  const out: FeedEntry[] = [];
+  const seen = new Set<string>();
+  const re = /"@type":"BlogPosting","headline":"((?:[^"\\]|\\.)*)"/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) && out.length < 80) {
+    const title = unescapeJson(m[1]).slice(0, 300);
+    if (title.length < 3 || seen.has(title)) continue;
+    seen.add(title);
+    const tail = text.slice(m.index, m.index + 3000);
+    const desc = /"description":"((?:[^"\\]|\\.)*)"/.exec(tail)?.[1] ?? '';
+    const link = /"url":"(https?:[^"]+)"/.exec(tail)?.[1] ?? url;
+    const date = /"datePublished":"([^"]+)"/.exec(tail)?.[1];
+    const published = date && !Number.isNaN(new Date(date).getTime()) ? new Date(date).toISOString() : null;
+    out.push({ id: sha1(url + '|' + title).slice(0, 20), title, summary: unescapeJson(desc).slice(0, 3000), link, published });
+  }
+  return out;
+}
+const unescapeJson = (s: string) => { try { return JSON.parse(`"${s}"`) as string; } catch { return s; } };
+
+function extractHeadingEntries(url: string, body: string): FeedEntry[] {
   const $ = cheerio.load(body);
   $('script, style, nav, footer, header, svg').remove();
   const out: FeedEntry[] = [];
