@@ -52,12 +52,12 @@ export class DigestService {
     const ov = await this.analytics.overview(range);
     const cost = await this.db.queryOne<{ c: number | string }>(`SELECT sum(cost_usd) AS c FROM ${this.d}.usage WHERE ran_at >= '${chDateTime(range.start)}' AND ran_at < '${chDateTime(range.end)}'`);
     const sources = await this.db.queryOne<{ c: number | string }>(`SELECT uniq(source_id) AS c FROM ${this.d}.usage WHERE provider != 'llm' AND ran_at >= '${chDateTime(range.start)}' AND ran_at < '${chDateTime(range.end)}'`);
-    const cur = await this.topics.countsInRange(range), before = await this.topics.countsInRange(prev);
+    const cur = await this.topics.countsInRange(range), before = await this.topics.countsInRange(prev), people = await this.topics.peopleInRange(range);
     const all = await this.topics.list({ limit: 400, order: 'new' });
     const byId = new Map(all.map((t) => [t.topic_id, t]));
     const topicRows = [...cur.entries()].map(([id, c]) => ({ t: byId.get(id), c, delta: c - (before.get(id) ?? 0) })).filter((x) => x.t);
     const pick = (kinds: string[], n: number) => topicRows.filter((x) => kinds.includes(x.t!.kind)).sort((a, b) => b.c - a.c || b.delta - a.delta).slice(0, n)
-      .map((x) => ({ topic_id: x.t!.topic_id, kind: x.t!.kind, title: x.t!.title_override || x.t!.title, count: x.c, delta: x.delta, products: x.t!.products, why: x.t!.description }));
+      .map((x) => ({ topic_id: x.t!.topic_id, kind: x.t!.kind, title: x.t!.title_override || x.t!.title, count: x.c, people: people.get(x.t!.topic_id) ?? 0, delta: x.delta, products: x.t!.products, why: x.t!.description }));
     const topics = [...pick(['需求'], 8), ...pick(['卡点'], 8)].map((t) => ({ ...t, is_new: t.delta === t.count }));
     const mentionsIn = (extra: string, limit: number) => this.db.query<Row>(`
       SELECT m.url AS url, m.title AS title, m.published_at AS dt, v.brand AS product, v.summary_zh AS summary, v.topic AS topic, v.why_useful AS why, v.sentiment AS sentiment, v.impact AS impact, ta.topic_id AS cluster

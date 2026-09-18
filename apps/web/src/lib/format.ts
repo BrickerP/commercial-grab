@@ -28,3 +28,5 @@ export function engagement(m: Record<string, number>): string {
   return parts.join(' · ');
 }
 export const pct = (a: number, b: number) => (b ? `${Math.round((100 * a) / b)}%` : '—');
+/** 中文与英文 / 数字之间补一个空格（模型写的标题常常挤在一起，如「希望跨编码Agent迁移」）。只加不删，已有空格不动。 */
+export const spaced = (s: string) => (s || '').replace(/([\u4e00-\u9fff])([A-Za-z0-9$])/g, '$1 $2').replace(/([A-Za-z0-9%])([\u4e00-\u9fff])/g, '$1 $2');

@@ -215,7 +215,7 @@ export class TopicsService {
     const d = this.d;
     const idSql = ids?.length ? `WHERE ta.topic_id IN (${ids.map((x) => `'${esc(x)}'`).join(',')})` : '';
     const stats = await this.db.query<Row>(`
-      SELECT ta.topic_id AS topic_id, count() AS mention_count, uniq(m.author) AS author_count,
+      SELECT ta.topic_id AS topic_id, count() AS mention_count, uniqExact(if(m.author = '', concat(m.platform, ':', m.external_id), m.author)) AS author_count,
              arrayDistinct(arrayFilter(x -> x != '' AND x != 'other', groupArray(v.brand))) AS products, arrayDistinct(groupArray(m.platform)) AS platforms,
              min(m.published_at) AS first_seen, max(m.published_at) AS last_seen,
              arraySlice(arrayMap(x -> x.2, arrayReverseSort(x -> x.1, groupArray((toUInt32(v.impact) * 1000000 + toUInt32(toUnixTimestamp(m.published_at) % 1000000), concat(m.platform, ':', m.external_id))))), 1, 6) AS sample_ids,
@@ -279,6 +279,14 @@ export class TopicsService {
     }
     await this.db.insert('topics', [row]);
     return (await this.get(id))!;
+  }
+
+  /** 区间内每个话题有几位不同作者（同一人发多条只算一人；没有作者的条目如更新页各算一人），简报用它判断是个例还是普遍。 */
+  async peopleInRange(r: Range): Promise<Map<string, number>> {
+    const rows = await this.db.query<Row>(`SELECT ta.topic_id AS topic_id, uniqExact(if(m.author = '', concat(m.platform, ':', m.external_id), m.author)) AS c FROM (SELECT platform, external_id, argMax(topic_id, assigned_at) AS topic_id FROM ${this.d}.topic_assignments GROUP BY platform, external_id) AS ta
+      INNER JOIN ${this.d}.mentions AS m ON m.platform = ta.platform AND m.external_id = ta.external_id
+      WHERE m.published_at >= '${chDt(r.start)}' AND m.published_at < '${chDt(r.end)}' GROUP BY topic_id`);
+    return new Map(rows.map((x) => [String(x.topic_id), Number(x.c)]));
   }
 
   /** 时间段内每个话题的新增条数（简报用）。 */

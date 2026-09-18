@@ -5,6 +5,7 @@ import { Delta, Empty, ErrorBox, Loading, Page, Select, Sparkline, StatusBadge, 
 import { useAuth } from '../lib/auth';
 import { api, TOPIC_KINDS, TOPIC_STATUS, type Topic } from '../lib/api';
 import { useProductLabel, useProducts } from '../lib/products';
+import { spaced } from '../lib/format';
 
 export function TopicRow({ t }: { t: Topic }) {
   const label = useProductLabel();
@@ -12,8 +13,8 @@ export function TopicRow({ t }: { t: Topic }) {
     <li>
       <Link to={`/topics/${t.topic_id}`} className="card card-hover group flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:p-5">
         <div className="min-w-0 flex-1">
-          <div className="font-medium leading-snug group-hover:underline">{t.title_override || t.title}</div>
-          {t.description && <p className="mt-1 text-sm text-fg-tertiary line-clamp-2">{t.description}</p>}
+          <div className="font-medium leading-snug group-hover:underline">{spaced(t.title_override || t.title)}</div>
+          {t.description && <p className="mt-1 text-sm text-fg-tertiary line-clamp-2">{spaced(t.description)}</p>}
           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-fg-tertiary">
             {t.status !== '待评估' && <StatusBadge value={t.status} />}
             {t.products.slice(0, 4).map((p) => <span key={p} className="chip chip-sm">{label(p)}</span>)}
@@ -23,7 +24,7 @@ export function TopicRow({ t }: { t: Topic }) {
         <div className="flex shrink-0 items-center gap-4 sm:w-56 sm:justify-end">
           <Sparkline daily={t.daily} className="h-8 w-24 text-fg-secondary" />
           <div className="text-right">
-            <div className="text-2xl font-semibold leading-none tabular-nums">{t.mention_count}<span className="ml-1 text-xs font-normal text-fg-tertiary">条</span></div>
+            <div className="text-2xl font-semibold leading-none tabular-nums">{t.mention_count}<span className="ml-1 text-xs font-normal text-fg-tertiary">条{t.author_count ? ` · ${t.author_count} 人` : ''}</span></div>
             <div className="mt-1"><Delta now={t.new_7d} before={t.prev_7d} /></div>
           </div>
         </div>

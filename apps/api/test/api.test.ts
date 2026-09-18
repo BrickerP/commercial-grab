@@ -1,4 +1,7 @@
 // API 契约：读接口、管理员会话、标签覆盖合并、策略读写、话题、提案、简报、任务。
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { apiApp, FakeLlm } from './helpers';
@@ -64,6 +67,7 @@ test('admin session and override merge', async () => {
   expect(login.body.ok).toBe(true);
   cookie = login.headers['set-cookie'][0].split(';')[0];
   expect((await request(srv()).get('/api/admin/me').set('Cookie', cookie)).body.user).toBe('u');
+  expect(await request(srv()).get('/api/admin/me')).toMatchObject({ status: 200, body: { user: '' } }); // 访客不报 401
   expect((await request(srv()).post('/api/admin/overrides').set('Cookie', cookie).send(body)).body.ok).toBe(true);
   expect((await request(srv()).post('/api/admin/overrides').set('Cookie', cookie).send({ ...body, field: 'bogus' })).status).toBe(400);
   const m = (await request(srv()).get('/api/mentions?days=7&brand=medo')).body.items[0];
@@ -183,6 +187,7 @@ test('brief and digest', async () => {
   expect(b0.live.landscape).toEqual(expect.arrayContaining([expect.objectContaining({ product: 'lovable', cells: { 卡点: 1 } })]));
   expect(b0.live.modules).toEqual({ 部署与域名: 1 }); expect(b0.live.counts.signals).toMatchObject({ 卡点: 1 });
   expect(b0.live.topics[0].is_new).toBe(true);
+  expect(b0.live.topics[0]).toMatchObject({ count: 1, people: 1 }); // 不同作者数：简报据此区分个例与普遍
   llm.handler = (system) => (system.includes('简报')
     ? { headline: 'h', markdown: 'md', highlights: [{ text: '白屏是最集中的卡点', signal: '卡点', topic_id: 'tmp3' }, { text: '编的', signal: '需求', url: 'https://made.up/x' }] }
     : { items: [] });
@@ -191,6 +196,7 @@ test('brief and digest', async () => {
   expect((run.output as any).brief.highlights).toEqual([{ text: '白屏是最集中的卡点', signal: '卡点', topic_id: 'tmp3' }, { text: '编的', signal: '需求' }]);
   const digestInput = JSON.parse(llm.calls[llm.calls.length - 1].user);
   expect(digestInput.counts.cost_usd).toBeUndefined(); expect(digestInput.landscape).toBeUndefined();
+  expect(digestInput.topics[0].people).toBe(1);
   const b1 = (await request(srv()).get('/api/brief')).body;
   expect(b1.report.summary_md).toBe('md'); expect(b1.report.period_start).toBe(b1.period.start); expect(JSON.parse(b1.report.stats).headline).toBe('h');
   expect((await request(srv()).get('/api/reports?report_type=daily')).body.items[0].summary_md).toBe('md');
@@ -257,4 +263,22 @@ test('login: wrong passwords lock the IP for 15 minutes, even the right password
   const locked = await request(srv()).post('/api/admin/login').send({ user: 'u', password: 'pw' });
   expect(locked.status).toBe(429); expect(locked.body.message).toContain('分钟后再试');
   expect((await request(srv()).get('/api/admin/me').set('Cookie', cookie)).status).toBe(200); // 已有会话不受影响
+});
+
+test('static cache: hashed assets immutable, other files and index revalidate', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'radar-dist-'));
+  mkdirSync(join(dir, 'assets'));
+  writeFileSync(join(dir, 'index.html'), '<!doctype html><link rel="icon" href="/assets/favicon-abc.svg">');
+  writeFileSync(join(dir, 'assets', 'favicon-abc.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  writeFileSync(join(dir, 'robots.txt'), 'User-agent: *');
+  const prev = process.env.MEDO_RADAR_WEB_DIST;
+  process.env.MEDO_RADAR_WEB_DIST = dir;
+  try {
+    expect((await request(srv()).get('/assets/favicon-abc.svg')).headers['cache-control']).toContain('immutable');
+    expect((await request(srv()).get('/robots.txt')).headers['cache-control']).toBe('no-cache');
+    expect((await request(srv()).get('/brief')).headers['cache-control']).toBe('no-cache');
+  } finally {
+    if (prev === undefined) delete process.env.MEDO_RADAR_WEB_DIST; else process.env.MEDO_RADAR_WEB_DIST = prev;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

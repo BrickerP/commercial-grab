@@ -5,7 +5,7 @@ import { MentionCard } from '../components/MentionCard';
 import { Delta, Empty, ErrorBox, Loading, Modal, Page, ProductChip, Section, SignalChip, Sparkline, StatusBadge } from '../components/ui';
 import { api, TOPIC_STATUS, type Topic } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { fmtDate } from '../lib/format';
+import { fmtDate, spaced } from '../lib/format';
 import { useProductLabel } from '../lib/products';
 
 function EditForm({ t, onDone }: { t: Topic; onDone: () => void }) {
@@ -47,7 +47,7 @@ export function TopicDetail() {
   const { topic: t, mentions } = q.data;
   const quotes = mentions.filter((m) => m.quote_zh || m.quote).slice(0, 4);
   return (
-    <Page title={t.title_override || t.title} intro={<span className="flex flex-wrap items-center gap-2"><SignalChip value={t.kind} /><StatusBadge value={t.status} />{t.status_reason && <span className="text-sm">{t.status_reason}</span>}</span>}
+    <Page title={spaced(t.title_override || t.title)} intro={<span className="flex flex-wrap items-center gap-2"><SignalChip value={t.kind} /><StatusBadge value={t.status} />{t.status_reason && <span className="text-sm">{t.status_reason}</span>}</span>}
       actions={<><Link to={t.kind === '卡点' ? '/blockers' : `/topics?kind=${encodeURIComponent(t.kind)}`} className="btn-ghost">← 返回</Link>{user && <button type="button" className="btn-secondary" onClick={() => setEdit(true)}>编辑 / 合并</button>}</>}>
       <div className="grid gap-5 lg:grid-cols-[2fr_1fr]">
         <div className="space-y-5">

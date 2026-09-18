@@ -86,7 +86,7 @@ export type Brief = {
   landscape?: { product: string; total: number; cells: Record<string, number> }[];
   /** 本期「卡点」按产品模块分布 */
   modules?: Record<string, number>;
-  topics: { topic_id: string; kind: string; title: string; count: number; delta: number; products: string[]; why: string; is_new?: boolean }[];
+  topics: { topic_id: string; kind: string; title: string; count: number; /** 本期提到的不同作者数；旧报告没有 */ people?: number; delta: number; products: string[]; why: string; is_new?: boolean }[];
   events: { title: string; product: string; dt: string; url: string; summary: string }[];
   learnables: { title: string; why: string; url: string }[];
   medo: { summary: string; url: string; sentiment: string }[];

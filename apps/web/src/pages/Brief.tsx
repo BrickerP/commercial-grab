@@ -6,7 +6,7 @@ import { Markdown } from '../components/Markdown';
 import { Distribution, Empty, ErrorBox, Loading, MoreLink, NewBadge, Page, ProductChip, Section, SignalDot, Tabs } from '../components/ui';
 import { api, LANDSCAPE_SIGNALS, SIGNAL_VAR, type Brief as BriefT, type BriefView, type Highlight } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { fmtDateTime, fmtUsd } from '../lib/format';
+import { fmtDateTime, fmtUsd, spaced } from '../lib/format';
 import { useProductLabel } from '../lib/products';
 
 type Period = BriefView['period'];
@@ -29,7 +29,7 @@ function autoHighlights(b: BriefT): Highlight[] {
   const out: Highlight[] = [];
   const blockers = b.topics.filter((t) => t.kind === '卡点'), demands = b.topics.filter((t) => t.kind === '需求');
   if (blockers[0]) out.push({ text: `最集中的卡点：${blockers[0].title}`, signal: '卡点', topic_id: blockers[0].topic_id });
-  if (demands[0]) out.push({ text: `最多人提的需求：${demands[0].title}`, signal: '需求', topic_id: demands[0].topic_id });
+  if (demands[0]) out.push({ text: `提得最多的需求：${demands[0].title}`, signal: '需求', topic_id: demands[0].topic_id });
   for (const e of b.events.slice(0, 2)) out.push({ text: e.title, signal: '产品动作', url: e.url });
   if (b.learnables[0]) out.push({ text: `值得学：${b.learnables[0].title}`, signal: '可学做法', url: b.learnables[0].url });
   return out.slice(0, 5);
@@ -164,12 +164,12 @@ function TopicList({ items, kind }: { items: BriefT['topics']; kind: '需求' | 
           <Link to={`/topics/${t.topic_id}`} className="group flex items-start gap-3 rounded-lg px-2 py-2.5 transition-colors hover:bg-button-ghost-hover">
             <span className="w-5 shrink-0 pt-0.5 text-sm tabular-nums text-fg-quaternary">{i + 1}</span>
             <span className="min-w-0 flex-1">
-              <span className="block font-medium leading-snug">{t.title}</span>
-              {t.why && <span className="mt-0.5 block text-sm text-fg-tertiary line-clamp-1">{t.why}</span>}
+              <span className="block font-medium leading-snug">{spaced(t.title)}</span>
+              {t.why && <span className="mt-0.5 block text-sm text-fg-tertiary line-clamp-1">{spaced(t.why)}</span>}
               {t.products.length > 0 && <span className="mt-0.5 block truncate text-xs text-fg-quaternary">{t.products.slice(0, 3).map(label).join(' · ')}{t.products.length > 3 ? ` 等 ${t.products.length} 个产品` : ''}</span>}
             </span>
             <span className="flex shrink-0 flex-col items-end gap-1 pt-0.5">
-              <span className="text-sm font-semibold tabular-nums">{t.count}<span className="ml-0.5 text-xs font-normal text-fg-tertiary">条</span></span>
+              <span className="text-sm font-semibold tabular-nums">{t.count}<span className="ml-0.5 text-xs font-normal text-fg-tertiary">条{t.people ? ` · ${t.people} 人` : ''}</span></span>
               {t.is_new ?? t.delta === t.count ? <NewBadge /> : t.delta > 0 ? <span className="text-xs text-success tabular-nums">+{t.delta}</span> : null}
             </span>
           </Link>
@@ -193,9 +193,9 @@ function Events({ b }: { b: BriefT }) {
             {list.map((e, i) => (
               <li key={i}>
                 <a href={e.url} target="_blank" rel="noopener noreferrer" className="group block rounded-lg py-1 hover:text-fg-primary">
-                  <span className="font-medium leading-snug group-hover:underline">{e.title}</span>
+                  <span className="font-medium leading-snug group-hover:underline">{spaced(e.title)}</span>
                   <span className="ml-2 text-xs tabular-nums text-fg-quaternary">{md(e.dt)}</span>
-                  {e.summary && e.summary !== e.title && <span className="mt-0.5 block text-sm text-fg-tertiary line-clamp-2">{e.summary}</span>}
+                  {e.summary && e.summary !== e.title && <span className="mt-0.5 block text-sm text-fg-tertiary line-clamp-2">{spaced(e.summary)}</span>}
                 </a>
               </li>
             ))}
@@ -238,7 +238,7 @@ export function Brief() {
                   {b.learnables.map((l, i) => (
                     <li key={i}>
                       <a href={l.url} target="_blank" rel="noopener noreferrer" className="group block rounded-xl border border-border-l1 p-3.5 transition-colors hover:border-border-l3">
-                        <span className="flex items-start gap-2 font-medium leading-snug"><SignalDot value="可学做法" className="mt-1.5" /><span className="group-hover:underline">{l.title}</span></span>
+                        <span className="flex items-start gap-2 font-medium leading-snug"><SignalDot value="可学做法" className="mt-1.5" /><span className="group-hover:underline">{spaced(l.title)}</span></span>
                         {l.why && <span className="mt-1 block pl-4 text-sm text-fg-tertiary line-clamp-2">{l.why}</span>}
                       </a>
                     </li>

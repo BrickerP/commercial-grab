@@ -39,8 +39,9 @@ export class AdminController {
   @Post('logout') @HttpCode(200)
   logout(@Res({ passthrough: true }) res: Response) { res.clearCookie('radar_session', { path: '/' }); return { ok: true }; }
 
-  @Get('me') @UseGuards(AdminSessionGuard)
-  me(@AdminUser() user: string) { return { user }; }
+  /** 访客也会调（判断要不要显示管理入口），没登录返回空串而不是 401，免得每个页面都在控制台报错。 */
+  @Get('me')
+  me(@Req() req: Request) { return { user: this.session.verify((req as any).cookies?.radar_session) || '' }; }
 
   // ---------- 策略 ----------
   @Put('strategy') @UseGuards(AdminSessionGuard)
