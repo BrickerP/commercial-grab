@@ -151,14 +151,14 @@ function PromptsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
       <textarea className="textarea mt-3 min-h-[28rem]" value={texts[cur] ?? ''} disabled={!admin} onChange={(e) => setTexts({ ...texts, [cur]: e.target.value })} aria-label={`${cur} 提示词`} />
       {admin && (
         <div className="flex flex-wrap items-center gap-2">
-          <SaveBar mut={mut} dirty={dirty} onSave={(reason) => mut.mutate({ value: Object.fromEntries(s.prompts.map((x) => [x.name, texts[x.name] === defaultOf(s, x.name) ? '' : texts[x.name]])), reason })} />
+          {/* 只提交改过的或本来就自定义的；没动过的发空串，继续跟随仓库里的默认提示词 */}
+          <SaveBar mut={mut} dirty={dirty} onSave={(reason) => mut.mutate({ value: Object.fromEntries(s.prompts.map((x) => [x.name, texts[x.name] !== x.text ? texts[x.name] : x.customized ? x.text : ''])), reason })} />
           {p.customized && <button type="button" className="btn-ghost btn-sm mt-4" onClick={() => mut.mutate({ value: Object.fromEntries(s.prompts.map((x) => [x.name, x.name === cur ? '' : (x.customized ? texts[x.name] : '')])), reason: `恢复 ${cur} 默认提示词` })}>恢复默认</button>}
         </div>
       )}
     </div>
   );
 }
-const defaultOf = (_s: StrategyView, _name: string) => ' '; // 默认文本不在前端，只在被改过时才提交非空
 
 // ---------- 预算 ----------
 const BUDGET_LABEL: Record<string, string> = { monthly_cap_usd: '每月总预算（美元）', competitor_stop_usd: '停止非自家采集的线（美元）', x_price_per_post: 'X 每条价格', bd_price_per_1k: 'Bright Data 每千条价格', llm_in_per_1m: '模型输入价 / 百万 token', llm_out_per_1m: '模型输出价 / 百万 token', reddit_comment_posts_per_day: '每天抓评论的帖子数', label_batch: '每批打标条数', label_max_batches_per_run: '每轮最多批数', label_concurrency: '打标并发批数' };

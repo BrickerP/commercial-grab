@@ -25,7 +25,7 @@ export function Stream() {
   const items = q.data?.pages.flatMap((p) => p.items) ?? [];
   const srcName = f.source_id ? sources.find((s) => s.id === f.source_id)?.name : '';
   return (
-    <Page title="内容流" intro="原始材料。默认只看 AI 判定「有用」的；可以切到全部相关或全部抓取。管理员登录后可以直接改标签。">
+    <Page title="内容流" intro={`原始材料。默认只看 AI 判定「有用」的，也可以切到全部相关或全部抓取。${user ? '点标签可以直接改。' : ''}`}>
       <form className="card mb-4 flex flex-wrap items-center gap-2 p-3" role="search" onSubmit={(e) => e.preventDefault()}>
         <input className="input w-full sm:w-56" type="search" placeholder="搜原文、摘要或话题" aria-label="搜索" defaultValue={f.q} onKeyDown={(e) => { if (e.key === 'Enter') set('q', (e.target as HTMLInputElement).value); }} onBlur={(e) => set('q', e.target.value)} />
         <Select label="范围" value={mode} onChange={(v) => set('mode', v)} options={[{ value: 'useful', label: '只看有用' }, { value: 'relevant', label: '全部相关' }, { value: 'all', label: '全部抓取（含无关 / 未打标）' }]} />

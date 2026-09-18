@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Delta, Empty, ErrorBox, Loading, Page, ProductChip, Select, Sparkline, StatusBadge, Tabs } from '../components/ui';
+import { useAuth } from '../lib/auth';
 import { api, TOPIC_KINDS, TOPIC_STATUS, type Topic } from '../lib/api';
 import { fmtDate } from '../lib/format';
 import { useProductLabel, useProducts } from '../lib/products';
@@ -28,6 +29,7 @@ export function TopicRow({ t }: { t: Topic }) {
 }
 
 export function Topics({ blockers = false }: { blockers?: boolean }) {
+  const { user } = useAuth();
   const [sp, setSp] = useSearchParams();
   const kind = blockers ? '卡点' : sp.get('kind') || '需求';
   const f = { status: sp.get('status') || '', product: sp.get('product') || '', q: sp.get('q') || '', order: sp.get('order') || 'hot' };
@@ -47,7 +49,7 @@ export function Topics({ blockers = false }: { blockers?: boolean }) {
         <span className="ml-auto text-sm text-fg-tertiary tabular-nums">{items.length} 个话题</span>
       </form>
       {q.error && <ErrorBox error={q.error} />}
-      {q.isLoading ? <Loading /> : items.length ? <ul className="space-y-3">{items.map((t) => <TopicRow key={t.topic_id} t={t} />)}</ul> : <Empty text="还没有归并出话题" hint="打标后由归并任务生成；管理员可在「任务与费用」里手动跑「归并话题」" />}
+      {q.isLoading ? <Loading /> : items.length ? <ul className="space-y-3">{items.map((t) => <TopicRow key={t.topic_id} t={t} />)}</ul> : <Empty text="还没有话题" hint={user ? '打标后由归并任务生成；可在「任务与费用」里手动跑「归并话题」' : '有用的内容会自动归并成话题，每小时更新'} />}
     </Page>
   );
 }

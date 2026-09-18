@@ -6,14 +6,14 @@ import { Modal } from './components/ui';
 import { api } from './lib/api';
 import { LoginForm, useAuth } from './lib/auth';
 
-const NAV = [
+const NAV: { to: string; label: string; icon: typeof Newspaper; adminOnly?: boolean }[] = [
   { to: '/', label: '简报', icon: Newspaper },
   { to: '/topics', label: '需求与话题', icon: Lightbulb },
   { to: '/blockers', label: '卡点', icon: AlertTriangle },
   { to: '/timeline', label: '产品动态', icon: Activity },
   { to: '/stream', label: '内容流', icon: Rss },
   { to: '/strategy', label: '策略中心', icon: SlidersHorizontal },
-  { to: '/tasks', label: '任务与费用', icon: ListChecks },
+  { to: '/tasks', label: '任务与费用', icon: ListChecks, adminOnly: true }, // 花费与任务只有管理员关心
 ];
 
 function useTheme() {
@@ -45,7 +45,7 @@ export default function App() {
           <button type="button" className="btn-ghost h-9 w-9 px-0" onClick={cycle} aria-label={`主题：${theme === 'auto' ? '跟随系统' : theme === 'light' ? '浅色' : '深色'}`} title="切换主题"><ThemeIcon size={18} /></button>
         </div>
         <nav aria-label="主导航" className="flex gap-1 overflow-x-auto px-3 pb-2 md:flex-col md:px-3 md:pb-0">
-          {NAV.map((n) => <NavLink key={n.to} to={n.to} end={n.to === '/'} className={link}><n.icon size={20} strokeWidth={1.8} aria-hidden="true" className="shrink-0" /><span className="whitespace-nowrap">{n.label}</span></NavLink>)}
+          {NAV.filter((n) => !n.adminOnly || user).map((n) => <NavLink key={n.to} to={n.to} end={n.to === '/'} className={link}><n.icon size={20} strokeWidth={1.8} aria-hidden="true" className="shrink-0" /><span className="whitespace-nowrap">{n.label}</span></NavLink>)}
         </nav>
         <div className="mt-auto hidden px-3 py-4 md:block">
           {user ? (

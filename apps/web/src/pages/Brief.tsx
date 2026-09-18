@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { Markdown } from '../components/Markdown';
 import { Empty, ErrorBox, Loading, Page, ProductChip, Section, SignalChip, Tabs } from '../components/ui';
 import { api, type Brief as BriefT } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { fmtDateTime, fmtUsd } from '../lib/format';
 import { useProductLabel } from '../lib/products';
 
@@ -35,6 +36,7 @@ export function Brief() {
   const [type, setType] = useState<'daily' | 'weekly'>('daily');
   const q = useQuery({ queryKey: ['brief', type], queryFn: () => api.brief(type) });
   const label = useProductLabel();
+  const { user } = useAuth();
   const d = q.data;
   // 报告的 stats 只有是 v2 的 Brief 形状（有 topics 与 counts）才用；v1 遗留报告或坏 JSON 一律退回实时统计
   const stats = d?.report && d.report.period_start === d.period.start ? parseBrief(d.report.stats) : null;
@@ -42,21 +44,25 @@ export function Brief() {
   const b: BriefT | undefined = d ? (stats ?? d.live) : undefined;
   const demands = b?.topics.filter((t) => t.kind === '需求') ?? [], blockers = b?.topics.filter((t) => t.kind === '卡点') ?? [];
   return (
-    <Page title={type === 'daily' ? '今日简报' : '本周简报'} intro={d ? `${d.period.start}${type === 'weekly' ? ` ～ ${d.period.end}` : ''} · 数据更新于 ${d.updated_at ? fmtDateTime(d.updated_at) : '—'}` : ' '}
+    <Page title={type === 'daily' ? '今日简报' : '本周简报'} intro={d ? `${d.period.start}${type === 'weekly' ? ` ～ ${d.period.end}` : ''}${d.updated_at ? ` · 更新于 ${fmtDateTime(d.updated_at)}` : ''}` : ' '}
       actions={<Tabs value={type} onChange={(v) => setType(v as 'daily' | 'weekly')} items={[{ value: 'daily', label: '今日' }, { value: 'weekly', label: '本周' }]} />}>
       {q.error && <ErrorBox error={q.error} />}
       {!d || !b ? <Loading /> : (
         <>
           <div className="card p-6 sm:p-8">
-            <div className="kicker mb-2">{fromReport ? 'AI 编辑 · 一句话' : '实时统计'}</div>
+            <div className="kicker mb-2">{fromReport ? 'AI 一句话' : type === 'daily' ? '今日概况' : '本周概况'}</div>
             <p className="text-xl font-semibold leading-snug tracking-tight sm:text-2xl">
-              {b.headline || (b.counts.relevant ? `这段时间有 ${b.counts.useful} 条有用情报，${demands.length ? `最热的需求是「${demands[0].title}」` : '还没归并出话题'}` : '这段时间还没抓到相关内容')}
+              {b.headline || (b.counts.useful ? `${b.counts.useful} 条有用情报${demands.length ? `，最热的需求是「${demands[0].title}」` : ''}` : '暂时还没有新的有用情报')}
             </p>
-            <p className="mt-3 text-sm text-fg-tertiary tabular-nums">
-              抓到 {b.counts.total} 条 · 相关 {b.counts.relevant} · 有用 {b.counts.useful} · {b.counts.sources} 个信息源 · 花了 {fmtUsd(b.counts.cost_usd)}
-              {d.unlabeled > 0 && <> · <Link to="/tasks" className="text-fg-link">{d.unlabeled} 条待打标</Link></>}
-            </p>
-            {!fromReport && d.report === null && <p className="mt-2 text-sm text-fg-quaternary">还没生成过 AI 简报，下面是实时统计。管理员可以在「任务与费用」里手动生成。</p>}
+            {b.counts.total > 0 && <p className="mt-3 text-sm text-fg-tertiary tabular-nums">从 {b.counts.total} 条内容里筛出 {b.counts.useful} 条有用情报</p>}
+            {/* 下面这些只有管理员关心：花费、打标积压、简报有没有生成 */}
+            {user && (
+              <p className="mt-2 text-xs text-fg-quaternary tabular-nums">
+                管理员 · 相关 {b.counts.relevant} 条 · 花费 {fmtUsd(b.counts.cost_usd)}
+                {d.unlabeled > 0 && <> · <Link to="/tasks" className="text-fg-link">{d.unlabeled} 条待打标</Link></>}
+                {!fromReport && <> · AI 简报还没生成（<Link to="/tasks" className="text-fg-link">去生成</Link>）</>}
+              </p>
+            )}
           </div>
 
           <div className="mt-5 grid gap-5 lg:grid-cols-2">
@@ -83,7 +89,7 @@ export function Brief() {
             </Section>
             <div className="grid gap-5">
               <Section title="值得学的做法" kicker="别人怎么做的">
-                {b.learnables.length ? <ul className="space-y-3">{b.learnables.map((l, i) => <li key={i}><a href={l.url} target="_blank" rel="noopener noreferrer" className="text-base font-medium hover:underline">{l.title}</a>{l.why && <p className="text-sm text-fg-secondary">{l.why}</p>}</li>)}</ul> : <Empty text="没有" />}
+                {b.learnables.length ? <ul className="space-y-3">{b.learnables.map((l, i) => <li key={i}><a href={l.url} target="_blank" rel="noopener noreferrer" className="text-base font-medium hover:underline">{l.title}</a>{l.why && <p className="text-sm text-fg-secondary">{l.why}</p>}</li>)}</ul> : <Empty text="这段时间没有值得学的做法" />}
               </Section>
               <Section title="关于 MeDo" kicker="有人提到我们吗" aside={<Link to="/stream?product=medo" className="text-sm text-fg-link">全部 →</Link>}>
                 {b.medo.length ? <ul className="space-y-2">{b.medo.map((m, i) => <li key={i} className="flex items-start gap-2 text-sm"><span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${m.sentiment === 'negative' ? 'bg-danger' : m.sentiment === 'positive' ? 'bg-success' : 'bg-neutral-300'}`} aria-hidden="true" /><a href={m.url} target="_blank" rel="noopener noreferrer" className="hover:underline">{m.summary}</a></li>)}</ul> : <Empty text="这段时间没人提到 MeDo" />}
@@ -96,7 +102,7 @@ export function Brief() {
               <Markdown text={d.report.summary_md} />
             </Section>
           )}
-          <p className="mt-6 text-xs text-fg-quaternary">六类信号：<SignalChip value="需求" /> <SignalChip value="卡点" /> <SignalChip value="产品动作" /> <SignalChip value="领域事件" /> <SignalChip value="可学做法" /> <SignalChip value="口碑" />。AI 判断，管理员可在内容流里修正。</p>
+          <p className="mt-6 text-xs text-fg-quaternary">六类信号：<SignalChip value="需求" /> <SignalChip value="卡点" /> <SignalChip value="产品动作" /> <SignalChip value="领域事件" /> <SignalChip value="可学做法" /> <SignalChip value="口碑" />，由 AI 判断{user ? '，可在内容流里修正' : ''}。</p>
         </>
       )}
     </Page>
