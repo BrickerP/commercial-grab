@@ -63,5 +63,5 @@ export const SIGNAL_COLOR: Record<string, string> = {
   需求: 'bg-signal-demand', 卡点: 'bg-signal-blocker', 产品动作: 'bg-signal-move', 领域事件: 'bg-signal-event', 可学做法: 'bg-signal-learn', 口碑: 'bg-signal-voice', 其他: 'bg-neutral-300',
 };
 export const TASK_LABEL: Record<string, string> = {
-  collect_hourly: '每小时采集', collect_daily: '每日采集', label: 'AI 打标', cluster: '归并话题', consolidate: '话题去重', digest: '生成日报', weekly_digest: '生成近 7 天简报', review: '策略复盘', source_test: '试抓', pipeline: '打标 + 归并',
+  collect_hourly: '每小时采集', collect_daily: '每日采集', label: 'AI 打标', cluster: '归并话题', consolidate: '话题去重', digest: '生成日报', weekly_digest: '生成近 7 天简报', review: '策略复盘', audit: '热点质检', recluster: '重新清洗话题', source_test: '试抓', pipeline: '打标 + 归并',
 };

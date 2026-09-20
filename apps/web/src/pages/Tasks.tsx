@@ -6,7 +6,7 @@ import { api, TASK_LABEL, type Task, type UsageView } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDateTime, fmtDuration, fmtUsd, fmtPrice } from '../lib/format';
 
-const RUNNABLE = ['collect_hourly', 'collect_daily', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'review'] as const;
+const RUNNABLE = ['collect_hourly', 'collect_daily', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'review', 'audit', 'recluster'] as const;
 const STATUS_CLS: Record<string, string> = { running: 'text-info', done: 'text-success', failed: 'text-danger' };
 
 function TaskRow({ t }: { t: Task }) {
@@ -53,6 +53,8 @@ function summarize(kind: string, o: any): string {
   if (kind === 'cluster') return `待归并 ${o.pending ?? 0}，归入 ${o.assigned ?? 0}，新建话题 ${o.created ?? 0}`;
   if (kind === 'consolidate') return `合并 ${o.groups ?? 0} 组重复话题，并掉 ${o.merged ?? 0} 个${o.errors?.length ? `，${o.errors.length} 类失败` : ''}`;
   if (kind === 'digest' || kind === 'weekly_digest') return o.brief?.headline || (o.markdown ? '简报已生成' : '');
+  if (kind === 'audit') return `抽查 ${o.checked ?? 0} 条热点，${o.suspects?.length ?? 0} 条标题疑似与原文不符`;
+  if (kind === 'recluster') return `放掉 ${o.release?.released ?? 0} 条归属重新归并，保留人工话题 ${o.release?.kept_human_topics ?? 0} 个，去重并掉 ${o.consolidate?.merged ?? 0} 个`;
   if (kind === 'review') return `${o.assessment ? o.assessment.slice(0, 120) : ''}${o.proposals_created !== undefined ? ` · 提案 ${o.proposals_created} 条` : ''}`;
   if (kind.startsWith('collect')) {
     const parts: string[] = [];
