@@ -30,13 +30,13 @@ export class AnalyticsService {
             coalesce(nullIf(o_module, ''), l.module) AS module,
             l.summary_zh,
             coalesce(nullIf(o_topic, ''), l.topic) AS topic,
-            l.quote, l.quote_zh, l.has_comparison, l.judged_last AS judged_at, l.prompt_version, l.model
+            l.quote, l.quote_zh, l.has_comparison, l.source_role, l.judged_last AS judged_at, l.prompt_version, l.model
      FROM (SELECT platform, external_id, argMax(relevant, judged_at) AS relevant, argMax(useful, judged_at) AS useful, argMax(why_useful, judged_at) AS why_useful,
                   argMax(brand, judged_at) AS brand, argMax(products, judged_at) AS products,
                   argMax(sentiment, judged_at) AS sentiment, argMax(signal_type, judged_at) AS signal_type,
                   argMax(impact, judged_at) AS impact, argMax(module, judged_at) AS module,
                   argMax(summary_zh, judged_at) AS summary_zh, argMax(topic, judged_at) AS topic, argMax(quote, judged_at) AS quote, argMax(quote_zh, judged_at) AS quote_zh,
-                  argMax(has_comparison, judged_at) AS has_comparison, max(judged_at) AS judged_last, argMax(prompt_version, judged_at) AS prompt_version, argMax(model, judged_at) AS model
+                  argMax(has_comparison, judged_at) AS has_comparison, argMax(source_role, judged_at) AS source_role, max(judged_at) AS judged_last, argMax(prompt_version, judged_at) AS prompt_version, argMax(model, judged_at) AS model
            FROM ${d}.labels GROUP BY platform, external_id) AS l
      LEFT JOIN (SELECT platform, external_id,
                        argMaxIf(value, updated_at, field = 'relevant') AS o_relevant,

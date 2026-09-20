@@ -72,6 +72,11 @@ export class StrategyService {
     return m;
   }
 
+  /** 提示词里 {{PRODUCTS}} 的渲染。打标与评测必须用同一份写法，否则评出来的差异里混着名单格式的差异。 */
+  async productLines(): Promise<string> {
+    return (await this.products(false)).map((p) => `- ${p.name}：${p.label}${p.is_own ? '（我们自己）' : ''}，别名 ${p.aliases.join(' / ') || '无'}`).join('\n');
+  }
+
   promptDefault(name: string): string {
     const file = (PROMPT_FILES as Record<string, string | undefined>)[name];
     if (!file) throw new Error(`未知提示词 ${name}`);

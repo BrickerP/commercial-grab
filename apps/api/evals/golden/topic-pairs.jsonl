@@ -1,0 +1,21 @@
+// 话题对黄金集：只存话题 id 与「该不该合」，标题运行时从 ClickHouse 取。只收判断明确的对，两可的不收。
+{"a":"d0a9e2d7b8f79075","b":"1cebd8d5d89e808b","same":true,"note":"无法发布上线 / Bolt 发布功能故障：同一类问题，产品不同"}
+{"a":"d0a9e2d7b8f79075","b":"c5846655ad5f8b5f","same":true,"note":"无法发布上线 / Webflow 发布报错"}
+{"a":"430ea575a6b316ae","b":"f68f190e646d71f5","same":true,"note":"生成代码难以 review / 无人理解代码"}
+{"a":"a19f74973e6b36c6","b":"3afca0b90ce8b89f","same":true,"note":"额度不足做不下去 / 免费额度报错"}
+{"a":"52ba43f9c1957615","b":"5f10d12aa631b17f","same":true,"note":"生成网站设计差 / 审美不足半途而废"}
+{"a":"ca881f12117e3c83","b":"3d7f7c8988a2cfaf","same":true,"note":"想从当前平台迁走（Lovable→Bolt / Manus→别家）"}
+{"a":"d4fcf52722a5b53e","b":"19d0772ded996cff","same":false,"note":"同是 Bolt：代码回退丢工作 vs 集成第三方困难"}
+{"a":"5f1dfe5d0959a749","b":"5c750e354c6ff104","same":false,"note":"同是 Replit：生产宕机 vs 自动切模式高额账单"}
+{"a":"1f61de7053138a97","b":"309d19266e740c8f","same":false,"note":"同属安全：隐私泄露 vs 沙箱逃逸"}
+{"a":"52ba43f9c1957615","b":"13439c4baf9fe12f","same":false,"note":"设计差 vs 代码质量差"}
+{"a":"445f640d6b8ca3c5","b":"3581437a4ca780dd","same":false,"note":"同是 Framer：生成报错 vs 视频不加载"}
+{"a":"f1dc933535fbc35e","b":"da62d04b08d69a6e","same":false,"note":"客服响应差 vs 退款不处理"}
+{"a":"18a332dbcdeb20bf","b":"b999b95e4a321d8c","same":false,"note":"自动续费误扣款 vs 年付升级不折算"}
+{"a":"7120154a193271ba","b":"3707a45230df6417","same":false,"note":"记录文件改动 vs 限制可编辑范围"}
+{"a":"ff602da5a0679fe9","b":"7847973298e55ca9","same":false,"note":"表单多页移动端 vs SEO 元数据"}
+{"a":"41ebc0b590f63f41","b":"a39c829d09fa8218","same":false,"note":"上线前安全清单 vs 支付集成怎么测"}
+{"a":"d15c19ec0a5824eb","b":"a430fc42df41061e","same":false,"note":"工具对比选择 vs 订阅与 BYOK 成本对比"}
+{"a":"c260535082858b3c","b":"587a8a8136093da6","same":false,"note":"同是 Lovable：收购 Sutro vs 组建增长团队"}
+{"a":"f1dc933535fbc35e","b":"5f5daa5c80a2dbe9","same":true,"note":"留出集：客服响应差 / Manus 域名转移慢且客服难联系（提示词例子里没有）"}
+{"a":"31cdcb9ec4b25cc9","b":"bd9496d9fc32e3f4","same":true,"note":"留出集：订阅成本失控 / Agent 自行切付费 API 致成本失控（提示词例子里没有）"}

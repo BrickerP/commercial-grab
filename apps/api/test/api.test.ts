@@ -207,6 +207,17 @@ test('brief and digest', async () => {
   await store.upsertLabels([1, 2, 3].map((i) => label({ platform: 'x', external_id: `bolt${i}`, relevant: true, useful: true, brand: 'bolt', signal_type: '产品动作', topic: `Bolt 发布功能 ${i}`, impact: 5, summary_zh: `Bolt 发布功能 ${i}`, model: 'm', prompt_version: PROMPT_VERSION })));
   const events = (await request(srv()).get('/api/brief')).body.live.events;
   expect(events.filter((e: any) => e.product === 'bolt')).toHaveLength(2);
+  // 归因与热度门槛：官方来源直接进；个人帖没人看的不进，万粉且有互动的才进；推广帖一律不进
+  const role = (id: string, source_role: string, metrics: Record<string, number>, topic: string) => Promise.all([
+    store.upsertMentions([mention({ platform: 'x', external_id: id, text: `replit ${topic}`, url: `https://x.com/u/status/${id}`, metrics, published_at: y })]),
+    store.upsertLabels([label({ platform: 'x', external_id: id, relevant: true, useful: true, brand: 'replit', signal_type: '产品动作', topic, impact: 3, source_role, summary_zh: topic, model: 'm', prompt_version: PROMPT_VERSION })]),
+  ]);
+  await role('off1', 'official', {}, 'Replit 官方发布 A');
+  await role('usr1', 'user', { followers: 200, likes: 1 }, '有用户说 Replit 做了 B');
+  await role('usr2', 'user', { followers: 50_000, likes: 40 }, '大 V 说 Replit 做了 C');
+  await role('pro1', 'promo', { followers: 90_000, likes: 500 }, '第三方推广 D');
+  const titles = (await request(srv()).get('/api/brief')).body.live.events.filter((e: any) => e.product === 'replit').map((e: any) => e.title);
+  expect(titles.sort()).toEqual(['Replit 官方发布 A', '大 V 说 Replit 做了 C']);
 });
 
 test('visitor feedback: validate, trap bots, rate limit, admin triage, fed to review', async () => {

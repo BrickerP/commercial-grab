@@ -1,0 +1,152 @@
+// 提示词评测：改提示词之前之后各跑一次，用数字说话，不靠感觉。
+//
+// 两个黄金集都只存「提及 / 话题的键 + 期望结果」，正文运行时从库里取 ——
+// 生产内容不进仓库，文件也就几十 KB。标注流程见 apps/api/evals/README.md。
+//
+// model 参数留着是为了「用更强的模型当标注员或裁判」这条路：现在我们只用 deepseek-flash，
+// 所以黄金集是人工标的；等有更强模型可用时，用 --model 指过去重新标一遍并冻结即可，代码不用改。
+import { Inject, Injectable } from '@nestjs/common';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { SIGNAL_TYPES } from '@medo-radar/shared';
+import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
+import { esc } from '../common/util';
+import { APP_CONFIG, type AppConfig } from '../config/config';
+import { ConsolidateSchema } from '../topics/topics.service';
+import { LabelBatchSchema, packItems } from '../labeling/labeling.service';
+import { LlmService, type LlmEffort } from '../llm/llm.service';
+import { StrategyService } from '../strategy/strategy.service';
+
+export type GoldLabel = { id: string; relevant: boolean; useful: boolean; signal_type: string; note?: string };
+export type GoldPair = { a: string; b: string; same: boolean; note?: string };
+type Pred = { relevant: boolean; useful: boolean; signal_type: string; quote: string; topic: string };
+
+/** 二分类的 P / R / F1，只对 relevant 与 useful 这两个布尔维度算。 */
+export function prf(pairs: [boolean, boolean][]): { tp: number; fp: number; fn: number; tn: number; precision: number; recall: number; f1: number } {
+  let tp = 0, fp = 0, fn = 0, tn = 0;
+  for (const [gold, pred] of pairs) {
+    if (gold && pred) tp++; else if (!gold && pred) fp++; else if (gold && !pred) fn++; else tn++;
+  }
+  const precision = tp + fp ? tp / (tp + fp) : 1, recall = tp + fn ? tp / (tp + fn) : 1;
+  return { tp, fp, fn, tn, precision: r3(precision), recall: r3(recall), f1: r3(precision + recall ? (2 * precision * recall) / (precision + recall) : 0) };
+}
+const r3 = (n: number) => Math.round(n * 1000) / 1000;
+
+@Injectable()
+export class EvalService {
+  constructor(
+    @Inject(APP_CONFIG) private readonly cfg: AppConfig,
+    private readonly db: ClickHouseService,
+    private readonly llm: LlmService,
+    private readonly strategy: StrategyService,
+  ) {}
+
+  private get dir(): string { return this.cfg.MEDO_RADAR_EVAL_DIR || join(__dirname, '..', '..', 'evals'); }
+  private read<T>(name: string): T[] {
+    const p = join(this.dir, 'golden', name);
+    if (!existsSync(p)) throw new Error(`黄金集不存在：${p}`);
+    return readFileSync(p, 'utf8').split('\n').filter((l) => l.trim() && !l.startsWith('//')).map((l) => JSON.parse(l) as T);
+  }
+  private write(name: string, body: string): string {
+    const d = join(this.dir, 'out');
+    mkdirSync(d, { recursive: true });
+    const p = join(d, name);
+    writeFileSync(p, body);
+    return p;
+  }
+  /** 提示词按文件名读，而不是走策略里的人工覆盖：评测要比的是文件，不是线上临时改的那版。 */
+  private promptFile(file: string): string {
+    const p = join(this.cfg.MEDO_RADAR_PROMPT_DIR || join(this.dir, '..', 'prompts'), `${file}.md`);
+    if (!existsSync(p)) throw new Error(`提示词文件不存在：${p}`);
+    return readFileSync(p, 'utf8');
+  }
+  private async mentions(ids: string[]): Promise<Map<string, Row>> {
+    const keys = ids.map((id) => { const i = id.indexOf(':'); return [id.slice(0, i), id.slice(i + 1)] as const; });
+    const where = keys.map(([p, e]) => `(platform = '${esc(p)}' AND external_id = '${esc(e)}')`).join(' OR ');
+    const rows = await this.db.query<Row>(`SELECT platform, external_id, kind, brand_hint, keyword, source_id, author, title, text, url, lang, community, metrics, published_at
+      FROM ${this.db.database}.mentions WHERE ${where}`);
+    return new Map(rows.map((r) => [`${r.platform}:${r.external_id}`, r]));
+  }
+
+  /**
+   * 跑打标评测。batch 保持与线上一致（默认 40），否则比出来的不是提示词的差别而是批量大小的差别。
+   * model / effort 留空时用线上配置；标注模式下可传更强的模型。
+   */
+  async labels(file: string, opts: { model?: string; effort?: LlmEffort; batch?: number; limit?: number } = {}) {
+    const gold = this.read<GoldLabel>('labels.jsonl').slice(0, opts.limit ?? 10_000);
+    const byId = await this.mentions(gold.map((g) => g.id));
+    const missing = gold.filter((g) => !byId.has(g.id)).map((g) => g.id);
+    const usable = gold.filter((g) => byId.has(g.id));
+    const system = this.promptFile(file).replace('{{PRODUCTS}}', await this.strategy.productLines());
+    const batch = opts.batch ?? 40;
+    const pred = new Map<string, Pred>();
+    let cost = 0, calls = 0;
+    for (let i = 0; i < usable.length; i += batch) {
+      const rows = usable.slice(i, i + batch).map((g) => byId.get(g.id)!);
+      const r = await this.llm.object(LabelBatchSchema, system, packItems(rows), {
+        maxOutputTokens: Math.min(32000, 400 * rows.length + 4000), task: `eval:${file}`, thinking: opts.effort ?? 'off', model: opts.model,
+      });
+      cost += r.usage.cost_usd; calls++;
+      for (const it of r.value.items) pred.set(it.id, { relevant: it.relevant, useful: it.useful, signal_type: it.signal_type, quote: it.quote, topic: it.topic });
+    }
+    const scored = usable.filter((g) => pred.has(g.id));
+    const rel = prf(scored.map((g) => [g.relevant, pred.get(g.id)!.relevant] as [boolean, boolean]));
+    // useful 只在两边都认为相关的条目上算：不相关的条目 useful 恒为 false，混进来会把数字冲淡
+    const bothRel = scored.filter((g) => g.relevant && pred.get(g.id)!.relevant);
+    const use = prf(bothRel.map((g) => [g.useful, pred.get(g.id)!.useful] as [boolean, boolean]));
+    const sigOn = scored.filter((g) => g.relevant && SIGNAL_TYPES.includes(g.signal_type as (typeof SIGNAL_TYPES)[number]));
+    const sigHit = sigOn.filter((g) => pred.get(g.id)!.signal_type === g.signal_type).length;
+    const predRel = scored.filter((g) => pred.get(g.id)!.relevant);
+    const quoteFilled = predRel.filter((g) => pred.get(g.id)!.quote.trim()).length;
+    const diffs = scored.filter((g) => { const p = pred.get(g.id)!; return p.relevant !== g.relevant || (g.relevant && p.useful !== g.useful) || (g.relevant && g.signal_type && p.signal_type !== g.signal_type); })
+      .map((g) => { const p = pred.get(g.id)!; const m = byId.get(g.id)!; return { id: g.id, gold: { relevant: g.relevant, useful: g.useful, signal_type: g.signal_type }, pred: { relevant: p.relevant, useful: p.useful, signal_type: p.signal_type }, note: g.note ?? '', text: String(m.title || m.text).slice(0, 200) }; });
+    const summary = {
+      prompt: file, model: opts.model || this.cfg.MEDO_RADAR_LLM_MODEL, effort: opts.effort ?? 'off', batch,
+      n: scored.length, missing_in_db: missing.length, no_prediction: usable.length - scored.length,
+      relevant: rel, useful_given_relevant: use,
+      signal_accuracy: sigOn.length ? r3(sigHit / sigOn.length) : null, signal_n: sigOn.length,
+      quote_filled_rate: predRel.length ? r3(quoteFilled / predRel.length) : null,
+      cost_usd: Math.round(cost * 1e5) / 1e5, calls, diffs: diffs.length,
+    };
+    const path = this.write(`labels-${file}-${Date.now()}.json`, JSON.stringify({ summary, diffs }, null, 2));
+    return { ...summary, detail: path };
+  }
+
+  /**
+   * 跑去重评测：每一对话题单独送一次，看提示词会不会把它们并起来。
+   * 单独送是为了拿到干净的「该合 / 不该合」判断；线上一次送几百个，那是召回问题，不是判断问题。
+   */
+  async pairs(file: string, opts: { model?: string; effort?: LlmEffort; limit?: number } = {}) {
+    const gold = this.read<GoldPair>('topic-pairs.jsonl').slice(0, opts.limit ?? 10_000);
+    const ids = [...new Set(gold.flatMap((g) => [g.a, g.b]))];
+    const rows = await this.db.query<Row>(`SELECT topic_id, kind, if(title_override != '', title_override, title) AS title, description, mention_count
+      FROM ${this.db.database}.topics WHERE topic_id IN (${ids.map((i) => `'${esc(i)}'`).join(',')}) AND merged_into = ''`);
+    const byId = new Map(rows.map((r) => [String(r.topic_id), r]));
+    const template = this.promptFile(file);
+    const results: { a: string; b: string; same: boolean; merged: boolean; note: string }[] = [];
+    let cost = 0;
+    for (const g of gold) {
+      const a = byId.get(g.a), b = byId.get(g.b);
+      if (!a || !b) continue;
+      const items = [a, b].map((t) => ({ id: t.topic_id, title: t.title, description: String(t.description).slice(0, 120), count: Number(t.mention_count), products: [] }));
+      const r = await this.llm.object(ConsolidateSchema, template.replace(/\{\{KIND\}\}/g, String(a.kind)), JSON.stringify(items), {
+        maxOutputTokens: 8000, task: `eval:${file}`, thinking: opts.effort ?? 'off', model: opts.model,
+      });
+      cost += r.usage.cost_usd;
+      const merged = r.value.groups.some((grp) => grp.title.trim() && [grp.target, ...grp.members].includes(String(a.topic_id)) && [grp.target, ...grp.members].includes(String(b.topic_id)));
+      results.push({ a: g.a, b: g.b, same: g.same, merged, note: `${a.title} | ${b.title}` });
+    }
+    const m = prf(results.map((r) => [r.same, r.merged] as [boolean, boolean]));
+    const summary = { prompt: file, model: opts.model || this.cfg.MEDO_RADAR_LLM_MODEL, effort: opts.effort ?? 'off', n: results.length, pair: m, cost_usd: Math.round(cost * 1e5) / 1e5 };
+    const path = this.write(`pairs-${file}-${Date.now()}.json`, JSON.stringify({ summary, results: results.filter((r) => r.same !== r.merged) }, null, 2));
+    return { ...summary, detail: path };
+  }
+
+  /** 线上话题的碎片化程度：单条话题占比是聚类质量最直接的指标。 */
+  async fragmentation(): Promise<{ topics: number; singletons: number; singleton_rate: number; p50: number; max: number }> {
+    const r = await this.db.queryOne<Row>(`SELECT count() AS topics, countIf(c = 1) AS singletons, quantileExact(0.5)(c) AS p50, max(c) AS mx
+      FROM (SELECT topic_id, count() AS c FROM ${this.db.database}.topic_assignments WHERE topic_id != '' GROUP BY topic_id)`);
+    const topics = Number(r?.topics ?? 0), singletons = Number(r?.singletons ?? 0);
+    return { topics, singletons, singleton_rate: topics ? r3(singletons / topics) : 0, p50: Number(r?.p50 ?? 0), max: Number(r?.mx ?? 0) };
+  }
+}

@@ -7,6 +7,39 @@ export const SIGNAL_TYPES = ['需求', '卡点', '产品动作', '领域事件',
 export type SignalType = (typeof SIGNAL_TYPES)[number];
 export const TOPIC_KINDS = ['需求', '卡点', '产品动作', '领域事件', '可学做法'] as const;
 export type TopicKind = (typeof TOPIC_KINDS)[number];
+/** 来源角色。official / media 的内容可以直接陈述；user 是个人说法，要带「有用户」限定；promo 一律不算情报。 */
+export const SOURCE_ROLES = ['official', 'media', 'user', 'promo'] as const;
+export type SourceRole = (typeof SOURCE_ROLES)[number];
+
+/**
+ * 热度分 0–6：粉丝量级（0–3）+ 互动量级（0–3），全部按数量级分档，不受单个极端值影响。
+ * X 有粉丝数；Reddit / HN 没有作者粉丝数，互动量级翻倍代替。用代码算而不是让模型估，
+ * 因为模型会把「内容听起来重要」和「真的有人看」混在一起。
+ */
+export function reachScore(platform: string, metrics: Record<string, number | string | undefined> | null | undefined): number {
+  const n = (k: string) => Number(metrics?.[k] ?? 0) || 0;
+  const tier = (v: number, cuts: [number, number, number]) => (v >= cuts[2] ? 3 : v >= cuts[1] ? 2 : v >= cuts[0] ? 1 : 0);
+  if (platform === 'x') return tier(n('followers'), [1_000, 10_000, 100_000]) + tier(n('likes') + 2 * n('reposts') + n('replies'), [10, 100, 1_000]);
+  if (platform === 'reddit' || platform === 'reddit_comment' || platform === 'hn') return 2 * tier(n('upvotes') + n('comments'), [10, 50, 200]);
+  return 0;
+}
+/** 单人、非官方的内容要进「今日热点」，热度分至少要到这个数（例：万粉账号且有十几个互动，或帖子本身上百互动）。 */
+export const HOT_MIN_REACH = 3;
+
+/**
+ * 情报价值分：决定各板块的排序，以及低于阈值的不进首页与简报（内容流里仍能查到）。
+ * impact 是模型按锚点给的，其余都是代码算的硬指标，避免「模型觉得重要」一票定音。
+ */
+export function valueScore(x: { useful: boolean; impact: number; reach: number; people?: number; source_role?: string; module?: string }): number {
+  if (!x.useful || x.source_role === 'promo') return 0;
+  const role = x.source_role === 'official' ? 2 : x.source_role === 'media' ? 1 : 0;
+  const people = Math.min(3, Math.max(0, (x.people ?? 1) - 1));
+  const ours = x.module && x.module !== '其他' ? 1 : 0; // 落在我们也有的产品模块上，对 MeDo 更有参考价值
+  return Math.min(10, x.impact) + x.reach + role + people + ours;
+}
+/** 低于此分的不进首页与简报。单人无传播的用户帖（impact 2 + reach 0）刚好在线下。 */
+export const VALUE_MIN = 4;
+
 export const SENTIMENTS = ['positive', 'negative', 'neutral', 'mixed'] as const;
 export const MODULES = ['生成质量', '部署与域名', '数据库与后端', '集成与接口', '计费与额度', '编辑与协作', '移动端', '模型与能力', '设计与界面', '其他'] as const;
 export const TOPIC_STATUS = ['待评估', '已确认', '已排期', '已上线', '不做'] as const;
@@ -20,7 +53,7 @@ export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'label', 'cluster'
 export type TaskKind = (typeof TASK_KINDS)[number];
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
-  enrich: 'enrich_v2', cluster: 'cluster_v3', consolidate: 'consolidate_v1', digest: 'digest_v3', review: 'review_v3',
+  enrich: 'enrich_v3', cluster: 'cluster_v4', consolidate: 'consolidate_v2', digest: 'digest_v4', review: 'review_v4',
 };
 /** 打标标签上记的版本，同时充当重洗游标：换 enrich 文件即触发全量重新打标。 */
 export const PROMPT_VERSION = PROMPT_FILES.enrich;
@@ -92,8 +125,9 @@ export type Brief = {
   /** 本期「卡点」按产品模块分布 */
   modules?: Record<string, number>;
   topics: { topic_id: string; kind: string; title: string; count: number; /** 本期提到的不同作者数；旧报告没有 */ people?: number; delta: number; products: string[]; why: string; is_new?: boolean }[];
-  events: { title: string; product: string; dt: string; url: string; summary: string }[];
-  learnables: { title: string; why: string; url: string }[];
+  /** source_role / value 是 v4 加的：前者决定转述口吻，后者是排序用的价值分；旧报告没有 */
+  events: { title: string; product: string; dt: string; url: string; summary: string; source_role?: string; value?: number }[];
+  learnables: { title: string; why: string; url: string; source_role?: string; value?: number }[];
   medo: { summary: string; url: string; sentiment: string }[];
 };
 export type Feedback = {

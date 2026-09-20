@@ -1,7 +1,7 @@
 // AI 打标 v2：相关 → 有用 → 信号类型 / 话题短句 / 产品 / 摘要 / 原话。提示词在策略中心可改（{{PRODUCTS}} 由产品名单渲染）。
 // 规则预筛：正文和标题都不含任何产品别名 / 领域词的 Reddit / YouTube / 订阅源记录不送模型，直接记一条 relevant=0 的规则标签，省钱。
 import { Injectable } from '@nestjs/common';
-import { MODULES, PROMPT_VERSION, SENTIMENTS, SIGNAL_TYPES, TOPIC_KINDS } from '@medo-radar/shared';
+import { MODULES, PROMPT_VERSION, SENTIMENTS, SIGNAL_TYPES, SOURCE_ROLES, TOPIC_KINDS, reachScore } from '@medo-radar/shared';
 import { z } from 'zod';
 import type { Row } from '../clickhouse/clickhouse.service';
 import { LlmService } from '../llm/llm.service';
@@ -30,13 +30,24 @@ export function rulePrefilter(rows: Row[], terms: readonly string[] = DOMAIN_TER
   return [keep, rules];
 }
 
+/** 官方来源由抓取方式决定，不用模型猜：x_account 源抓的是产品官方账号，changelog 源抓的是官方更新页。 */
+export function isOfficialSource(row: { platform?: unknown; source_id?: unknown }): boolean {
+  const sid = String(row.source_id ?? '');
+  return String(row.platform) === 'changelog' || sid.startsWith('x_account') || sid.startsWith('changelog');
+}
+function metricsOf(r: Row): Record<string, number> {
+  let metrics: any = r.metrics ?? {};
+  if (typeof metrics === 'string') { try { metrics = JSON.parse(metrics); } catch { metrics = {}; } }
+  return metrics;
+}
+
 /** 把待打标记录压成模型输入：id + 平台 + 命中品牌词 + 互动量 + 正文（截断）。 */
 export function packItems(rows: Row[], maxChars = 1200): string {
   return JSON.stringify(rows.map((r) => {
-    let metrics: any = r.metrics ?? {};
-    if (typeof metrics === 'string') { try { metrics = JSON.parse(metrics); } catch { metrics = {}; } }
+    const metrics = metricsOf(r);
     return {
       id: `${r.platform}:${r.external_id}`, platform: r.platform, kind: r.kind ?? '', hint_product: r.brand_hint ?? '', community: r.community ?? '', author: String(r.author ?? '').slice(0, 40),
+      source: isOfficialSource(r) ? 'official' : '',
       engagement: Object.fromEntries(Object.entries(metrics).filter(([, v]) => v)), title: String(r.title ?? '').slice(0, 200), text: String(r.text ?? '').slice(0, maxChars),
     };
   }));
@@ -50,20 +61,33 @@ export const LabelItemSchema = z.object({
   sentiment: z.enum(SENTIMENTS).catch('neutral'), signal_type: z.enum(SIGNAL_TYPES).catch('其他'),
   topic: str(120), module: z.enum(MODULES).catch('其他'), impact: z.number().catch(2),
   summary_zh: str(160), quote: str(300), quote_zh: str(300), has_comparison: z.boolean().catch(false),
+  source_role: z.enum(SOURCE_ROLES).catch('user'),
 });
 export const LabelBatchSchema = z.object({ items: z.array(LabelItemSchema) });
 export type LabelItem = z.infer<typeof LabelItemSchema>;
 
-export function toLabel(it: LabelItem, row: { platform: string; external_id: string }, aliases: Map<string, string>, model: string, version: string): Label {
+/**
+ * 单人用户帖的影响力上限：模型容易因为「内容听起来厉害」给高分，但没人看的帖子不该排到前面。
+ * 官方与媒体来源不受限（发版本身就是事件，不看互动量）。
+ */
+export function capImpact(impact: number, role: string, reach: number): number {
+  if (role === 'official' || role === 'media') return impact;
+  return Math.min(impact, reach <= 1 ? 3 : reach === 2 ? 5 : 10);
+}
+
+export function toLabel(it: LabelItem, row: { platform: string; external_id: string; source_id?: unknown; metrics?: unknown }, aliases: Map<string, string>, model: string, version: string): Label {
   const products = [...new Set(it.products.map((p) => p.toLowerCase().trim()).filter(Boolean))].map((p) => aliases.get(p) ?? p).slice(0, 10);
   let brand = it.brand.toLowerCase().trim();
   if (brand !== 'industry' && brand !== 'other') brand = aliases.get(brand) ?? (products.find((p) => aliases.has(p)) ?? 'other');
   const clusterable = (TOPIC_KINDS as readonly string[]).includes(it.signal_type);
-  const useful = it.relevant && it.useful;
+  // 来源角色：抓取方式能确定是官方的以代码为准；推广帖不算情报
+  const role = !it.relevant ? '' : isOfficialSource(row) ? 'official' : it.source_role === 'official' ? 'user' : it.source_role;
+  const useful = it.relevant && it.useful && role !== 'promo';
+  const impact = capImpact(Math.max(1, Math.min(10, Math.trunc(it.impact) || 2)), role, reachScore(row.platform, metricsOf(row as Row)));
   return label({
     platform: row.platform, external_id: row.external_id, relevant: it.relevant, useful, why_useful: useful ? it.why_useful : '',
     brand: it.relevant ? brand : 'other', products, sentiment: it.sentiment, signal_type: it.relevant ? it.signal_type : '',
-    impact: Math.max(1, Math.min(10, Math.trunc(it.impact) || 2)), module: it.relevant && it.module !== '其他' ? it.module : (it.relevant ? '其他' : ''),
+    impact, source_role: role, module: it.relevant && it.module !== '其他' ? it.module : (it.relevant ? '其他' : ''),
     summary_zh: it.summary_zh, topic: useful && clusterable ? it.topic : '', quote: it.quote, quote_zh: it.quote_zh, has_comparison: it.has_comparison, model, prompt_version: version,
   });
 }
@@ -78,8 +102,7 @@ export class LabelingService {
     return [...out].filter((t) => t.length >= 3);
   }
   async systemPrompt(): Promise<string> {
-    const products = (await this.strategy.products(false)).map((p) => `- ${p.name}：${p.label}${p.is_own ? '（我们自己）' : ''}，别名 ${p.aliases.join(' / ') || '无'}`).join('\n');
-    return (await this.strategy.prompt('enrich')).replace('{{PRODUCTS}}', products);
+    return (await this.strategy.prompt('enrich')).replace('{{PRODUCTS}}', await this.strategy.productLines());
   }
 
   /** 取 limit 条需要模型判定的记录：先规则预筛，不含任何产品 / 领域词的直接写规则标签，最多 maxRounds 轮。 */

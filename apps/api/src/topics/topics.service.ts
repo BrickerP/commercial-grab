@@ -10,7 +10,7 @@ import { EFFORT_MID, LlmService } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
 
 const ClusterSchema = z.object({ items: z.array(z.object({ id: z.string(), topic_id: z.string().catch('new'), title: z.string().catch(''), description: z.string().catch('') })) });
-const ConsolidateSchema = z.object({ groups: z.array(z.object({ title: z.string().catch(''), target: z.string(), members: z.array(z.string()).catch([]) })).catch([]) });
+export const ConsolidateSchema = z.object({ groups: z.array(z.object({ title: z.string().catch(''), target: z.string(), members: z.array(z.string()).catch([]) })).catch([]) });
 /** 每组最多并几个：模型偶尔会把「同一产品的各种抱怨」糊成一组，硬上限把错合的代价压小。 */
 const MAX_MEMBERS = 6;
 /** 人动过的话题（改过标题 / 状态 / 说明 / 合并）只能当合并目标，不会被 Agent 并掉。 */

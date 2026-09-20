@@ -10,12 +10,44 @@ import { stripTags } from '../src/common/util';
 import { decodeEntities } from '@medo-radar/shared';
 import { SessionService } from '../src/http/session.service';
 import { FIRST_RUN_HOURS, XService, xQuery, type XApi } from '../src/collectors/x.service';
-import { LabelBatchSchema, LabelingService, RULE_MODEL, rulePrefilter, toLabel } from '../src/labeling/labeling.service';
+import { capImpact, isOfficialSource, LabelBatchSchema, LabelingService, RULE_MODEL, rulePrefilter, toLabel } from '../src/labeling/labeling.service';
+import { HOT_MIN_REACH, VALUE_MIN, reachScore, valueScore } from '@medo-radar/shared';
 import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
 import { StrategyService } from '../src/strategy/strategy.service';
 import { TasksService } from '../src/tasks/tasks.service';
 import { TopicsService } from '../src/topics/topics.service';
+
+test('归因：官方来源由抓取方式决定，推广帖不算情报，没人看的个人帖影响力封顶', () => {
+  expect(isOfficialSource({ platform: 'x', source_id: 'x_account-003' })).toBe(true);
+  expect(isOfficialSource({ platform: 'changelog', source_id: '' })).toBe(true);
+  expect(isOfficialSource({ platform: 'x', source_id: 'x_search-001' })).toBe(false);
+  const item = (over: Record<string, unknown>) => LabelBatchSchema.parse({ items: [{ id: 'x:1', relevant: true, useful: true, brand: 'lovable', signal_type: '可学做法', topic: 't', impact: 6, ...over }] }).items[0];
+  const aliases = new Map([['lovable', 'lovable']]);
+  // 模型说是官方，但抓取方式证明不了：降为 user；800 粉 3 赞的帖子 impact 6 被压到 3
+  const u = toLabel(item({ source_role: 'official' }), { platform: 'x', external_id: '1', source_id: 'x_search-001', metrics: { followers: 800, likes: 3 } }, aliases, 'm', 'v');
+  expect(u).toMatchObject({ source_role: 'user', impact: 3, useful: true });
+  // 官方账号源：不管模型怎么判都是 official，影响力不封顶
+  const o = toLabel(item({ source_role: 'user' }), { platform: 'x', external_id: '2', source_id: 'x_account-001', metrics: {} }, aliases, 'm', 'v');
+  expect(o).toMatchObject({ source_role: 'official', impact: 6 });
+  // 推广帖：useful 强制为 false，也就不会有 topic
+  const p = toLabel(item({ source_role: 'promo' }), { platform: 'x', external_id: '3', source_id: 'x_search-001', metrics: { followers: 90000, likes: 900 } }, aliases, 'm', 'v');
+  expect(p).toMatchObject({ source_role: 'promo', useful: false, topic: '' });
+  expect(capImpact(8, 'user', 2)).toBe(5); expect(capImpact(8, 'user', 4)).toBe(8); expect(capImpact(8, 'media', 0)).toBe(8);
+});
+
+test('热度分按数量级分档，价值分低于阈值的不进首页', () => {
+  expect(reachScore('x', { followers: 800, likes: 3 })).toBe(0);
+  expect(reachScore('x', { followers: 50_000, likes: 40 })).toBe(3);
+  expect(reachScore('x', { followers: 2_000_000, likes: 5000, reposts: 900 })).toBe(6);
+  expect(reachScore('reddit', { upvotes: 60, comments: 20 })).toBe(4);
+  expect(reachScore('feed', {})).toBe(0);
+  expect(HOT_MIN_REACH).toBe(3);
+  // 单人无传播的用户帖刚好在线下；官方发版在线上
+  expect(valueScore({ useful: true, impact: 3, reach: 0, source_role: 'user' })).toBeLessThan(VALUE_MIN);
+  expect(valueScore({ useful: true, impact: 6, reach: 0, source_role: 'official', module: '计费与额度' })).toBe(9);
+  expect(valueScore({ useful: true, impact: 9, reach: 6, source_role: 'promo' })).toBe(0);
+});
 
 test('label schema is lenient and toLabel maps aliases', () => {
   const parsed = LabelBatchSchema.parse({ items: [

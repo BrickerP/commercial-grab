@@ -24,6 +24,7 @@ export const ConfigSchema = z.object({
   MEDO_RADAR_WEB_DIST: z.string().default(''),
   MEDO_RADAR_DDL_DIR: z.string().default(''),
   MEDO_RADAR_PROMPT_DIR: z.string().default(''),
+  MEDO_RADAR_EVAL_DIR: z.string().default(''),
   MEDO_RADAR_SCHEDULER: bool(true),        // 进程内定时任务；本地开发 / 测试设 0
   MEDO_RADAR_AUTO_DDL: bool(true),         // 启动时执行幂等 DDL
   PORT: num(8080),
