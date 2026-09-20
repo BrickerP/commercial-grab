@@ -4,7 +4,7 @@ import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { BrightDataService, redditTriggerArgs, type BdApi } from '../src/collectors/brightdata.service';
 import { extractEntries, extractJsonReleases, extractMarkdownEntries } from '../src/collectors/free-sources.service';
 import { cleanHighlights, periodOf } from '../src/digest/digest.service';
-import { sourceErrors } from '../src/analytics/analytics.service';
+import { sourceErrors, stepErrors } from '../src/analytics/analytics.service';
 import { RateLimiter } from '../src/common/rate-limit';
 import { stripTags } from '../src/common/util';
 import { decodeEntities } from '@medo-radar/shared';
@@ -378,4 +378,7 @@ test('sourceErrors finds per-source errors at any depth of a collect task output
   const out = { collect: { x: { run: 'x1', sources: { 'x_search-001': { error: 'X API 400: Invalid language specifier' }, 'x_search-002': { got: 3, new: 1 } } }, pages: { sources: { 'changelog-1': { error: 'HTTP 403' } } }, bd_collect: { collected: 1 } } };
   expect(sourceErrors(out).sort()).toEqual([['changelog-1', 'HTTP 403'], ['x_search-001', 'X API 400: Invalid language specifier']]);
   expect(sourceErrors(null)).toEqual([]);
+  // 步骤级报错：不属于任何源，也要被看见
+  expect(stepErrors(out)).toEqual([]);
+  expect(stepErrors({ x: { sources: { a: { error: 'e' } } }, bd_collect: { error: 'Unsigned type must not contain -' }, daily: { reddit_comments: { error: 'boom' } } })).toEqual([['bd_collect', 'Unsigned type must not contain -'], ['daily.reddit_comments', 'boom']]);
 });

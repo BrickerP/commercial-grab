@@ -4,7 +4,7 @@ import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { StoreService } from '../src/mentions/store.service';
 import { FreeSourcesService } from '../src/collectors/free-sources.service';
 import { TopicsService } from '../src/topics/topics.service';
-import { label, mention } from '../src/mentions/types';
+import { label, mention, mentionRow } from '../src/mentions/types';
 import { fromBdRedditComment, fromBdRedditPost, fromHn, fromXTweet } from '../src/mentions/normalize';
 
 let mod: TestingModule;
@@ -12,6 +12,10 @@ let store: StoreService;
 let db: ClickHouseService;
 beforeAll(async () => { mod = await coreModule('radar_test_store'); store = mod.get(StoreService); db = mod.get(ClickHouseService); });
 afterAll(async () => { await db.command('DROP DATABASE IF EXISTS radar_test_store'); await mod.close(); });
+
+test('负的互动数夹到 0，不让一条被踩的帖子拖垮整批写入', () => {
+  expect(mentionRow(mention({ platform: 'reddit', external_id: 'neg', metrics: { upvotes: -7, comments: 3 } })).metrics).toEqual({ upvotes: 0, comments: 3 });
+});
 
 test('upsert dedup, unlabeled, state, usage', async () => {
   const a = mention({ platform: 'x', external_id: '1', brand_hint: 'medo', text: 'medo.dev is great', published_at: new Date('2026-09-10T01:00:00Z'), metrics: { likes: 3, replies: 0 } });

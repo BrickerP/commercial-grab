@@ -342,6 +342,14 @@ export function Strategy() {
             : <Stat label="策略改过" value={`${Math.max(0, (s.versions[0]?.version ?? 1) - 1)} 次`} hint="每次改动都有版本记录" />}
         </div>
       )}
+      {admin && Boolean(s?.pipeline_errors?.length) && (
+        <div role="alert" className="mb-5 rounded-lg border border-danger/40 bg-danger/5 p-4 text-sm">
+          <p className="font-medium text-danger">采集流程正在报错，这一类数据整段进不来</p>
+          <ul className="mt-2 space-y-1 text-fg-secondary">
+            {s!.pipeline_errors!.map((e) => <li key={e.step}><span className="font-mono text-xs">{e.step}</span>：近 7 天失败 {e.failed_runs} 次，最近 {fmtDateTime(e.last_error_at)}。{e.last_error.slice(0, 160)}</li>)}
+          </ul>
+        </div>
+      )}
       <Tabs label="策略分区" value={tab} onChange={(v) => nav(`/strategy/${v}`)} items={tabs.map((t) => ({ ...t, count: t.value === 'proposals' ? pendingProposals : t.value === 'feedback' ? fb.data?.pending : undefined }))} />
       <div className="mt-5">
         {!s ? <Loading /> : (

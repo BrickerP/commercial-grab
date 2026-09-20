@@ -20,6 +20,8 @@ const post = <T,>(path: string, body?: unknown) => call<T>(path, { method: 'POST
 export type StrategyView = {
   products: Product[]; sources: Source[]; budget: Budget; prompts: { name: string; text: string; customized: boolean }[]; signal_types: readonly string[]; prompt_version: string;
   versions: StrategyVersion[]; source_stats: Record<string, SourceStat>; month_spend: number;
+  /** 采集步骤级的报错（不属于任何单个源），只对管理员返回 */
+  pipeline_errors?: { step: string; failed_runs: number; last_error: string; last_error_at: string; failing_now: boolean }[];
 };
 export type MetaView = { products: { name: string; label: string; is_own: boolean; website: string }[]; signal_types: readonly string[] };
 export type BriefView = { report: Report | null; live: Brief; period: { start: string; end: string; label: string }; updated_at: string | null; unlabeled: number };

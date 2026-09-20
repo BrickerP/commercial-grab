@@ -26,7 +26,9 @@ export const mentionKey = (m: { platform: string; external_id: string }) => `${m
 
 export function mentionRow(m: Mention): Record<string, unknown> {
   const metrics: Record<string, number> = {};
-  for (const [k, v] of Object.entries(m.metrics)) if (v !== null && v !== undefined) metrics[k] = Math.trunc(Number(v)) || 0;
+  // 负数夹到 0：Reddit 被踩的帖子 upvotes 为负，而 metrics 列是无符号整数，一条负值会让整批写入失败，
+  // Bright Data 的快照随后每小时卡在同一行（2026-09-18 起连续失败 38 次才被发现）
+  for (const [k, v] of Object.entries(m.metrics)) if (v !== null && v !== undefined) metrics[k] = Math.max(0, Math.trunc(Number(v)) || 0);
   return { ...m, metrics };
 }
 export function labelRow(l: Label): Record<string, unknown> {

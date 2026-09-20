@@ -97,7 +97,8 @@ export class PublicController {
     const stats = await this.analytics.sourceStats(7);
     return { products: s.products, sources: s.sources, budget: admin ? s.budget : {}, prompts: await this.strategy.promptsView(), signal_types: SIGNAL_TYPES, prompt_version: PROMPT_VERSION,
       versions: (await this.strategy.versions(30)).map((v) => (admin ? v : { ...v, created_by: maskActor(v.created_by) })), source_stats: admin ? stats : Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, { ...v, cost: 0 }])),
-      month_spend: admin ? Math.round((await this.store.monthSpend()) * 100) / 100 : 0 };
+      month_spend: admin ? Math.round((await this.store.monthSpend()) * 100) / 100 : 0,
+      pipeline_errors: admin ? (await this.analytics.pipelineErrors(7)).filter((e) => e.failing_now) : [] };
   }
   @Get('strategy/versions/:v')
   async snapshot(@Req() req: Request, @Param('v') v: string) {

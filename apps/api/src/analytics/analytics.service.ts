@@ -156,6 +156,24 @@ export class AnalyticsService {
     return out;
   }
 
+  /** 近几天采集步骤级的报错，按步骤汇总；failing_now = 最近一轮还在报。 */
+  async pipelineErrors(days = 7): Promise<{ step: string; failed_runs: number; last_error: string; last_error_at: string; failing_now: boolean }[]> {
+    const runs = await this.db.query<Row>(`SELECT argMax(kind, updated_at) AS task_kind, argMax(output, updated_at) AS output, min(started_at) AS started FROM ${this.d}.tasks
+      WHERE kind IN ('collect_hourly', 'collect_daily') AND started_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY run_id ORDER BY started`);
+    const acc = new Map<string, { step: string; failed_runs: number; last_error: string; last_error_at: string; last_seen: string }>();
+    const lastRun = new Map<string, string>();
+    for (const r of runs) {
+      let o: unknown;
+      try { o = JSON.parse(String(r.output || '{}')); } catch { continue; }
+      lastRun.set(String(r.task_kind), String(r.started));
+      for (const [step, e] of stepErrors(o)) {
+        const k = `${r.task_kind}:${step}`, a = acc.get(k) ?? { step: k, failed_runs: 0, last_error: '', last_error_at: '', last_seen: '' };
+        a.failed_runs++; a.last_error = e.slice(0, 300); a.last_error_at = String(r.started); acc.set(k, a);
+      }
+    }
+    return [...acc.values()].map(({ last_seen: _s, ...a }) => ({ ...a, failing_now: a.last_error_at === lastRun.get(a.step.split(':')[0]) }));
+  }
+
   /** 名单外反复出现的产品名与社区名（复盘 Agent 输入）。 */
   async emerging(days = 14, known: Set<string>, knownSubs: Set<string>): Promise<{ products: { name: string; c: number }[]; communities: { name: string; c: number; relevant: number }[] }> {
     const d = this.d;
@@ -178,6 +196,21 @@ export function toDate(v: unknown): Date {
 }
 
 /** 从采集任务输出里找出各信息源的报错：任意层级的 {sources: {<id>: {error}}}。 */
+/**
+ * 采集步骤级的报错：不属于任何一个源的失败（例如 Bright Data 收快照时整批写库失败）。
+ * 它们以前只躺在任务输出里，没有页面会显示 —— 一次写库失败连续 38 小时没人发现就是这么来的。
+ */
+export function stepErrors(o: unknown): [string, string][] {
+  if (!o || typeof o !== 'object') return [];
+  const out: [string, string][] = [];
+  for (const [k, v] of Object.entries(o as Record<string, unknown>)) {
+    if (!v || typeof v !== 'object') continue;
+    if (typeof (v as any).error === 'string') out.push([k, (v as any).error]);
+    else if (k !== 'sources') for (const [k2, e] of stepErrors(v)) out.push([`${k}.${k2}`, e]);
+  }
+  return out;
+}
+
 export function sourceErrors(o: unknown, out: [string, string][] = []): [string, string][] {
   if (!o || typeof o !== 'object') return out;
   const srcs = (o as Record<string, unknown>).sources;
