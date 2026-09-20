@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { FeedbackService } from '../feedback/feedback.service';
 import { EFFORT_MID, LlmService } from '../llm/llm.service';
+import { reachScore, valueScore, type AuditReport, type AuditSuspect } from '@medo-radar/shared';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
 
@@ -14,6 +15,12 @@ const ReviewSchema = z.object({
   assessment: z.string().catch(''),
   proposals: z.array(z.object({ title: z.string(), reason: z.string().catch(''), evidence: z.string().catch(''), changes: z.array(ChangeSchema).catch([]) })).catch([]),
 });
+
+function toMetrics(v: unknown): Record<string, number> {
+  if (typeof v === 'string') { try { return JSON.parse(v) as Record<string, number>; } catch { return {}; } }
+  return (v ?? {}) as Record<string, number>;
+}
+const AuditSchema = z.object({ items: z.array(z.object({ id: z.string(), ok: z.boolean().catch(true), problem: z.string().catch(''), fix: z.string().catch('') })).catch([]) });
 
 @Injectable()
 export class ReviewService {
@@ -57,4 +64,29 @@ export class ReviewService {
   }
 
   async last(): Promise<{ at: string; assessment: string } | null> { return this.store.getState('review', 'last', null); }
+
+  /**
+   * 质检：抽最近几天价值分最高的一批热点，逐条核对「话题短句」和原文是否相符（归因错 / 夸大 / 曲解）。
+   * 只报疑似，不自动改 —— 改写由管理员一键采纳（写一条 topic 的人工修正），采纳过的也会成为评测黄金集的素材。
+   * 官方来源不送检（产品当主语本来就对），人工改过 topic 的也不送。
+   */
+  async audit(days = 2, sample = 20): Promise<AuditReport> {
+    const rows = await this.analytics.auditCandidates(days, 200);
+    const picked = rows.map((r) => ({ r, value: valueScore({ useful: true, impact: Number(r.impact) || 2, reach: reachScore(String(r.platform), toMetrics(r.metrics)), source_role: String(r.source_role), module: String(r.module) }) }))
+      .sort((a, b) => b.value - a.value).slice(0, sample).map((x) => x.r);
+    if (!picked.length) { const empty = { at: new Date().toISOString(), checked: 0, suspects: [] }; await this.store.setState('audit', 'last', empty); return empty; }
+    const input = picked.map((r) => ({ id: `${r.platform}:${r.external_id}`, topic: r.topic, source_role: r.source_role || 'user', product: r.brand, text: `${r.title ? `${r.title}\n` : ''}${String(r.text).slice(0, 900)}` }));
+    const res = await this.llm.object(AuditSchema, await this.strategy.prompt('audit'), JSON.stringify(input), { maxOutputTokens: 16000, task: 'audit', thinking: EFFORT_MID });
+    const byId = new Map(picked.map((r) => [`${r.platform}:${r.external_id}`, r]));
+    const suspects: AuditSuspect[] = [];
+    for (const it of res.value.items) {
+      const r = byId.get(it.id);
+      if (!r || it.ok || !it.fix.trim()) continue;
+      suspects.push({ id: it.id, platform: String(r.platform), external_id: String(r.external_id), url: String(r.url), topic: String(r.topic), problem: it.problem.slice(0, 20), fix: it.fix.slice(0, 120), source_role: String(r.source_role) });
+    }
+    const report = { at: new Date().toISOString(), checked: picked.length, suspects };
+    await this.store.setState('audit', 'last', report);
+    return report;
+  }
+  async lastAudit(): Promise<AuditReport | null> { return this.store.getState('audit', 'last', null); }
 }

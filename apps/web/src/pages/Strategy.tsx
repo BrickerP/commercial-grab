@@ -5,6 +5,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { FeedbackDialog } from '../components/FeedbackDialog';
 import { Markdown } from '../components/Markdown';
 import { Empty, ErrorBox, Loading, Modal, Page, Section, Select, Stat, Tabs } from '../components/ui';
+import type { AuditReport } from '@medo-radar/shared';
 import { api, SOURCE_TYPE_LABEL, SOURCE_TYPES, type Change, type Feedback, type Product, type Proposal, type Source, type SourceStat, type StrategyView } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDateTime, fmtUsd, pct } from '../lib/format';
@@ -250,6 +251,40 @@ function ProposalCard({ p, s, admin }: { p: Proposal; s: StrategyView; admin: bo
     </li>
   );
 }
+/** 质检：热点里「只读标题会误解原文」的疑似条目。采纳 = 写一条 topic 的人工修正，立即生效，模型以后也不会覆盖它。 */
+function AuditSection({ a }: { a: AuditReport }) {
+  const qc = useQueryClient();
+  const [done, setDone] = useState<Record<string, '已采纳' | '已忽略'>>({});
+  const adopt = useMutation({
+    mutationFn: (x: AuditReport['suspects'][number]) => api.override({ platform: x.platform, external_id: x.external_id, field: 'topic', value: x.fix }),
+    onSuccess: (_r, x) => { setDone((d) => ({ ...d, [x.id]: '已采纳' })); void qc.invalidateQueries({ queryKey: ['brief'] }); },
+  });
+  return (
+    <Section title="标题与原文不符的疑似条目" kicker={`质检 · ${fmtDateTime(a.at)} · 抽查 ${a.checked} 条`}>
+      {a.suspects.length === 0 ? <p className="text-sm text-fg-secondary">这一轮抽查没有发现问题。</p> : (
+        <ul className="divide-y divide-border-subtle">
+          {a.suspects.map((x) => (
+            <li key={x.id} className="py-3 text-sm">
+              <div className="flex flex-wrap items-center gap-2"><span className="rounded bg-danger/10 px-1.5 py-0.5 text-xs font-medium text-danger">{x.problem || '疑似有误'}</span><span className="text-fg-tertiary line-through">{x.topic}</span></div>
+              <div className="mt-1 font-medium">建议改为：{x.fix}</div>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                {done[x.id] ? <span className="text-xs text-fg-tertiary">{done[x.id]}</span> : (
+                  <>
+                    <button type="button" className="btn-secondary btn-sm" disabled={adopt.isPending} onClick={() => adopt.mutate(x)}>采纳改写</button>
+                    <button type="button" className="btn-ghost btn-sm" onClick={() => setDone((d) => ({ ...d, [x.id]: '已忽略' }))}>忽略</button>
+                  </>
+                )}
+                {x.url && <a className="text-xs text-fg-link hover:underline" href={x.url} target="_blank" rel="noopener noreferrer">看原文 ↗</a>}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {adopt.error && <p className="mt-2 text-sm text-danger">{String((adopt.error as Error).message)}</p>}
+    </Section>
+  );
+}
+
 function ProposalsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
   const q = useQuery({ queryKey: ['proposals'], queryFn: () => api.proposals() });
   const items = q.data?.items ?? [];
@@ -257,6 +292,7 @@ function ProposalsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
   return (
     <div className="space-y-5">
       {q.data?.last_review && <Section title="上一次复盘怎么说" kicker={`复盘 Agent · ${fmtDateTime(q.data.last_review.at)}`}><Markdown text={q.data.last_review.assessment} /></Section>}
+      {admin && q.data?.last_audit && <AuditSection a={q.data.last_audit} />}
       {q.error && <ErrorBox error={q.error} />}
       <div>
         <h3 className="mb-3 text-lg font-semibold">待审批（{pending.length}）</h3>

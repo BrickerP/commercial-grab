@@ -111,9 +111,16 @@ function Landscape({ b, period }: { b: BriefT; period: Period }) {
   const cellStyle = (signal: string, v: number): CSSProperties => ({
     background: v ? `color-mix(in oklab, var(${SIGNAL_VAR[signal]}) ${Math.round(10 + (60 * v) / max)}%, transparent)` : undefined,
   });
+  // 默认只占一行：首屏留给需求、卡点、动作、做法这些能直接拿来用的内容，想看全景再展开
   return (
-    <Section title="谁在被讨论，讨论的是什么" kicker="本期全景 · 按产品看有用内容" className="mt-5">
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_17rem]">
+    <details className="card rise group mt-5">
+      <summary className="flex cursor-pointer list-none flex-wrap items-baseline gap-x-4 gap-y-1 p-5 text-sm sm:px-6 [&::-webkit-details-marker]:hidden">
+        <span className="text-base font-semibold text-fg-primary">谁在被讨论</span>
+        {rows.slice(0, 6).map((r) => <span key={r.product} className="text-fg-secondary">{label(r.product)} <span className="tabular-nums text-fg-tertiary">{r.total}</span></span>)}
+        <span className="ml-auto text-xs text-fg-tertiary group-open:hidden">展开全景表</span>
+        <span className="ml-auto hidden text-xs text-fg-tertiary group-open:inline">收起</span>
+      </summary>
+      <div className="grid gap-6 px-5 pb-5 sm:px-6 sm:pb-6 lg:grid-cols-[minmax(0,1fr)_17rem]">
         <div className="-mx-1 overflow-x-auto px-1">
           <table className="w-full min-w-[20rem] table-fixed border-separate border-spacing-1 text-sm">
             <caption className="sr-only">各产品本期有用内容数，按信号类型分列</caption>
@@ -150,8 +157,15 @@ function Landscape({ b, period }: { b: BriefT; period: Period }) {
           {Object.keys(modules).length ? <Distribution data={modules} colorOf={() => 'bg-signal-blocker'} hrefOf={(k) => streamHref(period, { signal: '卡点', module: k })} /> : <p className="text-sm text-fg-tertiary">这段时间卡点不多，看不出集中在哪。</p>}
         </div>
       </div>
-    </Section>
+    </details>
   );
+}
+
+/** 这句话是谁说的。官方与用户说法要让读者一眼分得开，否则一个人的做法会被读成产品的官方能力。 */
+function RoleTag({ role }: { role?: string }) {
+  const text = role === 'official' ? '官方' : role === 'media' ? '报道' : role === 'user' ? '用户说法' : '';
+  if (!text) return null;
+  return <span className={`ml-2 inline-block shrink-0 rounded px-1.5 py-0.5 align-middle text-[11px] font-normal ${role === 'official' ? 'bg-accent/10 text-accent' : 'bg-surface-l1 text-fg-tertiary'}`}>{text}</span>;
 }
 
 function TopicList({ items, kind }: { items: BriefT['topics']; kind: '需求' | '卡点' }) {
@@ -193,7 +207,7 @@ function Events({ b }: { b: BriefT }) {
             {list.map((e, i) => (
               <li key={i}>
                 <a href={e.url} target="_blank" rel="noopener noreferrer" className="group block rounded-lg py-1 hover:text-fg-primary">
-                  <span className="font-medium leading-snug group-hover:underline">{spaced(e.title)}</span>
+                  <span className="font-medium leading-snug"><span className="group-hover:underline">{spaced(e.title)}</span><RoleTag role={e.source_role} /></span>
                   <span className="ml-2 text-xs tabular-nums text-fg-quaternary">{md(e.dt)}</span>
                   {e.summary && e.summary !== e.title && <span className="mt-0.5 block text-sm text-fg-tertiary line-clamp-2">{spaced(e.summary)}</span>}
                 </a>
@@ -225,7 +239,6 @@ export function Brief() {
       {!d || !b ? <div className="card p-7"><Loading lines={5} /></div> : (
         <>
           <Hero b={b} d={d} fromReport={fromReport} type={type} />
-          <Landscape b={b} period={d.period} />
           <div className="mt-5 grid gap-5 lg:grid-cols-2">
             <Section title="值得跟进的需求" kicker="用户想要什么" aside={<MoreLink to="/topics">全部</MoreLink>}><TopicList items={demands} kind="需求" /></Section>
             <Section title="最集中的卡点" kicker="用户在哪里卡住" aside={<MoreLink to="/blockers">全部</MoreLink>}><TopicList items={blockers} kind="卡点" /></Section>
@@ -238,7 +251,7 @@ export function Brief() {
                   {b.learnables.map((l, i) => (
                     <li key={i}>
                       <a href={l.url} target="_blank" rel="noopener noreferrer" className="group block rounded-xl border border-border-l1 p-3.5 transition-colors hover:border-border-l3">
-                        <span className="flex items-start gap-2 font-medium leading-snug"><SignalDot value="可学做法" className="mt-1.5" /><span className="group-hover:underline">{spaced(l.title)}</span></span>
+                        <span className="flex items-start gap-2 font-medium leading-snug"><SignalDot value="可学做法" className="mt-1.5" /><span><span className="group-hover:underline">{spaced(l.title)}</span><RoleTag role={l.source_role} /></span></span>
                         {l.why && <span className="mt-1 block pl-4 text-sm text-fg-tertiary line-clamp-2">{l.why}</span>}
                       </a>
                     </li>
@@ -264,6 +277,7 @@ export function Brief() {
               </ul>
             ) : <p className="mt-2 text-sm text-fg-secondary">这段时间没人提到 {label('medo')}。</p>}
           </section>
+          <Landscape b={b} period={d.period} />
         </>
       )}
     </Page>

@@ -79,6 +79,7 @@ export class PipelineService {
     out.digest = await this.step('digest', trigger, {}, () => this.digest.build('daily'));
     out.weekly = await this.step('weekly_digest', trigger, {}, () => this.digest.build('weekly')); // 近 7 天简报每天滚动更新
     out.review = await this.step('review', trigger, {}, () => this.review.run());
+    out.audit = await this.step('audit', trigger, {}, () => this.review.audit()); // 每天抽检热点的标题与原文是否相符
     return out;
   }
 
@@ -100,6 +101,7 @@ export class PipelineService {
       case 'digest': return run(() => this.digest.build('daily', params.day ? new Date(String(params.day) + 'T00:00:00Z') : new Date()));
       case 'weekly_digest': return run(() => this.digest.build('weekly', params.day ? new Date(String(params.day) + 'T00:00:00Z') : new Date()));
       case 'review': return run(() => this.review.run(`agent:review`, params.days ? Number(params.days) : 7));
+      case 'audit': return run(() => this.review.audit(params.days ? Number(params.days) : 2, params.sample ? Math.min(60, Number(params.sample)) : 20));
       case 'pipeline': return run(async () => ({ label: await this.labeling.labelPending(), cluster: await this.topics.clusterPending() }));
       default: throw new Error(`未知任务 ${kind}`);
     }

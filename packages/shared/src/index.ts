@@ -43,17 +43,17 @@ export const VALUE_MIN = 4;
 export const SENTIMENTS = ['positive', 'negative', 'neutral', 'mixed'] as const;
 export const MODULES = ['生成质量', '部署与域名', '数据库与后端', '集成与接口', '计费与额度', '编辑与协作', '移动端', '模型与能力', '设计与界面', '其他'] as const;
 export const TOPIC_STATUS = ['待评估', '已确认', '已排期', '已上线', '不做'] as const;
-export const LABEL_OVERRIDE_FIELDS = ['relevant', 'useful', 'brand', 'sentiment', 'signal_type', 'module', 'topic'] as const;
+export const LABEL_OVERRIDE_FIELDS = ['relevant', 'useful', 'brand', 'sentiment', 'signal_type', 'module', 'topic', 'source_role'] as const;
 export const SOURCE_TYPES = ['x_search', 'x_account', 'reddit_subreddit', 'reddit_keyword', 'hn_query', 'feed', 'changelog', 'producthunt'] as const;
 export type SourceType = (typeof SOURCE_TYPES)[number];
 export const STRATEGY_KEYS = ['products', 'sources', 'budget', 'prompts'] as const;
 export type StrategyKey = (typeof STRATEGY_KEYS)[number];
-export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'digest', 'review'] as const;
-export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'review', 'source_test', 'pipeline'] as const;
+export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'digest', 'review', 'audit'] as const;
+export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'review', 'audit', 'source_test', 'pipeline'] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
-  enrich: 'enrich_v3', cluster: 'cluster_v4', consolidate: 'consolidate_v2', digest: 'digest_v4', review: 'review_v4',
+  enrich: 'enrich_v3', cluster: 'cluster_v4', consolidate: 'consolidate_v2', digest: 'digest_v4', review: 'review_v4', audit: 'audit_v1',
 };
 /** 打标标签上记的版本，同时充当重洗游标：换 enrich 文件即触发全量重新打标。 */
 export const PROMPT_VERSION = PROMPT_FILES.enrich;
@@ -101,6 +101,8 @@ export type Mention = {
   community: string; metrics: Record<string, number>; published_at: string; brand_hint: string;
   relevant: number; useful: number; why_useful: string; brand: string; products: string[]; sentiment: string; signal_type: string; impact: number;
   module: string; summary_zh: string; topic: string; quote: string; quote_zh: string; has_comparison: number; topic_id: string;
+  /** 来源角色：official / media / user / promo；重新打标之前的旧标签为空 */
+  source_role?: string;
 };
 export type Topic = {
   topic_id: string; kind: string; title: string; title_override: string; description: string; status: string; status_reason: string; merged_into: string;
@@ -130,6 +132,9 @@ export type Brief = {
   learnables: { title: string; why: string; url: string; source_role?: string; value?: number }[];
   medo: { summary: string; url: string; sentiment: string }[];
 };
+/** 质检结果：热点里「只读标题会误解原文」的疑似条目，管理员可以一键采纳改写。 */
+export type AuditSuspect = { id: string; platform: string; external_id: string; url: string; topic: string; problem: string; fix: string; source_role: string };
+export type AuditReport = { at: string; checked: number; suspects: AuditSuspect[] };
 export type Feedback = {
   feedback_id: string; kind: FeedbackKind; text: string; url: string; contact: string; status: (typeof FEEDBACK_STATUS)[number];
   note: string; handled_by: string; created_at: string; updated_at: string;

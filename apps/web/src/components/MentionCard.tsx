@@ -51,6 +51,9 @@ export function MentionCard({ m, admin, compact = false, productLabel }: { m: Me
             <select aria-label="修正信号类型" className="input input-sm w-auto" value={m.signal_type} onChange={(e) => mut.mutate({ field: 'signal_type', value: e.target.value })}>
               <option value="">（无）</option>{SIGNAL_TYPES.map((s) => <option key={s} value={s}>{s}</option>)}
             </select>
+            <select aria-label="修正来源角色" className="input input-sm w-auto" value={m.source_role ?? ''} onChange={(e) => mut.mutate({ field: 'source_role', value: e.target.value })}>
+              <option value="">来源未判</option><option value="official">官方</option><option value="media">媒体</option><option value="user">用户说法</option><option value="promo">推广</option>
+            </select>
             <button type="button" className="btn-ghost btn-sm" onClick={() => mut.mutate({ field: 'useful', value: m.useful ? '0' : '1' })}>{m.useful ? '标为没用' : '标为有用'}</button>
             <button type="button" className="btn-ghost btn-sm" onClick={() => mut.mutate({ field: 'relevant', value: m.relevant ? '0' : '1' })}>{m.relevant ? '标为无关' : '标为相关'}</button>
           </span>

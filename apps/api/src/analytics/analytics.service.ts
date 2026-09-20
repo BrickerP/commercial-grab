@@ -30,7 +30,7 @@ export class AnalyticsService {
             coalesce(nullIf(o_module, ''), l.module) AS module,
             l.summary_zh,
             coalesce(nullIf(o_topic, ''), l.topic) AS topic,
-            l.quote, l.quote_zh, l.has_comparison, l.source_role, l.judged_last AS judged_at, l.prompt_version, l.model
+            l.quote, l.quote_zh, l.has_comparison, coalesce(nullIf(o_role, ''), l.source_role) AS source_role, l.judged_last AS judged_at, l.prompt_version, l.model
      FROM (SELECT platform, external_id, argMax(relevant, judged_at) AS relevant, argMax(useful, judged_at) AS useful, argMax(why_useful, judged_at) AS why_useful,
                   argMax(brand, judged_at) AS brand, argMax(products, judged_at) AS products,
                   argMax(sentiment, judged_at) AS sentiment, argMax(signal_type, judged_at) AS signal_type,
@@ -45,7 +45,8 @@ export class AnalyticsService {
                        argMaxIf(value, updated_at, field = 'sentiment') AS o_sentiment,
                        argMaxIf(value, updated_at, field = 'signal_type') AS o_signal,
                        argMaxIf(value, updated_at, field = 'module') AS o_module,
-                       argMaxIf(value, updated_at, field = 'topic') AS o_topic
+                       argMaxIf(value, updated_at, field = 'topic') AS o_topic,
+                       argMaxIf(value, updated_at, field = 'source_role') AS o_role
                 FROM ${d}.label_overrides GROUP BY platform, external_id) AS o
        ON o.platform = l.platform AND o.external_id = l.external_id)`;
   }
@@ -73,7 +74,7 @@ export class AnalyticsService {
       SELECT m.platform AS platform, m.external_id AS external_id, m.kind AS kind, m.author AS author, m.title AS title, m.text AS text, m.url AS url, m.source_id AS source_id,
              m.community AS community, m.metrics AS metrics, m.published_at AS published_at, m.brand_hint AS brand_hint,
              v.relevant AS relevant, v.useful AS useful, v.why_useful AS why_useful, v.brand AS brand, v.products AS products, v.sentiment AS sentiment, v.signal_type AS signal_type, v.impact AS impact,
-             v.module AS module, v.summary_zh AS summary_zh, v.topic AS topic, v.quote AS quote, v.quote_zh AS quote_zh, v.has_comparison AS has_comparison, ta.topic_id AS topic_id
+             v.module AS module, v.summary_zh AS summary_zh, v.topic AS topic, v.quote AS quote, v.quote_zh AS quote_zh, v.has_comparison AS has_comparison, v.source_role AS source_role, ta.topic_id AS topic_id
       FROM ${this.d}.mentions AS m
       ${relevantOnly ? 'INNER' : 'LEFT'} JOIN ${this.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
       LEFT JOIN ${this.assignmentsSql()} AS ta ON ta.platform = m.platform AND ta.external_id = m.external_id
@@ -154,6 +155,16 @@ export class AnalyticsService {
       }
     }
     return out;
+  }
+
+  /** 质检候选：近几天有用、有话题短句、非官方来源、且 topic 没被人工改过的提及。 */
+  auditCandidates(days: number, limit: number): Promise<Row[]> {
+    return this.db.query<Row>(`SELECT m.platform AS platform, m.external_id AS external_id, m.url AS url, m.title AS title, m.text AS text, m.metrics AS metrics,
+        v.topic AS topic, v.brand AS brand, v.impact AS impact, v.source_role AS source_role, v.module AS module
+      FROM ${this.d}.mentions AS m INNER JOIN ${this.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
+      WHERE m.published_at >= now() - INTERVAL ${Math.trunc(days)} DAY AND v.useful = 1 AND v.topic != '' AND v.source_role != 'official'
+        AND (m.platform, m.external_id) NOT IN (SELECT platform, external_id FROM ${this.d}.label_overrides WHERE field = 'topic')
+      ORDER BY v.impact DESC, m.published_at DESC LIMIT ${Math.trunc(limit)}`);
   }
 
   /** 近几天采集步骤级的报错，按步骤汇总；failing_now = 最近一轮还在报。 */

@@ -93,7 +93,7 @@ test('visitors never see money: strategy, brief, tasks and usage are gated', asy
 test('strategy read, put, rollback, source stats', async () => {
   const s = (await request(srv()).get('/api/strategy').set('Cookie', cookie)).body;
   expect(s.products.map((p: any) => p.name)).toEqual(expect.arrayContaining(['medo', 'lovable', 'cursor']));
-  expect(s.prompts.map((p: any) => p.name)).toEqual(['enrich', 'cluster', 'consolidate', 'digest', 'review']); expect(s.prompts[0].customized).toBe(false);
+  expect(s.prompts.map((p: any) => p.name)).toEqual(['enrich', 'cluster', 'consolidate', 'digest', 'review', 'audit']); expect(s.prompts[0].customized).toBe(false);
   expect(s.versions.map((v: any) => v.version)).toEqual([1]);
   expect(s.source_stats['reddit_subreddit-023']).toMatchObject({ records: 100, new_records: 90, labeled: 1, relevant: 1, useful: 1 });
   expect((await request(srv()).put('/api/admin/strategy').send({ key: 'budget', value: {} })).status).toBe(401);
@@ -218,6 +218,32 @@ test('brief and digest', async () => {
   await role('pro1', 'promo', { followers: 90_000, likes: 500 }, '第三方推广 D');
   const titles = (await request(srv()).get('/api/brief')).body.live.events.filter((e: any) => e.product === 'replit').map((e: any) => e.title);
   expect(titles.sort()).toEqual(['Replit 官方发布 A', '大 V 说 Replit 做了 C']);
+});
+
+test('质检：抽查热点标题与原文是否相符，官方来源不送检，疑似条目给出改写建议', async () => {
+  const store = app.get(StoreService);
+  const now = new Date();
+  const put = (id: string, source_role: string, topic: string) => Promise.all([
+    store.upsertMentions([mention({ platform: 'x', external_id: id, text: `asked lovable to build a storefront with fetchsandbox ${id}`, url: `https://x.com/u/status/${id}`, published_at: now })]),
+    store.upsertLabels([label({ platform: 'x', external_id: id, relevant: true, useful: true, brand: 'lovable', signal_type: '可学做法', topic, impact: 3, source_role, summary_zh: topic, model: 'm', prompt_version: PROMPT_VERSION })]),
+  ]);
+  await put('aud-user', 'user', 'Lovable 零配置跑通 Stripe 支付');
+  await put('aud-official', 'official', 'Lovable 上线支付模板');
+  llm.handler = (system, user) => {
+    if (!system.includes('质检员')) return { items: [] };
+    const ids = [...user.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]);
+    return { items: ids.map((id) => (id === 'x:aud-user' ? { id, ok: false, problem: '归因错', fix: '有用户用 Lovable 加 fetchsandbox 沙箱跑通支付流程' } : { id, ok: true })) };
+  };
+  const run = await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'audit' })).body.run_id);
+  expect(run.status).toBe('done');
+  const sent = llm.calls[llm.calls.length - 1].user;
+  expect(sent).toContain('x:aud-user'); expect(sent).not.toContain('x:aud-official'); // 官方来源产品当主语本来就对，不送检
+  const last = (await request(srv()).get('/api/admin/proposals').set('Cookie', cookie)).body.last_audit;
+  expect(last.suspects).toEqual([expect.objectContaining({ id: 'x:aud-user', problem: '归因错', fix: '有用户用 Lovable 加 fetchsandbox 沙箱跑通支付流程', topic: 'Lovable 零配置跑通 Stripe 支付' })]);
+  // 采纳改写 = 写一条 topic 的人工修正；之后这条不再送检
+  expect((await request(srv()).post('/api/admin/overrides').set('Cookie', cookie).send({ platform: 'x', external_id: 'aud-user', field: 'topic', value: last.suspects[0].fix })).status).toBe(200);
+  const again = await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'audit' })).body.run_id);
+  expect((again.output as any).suspects.map((x: any) => x.id)).not.toContain('x:aud-user');
 });
 
 test('visitor feedback: validate, trap bots, rate limit, admin triage, fed to review', async () => {
