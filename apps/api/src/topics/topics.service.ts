@@ -35,6 +35,11 @@ export function recallCandidates<T extends { topic_id: string; products: string[
     .filter((x) => x.s >= 0.12).sort((x, y) => y.s - x.s).slice(0, k).map((x) => x.t);
 }
 
+/**
+ * 归并每批几条。开思考后模型会逐条推理，40 条一批时思考就能写满 16000 token、把 JSON 挤得一个字不剩（线上 26 次调用失败 15 次）；
+ * 减到 20 条，思考量减半，输出额度另外给足。
+ */
+const CLUSTER_BATCH = 20;
 /** 每组最多并几个：模型偶尔会把「同一产品的各种抱怨」糊成一组，硬上限把错合的代价压小。 */
 const MAX_MEMBERS = 6;
 /** 人动过的话题（改过标题 / 状态 / 说明 / 合并）只能当合并目标，不会被 Agent 并掉。 */
@@ -106,7 +111,7 @@ export class TopicsService {
   }
 
   /** 把还没归属的有用提及归并进话题。返回新建 / 归入数量。 */
-  clusterPending(by = 'agent:cluster', maxBatches = 20): Promise<Record<string, unknown>> {
+  clusterPending(by = 'agent:cluster', maxBatches = 40): Promise<Record<string, unknown>> {
     return this.exclusive(() => this.clusterPendingOnce(by, maxBatches));
   }
   private async clusterPendingOnce(by: string, maxBatches: number): Promise<Record<string, unknown>> {
@@ -116,18 +121,19 @@ export class TopicsService {
       FROM ${d}.mentions AS m INNER JOIN ${this.analytics.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
       LEFT JOIN ${this.analytics.assignmentsSql()} AS ta ON ta.platform = m.platform AND ta.external_id = m.external_id
       WHERE v.useful = 1 AND v.topic != '' AND v.signal_type IN (${TOPIC_KINDS.map((k) => `'${k}'`).join(',')}) AND ta.topic_id = ''
-      ORDER BY m.published_at DESC LIMIT ${maxBatches * 40}`);
+      ORDER BY m.published_at DESC LIMIT ${maxBatches * CLUSTER_BATCH}`);
     const stats = { pending: rows.length, assigned: 0, created: 0, batches: 0, errors: [] as string[] };
     if (!rows.length) return stats;
     const template = await this.strategy.prompt('cluster');
     const byKind = new Map<string, Row[]>();
     for (const r of rows) byKind.set(String(r.kind), [...(byKind.get(String(r.kind)) ?? []), r]);
     const touched = new Set<string>();
-    for (const [kind, unsorted] of byKind) {
+    // 类型之间互不影响（候选与新话题都按类型隔离），并发跑；同一类型内必须串行，前一批新建的话题要成为后一批的候选
+    await Promise.all([...byKind].map(async ([kind, unsorted]) => {
       // 相近的新条目排在一起，才会落进同一批、被模型用同一个标题归到一处
       const list = [...unsorted].sort((x, y) => String(x.topic).localeCompare(String(y.topic), 'zh'));
-      for (let i = 0; i < list.length && stats.batches < maxBatches; i += 40) {
-        const batch = list.slice(i, i + 40);
+      for (let i = 0; i < list.length && stats.batches < maxBatches; i += CLUSTER_BATCH) {
+        const batch = list.slice(i, i + CLUSTER_BATCH);
         const pool = (await this.list({ kind, limit: 2000, order: 'count' })).map((t) => ({ ...t, title: t.title_override || t.title }));
         const grams = new Map(pool.map((t) => [t.topic_id, bigrams(`${t.title} ${t.description}`)]));
         const productsOf = (r: Row) => [r.brand, ...((r.products as string[]) ?? [])].filter((x) => x && x !== 'other') as string[];
@@ -142,7 +148,7 @@ export class TopicsService {
         const existingIds = new Set(existing.map((t) => t.topic_id));
         const user = `已有话题：\n${existing.map((t) => `- ${t.topic_id} | ${t.title}`).join('\n') || '（无）'}\n\n新条目（candidates 是按字面相似度挑出的最像的已有话题，先看它们）：\n${JSON.stringify(batch.map((r) => ({ id: `${r.platform}:${r.external_id}`, topic: r.topic, summary: r.summary_zh, products: productsOf(r), candidates: hints.get(`${r.platform}:${r.external_id}`) ?? [] })))}`;
         try {
-          const r = await this.llm.object(ClusterSchema, template.replace('{{KIND}}', kind), user, { maxOutputTokens: Math.min(32000, 200 * batch.length + 8000), task: 'cluster', thinking: EFFORT_MID });
+          const r = await this.llm.object(ClusterSchema, template.replace('{{KIND}}', kind), user, { maxOutputTokens: 48000, task: 'cluster', thinking: EFFORT_MID });
           const byId = new Map(batch.map((x) => [`${x.platform}:${x.external_id}`, x]));
           const now = new Date();
           const assigns: Row[] = [], newTopics = new Map<string, Row>();
@@ -180,7 +186,7 @@ export class TopicsService {
           stats.batches++;
         } catch (e) { stats.errors.push(`${kind}: ${String((e as Error).message).slice(0, 200)}`); if (stats.errors.length >= 3) break; }
       }
-    }
+    }));
     if (touched.size) await this.refresh([...touched]);
     return stats;
   }
@@ -217,7 +223,8 @@ export class TopicsService {
   private async consolidateOnce(by: string, perKind: number, kinds: readonly string[]): Promise<Record<string, unknown>> {
     const template = await this.strategy.prompt('consolidate');
     const stats = { kinds: 0, groups: 0, merged: 0, skipped_human: 0, errors: [] as string[] };
-    for (const kind of kinds) {
+    // 各类型互不影响，并发去重
+    await Promise.all(kinds.map(async (kind) => {
       // 覆盖全量而不是只看最近的 perKind 个：话题多于一窗时按标题排序切窗（同一产品、同一件事的标题会挨在一起），相邻两窗重叠 50 个
       const everything = (await this.list({ kind, limit: 2000, order: 'new' })).sort((a, b) => (a.title_override || a.title).localeCompare(b.title_override || b.title, 'zh'));
       const windows: (typeof everything)[] = [];
@@ -228,7 +235,7 @@ export class TopicsService {
       const byId = new Map(topics.map((t) => [t.topic_id, t]));
       const user = JSON.stringify(topics.map((t) => ({ id: t.topic_id, title: t.title_override || t.title, description: t.description.slice(0, 120), count: t.mention_count, products: t.products.slice(0, 4) })));
       try {
-        const r = await this.llm.object(ConsolidateSchema, template.replace(/\{\{KIND\}\}/g, kind), user, { maxOutputTokens: 24000, task: 'consolidate', thinking: EFFORT_MID });
+        const r = await this.llm.object(ConsolidateSchema, template.replace(/\{\{KIND\}\}/g, kind), user, { maxOutputTokens: 64000, task: 'consolidate', thinking: EFFORT_MID });
         stats.kinds++;
         const used = new Set<string>();
         const plan: { target: string; members: string[]; title: string }[] = [];
@@ -247,7 +254,7 @@ export class TopicsService {
         if (plan.length) { stats.merged += await this.mergeMany(plan, by); stats.groups += plan.length; }
       } catch (e) { stats.errors.push(`${kind}: ${String((e as Error).message).slice(0, 200)}`); }
      }
-    }
+    }));
     return stats;
   }
 

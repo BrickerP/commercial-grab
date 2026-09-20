@@ -51,7 +51,7 @@ export class ReviewService {
   async run(by = 'agent:review', days = 7): Promise<Record<string, unknown>> {
     const input = await this.input(days);
     const template = await this.strategy.prompt('review');
-    const r = await this.llm.object(ReviewSchema, template, JSON.stringify(input), { maxOutputTokens: 16000, task: 'review', thinking: EFFORT_MID });
+    const r = await this.llm.object(ReviewSchema, template, JSON.stringify(input), { maxOutputTokens: 48000, task: 'review', thinking: EFFORT_MID });
     const created: string[] = [], rejected: string[] = [];
     for (const p of r.value.proposals.slice(0, 5)) {
       try {
@@ -76,7 +76,7 @@ export class ReviewService {
       .sort((a, b) => b.value - a.value).slice(0, sample).map((x) => x.r);
     if (!picked.length) { const empty = { at: new Date().toISOString(), checked: 0, suspects: [] }; await this.store.setState('audit', 'last', empty); return empty; }
     const input = picked.map((r) => ({ id: `${r.platform}:${r.external_id}`, topic: r.topic, source_role: r.source_role || 'user', product: r.brand, text: `${r.title ? `${r.title}\n` : ''}${String(r.text).slice(0, 900)}` }));
-    const res = await this.llm.object(AuditSchema, await this.strategy.prompt('audit'), JSON.stringify(input), { maxOutputTokens: 16000, task: 'audit', thinking: EFFORT_MID });
+    const res = await this.llm.object(AuditSchema, await this.strategy.prompt('audit'), JSON.stringify(input), { maxOutputTokens: 48000, task: 'audit', thinking: EFFORT_MID });
     const byId = new Map(picked.map((r) => [`${r.platform}:${r.external_id}`, r]));
     const suspects: AuditSuspect[] = [];
     for (const it of res.value.items) {

@@ -98,7 +98,7 @@ export class LlmService implements LlmApi {
     // model 由评测按调用覆盖：将来有更强的模型时用它当标注员或裁判，业务链路不传
     const main = opts.model || this.cfg.MEDO_RADAR_LLM_MODEL;
     const fallback = opts.model || this.cfg.MEDO_RADAR_LLM_FALLBACK_MODEL || main;
-    const effort: LlmEffort = opts.thinking ?? 'off';
+    let effort: LlmEffort = opts.thinking ?? 'off';
     const sha = createHash('sha1').update(system).digest('hex').slice(0, 8);
     const plan = [main, main, fallback];
     let lastErr: unknown;
@@ -109,7 +109,8 @@ export class LlmService implements LlmApi {
           model: this.model(id), schema, system, prompt: user,
           // 开思考时不传 temperature：SDK 会直接丢弃它并报 warning，传了只是让人误以为生效了
           ...(effort === 'off' ? { temperature: opts.temperature ?? 0.1 } : {}),
-          maxOutputTokens: opts.maxOutputTokens ?? 8000, maxRetries: 0, abortSignal: AbortSignal.timeout(300_000),
+          // 思考 token 也按输出速度生成，开思考的调用给更长的超时
+          maxOutputTokens: opts.maxOutputTokens ?? 8000, maxRetries: 0, abortSignal: AbortSignal.timeout(effort === 'off' ? 300_000 : 600_000),
           providerOptions: effort === 'off'
             ? { deepseek: { thinking: { type: 'disabled' } } }
             : { deepseek: { thinking: { type: 'enabled' }, reasoningEffort: effort } },
@@ -128,6 +129,9 @@ export class LlmService implements LlmApi {
         }
         this.record('error', id, effort, attempt, sha, (e as { usage?: TokenUsage }).usage, t0, opts.task, undefined, `${kind}: ${String((lastErr as Error)?.message ?? lastErr).slice(0, 300)}`);
         if (i === plan.length - 1) break;
+        // 开着思考却一个字都没输出：思考把输出额度吃光了，原样重试只会再吃光一次（线上实测三次全败，每次白等一分钟）。
+        // 下一次关掉思考，保证任务能完成 —— 少一点推理好过整批没有结果
+        if (kind === 'schema' && effort !== 'off' && !(NoObjectGeneratedError.isInstance(e) && e.text)) effort = 'off';
         // 超时：同一个模型再来一次大概还是超时，跳到兜底模型
         if (kind === 'timeout') { while (i < plan.length - 2 && plan[i + 1] === id) i++; }
         // 限流 / 服务端错误：退避后再来，不退避只会让 429 更密

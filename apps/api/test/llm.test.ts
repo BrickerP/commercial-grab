@@ -87,6 +87,17 @@ test('provider 旧形状的顶层 cachedInputTokens / reasoningTokens 也能读�
   expect(r.state.calls[0]).toMatchObject({ cached_in: 400, reasoning_out: 60 });
 });
 
+test('思考把输出额度吃光、一个字没输出时，下一次尝试自动关掉思考', async () => {
+  const usage = { inputTokens: 5000, outputTokens: 16000, totalTokens: 21000, inputTokenDetails: { noCacheTokens: 5000, cacheReadTokens: 0, cacheWriteTokens: 0 }, outputTokenDetails: { textTokens: 0, reasoningTokens: 16000 } };
+  const empty = new NoObjectGeneratedError({ message: 'No object generated: the model did not return a response.', text: '', response: { id: '1', timestamp: new Date(), modelId: 'm' }, usage, finishReason: 'length' });
+  const { ctx, llm } = stub([empty, ok]);
+  const r = await inRun(ctx, () => llm.object(Schema, 's', 'u', { thinking: 'high', task: 'cluster' }));
+  expect(r.value.value).toEqual({ ok: true });
+  expect(llm.seen[0].providerOptions).toEqual({ deepseek: { thinking: { type: 'enabled' }, reasoningEffort: 'high' } });
+  expect(llm.seen[1].providerOptions).toEqual({ deepseek: { thinking: { type: 'disabled' } } });
+  expect(r.state.calls.map((c) => [c.effort, c.outcome])).toEqual([['high', 'error'], ['off', 'ok']]);
+});
+
 test('宽松解析救回的调用记成 ok_loose', async () => {
   // isInstance 靠 SDK 自己的标记，必须用真的错误类型构造
   const err = new NoObjectGeneratedError({ message: 'no object', text: '好的，结果是 {"ok": true} 。', response: { id: '1', timestamp: new Date(), modelId: 'm' }, usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15, inputTokenDetails: { noCacheTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 }, outputTokenDetails: { textTokens: 5, reasoningTokens: 0 } }, finishReason: 'stop' });
