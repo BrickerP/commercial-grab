@@ -89,7 +89,7 @@ export class AdminController {
 
   // ---------- 提案 ----------
   @Get('proposals') @UseGuards(AdminSessionGuard)
-  async proposals(@Query('status') status?: string) { return { items: await this.strategy.proposals(status ?? ''), last_review: await this.review.last(), last_audit: await this.review.lastAudit(), quality: await this.analytics.qualityDrift(7) }; }
+  async proposals(@Query('status') status?: string) { return { items: await this.strategy.proposals(status ?? ''), last_review: await this.review.last(), last_audit: await this.review.lastAudit(), quality: await this.analytics.qualityDrift(7).catch(() => null) }; }
   @Post('proposals') @HttpCode(200) @UseGuards(AdminSessionGuard)
   async createProposal(@Body() body: { title: string; reason?: string; evidence?: string; changes: Change[] }, @AdminUser() user: string) {
     if (!body?.title || !Array.isArray(body.changes)) throw new BadRequestException('title 与 changes 必填');

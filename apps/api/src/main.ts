@@ -30,7 +30,7 @@ async function bootstrap() {
     const applied = await app.get(ClickHouseService).applyDdl();
     console.log(`ddl applied: ${applied.length} statements`);
   }
-  const interrupted = await app.get(TasksService).sweepInterrupted(startedAt).catch(() => 0);
+  const interrupted = await app.get(TasksService).sweepInterrupted(startedAt).catch((e) => { console.warn(`sweep interrupted tasks failed: ${(e as Error).message}`); return 0; });
   if (interrupted) console.log(`marked ${interrupted} interrupted task(s) as failed`);
   const port = Number(process.env.PORT || 8080);
   await app.listen(port, '0.0.0.0');

@@ -36,7 +36,7 @@ export const api = {
   reports: (report_type = '') => call<{ items: Report[] }>(`/api/reports?${qs({ report_type })}`),
   usage: () => call<UsageView>('/api/admin/usage'),
   strategy: () => call<StrategyView>('/api/strategy'),
-  proposals: (status = '') => call<{ items: Proposal[]; last_review: { at: string; assessment: string } | null; last_audit?: AuditReport | null; quality?: QualityDrift }>(`/api/admin/proposals?${qs({ status })}`),
+  proposals: (status = '') => call<{ items: Proposal[]; last_review: { at: string; assessment: string } | null; last_audit?: AuditReport | null; quality?: QualityDrift | null }>(`/api/admin/proposals?${qs({ status })}`),
   tasks: (p: { limit?: number; kind?: string } = {}) => call<{ items: Task[]; running: string[] }>(`/api/admin/tasks?${qs(p)}`),
   submitFeedback: (b: { kind: FeedbackKind; text: string; url?: string; contact?: string; website?: string }) => post<{ ok: boolean }>('/api/feedback', b),
   feedback: (status = '') => call<{ items: Feedback[]; pending: number }>(`/api/admin/feedback?${qs({ status })}`),

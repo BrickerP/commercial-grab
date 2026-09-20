@@ -10,6 +10,15 @@ import { EFFORT_MID, LlmService } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
 
 const ClusterSchema = z.object({ items: z.array(z.object({ id: z.string(), topic_id: z.string().catch('new'), title: z.string().catch(''), description: z.string().catch('') })) });
+/**
+ * 并发跑各类型，但要等全部分支结束才返回或抛错。用 Promise.all 的话，一个分支先抛错会让外层的互斥锁提前放开，
+ * 其余分支还在后台写话题，下一步的去重就会和它们撞在一起。
+ */
+async function allDone(tasks: Promise<unknown>[]): Promise<void> {
+  const bad = (await Promise.allSettled(tasks)).find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (bad) throw bad.reason;
+}
+
 export const ConsolidateSchema = z.object({ groups: z.array(z.object({ title: z.string().catch(''), target: z.string(), members: z.array(z.string()).catch([]) })).catch([]) });
 /** 归一化后的字符二元组：中文没有空格分词，二元组对「自定义域名绑定」「绑定自己的域名」这类换序改写也有不错的重合。 */
 export function bigrams(text: string): Set<string> {
@@ -129,7 +138,7 @@ export class TopicsService {
     for (const r of rows) byKind.set(String(r.kind), [...(byKind.get(String(r.kind)) ?? []), r]);
     const touched = new Set<string>();
     // 类型之间互不影响（候选与新话题都按类型隔离），并发跑；同一类型内必须串行，前一批新建的话题要成为后一批的候选
-    await Promise.all([...byKind].map(async ([kind, unsorted]) => {
+    await allDone([...byKind].map(async ([kind, unsorted]) => {
       // 相近的新条目排在一起，才会落进同一批、被模型用同一个标题归到一处
       const list = [...unsorted].sort((x, y) => String(x.topic).localeCompare(String(y.topic), 'zh'));
       for (let i = 0; i < list.length && stats.batches < maxBatches; i += CLUSTER_BATCH) {
@@ -224,7 +233,7 @@ export class TopicsService {
     const template = await this.strategy.prompt('consolidate');
     const stats = { kinds: 0, groups: 0, merged: 0, skipped_human: 0, errors: [] as string[] };
     // 各类型互不影响，并发去重
-    await Promise.all(kinds.map(async (kind) => {
+    await allDone(kinds.map(async (kind) => {
       // 覆盖全量而不是只看最近的 perKind 个：话题多于一窗时按标题排序切窗（同一产品、同一件事的标题会挨在一起），相邻两窗重叠 50 个
       const everything = (await this.list({ kind, limit: 2000, order: 'new' })).sort((a, b) => (a.title_override || a.title).localeCompare(b.title_override || b.title, 'zh'));
       const windows: (typeof everything)[] = [];

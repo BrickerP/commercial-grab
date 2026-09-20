@@ -131,7 +131,8 @@ export class LlmService implements LlmApi {
         if (i === plan.length - 1) break;
         // 开着思考却一个字都没输出：思考把输出额度吃光了，原样重试只会再吃光一次（线上实测三次全败，每次白等一分钟）。
         // 下一次关掉思考，保证任务能完成 —— 少一点推理好过整批没有结果
-        if (kind === 'schema' && effort !== 'off' && !(NoObjectGeneratedError.isInstance(e) && e.text)) effort = 'off';
+        // 正文写到一半被截断（finishReason 为 length）是同一个原因，同样关思考
+        if (kind === 'schema' && effort !== 'off' && (!(NoObjectGeneratedError.isInstance(e) && e.text) || (NoObjectGeneratedError.isInstance(e) && e.finishReason === 'length'))) effort = 'off';
         // 超时：同一个模型再来一次大概还是超时，跳到兜底模型
         if (kind === 'timeout') { while (i < plan.length - 2 && plan[i + 1] === id) i++; }
         // 限流 / 服务端错误：退避后再来，不退避只会让 429 更密

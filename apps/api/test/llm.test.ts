@@ -98,6 +98,17 @@ test('思考把输出额度吃光、一个字没输出时，下一次尝试自�
   expect(r.state.calls.map((c) => [c.effort, c.outcome])).toEqual([['high', 'error'], ['off', 'ok']]);
 });
 
+test('正文写到一半被截断（finishReason=length）同样关思考重试；正文完整但不合 schema 的保持原档位', async () => {
+  const usage = { inputTokens: 5000, outputTokens: 16000, totalTokens: 21000, inputTokenDetails: { noCacheTokens: 5000, cacheReadTokens: 0, cacheWriteTokens: 0 }, outputTokenDetails: { textTokens: 1000, reasoningTokens: 15000 } };
+  const mk = (finishReason: 'length' | 'stop') => new NoObjectGeneratedError({ message: 'no object', text: '{"nope": [1, 2', response: { id: '1', timestamp: new Date(), modelId: 'm' }, usage, finishReason });
+  const cut = stub([mk('length'), ok]);
+  await inRun(cut.ctx, () => cut.llm.object(Schema, 's', 'u', { thinking: 'high', task: 'cluster' }));
+  expect(cut.llm.seen[1].providerOptions).toEqual({ deepseek: { thinking: { type: 'disabled' } } });
+  const bad = stub([mk('stop'), ok]);
+  await inRun(bad.ctx, () => bad.llm.object(Schema, 's', 'u', { thinking: 'high', task: 'cluster' }));
+  expect(bad.llm.seen[1].providerOptions).toEqual({ deepseek: { thinking: { type: 'enabled' }, reasoningEffort: 'high' } });
+});
+
 test('宽松解析救回的调用记成 ok_loose', async () => {
   // isInstance 靠 SDK 自己的标记，必须用真的错误类型构造
   const err = new NoObjectGeneratedError({ message: 'no object', text: '好的，结果是 {"ok": true} 。', response: { id: '1', timestamp: new Date(), modelId: 'm' }, usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15, inputTokenDetails: { noCacheTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 }, outputTokenDetails: { textTokens: 5, reasoningTokens: 0 } }, finishReason: 'stop' });
