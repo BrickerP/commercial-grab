@@ -53,7 +53,7 @@ export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'label', 'cluster'
 export type TaskKind = (typeof TASK_KINDS)[number];
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
-  enrich: 'enrich_v3', cluster: 'cluster_v4', consolidate: 'consolidate_v2', digest: 'digest_v4', review: 'review_v4', audit: 'audit_v1',
+  enrich: 'enrich_v3', cluster: 'cluster_v4', consolidate: 'consolidate_v3', digest: 'digest_v4', review: 'review_v4', audit: 'audit_v1',
 };
 /** 打标标签上记的版本，同时充当重洗游标：换 enrich 文件即触发全量重新打标。 */
 export const PROMPT_VERSION = PROMPT_FILES.enrich;

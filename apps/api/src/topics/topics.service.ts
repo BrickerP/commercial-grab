@@ -53,6 +53,9 @@ const CLUSTER_BATCH = 20;
 const MAX_MEMBERS = 6;
 /** 人动过的话题（改过标题 / 状态 / 说明 / 合并）只能当合并目标，不会被 Agent 并掉。 */
 const humanTouched = (t: Topic) => Boolean(t.title_override) || t.status !== '待评估' || !/^(agent:|system)/.test(t.updated_by || 'agent:');
+/** 提及达到这个数的话题算「已成形」：自动去重时只能与涉及产品完全相同的话题合并，不会被并进跨产品的泛称话题。 */
+export const ESTABLISHED_MIN = 3;
+const sameProducts = (a: Topic, b: Topic) => a.products.length === b.products.length && a.products.every((p) => b.products.includes(p));
 const TOPIC_COLS = ['kind', 'title', 'title_override', 'description', 'status', 'status_reason', 'merged_into', 'mention_count', 'author_count', 'products', 'platforms', 'first_seen', 'last_seen', 'sample_ids', 'daily', 'new_7d', 'prev_7d', 'updated_by'] as const;
 
 export function normTitle(s: string): string {
@@ -210,9 +213,10 @@ export class TopicsService {
    * 人动过的话题（改过标题 / 状态 / 合并）原样保留，并作为候选参与新一轮归并。放掉归属后话题提及数归零，列表自然不再显示。
    * 前提是打标已经按新提示词重洗完，否则重新归并用的还是旧的话题短句。
    */
-  recluster(by = 'agent:recluster'): Promise<{ released: number; kept_human_topics: number }> {
+  recluster(by = 'agent:recluster'): Promise<{ released: number; kept_human_topics: number; unmerged: number }> {
     return this.exclusive(async () => {
-      const topics = (await this.db.query<Row>(this.latestSql('1 = 1'))).map((r) => this.parse(r));
+      const rawRows = await this.db.query<Row>(this.latestSql('1 = 1'));
+      const topics = rawRows.map((r) => this.parse(r));
       const human = new Set(topics.filter((t) => humanTouched(t)).map((t) => t.topic_id));
       const rows = await this.db.query<Row>(`SELECT platform, external_id, topic_id FROM ${this.analytics.assignmentsSql()} WHERE topic_id != ''`);
       const release = rows.filter((r) => !human.has(String(r.topic_id)));
@@ -220,9 +224,15 @@ export class TopicsService {
       for (let i = 0; i < release.length; i += 2000) {
         await this.db.insert('topic_assignments', release.slice(i, i + 2000).map((r) => ({ platform: r.platform, external_id: r.external_id, topic_id: '', kind: '', assigned_by: by, assigned_at: now })));
       }
-      const touched = [...new Set(release.map((r) => String(r.topic_id)))];
+      // Agent 做的合并一并解除：归属都放掉了，留着它只会让同名的新话题被重定向进旧的合并目标（旧提示词合错的也跟着继承）。人做的合并保留
+      const unmerge = topics.filter((t) => t.merged_into && /^agent:/.test(t.updated_by || ''));
+      const raw = new Map(rawRows.map((r) => [String(r.topic_id), r]));
+      for (let i = 0; i < unmerge.length; i += 500) {
+        await this.db.insert('topics', unmerge.slice(i, i + 500).map((t) => { const { updated_last: _u, ...r } = raw.get(t.topic_id)!; return { ...r, first_seen: toDateUtc(r.first_seen), last_seen: toDateUtc(r.last_seen), merged_into: '', updated_by: by, updated_at: now }; }));
+      }
+      const touched = [...new Set([...release.map((r) => String(r.topic_id)), ...unmerge.map((t) => t.topic_id)])];
       if (touched.length) await this.refresh(touched);
-      return { released: release.length, kept_human_topics: human.size };
+      return { released: release.length, kept_human_topics: human.size, unmerged: unmerge.length };
     });
   }
 
@@ -231,7 +241,7 @@ export class TopicsService {
   }
   private async consolidateOnce(by: string, perKind: number, kinds: readonly string[]): Promise<Record<string, unknown>> {
     const template = await this.strategy.prompt('consolidate');
-    const stats = { kinds: 0, groups: 0, merged: 0, skipped_human: 0, errors: [] as string[] };
+    const stats = { kinds: 0, groups: 0, merged: 0, skipped_human: 0, kept_established: 0, errors: [] as string[] };
     // 各类型互不影响，并发去重
     await allDone(kinds.map(async (kind) => {
       // 覆盖全量而不是只看最近的 perKind 个：话题多于一窗时按标题排序切窗（同一产品、同一件事的标题会挨在一起），相邻两窗重叠 50 个
@@ -239,7 +249,10 @@ export class TopicsService {
       const windows: (typeof everything)[] = [];
       if (everything.length <= perKind) windows.push(everything);
       else for (let i = 0; i < everything.length; i += perKind - 50) { windows.push(everything.slice(i, i + perKind)); if (i + perKind >= everything.length) break; }
-     for (const topics of windows) {
+     for (const all of windows) {
+      // 人动过的话题不参与自动去重：既不被并走，也不当目标。当目标时它的标题不能改，只讲一个产品的人工标题会把泛称话题吸进来
+      const topics = all.filter((t) => !humanTouched(t));
+      stats.skipped_human += all.length - topics.length;
       if (topics.length < 2) continue;
       const byId = new Map(topics.map((t) => [t.topic_id, t]));
       const user = JSON.stringify(topics.map((t) => ({ id: t.topic_id, title: t.title_override || t.title, description: t.description.slice(0, 120), count: t.mention_count, products: t.products.slice(0, 4) })));
@@ -252,13 +265,13 @@ export class TopicsService {
           if (!g.title.trim()) continue; // 写不出共同标题的组，按提示词约定视为不是重复
           const ids = [g.target, ...g.members].filter((id, i, a) => byId.has(id) && !used.has(id) && a.indexOf(id) === i);
           if (ids.length < 2) continue;
-          // 目标：人动过的优先（保住人工标题与状态），其次提及最多
-          const target = [...ids].sort((a, b) => Number(humanTouched(byId.get(b)!)) - Number(humanTouched(byId.get(a)!)) || byId.get(b)!.mention_count - byId.get(a)!.mention_count)[0];
-          const members = ids.filter((id) => id !== target && (humanTouched(byId.get(id)!) ? (stats.skipped_human++, false) : true)).slice(0, MAX_MEMBERS);
+          // 目标取提及最多的；已成形的话题只有涉及产品与目标完全相同才并（同一产品的同一件事），否则保持独立
+          const target = [...ids].sort((a, b) => byId.get(b)!.mention_count - byId.get(a)!.mention_count)[0];
+          const members = ids.filter((id) => id !== target && (byId.get(id)!.mention_count < ESTABLISHED_MIN || sameProducts(byId.get(id)!, byId.get(target)!) || (stats.kept_established++, false))).slice(0, MAX_MEMBERS);
           if (!members.length) continue;
           [target, ...members].forEach((id) => used.add(id));
           // 目标标题换成组的共同标题（跨产品合并后原标题往往只说了一个产品）；人改过的标题不动
-          plan.push({ target, members, title: humanTouched(byId.get(target)!) ? '' : g.title.trim().slice(0, 60) });
+          plan.push({ target, members, title: g.title.trim().slice(0, 60) });
         }
         if (plan.length) { stats.merged += await this.mergeMany(plan, by); stats.groups += plan.length; }
       } catch (e) { stats.errors.push(`${kind}: ${String((e as Error).message).slice(0, 200)}`); }

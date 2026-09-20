@@ -251,17 +251,19 @@ describe('db-backed', () => {
     expect((await topics.get(list[0].topic_id))).toMatchObject({ title_override: '自定义域名', status: '已排期', mention_count: 2 });
   });
 
-  test('consolidate merges duplicate topics, keeps human-edited topics as the target, ignores unknown ids', async () => {
+  test('consolidate merges duplicate topics, leaves human-edited topics out of it, ignores unknown ids', async () => {
     const store = mod.get(StoreService), topics = mod.get(TopicsService);
     const now = new Date();
     const want: Record<string, string> = { l4: '能绑定自己的域名吗', l5: '能绑定自己的域名吗', l6: '想要暗色模式' };
     await store.upsertMentions(Object.keys(want).map((id) => mention({ platform: 'x', external_id: id, text: `lovable ${want[id]}`, published_at: now })));
     await store.upsertLabels(Object.keys(want).map((id) => label({ platform: 'x', external_id: id, relevant: true, useful: true, brand: 'lovable', signal_type: '需求', topic: want[id], impact: 3, summary_zh: want[id], model: 'm', prompt_version: 'enrich_v2' })));
+    let seenTitles: string[] = [];
     llm.handler = (system, user) => {
       if (system.includes('去重')) {
         const items = JSON.parse(user) as { id: string; title: string }[];
-        const dup = items.find((t) => t.title === '能绑定自己的域名吗')!, human = items.find((t) => t.title === '自定义域名')!;
-        return { groups: [{ title: '自定义域名绑定', target: dup.id, members: [human.id, 'not-a-topic'] }, { title: '', target: dup.id, members: [] }] };
+        seenTitles = items.map((t) => t.title);
+        const dup = items.find((t) => t.title === '能绑定自己的域名吗')!;
+        return { groups: [{ title: '自定义域名绑定', target: dup.id, members: ['not-a-topic'] }, { title: '', target: dup.id, members: [] }] };
       }
       const ids = [...user.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]);
       return { items: ids.map((id) => ({ id, topic_id: 'new', title: want[id.slice(2)], description: '' })) };
@@ -269,10 +271,12 @@ describe('db-backed', () => {
     expect(await topics.clusterPending()).toMatchObject({ assigned: 3, created: 2 });
     expect((await topics.list({ kind: '需求' })).length).toBe(3);
     const r = await topics.consolidate('agent:consolidate', 250, ['需求']);
-    expect(r).toMatchObject({ groups: 1, merged: 1, errors: [] });
+    // 人动过的话题不送去重：只讲一个产品的人工标题当目标时改不了名，会把泛称话题吸进来（线上实测「Replit 宕机」吸进了「模型质量下降」）
+    expect(seenTitles).not.toContain('自定义域名');
+    expect(r).toMatchObject({ groups: 0, merged: 0, skipped_human: 1, errors: [] });
     const left = await topics.list({ kind: '需求', order: 'count' });
-    expect(left.map((t) => [t.title_override || t.title, t.mention_count])).toEqual([['自定义域名', 4], ['想要暗色模式', 1]]);
-    expect(left[0].status).toBe('已排期'); // 人工状态保住
+    expect(new Set(left.map((t) => `${t.title_override || t.title}:${t.mention_count}`))).toEqual(new Set(['自定义域名:2', '能绑定自己的域名吗:2', '想要暗色模式:1']));
+    expect(left.find((t) => t.title_override === '自定义域名')!.status).toBe('已排期'); // 人工状态保住
     // 目标不是人工动过的：换成组的共同标题，refresh 之后也不被覆盖；被并掉的不在列表里
     const [a, b] = ['暗色模式开关', '夜间主题'];
     await store.upsertMentions([a, b].map((t, i) => mention({ platform: 'x', external_id: `dk${i}`, text: `lovable ${t}`, published_at: now })));
@@ -291,13 +295,43 @@ describe('db-backed', () => {
     expect((await topics.consolidate('agent:consolidate', 250, ['需求'])).merged).toBe(2);
     await topics.refresh();
     const dark = (await topics.list({ kind: '需求', order: 'count' })).filter((t) => !t.title_override);
-    expect(dark.map((t) => [t.title, t.mention_count])).toEqual([['希望支持暗色模式', 3]]);
+    expect(dark.map((t) => [t.title, t.mention_count])).toEqual([['希望支持暗色模式', 3], ['能绑定自己的域名吗', 2]]);
     // 被并掉的话题再被模型「新建」时，要落回合并目标
-    await store.upsertMentions([mention({ platform: 'x', external_id: 'l7', text: 'lovable 能绑定自己的域名吗', published_at: now })]);
-    await store.upsertLabels([label({ platform: 'x', external_id: 'l7', relevant: true, useful: true, brand: 'lovable', signal_type: '需求', topic: '能绑定自己的域名吗', impact: 3, summary_zh: 'x', model: 'm', prompt_version: 'enrich_v2' })]);
-    want.l7 = '能绑定自己的域名吗';
+    await store.upsertMentions([mention({ platform: 'x', external_id: 'l7', text: `lovable ${a}`, published_at: now })]);
+    await store.upsertLabels([label({ platform: 'x', external_id: 'l7', relevant: true, useful: true, brand: 'lovable', signal_type: '需求', topic: a, impact: 3, summary_zh: 'x', model: 'm', prompt_version: 'enrich_v2' })]);
+    want.l7 = a;
     await topics.clusterPending();
-    expect((await topics.list({ kind: '需求', order: 'count' }))[0]).toMatchObject({ title_override: '自定义域名', mention_count: 5 });
+    expect((await topics.list({ kind: '需求', order: 'count' }))[0]).toMatchObject({ title: '希望支持暗色模式', mention_count: 4 });
+  });
+
+  test('已成形的单产品话题不被并进别的产品或泛称话题，产品相同的才并', async () => {
+    const store = mod.get(StoreService), topics = mod.get(TopicsService);
+    const now = new Date();
+    const seed = async (prefix: string, brand: string, title: string, n: number) => {
+      const ids = Array.from({ length: n }, (_, i) => `${prefix}${i}`);
+      await store.upsertMentions(ids.map((id) => mention({ platform: 'x', external_id: id, text: `${brand} ${title}`, published_at: now })));
+      await store.upsertLabels(ids.map((id) => label({ platform: 'x', external_id: id, relevant: true, useful: true, brand, signal_type: '卡点', topic: title, impact: 3, summary_zh: title, model: 'm', prompt_version: 'enrich_v2' })));
+      return ids;
+    };
+    const titleOf = new Map<string, string>();
+    for (const [prefix, brand, title, n] of [['qa', 'lovable', 'Lovable 额度消耗过快', 4], ['qb', 'cursor', 'Cursor 额度异常消耗', 3], ['qc', 'lovable', 'Lovable credits 烧得太快', 3], ['qd', 'bolt', 'Bolt 额度一下就没了', 1]] as const) {
+      for (const id of await seed(prefix, brand, title, n)) titleOf.set(id, title);
+    }
+    llm.handler = (system, user) => {
+      if (system.includes('去重')) {
+        const items = JSON.parse(user) as { id: string; title: string; count: number }[];
+        const g = items.filter((t) => t.title.includes('额度') || t.title.includes('credits')).sort((x, y) => y.count - x.count);
+        return { groups: [{ title: 'AI 工具额度消耗过快', target: g[0].id, members: g.slice(1).map((t) => t.id) }] };
+      }
+      const ids = [...user.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]);
+      return { items: ids.map((id) => ({ id, topic_id: 'new', title: titleOf.get(id.slice(2))!, description: '' })) };
+    };
+    await topics.clusterPending();
+    const r = await topics.consolidate('agent:consolidate', 250, ['卡点']);
+    // Cursor 那个有 3 条且产品不同，保持独立；同是 Lovable 的 3 条与只有 1 条的 Bolt 并进来
+    expect(r).toMatchObject({ groups: 1, merged: 2, kept_established: 1 });
+    const left = await topics.list({ kind: '卡点', order: 'count' });
+    expect(left.map((t) => [t.title, t.mention_count])).toEqual([['AI 工具额度消耗过快', 8], ['Cursor 额度异常消耗', 3]]);
   });
 
   test('重新清洗：没被人动过的话题放掉归属重新归并，人动过的原样保留', async () => {
@@ -309,6 +343,10 @@ describe('db-backed', () => {
     expect(others.length).toBeGreaterThan(0);
     const r = await topics.recluster();
     expect(r.kept_human_topics).toBeGreaterThanOrEqual(1);
+    // Agent 做的合并一并解除，否则同名的新话题会被重定向进旧的合并目标
+    expect(r.unmerged).toBeGreaterThanOrEqual(2);
+    const stillMerged = await db.queryOne<{ c: string }>(`SELECT count() AS c FROM (SELECT topic_id, argMax(merged_into, updated_at) AS mi FROM ${db.database}.topics GROUP BY topic_id) WHERE mi != ''`);
+    expect(Number(stillMerged.c)).toBe(0);
     expect(r.released).toBe(others.reduce((a, t) => a + t.mention_count, 0));
     const after = await topics.list({ limit: 500 });
     expect(after.map((t) => t.topic_id)).toEqual([human.topic_id]); // 放掉之后其余话题提及数归零，不再显示

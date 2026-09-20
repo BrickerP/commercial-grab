@@ -4,7 +4,7 @@
 
 ```sh
 pnpm --filter api cli eval labels enrich_v3     # 打标：相关 / 有用的 P·R·F1、信号准确率、原话填充率
-pnpm --filter api cli eval pairs consolidate_v2 # 去重：每对话题单独送，看会不会并
+pnpm --filter api cli eval pairs consolidate_v3 --effort high # 去重（线上用 high 档）：每对话题单独送，看会不会并
 pnpm --filter api cli eval frag                 # 线上碎片化：单条话题占比
 ```
 
