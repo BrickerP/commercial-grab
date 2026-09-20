@@ -1,6 +1,6 @@
 // MeDo 雷达 前端数据层：所有请求走同源 /api，写接口带 cookie。类型与枚举来自 @medo-radar/shared。
-import type { AuditReport, Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Product, Proposal, QualityDrift, Report, Source, SourceStat, StrategyVersion, Task, Topic } from '@medo-radar/shared';
-export type { Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Product, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic };
+import type { AuditReport, Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Product, ProductTier, Proposal, QualityDrift, Report, Source, SourceStat, StrategyVersion, Task, Topic } from '@medo-radar/shared';
+export type { Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Product, ProductTier, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic };
 
 export class ApiError extends Error { status: number; constructor(status: number, msg: string) { super(msg); this.status = status; } }
 
@@ -54,7 +54,7 @@ export const api = {
   runTask: (kind: string, params: Record<string, unknown> = {}) => post<{ run_id: string; output: unknown }>('/api/admin/tasks/run', { kind, params }),
 };
 
-export { FEEDBACK_KINDS, LANDSCAPE_SIGNALS, MODULES, PLATFORM_LABEL, SENTIMENT_LABEL, SOURCE_TYPE_LABEL, SOURCE_TYPES, SIGNAL_TYPES, TOPIC_KINDS, TOPIC_STATUS, TASK_KINDS } from '@medo-radar/shared';
+export { FEEDBACK_KINDS, LANDSCAPE_SIGNALS, MODULES, PRODUCT_TIERS, PRODUCT_TIER_HINT, PRODUCT_TIER_LABEL, PLATFORM_LABEL, SENTIMENT_LABEL, SOURCE_TYPE_LABEL, SOURCE_TYPES, SIGNAL_TYPES, TOPIC_KINDS, TOPIC_STATUS, TASK_KINDS } from '@medo-radar/shared';
 /** 信号色的 CSS 变量名（热力格、要点圆点用 color-mix 调深浅） */
 export const SIGNAL_VAR: Record<string, string> = {
   需求: '--color-signal-demand', 卡点: '--color-signal-blocker', 产品动作: '--color-signal-move', 领域事件: '--color-signal-event', 可学做法: '--color-signal-learn', 口碑: '--color-signal-voice', 其他: '--color-neutral-300',

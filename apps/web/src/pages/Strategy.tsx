@@ -6,7 +6,7 @@ import { FeedbackDialog } from '../components/FeedbackDialog';
 import { Markdown } from '../components/Markdown';
 import { Empty, ErrorBox, Loading, Modal, Page, Section, Select, Stat, Tabs } from '../components/ui';
 import type { AuditReport, QualityDrift } from '@medo-radar/shared';
-import { api, SOURCE_TYPE_LABEL, SOURCE_TYPES, type Change, type Feedback, type Product, type Proposal, type Source, type SourceStat, type StrategyView } from '../lib/api';
+import { api, PRODUCT_TIERS, PRODUCT_TIER_HINT, PRODUCT_TIER_LABEL, SOURCE_TYPE_LABEL, SOURCE_TYPES, type Change, type Feedback, type Product, type ProductTier, type Proposal, type Source, type SourceStat, type StrategyView } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDateTime, fmtUsd, pct } from '../lib/format';
 
@@ -121,14 +121,22 @@ function ProductsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
   return (
     <div>
       <p className="mb-3 text-sm text-fg-secondary">打标时模型按这份名单识别产品；别名用来做规则预筛和归属。名单外的产品会出现在复盘 Agent 的「新冒出来的产品」里。</p>
+      <dl className="mb-3 grid gap-1 text-sm text-fg-tertiary sm:grid-cols-3">
+        {PRODUCT_TIERS.map((t) => <div key={t}><dt className="inline font-medium text-fg-secondary">{PRODUCT_TIER_LABEL[t]}：</dt> <dd className="inline">{PRODUCT_TIER_HINT[t]}</dd></div>)}
+      </dl>
       <div className="overflow-x-auto rounded-xl border border-border-l1">
         <table className="w-full min-w-[48rem] text-sm">
-          <thead className="bg-surface-l1 text-left text-xs text-fg-tertiary"><tr>{['启用', 'slug', '名称', '别名（逗号分隔）', '官网', ''].map((h) => <th key={h} scope="col" className="px-3 py-2 font-medium">{h}</th>)}</tr></thead>
+          <thead className="bg-surface-l1 text-left text-xs text-fg-tertiary"><tr>{['启用', 'slug', '名称', '分层', '别名（逗号分隔）', '官网', ''].map((h) => <th key={h} scope="col" className="px-3 py-2 font-medium">{h}</th>)}</tr></thead>
           <tbody>{rows.map((p, i) => (
             <tr key={p.name} className="border-t border-border-l1">
               <td className="px-3 py-2"><input type="checkbox" aria-label={`启用 ${p.label}`} checked={p.enabled} disabled={!admin} onChange={(e) => upd(i, { enabled: e.target.checked })} /></td>
               <td className="px-3 py-2 font-mono text-xs">{p.name}{p.is_own && <span className="ml-1 text-accent">我们</span>}</td>
               <td className="px-3 py-2"><input className="input input-sm w-36" aria-label="名称" value={p.label} disabled={!admin} onChange={(e) => upd(i, { label: e.target.value })} /></td>
+              <td className="px-3 py-2">
+                <select className="input input-sm w-28" aria-label={`${p.label} 的分层`} value={p.tier} disabled={!admin || p.is_own} onChange={(e) => upd(i, { tier: e.target.value as ProductTier })}>
+                  {PRODUCT_TIERS.map((t) => <option key={t} value={t}>{PRODUCT_TIER_LABEL[t]}</option>)}
+                </select>
+              </td>
               <td className="px-3 py-2"><input className="input input-sm min-w-64 font-mono" aria-label="别名" value={p.aliases.join(', ')} disabled={!admin} onChange={(e) => upd(i, { aliases: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} /></td>
               <td className="px-3 py-2"><input className="input input-sm w-48" aria-label="官网" value={p.website} disabled={!admin} onChange={(e) => upd(i, { website: e.target.value })} /></td>
               <td className="px-3 py-2">{admin && !p.is_own && <button type="button" className="btn-ghost btn-sm text-danger" onClick={() => setRows(rows.filter((_, j) => j !== i))}>删除</button>}</td>
@@ -136,7 +144,7 @@ function ProductsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
           </tbody>
         </table>
       </div>
-      {admin && <div className="mt-3"><button type="button" className="btn-secondary btn-sm" onClick={() => { const slug = prompt('新产品 slug（小写字母数字连字符）'); if (slug && /^[a-z0-9][a-z0-9-]*$/.test(slug) && !rows.some((r) => r.name === slug)) setRows([...rows, { name: slug, label: slug, is_own: false, enabled: true, aliases: [], website: '', note: '' }]); }}>+ 新增产品</button></div>}
+      {admin && <div className="mt-3"><button type="button" className="btn-secondary btn-sm" onClick={() => { const slug = prompt('新产品 slug（小写字母数字连字符）'); if (slug && /^[a-z0-9][a-z0-9-]*$/.test(slug) && !rows.some((r) => r.name === slug)) setRows([...rows, { name: slug, label: slug, is_own: false, enabled: true, tier: 'reference', aliases: [], website: '', note: '' }]); }}>+ 新增产品</button></div>}
       {admin && <SaveBar mut={mut} dirty={dirty} onSave={(reason) => mut.mutate({ value: rows, reason })} />}
     </div>
   );

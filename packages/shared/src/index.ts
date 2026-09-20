@@ -30,12 +30,12 @@ export const HOT_MIN_REACH = 3;
  * 情报价值分：决定各板块的排序，以及低于阈值的不进首页与简报（内容流里仍能查到）。
  * impact 是模型按锚点给的，其余都是代码算的硬指标，避免「模型觉得重要」一票定音。
  */
-export function valueScore(x: { useful: boolean; impact: number; reach: number; people?: number; source_role?: string; module?: string }): number {
+export function valueScore(x: { useful: boolean; impact: number; reach: number; people?: number; source_role?: string; module?: string; tier?: ProductTier }): number {
   if (!x.useful || x.source_role === 'promo') return 0;
   const role = x.source_role === 'official' ? 2 : x.source_role === 'media' ? 1 : 0;
   const people = Math.min(3, Math.max(0, (x.people ?? 1) - 1));
   const ours = x.module && x.module !== '其他' ? 1 : 0; // 落在我们也有的产品模块上，对 MeDo 更有参考价值
-  return Math.min(10, x.impact) + x.reach + role + people + ours;
+  return Math.min(10, x.impact) + x.reach + role + people + ours + tierWeight(x.tier);
 }
 /** 低于此分的不进首页与简报。单人无传播的用户帖（impact 2 + reach 0）刚好在线下。 */
 export const VALUE_MIN = 4;
@@ -53,7 +53,7 @@ export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'label', 'cluster'
 export type TaskKind = (typeof TASK_KINDS)[number];
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
-  enrich: 'enrich_v3', cluster: 'cluster_v4', consolidate: 'consolidate_v3', digest: 'digest_v4', review: 'review_v4', audit: 'audit_v1',
+  enrich: 'enrich_v4', cluster: 'cluster_v4', consolidate: 'consolidate_v3', digest: 'digest_v4', review: 'review_v5', audit: 'audit_v1',
 };
 /** 打标标签上记的版本，同时充当重洗游标：换 enrich 文件即触发全量重新打标。 */
 export const PROMPT_VERSION = PROMPT_FILES.enrich;
@@ -76,7 +76,26 @@ export const SOURCE_PROVIDER: Record<SourceType, 'x_api' | 'brightdata' | 'free'
 };
 
 // ---------- 策略（白盒配置） ----------
-export type Product = { name: string; label: string; is_own: boolean; enabled: boolean; aliases: string[]; website: string; note: string };
+/**
+ * 产品分层。MeDo 是「一句话生成应用」，所以同赛道的生成类产品才是竞品，面向开发者的编码 Agent / IDE 只是参考：
+ * 它们的用户、场景和我们不同，讨论量却比竞品还大，不分层会淹掉真正该看的东西。
+ */
+export const PRODUCT_TIERS = ['competitor', 'adjacent', 'reference'] as const;
+export type ProductTier = (typeof PRODUCT_TIERS)[number];
+export const PRODUCT_TIER_LABEL: Record<ProductTier, string> = { competitor: '竞品', adjacent: '相邻赛道', reference: '参考' };
+export const PRODUCT_TIER_HINT: Record<ProductTier, string> = {
+  competitor: 'AI 生成应用 / 网站，和我们正面竞争，第一参考源',
+  adjacent: '无代码建站等相邻赛道，抢同一批用户但路径不同',
+  reference: '面向开发者的编码 Agent / IDE，不是竞品，只在对我们有迁移价值时看',
+};
+/** 分层在价值分里的加权。参考类不加分，靠内容本身的分量排上来。 */
+export function tierWeight(tier?: ProductTier): number { return tier === 'competitor' ? 2 : tier === 'adjacent' ? 1 : 0; }
+/** 名单外的产品名怎么算：领域整体按相邻，认不出的按参考（新产品在进名单之前不该挤掉竞品）。 */
+export function tierOfBrand(brand: string, byName: Map<string, ProductTier>): ProductTier { return byName.get(brand) ?? (brand === 'industry' ? 'adjacent' : 'reference'); }
+/** 首页每个板块里，纯参考类内容最多占几条。话题只要沾一个竞品或领域整体就不受这个限制。 */
+export const REFERENCE_MAX = { topics: 2, events: 3, learnables: 2 } as const;
+
+export type Product = { name: string; label: string; is_own: boolean; enabled: boolean; tier: ProductTier; aliases: string[]; website: string; note: string };
 export type Source = {
   id: string; type: SourceType; name: string; enabled: boolean;
   /** 类型相关参数：x_search.query / x_account.handle / reddit_subreddit.subreddit / reddit_keyword.keyword / hn_query.query / feed.url / changelog.url */

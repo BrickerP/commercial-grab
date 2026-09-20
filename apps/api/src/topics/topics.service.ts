@@ -225,7 +225,7 @@ export class TopicsService {
         await this.db.insert('topic_assignments', release.slice(i, i + 2000).map((r) => ({ platform: r.platform, external_id: r.external_id, topic_id: '', kind: '', assigned_by: by, assigned_at: now })));
       }
       // Agent 做的合并一并解除：归属都放掉了，留着它只会让同名的新话题被重定向进旧的合并目标（旧提示词合错的也跟着继承）。人做的合并保留
-      const unmerge = topics.filter((t) => t.merged_into && /^agent:/.test(t.updated_by || ''));
+      const unmerge = topics.filter((t) => t.merged_into && (t.updated_by || '').startsWith('agent:'));
       const raw = new Map(rawRows.map((r) => [String(r.topic_id), r]));
       for (let i = 0; i < unmerge.length; i += 500) {
         await this.db.insert('topics', unmerge.slice(i, i + 500).map((t) => { const { updated_last: _u, ...r } = raw.get(t.topic_id)!; return { ...r, first_seen: toDateUtc(r.first_seen), last_seen: toDateUtc(r.last_seen), merged_into: '', updated_by: by, updated_at: now }; }));

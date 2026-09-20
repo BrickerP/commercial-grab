@@ -3,7 +3,7 @@ import { ArrowUpRight, ChevronDown, Sparkles } from 'lucide-react';
 import { useState, type CSSProperties } from 'react';
 import { Link } from 'react-router-dom';
 import { Markdown } from '../components/Markdown';
-import { Distribution, Empty, ErrorBox, Loading, MoreLink, NewBadge, Page, ProductChip, Section, SignalDot, Tabs } from '../components/ui';
+import { Distribution, Empty, ErrorBox, Loading, MoreLink, NewBadge, Page, Section, SignalDot, Tabs } from '../components/ui';
 import { api, LANDSCAPE_SIGNALS, SIGNAL_VAR, type Brief as BriefT, type BriefView, type Highlight } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDateTime, fmtUsd, spaced } from '../lib/format';
@@ -168,6 +168,18 @@ function RoleTag({ role }: { role?: string }) {
   return <span className={`ml-2 inline-block shrink-0 rounded px-1.5 py-0.5 align-middle text-[11px] font-normal ${role === 'official' ? 'bg-accent/10 text-accent' : 'bg-surface-l1 text-fg-tertiary'}`}>{text}</span>;
 }
 
+/** 产品名也是一个标签，和 RoleTag 同样的尺寸与圆角；点进去是这个产品的内容流。 */
+function ProductTag({ value, label }: { value: string; label?: string }) {
+  if (!value || value === 'other') return null;
+  const own = value === 'medo';
+  return (
+    <Link to={`/stream?product=${encodeURIComponent(value)}`} onClick={(e) => e.stopPropagation()}
+      className={`ml-2 inline-block shrink-0 rounded px-1.5 py-0.5 align-middle text-[11px] font-normal transition-colors ${own ? 'bg-accent/10 text-accent' : 'bg-surface-l1 text-fg-tertiary hover:text-fg-secondary'}`}>
+      {label ?? (value === 'industry' ? '领域整体' : value)}
+    </Link>
+  );
+}
+
 function TopicList({ items, kind }: { items: BriefT['topics']; kind: '需求' | '卡点' }) {
   const label = useProductLabel();
   if (!items.length) return <Empty text={kind === '需求' ? '这段时间没有新的需求话题' : '这段时间没有新的卡点'} />;
@@ -193,30 +205,29 @@ function TopicList({ items, kind }: { items: BriefT['topics']; kind: '需求' | 
   );
 }
 
+/**
+ * 各家在做什么：平铺一条一行，产品名当标签跟在标题后面，和「官方 / 报道」同一套样式。
+ * 原来按产品分组、左边留一列放产品名，一个产品就占掉一整块版面，窄屏更吃亏。
+ */
 function Events({ b }: { b: BriefT }) {
   const label = useProductLabel();
   if (!b.events.length) return <Empty text="这段时间没有产品动作或领域事件" />;
-  const groups = new Map<string, BriefT['events']>();
-  for (const e of b.events) groups.set(e.product, [...(groups.get(e.product) ?? []), e]);
   return (
-    <div className="space-y-4">
-      {[...groups.entries()].map(([p, list]) => (
-        <div key={p} className="grid gap-1 sm:grid-cols-[7rem_minmax(0,1fr)] sm:gap-4">
-          <div className="pt-1"><ProductChip value={p} label={label(p)} small /></div>
-          <ul className="space-y-1.5">
-            {list.map((e, i) => (
-              <li key={i}>
-                <a href={e.url} target="_blank" rel="noopener noreferrer" className="group block rounded-lg py-1 hover:text-fg-primary">
-                  <span className="font-medium leading-snug"><span className="group-hover:underline">{spaced(e.title)}</span><RoleTag role={e.source_role} /></span>
-                  <span className="ml-2 text-xs tabular-nums text-fg-quaternary">{md(e.dt)}</span>
-                  {e.summary && e.summary !== e.title && <span className="mt-0.5 block text-sm text-fg-tertiary line-clamp-2">{spaced(e.summary)}</span>}
-                </a>
-              </li>
-            ))}
-          </ul>
-        </div>
+    <ul className="space-y-2.5">
+      {b.events.map((e, i) => (
+        <li key={i}>
+          <a href={e.url} target="_blank" rel="noopener noreferrer" className="group block rounded-lg hover:text-fg-primary">
+            <span className="font-medium leading-snug">
+              <span className="group-hover:underline">{spaced(e.title)}</span>
+              <ProductTag value={e.product} label={label(e.product)} />
+              <RoleTag role={e.source_role} />
+              <span className="ml-2 align-middle text-xs tabular-nums text-fg-quaternary">{md(e.dt)}</span>
+            </span>
+            {e.summary && e.summary !== e.title && <span className="mt-0.5 block text-sm text-fg-tertiary line-clamp-2">{spaced(e.summary)}</span>}
+          </a>
+        </li>
       ))}
-    </div>
+    </ul>
   );
 }
 
@@ -240,13 +251,16 @@ export function Brief() {
       {!d || !b ? <div className="card p-7"><Loading lines={5} /></div> : (
         <>
           <Hero b={b} d={d} fromReport={fromReport} type={type} />
-          <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-2">
-            <Section title="值得跟进的需求" kicker="用户想要什么" aside={<MoreLink to="/topics">全部</MoreLink>}><TopicList items={demands} kind="需求" /></Section>
-            <Section title="最集中的卡点" kicker="用户在哪里卡住" aside={<MoreLink to="/blockers">全部</MoreLink>}><TopicList items={blockers} kind="卡点" /></Section>
-          </div>
-          <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-            <Section title="各家在做什么" kicker="产品动作 · 领域事件" aside={<MoreLink to="/timeline">时间线</MoreLink>}><Events b={b} /></Section>
-            <Section title="值得学的做法" kicker="别人是怎么做的" aside={<MoreLink to={streamHref(d.period, { signal: '可学做法' })}>更多</MoreLink>}>
+          {/* 两列看板：每张卡片按自己的内容高度排，短的下面直接接下一张，不跟同排的拉齐。
+              窄屏时两个列容器是 display:contents，四张卡片直接成为外层 flex 的子项，order 保证顺序仍是 需求 → 卡点 → 各家 → 做法 */}
+          <div className="mt-5 flex flex-col gap-5 lg:grid lg:grid-cols-2 lg:items-start">
+            <div className="contents lg:flex lg:flex-col lg:gap-5">
+              <Section className="order-1" title="值得跟进的需求" kicker="用户想要什么" aside={<MoreLink to="/topics">全部</MoreLink>}><TopicList items={demands} kind="需求" /></Section>
+              <Section className="order-3" title="各家在做什么" kicker="产品动作 · 领域事件" aside={<MoreLink to="/timeline">时间线</MoreLink>}><Events b={b} /></Section>
+            </div>
+            <div className="contents lg:flex lg:flex-col lg:gap-5">
+            <Section className="order-2" title="最集中的卡点" kicker="用户在哪里卡住" aside={<MoreLink to="/blockers">全部</MoreLink>}><TopicList items={blockers} kind="卡点" /></Section>
+            <Section className="order-4" title="值得学的做法" kicker="别人是怎么做的" aside={<MoreLink to={streamHref(d.period, { signal: '可学做法' })}>更多</MoreLink>}>
               {b.learnables.length ? (
                 <ul className="space-y-3">
                   {b.learnables.map((l, i) => (
@@ -260,6 +274,7 @@ export function Brief() {
                 </ul>
               ) : <Empty text="这段时间没有值得学的做法" />}
             </Section>
+            </div>
           </div>
           <section aria-labelledby="medo-title" className="rise mt-5 rounded-2xl border border-accent/25 bg-accent/5 p-5 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-2">

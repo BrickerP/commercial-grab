@@ -10,6 +10,7 @@ import { StoreService } from '../src/mentions/store.service';
 import { AnalyticsService } from '../src/analytics/analytics.service';
 import { rangeOf } from '../src/http/public.controller';
 import { TasksService } from '../src/tasks/tasks.service';
+import { StrategyService } from '../src/strategy/strategy.service';
 import { label, mention } from '../src/mentions/types';
 import { PROMPT_VERSION } from '../src/labeling/labeling.service';
 
@@ -384,4 +385,12 @@ test('a collect step that failed in the daily run stops alerting once the hourly
   expect((await analytics.pipelineErrors(7)).find((e) => e.step === 'bd_collect')).toMatchObject({ failed_runs: 1, failing_now: true });
   await db.insert('tasks', [run('collecthourly-ok', 'collect_hourly', { x: { sources: {} }, bd_collect: { collected: 7 } }, at(10))]);
   expect((await analytics.pipelineErrors(7)).find((e) => e.step === 'bd_collect')).toMatchObject({ failed_runs: 1, failing_now: false });
+});
+
+test('提示词里的产品清单带上分层', async () => {
+  const lines = await app.get(StrategyService).productLines();
+  expect(lines).toContain('cursor：Cursor（参考）');
+  expect(lines).toContain('lovable：Lovable（竞品）');
+  expect(lines).toContain('webflow：Webflow（相邻赛道）');
+  expect(lines).toContain('（我们自己）');
 });

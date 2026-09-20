@@ -2,10 +2,26 @@
 // 关键词要精确：裸 lovable 是英文常用词，一周 8800 条几乎全是噪音；用域名和带产品限定的词组。
 // Reddit 主要按社区发现：按关键词发现的帖子只有约 30% 正文含品牌词，按社区拉最新帖 10/10 相关（2026-09-17 实测）。
 // 官号 handle 以 X counts 接口实测为准（2026-09-17）。信息源在 2026-09-17 逐个探测过可达性，403 / 404 的没收。
-import type { Budget, Product, Source, SourceType } from '@medo-radar/shared';
+import type { Budget, Product, ProductTier, Source, SourceType } from '@medo-radar/shared';
 
 const P = (name: string, label: string, aliases: string[], website: string, extra: Partial<Product> = {}): Product =>
-  ({ name, label, is_own: false, enabled: true, aliases, website, note: '', ...extra });
+  ({ name, label, is_own: false, enabled: true, tier: TIER_SEED[name] ?? 'reference', aliases, website, note: '', ...extra });
+
+/**
+ * 产品分层的出厂值。也用于给早于分层功能的存量策略补默认值（2026-09-20 加分层时线上已有 26 个产品）。
+ * 认不出的按参考算：新产品在被人工归类之前不该挤掉竞品的版面。
+ */
+export const TIER_SEED: Record<string, ProductTier> = {
+  medo: 'competitor',
+  // 竞品：一句话 / 对话式生成应用、网站、小程序
+  lovable: 'competitor', bolt: 'competitor', v0: 'competitor', replit: 'competitor', base44: 'competitor', manus: 'competitor',
+  emergent: 'competitor', softgen: 'competitor', tempo: 'competitor', rork: 'competitor', magicpatterns: 'competitor', 'figma-make': 'competitor',
+  // 相邻赛道：无代码建站 / 应用搭建，抢同一批用户但路径不同
+  webflow: 'adjacent', framer: 'adjacent', bubble: 'adjacent', glide: 'adjacent', softr: 'adjacent',
+  // 参考：面向开发者的编码 Agent / IDE / CLI
+  cursor: 'reference', 'claude-code': 'reference', codex: 'reference', opencode: 'reference', copilot: 'reference',
+  windsurf: 'reference', kiro: 'reference', 'gemini-cli': 'reference',
+};
 
 export const DEFAULT_PRODUCTS: Product[] = [
   P('medo', 'MeDo', ['medo.dev', 'medo ai', 'miaoda', '秒哒'], 'https://medo.dev', { is_own: true }),

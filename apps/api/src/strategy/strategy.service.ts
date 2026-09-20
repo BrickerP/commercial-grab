@@ -1,19 +1,20 @@
 // 策略（白盒配置）：产品名单 / 信息源 / 预算 / 提示词。每次改动写一行 strategy_versions（含完整快照，可回滚），读取取最新版本。
 // 提案（proposals）：复盘 Agent 或人提出的改动，批准时通过 applyChanges 落成新版本。Agent 永远不能自己批准。
 import { Inject, Injectable } from '@nestjs/common';
-import { PROMPT_FILES, PROMPT_NAMES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type Change, type Product, type Proposal, type Source, type Strategy, type StrategyKey, type StrategyVersion } from '@medo-radar/shared';
+import { PRODUCT_TIERS, PRODUCT_TIER_LABEL, PROMPT_FILES, PROMPT_NAMES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type Change, type Product, type ProductTier, type Proposal, type Source, type Strategy, type StrategyKey, type StrategyVersion } from '@medo-radar/shared';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc, newRunId } from '../common/util';
 import { APP_CONFIG, type AppConfig } from '../config/config';
-import { DEFAULT_BUDGET, DEFAULT_PRODUCTS, DEFAULT_SOURCES } from './defaults';
+import { DEFAULT_BUDGET, DEFAULT_PRODUCTS, DEFAULT_SOURCES, TIER_SEED } from './defaults';
 
 export { PROMPT_FILES };
 
 export const ProductSchema = z.object({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/), label: z.string().min(1).max(60), is_own: z.boolean().default(false), enabled: z.boolean().default(true),
+  tier: z.enum(PRODUCT_TIERS).default('reference'),
   aliases: z.array(z.string().min(1).max(60)).default([]), website: z.string().max(200).default(''), note: z.string().max(500).default(''),
 });
 export const SourceSchema = z.object({
@@ -22,6 +23,11 @@ export const SourceSchema = z.object({
   schedule: z.enum(['hourly', 'daily']).default('daily'), note: z.string().max(500).default(''), added_by: z.string().max(64).default(''), added_at: z.string().max(32).default(''),
 });
 const REQUIRED_PARAM: Record<string, string | null> = { x_search: 'query', x_account: 'handle', reddit_subreddit: 'subreddit', reddit_keyword: 'keyword', hn_query: 'query', feed: 'url', changelog: 'url', producthunt: null };
+/** 分层是后加的字段：存量策略的快照里没有，按出厂值补上（认不出的按参考），不用改库也不用人工重存一次。 */
+export function withTierDefaults(products: Product[]): Product[] {
+  return products.map((p) => (p.tier ? p : { ...p, tier: TIER_SEED[p.name] ?? 'reference' }));
+}
+
 export function validateSource(s: Source): string | null {
   const p = REQUIRED_PARAM[s.type];
   if (p && !s.params[p]) return `${s.type} 需要参数 ${p}`;
@@ -52,7 +58,7 @@ export class StrategyService {
       await this.initOnce;
       return s;
     }
-    const s: Strategy = { products: got.products, sources: got.sources, budget: { ...DEFAULT_BUDGET, ...got.budget }, prompts: got.prompts ?? {} };
+    const s: Strategy = { products: withTierDefaults(got.products), sources: got.sources, budget: { ...DEFAULT_BUDGET, ...got.budget }, prompts: got.prompts ?? {} };
     this.cache = { at: Date.now(), s };
     return s;
   }
@@ -74,8 +80,10 @@ export class StrategyService {
 
   /** 提示词里 {{PRODUCTS}} 的渲染。打标与评测必须用同一份写法，否则评出来的差异里混着名单格式的差异。 */
   async productLines(): Promise<string> {
-    return (await this.products(false)).map((p) => `- ${p.name}：${p.label}${p.is_own ? '（我们自己）' : ''}，别名 ${p.aliases.join(' / ') || '无'}`).join('\n');
+    return (await this.products(false)).map((p) => `- ${p.name}：${p.label}${p.is_own ? '（我们自己）' : `（${PRODUCT_TIER_LABEL[p.tier]}）`}，别名 ${p.aliases.join(' / ') || '无'}`).join('\n');
   }
+  /** 产品 slug → 分层。名单外的 brand 用 tierOfBrand 兜底。 */
+  async tierMap(): Promise<Map<string, ProductTier>> { return new Map((await this.products(false)).map((p) => [p.name, p.tier])); }
 
   promptDefault(name: string): string {
     const file = (PROMPT_FILES as Record<string, string | undefined>)[name];

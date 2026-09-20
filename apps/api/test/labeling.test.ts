@@ -11,7 +11,10 @@ import { decodeEntities } from '@medo-radar/shared';
 import { SessionService } from '../src/http/session.service';
 import { FIRST_RUN_HOURS, XService, xQuery, type XApi } from '../src/collectors/x.service';
 import { capImpact, isOfficialSource, LabelBatchSchema, LabelingService, RULE_MODEL, rulePrefilter, toLabel } from '../src/labeling/labeling.service';
-import { HOT_MIN_REACH, VALUE_MIN, reachScore, valueScore } from '@medo-radar/shared';
+import { HOT_MIN_REACH, REFERENCE_MAX, VALUE_MIN, reachScore, tierOfBrand, tierWeight, valueScore } from '@medo-radar/shared';
+import { quota } from '../src/digest/digest.service';
+import { TIER_SEED } from '../src/strategy/defaults';
+import { withTierDefaults } from '../src/strategy/strategy.service';
 import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
 import { StrategyService } from '../src/strategy/strategy.service';
@@ -59,6 +62,46 @@ test('热度分按数量级分档，价值分低于阈值的不进首页', () =>
   expect(valueScore({ useful: true, impact: 3, reach: 0, source_role: 'user' })).toBeLessThan(VALUE_MIN);
   expect(valueScore({ useful: true, impact: 6, reach: 0, source_role: 'official', module: '计费与额度' })).toBe(9);
   expect(valueScore({ useful: true, impact: 9, reach: 6, source_role: 'promo' })).toBe(0);
+});
+
+test('产品分层：竞品加分、参考不加分，名单外的按领域/参考兜底', () => {
+  // MeDo 做的是「一句话生成应用」，所以生成类产品是竞品，编码 Agent / IDE 只是参考
+  expect(TIER_SEED.lovable).toBe('competitor');
+  expect(TIER_SEED.replit).toBe('competitor');
+  expect(TIER_SEED.webflow).toBe('adjacent');
+  expect(TIER_SEED.cursor).toBe('reference');
+  expect(TIER_SEED['claude-code']).toBe('reference');
+  expect(tierWeight('competitor')).toBe(2);
+  expect(tierWeight('adjacent')).toBe(1);
+  expect(tierWeight('reference')).toBe(0);
+  expect(tierWeight(undefined)).toBe(0);
+  const byName = new Map([['lovable', 'competitor' as const], ['cursor', 'reference' as const]]);
+  expect(tierOfBrand('lovable', byName)).toBe('competitor');
+  expect(tierOfBrand('industry', byName)).toBe('adjacent');   // 领域整体按相邻
+  expect(tierOfBrand('某个新产品', byName)).toBe('reference'); // 没归类的新产品不该挤掉竞品
+  // 同样的内容，竞品排在参考前面；分层只加分，不放宽热点门槛
+  const same = { useful: true, impact: 4, reach: 2, source_role: 'user' };
+  expect(valueScore({ ...same, tier: 'competitor' })).toBeGreaterThan(valueScore({ ...same, tier: 'reference' }));
+  expect(valueScore({ useful: true, impact: 2, reach: 0, source_role: 'user', tier: 'competitor' })).toBeLessThan(VALUE_MIN + 2);
+});
+
+test('配额：参考类最多占 N 条，名额没用完时后面的照常补进来', () => {
+  const rows = [{ t: 'r', i: 1 }, { t: 'r', i: 2 }, { t: 'r', i: 3 }, { t: 'c', i: 4 }, { t: 'r', i: 5 }, { t: 'c', i: 6 }];
+  const ref = (x: { t: string }) => x.t === 'r';
+  expect(quota(rows, ref, 2, 4).map((x) => x.i)).toEqual([1, 2, 4, 6]);      // 第 3 条参考类被跳过，竞品补上
+  expect(quota(rows, ref, 0, 3).map((x) => x.i)).toEqual([4, 6]);            // 配额为 0 时参考类全不进
+  expect(quota(rows, ref, 9, 3).map((x) => x.i)).toEqual([1, 2, 3]);         // 配额够大时就是普通截断
+  expect(quota([], ref, 2, 5)).toEqual([]);
+  expect(REFERENCE_MAX).toEqual({ topics: 2, events: 3, learnables: 2 });
+});
+
+test('分层上线前存下来的策略：读出来时按出厂值补分层，已有的不动', () => {
+  const legacy = [{ name: 'lovable' }, { name: 'cursor' }, { name: 'webflow' }, { name: '某个没见过的' }, { name: 'bolt', tier: 'reference' }]
+    .map((p) => ({ label: p.name, is_own: false, enabled: true, aliases: [], website: '', note: '', ...p })) as Parameters<typeof withTierDefaults>[0];
+  expect(withTierDefaults(legacy).map((p) => [p.name, p.tier])).toEqual([
+    ['lovable', 'competitor'], ['cursor', 'reference'], ['webflow', 'adjacent'], ['某个没见过的', 'reference'],
+    ['bolt', 'reference'],   // 人工改过的分层不会被出厂值盖掉
+  ]);
 });
 
 test('label schema is lenient and toLabel maps aliases', () => {
