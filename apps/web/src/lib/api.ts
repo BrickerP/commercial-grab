@@ -1,5 +1,5 @@
 // MeDo 雷达 前端数据层：所有请求走同源 /api，写接口带 cookie。类型与枚举来自 @medo-radar/shared。
-import type { AuditReport, Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Product, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic } from '@medo-radar/shared';
+import type { AuditReport, Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Product, Proposal, QualityDrift, Report, Source, SourceStat, StrategyVersion, Task, Topic } from '@medo-radar/shared';
 export type { Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Product, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic };
 
 export class ApiError extends Error { status: number; constructor(status: number, msg: string) { super(msg); this.status = status; } }
@@ -36,7 +36,7 @@ export const api = {
   reports: (report_type = '') => call<{ items: Report[] }>(`/api/reports?${qs({ report_type })}`),
   usage: () => call<UsageView>('/api/admin/usage'),
   strategy: () => call<StrategyView>('/api/strategy'),
-  proposals: (status = '') => call<{ items: Proposal[]; last_review: { at: string; assessment: string } | null; last_audit?: AuditReport | null }>(`/api/admin/proposals?${qs({ status })}`),
+  proposals: (status = '') => call<{ items: Proposal[]; last_review: { at: string; assessment: string } | null; last_audit?: AuditReport | null; quality?: QualityDrift }>(`/api/admin/proposals?${qs({ status })}`),
   tasks: (p: { limit?: number; kind?: string } = {}) => call<{ items: Task[]; running: string[] }>(`/api/admin/tasks?${qs(p)}`),
   submitFeedback: (b: { kind: FeedbackKind; text: string; url?: string; contact?: string; website?: string }) => post<{ ok: boolean }>('/api/feedback', b),
   feedback: (status = '') => call<{ items: Feedback[]; pending: number }>(`/api/admin/feedback?${qs({ status })}`),

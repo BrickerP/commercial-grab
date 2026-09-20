@@ -5,7 +5,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { FeedbackDialog } from '../components/FeedbackDialog';
 import { Markdown } from '../components/Markdown';
 import { Empty, ErrorBox, Loading, Modal, Page, Section, Select, Stat, Tabs } from '../components/ui';
-import type { AuditReport } from '@medo-radar/shared';
+import type { AuditReport, QualityDrift } from '@medo-radar/shared';
 import { api, SOURCE_TYPE_LABEL, SOURCE_TYPES, type Change, type Feedback, type Product, type Proposal, type Source, type SourceStat, type StrategyView } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDateTime, fmtUsd, pct } from '../lib/format';
@@ -285,6 +285,32 @@ function AuditSection({ a }: { a: AuditReport }) {
   );
 }
 
+const ratePct = (x: number) => `${(x * 100).toFixed(1)}%`;
+/** 变化超过 5 个百分点才提示，避免小样本抖动天天标红。 */
+function DriftCell({ label, now, prev, hint }: { label: string; now: number; prev?: number; hint: string }) {
+  const delta = prev === undefined ? 0 : now - prev, moved = Math.abs(delta) >= 0.05;
+  return (
+    <div className="min-w-0">
+      <dt className="text-xs text-fg-tertiary">{label}</dt>
+      <dd className="mt-1 text-xl font-semibold tabular-nums">{ratePct(now)}</dd>
+      <dd className={`mt-0.5 text-xs ${moved ? 'font-medium text-danger' : 'text-fg-tertiary'}`}>{prev === undefined ? hint : `前 7 天 ${ratePct(prev)}${moved ? `，${delta > 0 ? '升' : '降'}了 ${(Math.abs(delta) * 100).toFixed(1)} 个点` : ''}`}</dd>
+    </div>
+  );
+}
+function QualitySection({ q }: { q: QualityDrift }) {
+  return (
+    <Section title="模型判断有没有在漂" kicker={`近 ${q.days} 天 ${q.now.labeled} 条 · 对比前 ${q.days} 天 ${q.prev.labeled} 条`}>
+      <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+        <DriftCell label="相关率" now={q.now.relevant_rate} prev={q.prev.relevant_rate} hint="" />
+        <DriftCell label="有用率（相关里）" now={q.now.useful_rate} prev={q.prev.useful_rate} hint="" />
+        <DriftCell label="人工改过的比例" now={q.now.override_rate} prev={q.prev.override_rate} hint="" />
+        <DriftCell label="需求与卡点里只有 1 条的话题" now={q.pain_singleton_rate} hint={`共 ${q.pain_topics} 个话题，越高说明归并越碎`} />
+      </dl>
+      <p className="mt-3 text-xs text-fg-tertiary">相关率或有用率突然变化，多半是信息源或提示词出了问题；人工改得多，说明模型判得不准。</p>
+    </Section>
+  );
+}
+
 function ProposalsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
   const q = useQuery({ queryKey: ['proposals'], queryFn: () => api.proposals() });
   const items = q.data?.items ?? [];
@@ -293,6 +319,7 @@ function ProposalsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
     <div className="space-y-5">
       {q.data?.last_review && <Section title="上一次复盘怎么说" kicker={`复盘 Agent · ${fmtDateTime(q.data.last_review.at)}`}><Markdown text={q.data.last_review.assessment} /></Section>}
       {admin && q.data?.last_audit && <AuditSection a={q.data.last_audit} />}
+      {admin && q.data?.quality && <QualitySection q={q.data.quality} />}
       {q.error && <ErrorBox error={q.error} />}
       <div>
         <h3 className="mb-3 text-lg font-semibold">待审批（{pending.length}）</h3>

@@ -1,6 +1,6 @@
 // 查询与聚合：网页、简报、复盘共用。人工覆盖优先于 AI 标签，在 SQL 里合并；话题归属 join 进来。
 import { Injectable } from '@nestjs/common';
-import type { Overview, SourceStat } from '@medo-radar/shared';
+import type { Overview, QualityDrift, QualityWindow, SourceStat } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { chDateTime, esc } from '../common/util';
 
@@ -167,6 +167,28 @@ export class AnalyticsService {
       ORDER BY v.impact DESC, m.published_at DESC LIMIT ${Math.trunc(limit)}`);
   }
 
+  /**
+   * 漂移指标：近 N 天对比再往前 N 天（按发布时间）。人工改得多 = 模型判得不准；相关率 / 有用率骤变 = 信息源或提示词出了问题；
+   * 需求与卡点的单条话题占比高 = 归并在碎（产品动作、可学做法天然一事一话题，不算）。
+   */
+  async qualityDrift(days = 7): Promise<QualityDrift> {
+    const d = this.d, n = Math.trunc(days);
+    const rows = await this.db.query<Row>(`SELECT if(m.published_at >= now() - INTERVAL ${n} DAY, 'now', 'prev') AS w, count() AS labeled, countIf(v.relevant = 1) AS relevant,
+        countIf(v.relevant = 1 AND v.useful = 1) AS useful, countIf((m.platform, m.external_id) IN (SELECT platform, external_id FROM ${d}.label_overrides)) AS overridden
+      FROM ${d}.mentions AS m INNER JOIN ${this.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
+      WHERE m.published_at >= now() - INTERVAL ${n * 2} DAY GROUP BY w`);
+    const win = (w: string): QualityWindow => {
+      const r = rows.find((x) => x.w === w), labeled = Number(r?.labeled ?? 0), relevant = Number(r?.relevant ?? 0);
+      return { labeled, relevant_rate: rate(relevant, labeled), useful_rate: rate(Number(r?.useful ?? 0), relevant), override_rate: rate(Number(r?.overridden ?? 0), labeled) };
+    };
+    const t = (await this.db.query<Row>(`SELECT count() AS topics, countIf(a.c = 1) AS singles
+      FROM (SELECT topic_id, count() AS c FROM ${this.assignmentsSql()} WHERE topic_id != '' GROUP BY topic_id) AS a
+      INNER JOIN (SELECT topic_id, argMax(kind, updated_at) AS topic_kind, argMax(merged_into, updated_at) AS mi FROM ${d}.topics GROUP BY topic_id) AS t ON t.topic_id = a.topic_id
+      WHERE t.mi = '' AND t.topic_kind IN ('需求', '卡点')`))[0];
+    const topics = Number(t?.topics ?? 0);
+    return { days: n, now: win('now'), prev: win('prev'), pain_topics: topics, pain_singleton_rate: rate(Number(t?.singles ?? 0), topics) };
+  }
+
   /** 近几天采集步骤级的报错，按步骤汇总；failing_now = 最近一轮还在报。 */
   async pipelineErrors(days = 7): Promise<{ step: string; failed_runs: number; last_error: string; last_error_at: string; failing_now: boolean }[]> {
     const runs = await this.db.query<Row>(`SELECT argMax(kind, updated_at) AS task_kind, argMax(output, updated_at) AS output, min(started_at) AS started FROM ${this.d}.tasks
@@ -229,3 +251,5 @@ export function sourceErrors(o: unknown, out: [string, string][] = []): [string,
   for (const [k, v] of Object.entries(o as Record<string, unknown>)) if (k !== 'sources' && v && typeof v === 'object') sourceErrors(v, out);
   return out;
 }
+
+function rate(a: number, b: number): number { return b ? Math.round((a / b) * 1000) / 1000 : 0; }

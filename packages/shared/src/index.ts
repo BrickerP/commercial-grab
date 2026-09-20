@@ -135,6 +135,9 @@ export type Brief = {
 /** 质检结果：热点里「只读标题会误解原文」的疑似条目，管理员可以一键采纳改写。 */
 export type AuditSuspect = { id: string; platform: string; external_id: string; url: string; topic: string; problem: string; fix: string; source_role: string };
 export type AuditReport = { at: string; checked: number; suspects: AuditSuspect[] };
+/** 判断质量的漂移指标：近 N 天对比再往前 N 天。比率都是 0～1。 */
+export type QualityWindow = { labeled: number; relevant_rate: number; useful_rate: number; override_rate: number };
+export type QualityDrift = { days: number; now: QualityWindow; prev: QualityWindow; pain_topics: number; pain_singleton_rate: number };
 export type Feedback = {
   feedback_id: string; kind: FeedbackKind; text: string; url: string; contact: string; status: (typeof FEEDBACK_STATUS)[number];
   note: string; handled_by: string; created_at: string; updated_at: string;

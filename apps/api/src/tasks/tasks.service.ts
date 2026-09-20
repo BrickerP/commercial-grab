@@ -57,6 +57,20 @@ export class TasksService {
     body().catch(() => undefined);
     return { run_id: state.runId, output: null as T, cost_usd: 0, ms: 0, detached: true };
   }
+  /**
+   * 线上单副本 Recreate：进程起来时库里还标着 running、且开始时间早于本进程的，一定是被上次重启打断的。
+   * 不收尾的话任务页会永远显示「运行中」。只改状态，不动它已经写下的产物。
+   */
+  async sweepInterrupted(before: Date): Promise<number> {
+    const cut = before.toISOString().slice(0, 23).replace('T', ' ');
+    const rows = (await this.list(1000)).filter((t) => t.status === 'running' && String(t.started_at) < cut);
+    if (!rows.length) return 0;
+    const now = new Date();
+    await this.db.insert('tasks', rows.map((t) => ({ run_id: t.run_id, kind: t.kind, status: 'failed', trigger: t.trigger, input: t.input, output: t.output,
+      error: '进程重启，任务被中断', cost_usd: t.cost_usd, tokens_in: t.tokens_in, tokens_out: t.tokens_out, started_at: t.started_at, finished_at: now, updated_at: now })));
+    return rows.length;
+  }
+
   /** LLM 费用按当前预算里的单价算（state.cost_usd 还含采集费用，不能直接用）；缓存命中的输入按缓存价。 */
   private llmCost(s: RunState): number { return this.llm.cost(s.tokens_in, s.tokens_out, s.cached_in); }
 

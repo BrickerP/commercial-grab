@@ -9,6 +9,7 @@ import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { StoreService } from '../src/mentions/store.service';
 import { AnalyticsService } from '../src/analytics/analytics.service';
 import { rangeOf } from '../src/http/public.controller';
+import { TasksService } from '../src/tasks/tasks.service';
 import { label, mention } from '../src/mentions/types';
 import { PROMPT_VERSION } from '../src/labeling/labeling.service';
 
@@ -353,4 +354,24 @@ test('static cache: hashed assets immutable, other files and index revalidate', 
     if (prev === undefined) delete process.env.MEDO_RADAR_WEB_DIST; else process.env.MEDO_RADAR_WEB_DIST = prev;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('tasks cut off by a restart stop showing as running', async () => {
+  const db = app.get(ClickHouseService), tasks = app.get(TasksService);
+  const old = new Date(Date.now() - 3600_000), boot = new Date(Date.now() - 60_000);
+  const row = (run_id: string, started_at: Date) => ({ run_id, kind: 'cluster', status: 'running', trigger: 'schedule', input: '{}', output: '{}', error: '', cost_usd: 0, tokens_in: 0, tokens_out: 0, started_at, finished_at: null, updated_at: started_at });
+  await db.insert('tasks', [row('cluster-orphan', old), row('cluster-live', new Date())]);
+  expect(await tasks.sweepInterrupted(boot)).toBe(1);
+  expect(await tasks.get('cluster-orphan')).toMatchObject({ status: 'failed', error: '进程重启，任务被中断' });
+  expect((await tasks.get('cluster-live'))?.status).toBe('running');   // 本进程自己起的任务不能被误杀
+  expect(await tasks.sweepInterrupted(boot)).toBe(0);
+});
+
+test('quality drift compares the last 7 days with the 7 before, and counts singleton pain topics', async () => {
+  const q = (await request(srv()).get('/api/admin/proposals').set('Cookie', cookie)).body.quality;
+  expect(q.days).toBe(7);
+  expect(q.now.labeled).toBeGreaterThan(0);
+  for (const w of [q.now, q.prev]) for (const k of ['relevant_rate', 'useful_rate', 'override_rate']) { expect(w[k]).toBeGreaterThanOrEqual(0); expect(w[k]).toBeLessThanOrEqual(1); }
+  expect(q.now.override_rate).toBeGreaterThan(0);   // 前面的用例改过标签
+  expect(q.pain_singleton_rate).toBeLessThanOrEqual(1);
 });
