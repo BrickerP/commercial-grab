@@ -5,7 +5,7 @@ import { SOURCE_PROVIDER, type Change, type Source } from '@medo-radar/shared';
 import { z } from 'zod';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { FeedbackService } from '../feedback/feedback.service';
-import { LlmService } from '../llm/llm.service';
+import { EFFORT_MID, LlmService } from '../llm/llm.service';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
 
@@ -44,7 +44,7 @@ export class ReviewService {
   async run(by = 'agent:review', days = 7): Promise<Record<string, unknown>> {
     const input = await this.input(days);
     const template = await this.strategy.prompt('review');
-    const r = await this.llm.object(ReviewSchema, template, JSON.stringify(input), { maxOutputTokens: 16000, task: 'review', thinking: 'max' });
+    const r = await this.llm.object(ReviewSchema, template, JSON.stringify(input), { maxOutputTokens: 16000, task: 'review', thinking: EFFORT_MID });
     const created: string[] = [], rejected: string[] = [];
     for (const p of r.value.proposals.slice(0, 5)) {
       try {

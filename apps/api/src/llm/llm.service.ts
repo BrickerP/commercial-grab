@@ -20,14 +20,23 @@ import type { z } from 'zod';
 import { APP_CONFIG, type AppConfig } from '../config/config';
 import { TaskContext } from '../tasks/task-context';
 
-/** 思考档位。DeepSeek V4 只有这三档，没有「中级」：low 会被降级、medium 会被抬成 high。 */
-export type LlmEffort = 'off' | 'high' | 'max';
+/** 思考档位。off 是关掉思考；其余是 DeepSeek V4 认的三个强度档，写 medium 会被 SDK 抬成 high。 */
+export type LlmEffort = 'off' | 'low' | 'high' | 'max';
+/**
+ * 默认档位的定档规则（换模型时按这条重新推一次，不要凭感觉调）：
+ * 在模型提供的「思考强度」档位里取中位，不取最高档 ——
+ * 只有 2 档就取最低档；超过 2 档取中间档，奇数取正中间，偶数取偏低的那一档。
+ *
+ * DeepSeek V4（deepseek-flash）的强度档是 low / high / max 三档（「不思考」是开关，不算强度档），
+ * 3 是奇数，正中间是 high。所以本项目最高只用到 high，不用 max。
+ */
+export const EFFORT_MID: LlmEffort = 'high';
 export type LlmUsage = { model: string; tokens_in: number; cached_in: number; tokens_out: number; reasoning_out: number; cost_usd: number; ms: number };
 export type LlmResult<T> = { value: T; usage: LlmUsage };
 /** 单价口径：DeepSeek 非峰值 · 缓存未命中。峰值（UTC 工作日 01:00-04:00、06:00-10:00）是两倍，我们的定时任务基本都在非峰值。 */
 export type LlmPrice = { in_per_1m: number; out_per_1m: number; cache_in_per_1m: number };
 /** thinking：默认 off（打标这类抽取任务开了只会把输出额度让给思考）；归并 / 简报用 high，复盘用 max。 */
-export type LlmOpts = { maxOutputTokens?: number; temperature?: number; task?: string; thinking?: LlmEffort };
+export type LlmOpts = { maxOutputTokens?: number; temperature?: number; task?: string; thinking?: LlmEffort; model?: string };
 /** 一次调用的流水，落 llm_calls 表。 */
 export type LlmCall = LlmUsage & { task: string; effort: LlmEffort; attempt: number; outcome: 'ok' | 'ok_loose' | 'error'; prompt_sha: string; warnings: string; error: string };
 
@@ -86,8 +95,9 @@ export class LlmService implements LlmApi {
   }
 
   async object<T>(schema: z.ZodType<T>, system: string, user: string, opts: LlmOpts = {}): Promise<LlmResult<T>> {
-    const main = this.cfg.MEDO_RADAR_LLM_MODEL;
-    const fallback = this.cfg.MEDO_RADAR_LLM_FALLBACK_MODEL || main;
+    // model 由评测按调用覆盖：将来有更强的模型时用它当标注员或裁判，业务链路不传
+    const main = opts.model || this.cfg.MEDO_RADAR_LLM_MODEL;
+    const fallback = opts.model || this.cfg.MEDO_RADAR_LLM_FALLBACK_MODEL || main;
     const effort: LlmEffort = opts.thinking ?? 'off';
     const sha = createHash('sha1').update(system).digest('hex').slice(0, 8);
     const plan = [main, main, fallback];

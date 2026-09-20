@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { AnalyticsService, type Range } from '../analytics/analytics.service';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc, sha1 } from '../common/util';
-import { LlmService } from '../llm/llm.service';
+import { EFFORT_MID, LlmService } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
 
 const ClusterSchema = z.object({ items: z.array(z.object({ id: z.string(), topic_id: z.string().catch('new'), title: z.string().catch(''), description: z.string().catch('') })) });
@@ -106,7 +106,7 @@ export class TopicsService {
         const existingIds = new Set(existing.map((t) => t.topic_id));
         const user = `已有话题：\n${existing.map((t) => `- ${t.topic_id} | ${t.title_override || t.title}`).join('\n') || '（无）'}\n\n新条目：\n${JSON.stringify(batch.map((r) => ({ id: `${r.platform}:${r.external_id}`, topic: r.topic, summary: r.summary_zh, products: [r.brand, ...(r.products as string[] ?? [])].filter((x) => x && x !== 'other') })))}`;
         try {
-          const r = await this.llm.object(ClusterSchema, template.replace('{{KIND}}', kind), user, { maxOutputTokens: Math.min(32000, 200 * batch.length + 8000), task: 'cluster', thinking: 'high' });
+          const r = await this.llm.object(ClusterSchema, template.replace('{{KIND}}', kind), user, { maxOutputTokens: Math.min(32000, 200 * batch.length + 8000), task: 'cluster', thinking: EFFORT_MID });
           const byId = new Map(batch.map((x) => [`${x.platform}:${x.external_id}`, x]));
           const now = new Date();
           const assigns: Row[] = [], newTopics = new Map<string, Row>();
@@ -166,7 +166,7 @@ export class TopicsService {
       const byId = new Map(topics.map((t) => [t.topic_id, t]));
       const user = JSON.stringify(topics.map((t) => ({ id: t.topic_id, title: t.title_override || t.title, description: t.description.slice(0, 120), count: t.mention_count, products: t.products.slice(0, 4) })));
       try {
-        const r = await this.llm.object(ConsolidateSchema, template.replace(/\{\{KIND\}\}/g, kind), user, { maxOutputTokens: 24000, task: 'consolidate', thinking: 'high' });
+        const r = await this.llm.object(ConsolidateSchema, template.replace(/\{\{KIND\}\}/g, kind), user, { maxOutputTokens: 24000, task: 'consolidate', thinking: EFFORT_MID });
         stats.kinds++;
         const used = new Set<string>();
         const plan: { target: string; members: string[]; title: string }[] = [];

@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { AnalyticsService, type Range } from '../analytics/analytics.service';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { chDateTime, esc } from '../common/util';
-import { LlmService } from '../llm/llm.service';
+import { EFFORT_MID, LlmService } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { TopicsService } from '../topics/topics.service';
 
@@ -96,7 +96,7 @@ export class DigestService {
     if (brief.counts.relevant === 0) { markdown = '这段时间没有抓到相关内容。'; }
     else {
       // 开着 thinking 时思考会吃掉输出额度，JSON 可能在写正文前被截断（宽松解析只救回标题和要点）：正文为空就关掉 thinking 再来一次
-      let r = await this.llm.object(DigestSchema, template, JSON.stringify(input), { maxOutputTokens: 32000, task: 'digest', thinking: 'high' });
+      let r = await this.llm.object(DigestSchema, template, JSON.stringify(input), { maxOutputTokens: 32000, task: 'digest', thinking: EFFORT_MID });
       if (!r.value.markdown.trim()) r = await this.llm.object(DigestSchema, template, JSON.stringify(input), { maxOutputTokens: 32000, temperature: 0.3, task: 'digest', thinking: 'off' });
       // 仍然没有正文就让任务失败，不拿半截结果覆盖上一份完整报告
       if (!r.value.markdown.trim()) throw new Error('简报正文为空（模型输出可能被截断），保留上一份报告');

@@ -1,7 +1,9 @@
 // LLM 入口的行为：思考档位怎么发出去、三种失败怎么重试、每次调用是否都留下流水。全部不出网（覆盖 generate）。
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { z } from 'zod';
 import { NoObjectGeneratedError } from 'ai';
-import { classifyErr, extractJson, LlmService, warnLine, type GenArgs, type GenResult } from '../src/llm/llm.service';
+import { classifyErr, EFFORT_MID, extractJson, LlmService, warnLine, type GenArgs, type GenResult } from '../src/llm/llm.service';
 import { TaskContext, newRunState } from '../src/tasks/task-context';
 import type { AppConfig } from '../src/config/config';
 
@@ -92,6 +94,19 @@ test('宽松解析救回的调用记成 ok_loose', async () => {
   const r = await inRun(ctx, () => llm.object(Schema, 's', 'u'));
   expect(r.value.value).toEqual({ ok: true });
   expect(r.state.calls.map((c) => c.outcome)).toEqual(['ok_loose']);
+});
+
+test('定档规则：deepseek-flash 的 low / high / max 三档取正中间，且没有环节用 max', () => {
+  expect(EFFORT_MID).toBe('high');
+  const dir = join(__dirname, '..', 'src');
+  const hits: string[] = [];
+  for (const f of readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
+    if (!f.endsWith('.service.ts')) continue;
+    const body = readFileSync(join(dir, f), 'utf8');
+    // 业务调用点只允许 'off' 或 EFFORT_MID；评测服务的档位来自命令行，不算
+    if (!f.includes('evals/') && /thinking: '(low|high|max)'/.test(body)) hits.push(f);
+  }
+  expect(hits).toEqual([]);
 });
 
 test('错误分类：429 / 5xx / 超时 / 其他', () => {
