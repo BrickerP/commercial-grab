@@ -2,6 +2,7 @@
 // hourly：自家产品的 X 源 + 收 Bright Data 快照 + 打标 + 归并。
 // daily：全部每日源（X 竞品 / 官号、Reddit 触发、HN、PH、更新页）+ 等快照 + 打标 + 归并。
 // morning：收快照 + 打标 + 归并 + 话题去重 + 日报 + 近 7 天简报 + 复盘。
+import { PROMPT_VERSION } from '@medo-radar/shared';
 import { Injectable, Logger } from '@nestjs/common';
 import type { Source } from '@medo-radar/shared';
 import { BrightDataService } from '../collectors/brightdata.service';
@@ -97,10 +98,20 @@ export class PipelineService {
       });
       case 'label': return run(() => this.labeling.labelPending(params.max_batches ? Number(params.max_batches) : undefined));
       case 'cluster': return run(() => this.topics.clusterPending('agent:cluster', params.max_batches ? Number(params.max_batches) : 20));
-      case 'consolidate': return run(() => this.topics.consolidate(`agent:consolidate`, params.per_kind ? Math.min(400, Number(params.per_kind)) : 250));
+      case 'consolidate': return run(() => this.topics.consolidate(`agent:consolidate`, params.per_kind ? Math.min(400, Number(params.per_kind)) : 350));
       case 'digest': return run(() => this.digest.build('daily', params.day ? new Date(String(params.day) + 'T00:00:00Z') : new Date()));
       case 'weekly_digest': return run(() => this.digest.build('weekly', params.day ? new Date(String(params.day) + 'T00:00:00Z') : new Date()));
       case 'review': return run(() => this.review.run(`agent:review`, params.days ? Number(params.days) : 7));
+      case 'recluster': return run(async () => {
+        // 换了打标提示词之后用：等标签重洗完再跑。放掉归属 → 反复归并直到没有待归并的 → 去重
+        const remaining = await this.store.unlabeledCount(PROMPT_VERSION);
+        if (remaining > 0 && !params.force) throw new Error(`还有 ${remaining} 条没按新提示词打标，先跑 label；确认要用旧标签重新归并的话传 force`);
+        const out: Record<string, unknown> = { release: await this.topics.recluster() };
+        const rounds: unknown[] = [];
+        for (let i = 0; i < 6; i++) { const r = await this.topics.clusterPending('agent:cluster', 20); rounds.push(r); if (Number(r.pending) < 800 || !Number(r.assigned)) break; } // 一轮最多 800 条；不足 800 说明已经清空，没有进展也停
+        out.cluster = rounds; out.consolidate = await this.topics.consolidate();
+        return out;
+      });
       case 'audit': return run(() => this.review.audit(params.days ? Number(params.days) : 2, params.sample ? Math.min(60, Number(params.sample)) : 20));
       case 'pipeline': return run(async () => ({ label: await this.labeling.labelPending(), cluster: await this.topics.clusterPending() }));
       default: throw new Error(`未知任务 ${kind}`);

@@ -16,7 +16,7 @@ import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
 import { StrategyService } from '../src/strategy/strategy.service';
 import { TasksService } from '../src/tasks/tasks.service';
-import { TopicsService } from '../src/topics/topics.service';
+import { bigrams, recallCandidates, similarity, TopicsService } from '../src/topics/topics.service';
 
 test('归因：官方来源由抓取方式决定，推广帖不算情报，没人看的个人帖影响力封顶', () => {
   expect(isOfficialSource({ platform: 'x', source_id: 'x_account-003' })).toBe(true);
@@ -34,6 +34,18 @@ test('归因：官方来源由抓取方式决定，推广帖不算情报，没�
   const p = toLabel(item({ source_role: 'promo' }), { platform: 'x', external_id: '3', source_id: 'x_search-001', metrics: { followers: 90000, likes: 900 } }, aliases, 'm', 'v');
   expect(p).toMatchObject({ source_role: 'promo', useful: false, topic: '' });
   expect(capImpact(8, 'user', 2)).toBe(5); expect(capImpact(8, 'user', 4)).toBe(8); expect(capImpact(8, 'media', 0)).toBe(8);
+});
+
+test('候选召回：换序改写也能找回同一个话题，字面无关的不进候选', () => {
+  const topics = [
+    { topic_id: 'domain', title: '自定义域名绑定', description: '用户想把自己的域名绑到生成的应用上', products: ['lovable'] },
+    { topic_id: 'credits', title: 'AI 工具额度消耗过快', description: '积分烧得太快', products: ['replit'] },
+    { topic_id: 'white', title: '部署后页面白屏', description: '', products: ['bolt'] },
+  ];
+  const grams = new Map(topics.map((t) => [t.topic_id, bigrams(`${t.title} ${t.description}`)]));
+  expect(similarity(bigrams('绑定自己的域名'), grams.get('domain')!)).toBeGreaterThan(similarity(bigrams('绑定自己的域名'), grams.get('credits')!));
+  expect(recallCandidates({ topic: '能不能绑定自己的域名', summary: '想绑域名', products: ['lovable'] }, topics, grams).map((t) => t.topic_id)[0]).toBe('domain');
+  expect(recallCandidates({ topic: '希望支持暗色模式', summary: '夜间主题', products: [] }, topics, grams)).toEqual([]);
 });
 
 test('热度分按数量级分档，价值分低于阈值的不进首页', () => {
@@ -286,6 +298,24 @@ describe('db-backed', () => {
     want.l7 = '能绑定自己的域名吗';
     await topics.clusterPending();
     expect((await topics.list({ kind: '需求', order: 'count' }))[0]).toMatchObject({ title_override: '自定义域名', mention_count: 5 });
+  });
+
+  test('重新清洗：没被人动过的话题放掉归属重新归并，人动过的原样保留', async () => {
+    const topics = mod.get(TopicsService), db = mod.get(ClickHouseService);
+    const before = await topics.list({ limit: 500 });
+    const human = before.find((t) => t.title_override === '自定义域名')!; // 前面的用例里人工改过标题与状态
+    expect(human).toBeTruthy();
+    const others = before.filter((t) => t.topic_id !== human.topic_id);
+    expect(others.length).toBeGreaterThan(0);
+    const r = await topics.recluster();
+    expect(r.kept_human_topics).toBeGreaterThanOrEqual(1);
+    expect(r.released).toBe(others.reduce((a, t) => a + t.mention_count, 0));
+    const after = await topics.list({ limit: 500 });
+    expect(after.map((t) => t.topic_id)).toEqual([human.topic_id]); // 放掉之后其余话题提及数归零，不再显示
+    expect(after[0]).toMatchObject({ title_override: '自定义域名', mention_count: human.mention_count });
+    // 放掉的提及回到待归并
+    const pending = await db.queryOne<{ c: string }>(`SELECT count() AS c FROM (SELECT platform, external_id, argMax(topic_id, assigned_at) AS t FROM ${db.database}.topic_assignments GROUP BY platform, external_id) WHERE t = ''`);
+    expect(Number(pending.c)).toBe(r.released);
   });
 
   test('每次 LLM 调用都落一行 llm_calls，档位按环节给（打标不思考、归并 high）', async () => {

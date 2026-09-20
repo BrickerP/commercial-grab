@@ -11,6 +11,30 @@ import { StrategyService } from '../strategy/strategy.service';
 
 const ClusterSchema = z.object({ items: z.array(z.object({ id: z.string(), topic_id: z.string().catch('new'), title: z.string().catch(''), description: z.string().catch('') })) });
 export const ConsolidateSchema = z.object({ groups: z.array(z.object({ title: z.string().catch(''), target: z.string(), members: z.array(z.string()).catch([]) })).catch([]) });
+/** 归一化后的字符二元组：中文没有空格分词，二元组对「自定义域名绑定」「绑定自己的域名」这类换序改写也有不错的重合。 */
+export function bigrams(text: string): Set<string> {
+  const t = text.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+  const out = new Set<string>();
+  for (let i = 0; i < t.length - 1; i++) out.add(t.slice(i, i + 2));
+  return out;
+}
+/** Dice 系数，0–1。 */
+export function similarity(a: Set<string>, b: Set<string>): number {
+  if (!a.size || !b.size) return 0;
+  let hit = 0;
+  for (const x of a) if (b.has(x)) hit++;
+  return (2 * hit) / (a.size + b.size);
+}
+/**
+ * 给每条新条目挑最像的 k 个已有话题。目的不是替模型做判断，而是把「在 300 个标题里找」变成「在 8 个里选」：
+ * 候选一长，模型的注意力就散了，宁可新建也不去翻 —— 这是话题碎片化的主要来源。产品有交集的加一点分。
+ */
+export function recallCandidates<T extends { topic_id: string; products: string[] }>(item: { topic: string; summary: string; products: string[] }, topics: T[], grams: Map<string, Set<string>>, k = 8): T[] {
+  const q = bigrams(`${item.topic} ${item.summary}`), prod = new Set(item.products);
+  return topics.map((t) => ({ t, s: similarity(q, grams.get(t.topic_id) ?? new Set()) + (t.products.some((p) => prod.has(p)) ? 0.08 : 0) }))
+    .filter((x) => x.s >= 0.12).sort((x, y) => y.s - x.s).slice(0, k).map((x) => x.t);
+}
+
 /** 每组最多并几个：模型偶尔会把「同一产品的各种抱怨」糊成一组，硬上限把错合的代价压小。 */
 const MAX_MEMBERS = 6;
 /** 人动过的话题（改过标题 / 状态 / 说明 / 合并）只能当合并目标，不会被 Agent 并掉。 */
@@ -99,12 +123,24 @@ export class TopicsService {
     const byKind = new Map<string, Row[]>();
     for (const r of rows) byKind.set(String(r.kind), [...(byKind.get(String(r.kind)) ?? []), r]);
     const touched = new Set<string>();
-    for (const [kind, list] of byKind) {
+    for (const [kind, unsorted] of byKind) {
+      // 相近的新条目排在一起，才会落进同一批、被模型用同一个标题归到一处
+      const list = [...unsorted].sort((x, y) => String(x.topic).localeCompare(String(y.topic), 'zh'));
       for (let i = 0; i < list.length && stats.batches < maxBatches; i += 40) {
         const batch = list.slice(i, i + 40);
-        const existing = await this.list({ kind, limit: 300, order: 'count' }); // 按提及数取前 300 个给模型看：热门话题不会因为太久没新提及就掉出候选而被重复新建
+        const pool = (await this.list({ kind, limit: 2000, order: 'count' })).map((t) => ({ ...t, title: t.title_override || t.title }));
+        const grams = new Map(pool.map((t) => [t.topic_id, bigrams(`${t.title} ${t.description}`)]));
+        const productsOf = (r: Row) => [r.brand, ...((r.products as string[]) ?? [])].filter((x) => x && x !== 'other') as string[];
+        const hints = new Map<string, string[]>();
+        const shown = new Map(pool.slice(0, 30).map((t) => [t.topic_id, t])); // 最热的 30 个始终可见：热门话题不会因为措辞差得远就漏掉
+        for (const r of batch) {
+          const c = recallCandidates({ topic: String(r.topic), summary: String(r.summary_zh), products: productsOf(r) }, pool, grams);
+          hints.set(`${r.platform}:${r.external_id}`, c.map((t) => t.topic_id));
+          for (const t of c) shown.set(t.topic_id, t);
+        }
+        const existing = [...shown.values()];
         const existingIds = new Set(existing.map((t) => t.topic_id));
-        const user = `已有话题：\n${existing.map((t) => `- ${t.topic_id} | ${t.title_override || t.title}`).join('\n') || '（无）'}\n\n新条目：\n${JSON.stringify(batch.map((r) => ({ id: `${r.platform}:${r.external_id}`, topic: r.topic, summary: r.summary_zh, products: [r.brand, ...(r.products as string[] ?? [])].filter((x) => x && x !== 'other') })))}`;
+        const user = `已有话题：\n${existing.map((t) => `- ${t.topic_id} | ${t.title}`).join('\n') || '（无）'}\n\n新条目（candidates 是按字面相似度挑出的最像的已有话题，先看它们）：\n${JSON.stringify(batch.map((r) => ({ id: `${r.platform}:${r.external_id}`, topic: r.topic, summary: r.summary_zh, products: productsOf(r), candidates: hints.get(`${r.platform}:${r.external_id}`) ?? [] })))}`;
         try {
           const r = await this.llm.object(ClusterSchema, template.replace('{{KIND}}', kind), user, { maxOutputTokens: Math.min(32000, 200 * batch.length + 8000), task: 'cluster', thinking: EFFORT_MID });
           const byId = new Map(batch.map((x) => [`${x.platform}:${x.external_id}`, x]));
@@ -154,14 +190,40 @@ export class TopicsService {
    * 这里把一类话题（按最近活跃取前 perKind 个）整体给模型看，让它挑出「说的是同一件事」的组，组内并到目标话题。
    * 模型只能引用输入里的 id；人工动过的话题不会被并掉；每组最多并 20 个，防止模型把整类糊成一团。
    */
-  consolidate(by = 'agent:consolidate', perKind = 250, kinds: readonly string[] = TOPIC_KINDS): Promise<Record<string, unknown>> {
+  /**
+   * 重新清洗：把没被人动过的话题的归属全部放掉，让提及按最新的标签、提示词与候选召回重新归并。
+   * 人动过的话题（改过标题 / 状态 / 合并）原样保留，并作为候选参与新一轮归并。放掉归属后话题提及数归零，列表自然不再显示。
+   * 前提是打标已经按新提示词重洗完，否则重新归并用的还是旧的话题短句。
+   */
+  recluster(by = 'agent:recluster'): Promise<{ released: number; kept_human_topics: number }> {
+    return this.exclusive(async () => {
+      const topics = (await this.db.query<Row>(this.latestSql('1 = 1'))).map((r) => this.parse(r));
+      const human = new Set(topics.filter((t) => humanTouched(t)).map((t) => t.topic_id));
+      const rows = await this.db.query<Row>(`SELECT platform, external_id, topic_id FROM ${this.analytics.assignmentsSql()} WHERE topic_id != ''`);
+      const release = rows.filter((r) => !human.has(String(r.topic_id)));
+      const now = new Date();
+      for (let i = 0; i < release.length; i += 2000) {
+        await this.db.insert('topic_assignments', release.slice(i, i + 2000).map((r) => ({ platform: r.platform, external_id: r.external_id, topic_id: '', kind: '', assigned_by: by, assigned_at: now })));
+      }
+      const touched = [...new Set(release.map((r) => String(r.topic_id)))];
+      if (touched.length) await this.refresh(touched);
+      return { released: release.length, kept_human_topics: human.size };
+    });
+  }
+
+  consolidate(by = 'agent:consolidate', perKind = 350, kinds: readonly string[] = TOPIC_KINDS): Promise<Record<string, unknown>> {
     return this.exclusive(() => this.consolidateOnce(by, perKind, kinds));
   }
   private async consolidateOnce(by: string, perKind: number, kinds: readonly string[]): Promise<Record<string, unknown>> {
     const template = await this.strategy.prompt('consolidate');
     const stats = { kinds: 0, groups: 0, merged: 0, skipped_human: 0, errors: [] as string[] };
     for (const kind of kinds) {
-      const topics = await this.list({ kind, limit: perKind, order: 'new' });
+      // 覆盖全量而不是只看最近的 perKind 个：话题多于一窗时按标题排序切窗（同一产品、同一件事的标题会挨在一起），相邻两窗重叠 50 个
+      const everything = (await this.list({ kind, limit: 2000, order: 'new' })).sort((a, b) => (a.title_override || a.title).localeCompare(b.title_override || b.title, 'zh'));
+      const windows: (typeof everything)[] = [];
+      if (everything.length <= perKind) windows.push(everything);
+      else for (let i = 0; i < everything.length; i += perKind - 50) { windows.push(everything.slice(i, i + perKind)); if (i + perKind >= everything.length) break; }
+     for (const topics of windows) {
       if (topics.length < 2) continue;
       const byId = new Map(topics.map((t) => [t.topic_id, t]));
       const user = JSON.stringify(topics.map((t) => ({ id: t.topic_id, title: t.title_override || t.title, description: t.description.slice(0, 120), count: t.mention_count, products: t.products.slice(0, 4) })));
@@ -184,6 +246,7 @@ export class TopicsService {
         }
         if (plan.length) { stats.merged += await this.mergeMany(plan, by); stats.groups += plan.length; }
       } catch (e) { stats.errors.push(`${kind}: ${String((e as Error).message).slice(0, 200)}`); }
+     }
     }
     return stats;
   }
