@@ -106,7 +106,7 @@ export class TopicsService {
         const existingIds = new Set(existing.map((t) => t.topic_id));
         const user = `已有话题：\n${existing.map((t) => `- ${t.topic_id} | ${t.title_override || t.title}`).join('\n') || '（无）'}\n\n新条目：\n${JSON.stringify(batch.map((r) => ({ id: `${r.platform}:${r.external_id}`, topic: r.topic, summary: r.summary_zh, products: [r.brand, ...(r.products as string[] ?? [])].filter((x) => x && x !== 'other') })))}`;
         try {
-          const r = await this.llm.object(ClusterSchema, template.replace('{{KIND}}', kind), user, { maxOutputTokens: 160 * batch.length + 800, task: 'cluster', thinking: false });
+          const r = await this.llm.object(ClusterSchema, template.replace('{{KIND}}', kind), user, { maxOutputTokens: Math.min(32000, 200 * batch.length + 8000), task: 'cluster', thinking: 'high' });
           const byId = new Map(batch.map((x) => [`${x.platform}:${x.external_id}`, x]));
           const now = new Date();
           const assigns: Row[] = [], newTopics = new Map<string, Row>();
@@ -166,7 +166,7 @@ export class TopicsService {
       const byId = new Map(topics.map((t) => [t.topic_id, t]));
       const user = JSON.stringify(topics.map((t) => ({ id: t.topic_id, title: t.title_override || t.title, description: t.description.slice(0, 120), count: t.mention_count, products: t.products.slice(0, 4) })));
       try {
-        const r = await this.llm.object(ConsolidateSchema, template.replace(/\{\{KIND\}\}/g, kind), user, { maxOutputTokens: 8000, task: 'consolidate', thinking: false });
+        const r = await this.llm.object(ConsolidateSchema, template.replace(/\{\{KIND\}\}/g, kind), user, { maxOutputTokens: 24000, task: 'consolidate', thinking: 'high' });
         stats.kinds++;
         const used = new Set<string>();
         const plan: { target: string; members: string[]; title: string }[] = [];

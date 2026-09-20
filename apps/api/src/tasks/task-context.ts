@@ -2,19 +2,30 @@
 // LLM 调用与采集记账不用层层传 runId。没有任务上下文时（比如单元测试直接调服务）静默忽略。
 import { Injectable } from '@nestjs/common';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { LlmCall } from '../llm/llm.service';
 
-export type RunState = { runId: string; kind: string; tokens_in: number; tokens_out: number; cost_usd: number; llm_calls: number; notes: string[] };
+export type RunState = { runId: string; kind: string; tokens_in: number; cached_in: number; tokens_out: number; cost_usd: number; llm_calls: number; calls: LlmCall[] };
+
+/** 任务级汇总的初始值，tasks.service 与测试共用，避免漏字段。 */
+export function newRunState(runId: string, kind: string): RunState {
+  return { runId, kind, tokens_in: 0, cached_in: 0, tokens_out: 0, cost_usd: 0, llm_calls: 0, calls: [] };
+}
 
 @Injectable()
 export class TaskContext {
   private readonly als = new AsyncLocalStorage<RunState>();
   run<T>(state: RunState, fn: () => Promise<T>): Promise<T> { return this.als.run(state, fn); }
   current(): RunState | undefined { return this.als.getStore(); }
-  addLlm(u: { tokens_in: number; tokens_out: number; cost_usd: number }, task?: string): void {
+  /**
+   * 记一次 LLM 调用。成功与失败都记（失败也花了 token），但只有成功的计入 llm_calls 与任务费用汇总，
+   * 否则重试一次会让「调用次数」和费用凭空翻倍。
+   */
+  addCall(call: LlmCall): void {
     const s = this.als.getStore();
     if (!s) return;
-    s.tokens_in += u.tokens_in; s.tokens_out += u.tokens_out; s.cost_usd += u.cost_usd; s.llm_calls++;
-    if (task) s.notes.push(task);
+    s.calls.push(call);
+    if (call.outcome === 'error') return;
+    s.tokens_in += call.tokens_in; s.cached_in += call.cached_in; s.tokens_out += call.tokens_out; s.cost_usd += call.cost_usd; s.llm_calls++;
   }
   addCost(usd: number): void { const s = this.als.getStore(); if (s) s.cost_usd += usd; }
 }

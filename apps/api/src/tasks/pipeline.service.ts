@@ -107,7 +107,11 @@ export class PipelineService {
   /** 模型单价跟预算页走，每轮开始同步一次。 */
   private async syncLlmPrice(): Promise<void> {
     const b = await this.strategy.budget();
-    if (Number(b.llm_in_per_1m) > 0 && Number(b.llm_out_per_1m) > 0) this.llm.price = { in_per_1m: Number(b.llm_in_per_1m), out_per_1m: Number(b.llm_out_per_1m) };
+    if (Number(b.llm_in_per_1m) > 0 && Number(b.llm_out_per_1m) > 0) {
+      // 缓存单价可以是 0（等于不给缓存优惠），所以只看有没有配，不要求 > 0
+      const cache = Number(b.llm_cache_in_per_1m);
+      this.llm.price = { in_per_1m: Number(b.llm_in_per_1m), out_per_1m: Number(b.llm_out_per_1m), cache_in_per_1m: Number.isFinite(cache) && cache >= 0 ? cache : 0.003 };
+    }
   }
 
   /** 试抓一个信息源（不写库）。 */

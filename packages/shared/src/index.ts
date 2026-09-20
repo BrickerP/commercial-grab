@@ -18,7 +18,12 @@ export type StrategyKey = (typeof STRATEGY_KEYS)[number];
 export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'digest', 'review'] as const;
 export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'review', 'source_test', 'pipeline'] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
-export const PROMPT_VERSION = 'enrich_v2';
+/** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
+export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
+  enrich: 'enrich_v2', cluster: 'cluster_v3', consolidate: 'consolidate_v1', digest: 'digest_v3', review: 'review_v3',
+};
+/** 打标标签上记的版本，同时充当重洗游标：换 enrich 文件即触发全量重新打标。 */
+export const PROMPT_VERSION = PROMPT_FILES.enrich;
 /** 访客建议：想让雷达多看什么。 */
 export const FEEDBACK_KINDS = ['信息源', '领域方向', '产品', '其他'] as const;
 export type FeedbackKind = (typeof FEEDBACK_KINDS)[number];

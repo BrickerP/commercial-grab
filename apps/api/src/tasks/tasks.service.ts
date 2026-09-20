@@ -3,12 +3,22 @@
 import { Injectable } from '@nestjs/common';
 import type { Task } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
-import { esc, newRunId } from '../common/util';
+import { chDate, esc, newRunId } from '../common/util';
 import { LlmService } from '../llm/llm.service';
 import { StoreService } from '../mentions/store.service';
-import { TaskContext, type RunState } from './task-context';
+import { TaskContext, newRunState, type RunState } from './task-context';
 
 export class TaskBusyError extends Error { constructor(kind: string) { super(`任务 ${kind} 正在运行`); } }
+
+/**
+ * SDK 的 warning（参数被丢弃、能力不支持等）以前完全静默。挂到任务输出里，任务页能直接看见，
+ * 不用去翻 llm_calls。只挂前 5 条，且只在输出本来就是对象时挂。
+ */
+export function withWarnings(output: unknown, s: RunState): unknown {
+  const warnings = [...new Set(s.calls.filter((c) => c.warnings).map((c) => `${c.task}: ${c.warnings}`))].slice(0, 5);
+  if (!warnings.length || !output || typeof output !== 'object' || Array.isArray(output)) return output;
+  return { ...(output as Record<string, unknown>), llm_warnings: warnings };
+}
 
 @Injectable()
 export class TasksService {
@@ -25,18 +35,20 @@ export class TasksService {
   async run<T>(kind: string, trigger: string, input: unknown, fn: (state: RunState) => Promise<T>, opts: { detached?: boolean } = {}): Promise<{ run_id: string; output: T; cost_usd: number; ms: number; detached?: boolean }> {
     if (this.running.has(kind)) throw new TaskBusyError(kind);
     this.running.add(kind);
-    const state: RunState = { runId: newRunId(kind.replace(/_/g, '')), kind, tokens_in: 0, tokens_out: 0, cost_usd: 0, llm_calls: 0, notes: [] };
+    const state: RunState = newRunState(newRunId(kind.replace(/_/g, '')), kind);
     const started = new Date();
     try { await this.write(state, 'running', trigger, input, null, '', started, null); } catch (e) { this.running.delete(kind); throw e; }
     const body = async () => {
       try {
         const output = await this.ctx.run(state, () => fn(state));
         if (state.llm_calls) await this.store.recordUsage('llm', kind, '', state.llm_calls, 0, state.runId, this.llmCost(state), '', [state.tokens_in, state.tokens_out]);
-        await this.write(state, 'done', trigger, input, output, '', started, new Date());
+        await this.writeCalls(state);
+        await this.write(state, 'done', trigger, input, withWarnings(output, state), '', started, new Date());
         return { run_id: state.runId, output, cost_usd: state.cost_usd, ms: Date.now() - started.getTime() };
       } catch (e) {
         const msg = `${(e as Error).name}: ${String((e as Error).message).slice(0, 1000)}`;
         if (state.llm_calls) await this.store.recordUsage('llm', kind, '', state.llm_calls, 0, state.runId, this.llmCost(state), '', [state.tokens_in, state.tokens_out]).catch(() => undefined);
+        await this.writeCalls(state).catch(() => undefined);
         await this.write(state, 'failed', trigger, input, null, msg, started, new Date()).catch(() => undefined);
         throw e;
       } finally { this.running.delete(kind); }
@@ -45,8 +57,17 @@ export class TasksService {
     body().catch(() => undefined);
     return { run_id: state.runId, output: null as T, cost_usd: 0, ms: 0, detached: true };
   }
-  /** LLM 费用按当前预算里的单价算（state.cost_usd 还含采集费用，不能直接用）。 */
-  private llmCost(s: RunState): number { return this.llm.cost(s.tokens_in, s.tokens_out); }
+  /** LLM 费用按当前预算里的单价算（state.cost_usd 还含采集费用，不能直接用）；缓存命中的输入按缓存价。 */
+  private llmCost(s: RunState): number { return this.llm.cost(s.tokens_in, s.tokens_out, s.cached_in); }
+
+  /** 单次调用流水落 llm_calls。失败的调用也写（它同样花了 token），任务级汇总里只算成功的。 */
+  private writeCalls(s: RunState) {
+    if (!s.calls.length) return Promise.resolve();
+    const dt = chDate(new Date());
+    return this.db.insert('llm_calls', s.calls.map((c, i) => ({ dt, run_id: s.runId, kind: s.kind, task: c.task, seq: i + 1, model: c.model, effort: c.effort,
+      attempt: c.attempt, outcome: c.outcome, prompt_sha: c.prompt_sha, tokens_in: c.tokens_in, cached_in: c.cached_in, tokens_out: c.tokens_out,
+      reasoning_out: c.reasoning_out, cost_usd: Math.round(c.cost_usd * 1e5) / 1e5, ms: c.ms, warnings: c.warnings.slice(0, 500), error: c.error.slice(0, 300), ran_at: new Date() })));
+  }
 
   private write(s: RunState, status: string, trigger: string, input: unknown, output: unknown, error: string, started: Date, finished: Date | null) {
     return this.db.insert('tasks', [{ run_id: s.runId, kind: s.kind, status, trigger, input: JSON.stringify(input ?? {}).slice(0, 20000), output: JSON.stringify(output ?? {}).slice(0, 60000),

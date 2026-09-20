@@ -1,7 +1,7 @@
 // 策略（白盒配置）：产品名单 / 信息源 / 预算 / 提示词。每次改动写一行 strategy_versions（含完整快照，可回滚），读取取最新版本。
 // 提案（proposals）：复盘 Agent 或人提出的改动，批准时通过 applyChanges 落成新版本。Agent 永远不能自己批准。
 import { Inject, Injectable } from '@nestjs/common';
-import { PROMPT_NAMES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type Change, type Product, type Proposal, type Source, type Strategy, type StrategyKey, type StrategyVersion } from '@medo-radar/shared';
+import { PROMPT_FILES, PROMPT_NAMES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type Change, type Product, type Proposal, type Source, type Strategy, type StrategyKey, type StrategyVersion } from '@medo-radar/shared';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -10,7 +10,7 @@ import { esc, newRunId } from '../common/util';
 import { APP_CONFIG, type AppConfig } from '../config/config';
 import { DEFAULT_BUDGET, DEFAULT_PRODUCTS, DEFAULT_SOURCES } from './defaults';
 
-export const PROMPT_FILES: Record<string, string> = { enrich: 'enrich_v2', cluster: 'cluster_v3', consolidate: 'consolidate_v1', digest: 'digest_v3', review: 'review_v3' };
+export { PROMPT_FILES };
 
 export const ProductSchema = z.object({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/), label: z.string().min(1).max(60), is_own: z.boolean().default(false), enabled: z.boolean().default(true),
@@ -73,7 +73,7 @@ export class StrategyService {
   }
 
   promptDefault(name: string): string {
-    const file = PROMPT_FILES[name];
+    const file = (PROMPT_FILES as Record<string, string | undefined>)[name];
     if (!file) throw new Error(`未知提示词 ${name}`);
     const p = join(this.promptDir, `${file}.md`);
     if (!existsSync(p)) throw new Error(`提示词文件不存在 ${p}`);

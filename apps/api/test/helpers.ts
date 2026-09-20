@@ -6,7 +6,7 @@ import cookieParser from 'cookie-parser';
 import type { z } from 'zod';
 import { AppModule, CoreModule } from '../src/app.module';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
-import { LlmService, type LlmApi, type LlmResult } from '../src/llm/llm.service';
+import { LlmService, type LlmApi, type LlmOpts, type LlmResult } from '../src/llm/llm.service';
 import { TaskContext } from '../src/tasks/task-context';
 
 export function setTestEnv(dbName: string, extra: Record<string, string> = {}) {
@@ -21,15 +21,19 @@ export function setTestEnv(dbName: string, extra: Record<string, string> = {}) {
 
 /** 假 LLM：按 system 提示词里的关键字或 handler 决定返回什么。 */
 export class FakeLlm implements LlmApi {
-  calls: { system: string; user: string }[] = [];
+  calls: { system: string; user: string; opts: LlmOpts }[] = [];
   ctx?: TaskContext;
-  price = { in_per_1m: 0.15, out_per_1m: 0.6 };
-  cost(tokensIn: number, tokensOut: number): number { return Math.round(((tokensIn * this.price.in_per_1m + tokensOut * this.price.out_per_1m) / 1e6) * 1e5) / 1e5; }
+  price = { in_per_1m: 0.15, out_per_1m: 0.6, cache_in_per_1m: 0.003 };
+  cost(tokensIn: number, tokensOut: number, cachedIn = 0): number {
+    const cached = Math.min(Math.max(cachedIn, 0), tokensIn);
+    const usd = ((tokensIn - cached) * this.price.in_per_1m + cached * this.price.cache_in_per_1m + tokensOut * this.price.out_per_1m) / 1e6;
+    return Math.round(usd * 1e5) / 1e5;
+  }
   constructor(public handler: (system: string, user: string) => unknown) {}
-  async object<T>(schema: z.ZodType<T>, system: string, user: string): Promise<LlmResult<T>> {
-    this.calls.push({ system, user });
-    const usage = { model: 'fake', tokens_in: 100, tokens_out: 50, cost_usd: 0.00005, ms: 1 };
-    this.ctx?.addLlm(usage, 'fake');
+  async object<T>(schema: z.ZodType<T>, system: string, user: string, opts: LlmOpts = {}): Promise<LlmResult<T>> {
+    this.calls.push({ system, user, opts });
+    const usage = { model: 'fake', tokens_in: 100, cached_in: 0, tokens_out: 50, reasoning_out: 0, cost_usd: 0.00005, ms: 1 };
+    this.ctx?.addCall({ ...usage, task: opts.task ?? 'fake', effort: opts.thinking ?? 'off', attempt: 1, outcome: 'ok', prompt_sha: 'faketest', warnings: '', error: '' });
     return { value: schema.parse(this.handler(system, user)), usage };
   }
 }

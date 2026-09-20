@@ -14,6 +14,7 @@ import { LabelBatchSchema, LabelingService, RULE_MODEL, rulePrefilter, toLabel }
 import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
 import { StrategyService } from '../src/strategy/strategy.service';
+import { TasksService } from '../src/tasks/tasks.service';
 import { TopicsService } from '../src/topics/topics.service';
 
 test('label schema is lenient and toLabel maps aliases', () => {
@@ -253,6 +254,35 @@ describe('db-backed', () => {
     want.l7 = '能绑定自己的域名吗';
     await topics.clusterPending();
     expect((await topics.list({ kind: '需求', order: 'count' }))[0]).toMatchObject({ title_override: '自定义域名', mention_count: 5 });
+  });
+
+  test('每次 LLM 调用都落一行 llm_calls，档位按环节给（打标不思考、归并 high）', async () => {
+    const store = mod.get(StoreService), db = mod.get(ClickHouseService);
+    const now = new Date();
+    await store.upsertMentions([mention({ platform: 'x', external_id: 'call1', text: 'lovable.dev add custom domains please', published_at: now })]);
+    llm.handler = (system, user) => {
+      if (system.includes('情报分析员')) {
+        const ids = [...user.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]);
+        return { items: ids.map((id) => ({ id, relevant: true, useful: true, why_useful: '需求', brand: 'lovable', products: ['lovable'], sentiment: 'neutral', signal_type: '需求', topic: '希望支持自定义域名', module: '部署与域名', impact: 3, summary_zh: '想绑域名' })) };
+      }
+      if (system.includes('归并')) {
+        const ids = [...user.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]);
+        return { items: ids.map((id) => ({ id, topic_id: 'new', title: '希望支持自定义域名绑定', description: 'x' })) };
+      }
+      return { items: [] };
+    };
+    const tasks = mod.get(TasksService);
+    const before = llm.calls.length;
+    await tasks.run('label', 'test', {}, () => mod.get(LabelingService).labelPending());
+    await tasks.run('cluster', 'test', {}, () => mod.get(TopicsService).clusterPending());
+    // 档位：打标不开思考，归并开 high
+    const efforts = llm.calls.slice(before).map((c) => [c.opts.task, c.opts.thinking]);
+    expect(efforts).toEqual(expect.arrayContaining([['label', 'off'], ['cluster', 'high']]));
+    const rows = await db.query<{ kind: string; task: string; effort: string; outcome: string; seq: string; prompt_sha: string; ms: string }>(
+      `SELECT kind, task, effort, outcome, seq, prompt_sha, ms FROM ${db.database}.llm_calls ORDER BY kind, seq`);
+    expect(rows.map((r) => [r.kind, r.task, r.effort, r.outcome])).toEqual([['cluster', 'cluster', 'high', 'ok'], ['label', 'label', 'off', 'ok']]);
+    expect(rows[0].prompt_sha).toBe('faketest');
+    expect(Number(rows[0].seq)).toBe(1);
   });
 });
 

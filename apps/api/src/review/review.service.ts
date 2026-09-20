@@ -44,7 +44,7 @@ export class ReviewService {
   async run(by = 'agent:review', days = 7): Promise<Record<string, unknown>> {
     const input = await this.input(days);
     const template = await this.strategy.prompt('review');
-    const r = await this.llm.object(ReviewSchema, template, JSON.stringify(input), { maxOutputTokens: 10000, temperature: 0.2, task: 'review', thinking: true });
+    const r = await this.llm.object(ReviewSchema, template, JSON.stringify(input), { maxOutputTokens: 16000, task: 'review', thinking: 'max' });
     const created: string[] = [], rejected: string[] = [];
     for (const p of r.value.proposals.slice(0, 5)) {
       try {

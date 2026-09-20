@@ -103,7 +103,7 @@ export class LabelingService {
     if (!rows.length) return [[], {}];
     const aliases = await this.strategy.aliasMap();
     const system = await this.systemPrompt();
-    const r = await this.llm.object(LabelBatchSchema, system, packItems(rows), { maxOutputTokens: Math.min(16000, 320 * rows.length + 800), task: 'label', thinking: false });
+    const r = await this.llm.object(LabelBatchSchema, system, packItems(rows), { maxOutputTokens: Math.min(16000, 320 * rows.length + 800), task: 'label', thinking: 'off' });
     const byId = new Map(rows.map((x) => [`${x.platform}:${x.external_id}`, x as { platform: string; external_id: string }]));
     const labels: Label[] = [];
     for (const it of r.value.items) { const row = byId.get(it.id); if (row) labels.push(toLabel(it, row, aliases, r.usage.model, PROMPT_VERSION)); }

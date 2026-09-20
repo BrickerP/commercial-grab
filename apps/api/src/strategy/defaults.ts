@@ -78,7 +78,7 @@ export const DEFAULT_SOURCES: Source[] = [
 ];
 
 export const DEFAULT_BUDGET: Budget = {
-  monthly_cap_usd: 120, competitor_stop_usd: 100, x_price_per_post: 0.005, bd_price_per_1k: 1.5, llm_in_per_1m: 0.15, llm_out_per_1m: 0.6,
+  monthly_cap_usd: 120, competitor_stop_usd: 100, x_price_per_post: 0.005, bd_price_per_1k: 1.5, llm_in_per_1m: 0.15, llm_out_per_1m: 0.6, llm_cache_in_per_1m: 0.003,
   reddit_comment_posts_per_day: 20, label_batch: 40, label_max_batches_per_run: 40, label_concurrency: 4,
 };
 
