@@ -375,3 +375,13 @@ test('quality drift compares the last 7 days with the 7 before, and counts singl
   expect(q.now.override_rate).toBeGreaterThan(0);   // 前面的用例改过标签
   expect(q.pain_singleton_rate).toBeLessThanOrEqual(1);
 });
+
+test('a collect step that failed in the daily run stops alerting once the hourly run collects the same thing', async () => {
+  const db = app.get(ClickHouseService), analytics = app.get(AnalyticsService);
+  const at = (minAgo: number) => new Date(Date.now() - minAgo * 60_000);
+  const run = (run_id: string, kind: string, output: unknown, t: Date) => ({ run_id, kind, status: 'done', trigger: 'schedule', input: '{}', output: JSON.stringify(output), error: '', cost_usd: 0, tokens_in: 0, tokens_out: 0, started_at: t, finished_at: t, updated_at: t });
+  await db.insert('tasks', [run('collectdaily-neg', 'collect_daily', { reddit_collect: { error: 'Unsigned type must not contain -' } }, at(30))]);
+  expect((await analytics.pipelineErrors(7)).find((e) => e.step === 'bd_collect')).toMatchObject({ failed_runs: 1, failing_now: true });
+  await db.insert('tasks', [run('collecthourly-ok', 'collect_hourly', { x: { sources: {} }, bd_collect: { collected: 7 } }, at(10))]);
+  expect((await analytics.pipelineErrors(7)).find((e) => e.step === 'bd_collect')).toMatchObject({ failed_runs: 1, failing_now: false });
+});

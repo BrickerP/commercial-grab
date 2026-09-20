@@ -228,8 +228,9 @@ export function Brief() {
   // 报告的 stats 只有是 Brief 形状（有 topics 与 counts）且属于当期才用；否则退回实时统计
   const stats = d?.report && d.report.period_start === d.period.start ? parseBrief(d.report.stats) : null;
   const fromReport = Boolean(stats);
-  // 报告只存了生成那一刻的结构；全景表等新字段报告里没有时用实时统计补上
-  const b: BriefT | undefined = d ? (stats ? { ...d.live, ...stats, landscape: stats.landscape ?? d.live.landscape, modules: stats.modules ?? d.live.modules, counts: { ...d.live.counts, ...stats.counts, signals: stats.counts.signals ?? d.live.counts.signals } } : d.live) : undefined;
+  // 报告只存了生成那一刻的结构；全景表等新字段报告里没有时用实时统计补上。
+  // 事件与做法由代码排序、不经过模型，一律用实时的：质检采纳的标题改写、人工改的来源要立刻反映到首页，不等下一份报告
+  const b: BriefT | undefined = d ? (stats ? { ...d.live, ...stats, events: d.live.events, learnables: d.live.learnables, landscape: stats.landscape ?? d.live.landscape, modules: stats.modules ?? d.live.modules, counts: { ...d.live.counts, ...stats.counts, signals: stats.counts.signals ?? d.live.counts.signals } } : d.live) : undefined;
   const demands = b?.topics.filter((t) => t.kind === '需求') ?? [], blockers = b?.topics.filter((t) => t.kind === '卡点') ?? [];
   const title = d ? (type === 'daily' ? <>{md(d.period.start)}<span className="ml-2 text-fg-tertiary">{weekday(d.period.start)}</span></> : <>{md(d.period.start)} – {md(d.period.end)}</>) : type === 'daily' ? '今日简报' : '近 7 天简报';
   return (
@@ -239,11 +240,11 @@ export function Brief() {
       {!d || !b ? <div className="card p-7"><Loading lines={5} /></div> : (
         <>
           <Hero b={b} d={d} fromReport={fromReport} type={type} />
-          <div className="mt-5 grid gap-5 lg:grid-cols-2">
+          <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-2">
             <Section title="值得跟进的需求" kicker="用户想要什么" aside={<MoreLink to="/topics">全部</MoreLink>}><TopicList items={demands} kind="需求" /></Section>
             <Section title="最集中的卡点" kicker="用户在哪里卡住" aside={<MoreLink to="/blockers">全部</MoreLink>}><TopicList items={blockers} kind="卡点" /></Section>
           </div>
-          <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+          <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
             <Section title="各家在做什么" kicker="产品动作 · 领域事件" aside={<MoreLink to="/timeline">时间线</MoreLink>}><Events b={b} /></Section>
             <Section title="值得学的做法" kicker="别人是怎么做的" aside={<MoreLink to={streamHref(d.period, { signal: '可学做法' })}>更多</MoreLink>}>
               {b.learnables.length ? (

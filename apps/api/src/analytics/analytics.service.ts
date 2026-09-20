@@ -189,22 +189,27 @@ export class AnalyticsService {
     return { days: n, now: win('now'), prev: win('prev'), pain_topics: topics, pain_singleton_rate: rate(Number(t?.singles ?? 0), topics) };
   }
 
-  /** 近几天采集步骤级的报错，按步骤汇总；failing_now = 最近一轮还在报。 */
+  /**
+   * 近几天采集步骤级的报错，按步骤汇总；failing_now = 这个步骤最近一次执行还在报。
+   * 步骤不分流水线：每小时的 bd_collect 和每日的 reddit_collect 收的是同一批 Bright Data 快照，
+   * 每日那轮失败之后每小时那轮已经收成功，就不该还挂着报错等到第二天。
+   */
   async pipelineErrors(days = 7): Promise<{ step: string; failed_runs: number; last_error: string; last_error_at: string; failing_now: boolean }[]> {
-    const runs = await this.db.query<Row>(`SELECT argMax(kind, updated_at) AS task_kind, argMax(output, updated_at) AS output, min(started_at) AS started FROM ${this.d}.tasks
+    const runs = await this.db.query<Row>(`SELECT argMax(output, updated_at) AS output, min(started_at) AS started FROM ${this.d}.tasks
       WHERE kind IN ('collect_hourly', 'collect_daily') AND started_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY run_id ORDER BY started`);
-    const acc = new Map<string, { step: string; failed_runs: number; last_error: string; last_error_at: string; last_seen: string }>();
-    const lastRun = new Map<string, string>();
+    const acc = new Map<string, { step: string; failed_runs: number; last_error: string; last_error_at: string }>();
+    const lastRan = new Map<string, string>();
     for (const r of runs) {
       let o: unknown;
       try { o = JSON.parse(String(r.output || '{}')); } catch { continue; }
-      lastRun.set(String(r.task_kind), String(r.started));
-      for (const [step, e] of stepErrors(o)) {
-        const k = `${r.task_kind}:${step}`, a = acc.get(k) ?? { step: k, failed_runs: 0, last_error: '', last_error_at: '', last_seen: '' };
-        a.failed_runs++; a.last_error = e.slice(0, 300); a.last_error_at = String(r.started); acc.set(k, a);
+      if (!o || typeof o !== 'object') continue;
+      for (const k of Object.keys(o)) lastRan.set(stepName(k), String(r.started));
+      for (const [path, e] of stepErrors(o)) {
+        const step = stepName(path), a = acc.get(step) ?? { step, failed_runs: 0, last_error: '', last_error_at: '' };
+        a.failed_runs++; a.last_error = e.slice(0, 300); a.last_error_at = String(r.started); acc.set(step, a);
       }
     }
-    return [...acc.values()].map(({ last_seen: _s, ...a }) => ({ ...a, failing_now: a.last_error_at === lastRun.get(a.step.split(':')[0]) }));
+    return [...acc.values()].map((a) => ({ ...a, failing_now: a.last_error_at === lastRan.get(a.step.split('.')[0]) }));
   }
 
   /** 名单外反复出现的产品名与社区名（复盘 Agent 输入）。 */
@@ -233,6 +238,10 @@ export function toDate(v: unknown): Date {
  * 采集步骤级的报错：不属于任何一个源的失败（例如 Bright Data 收快照时整批写库失败）。
  * 它们以前只躺在任务输出里，没有页面会显示 —— 一次写库失败连续 38 小时没人发现就是这么来的。
  */
+/** 同一件事在两条流水线里的不同叫法，归到一个名字下。 */
+const STEP_ALIAS: Record<string, string> = { reddit_collect: 'bd_collect' };
+function stepName(path: string): string { const [head, ...rest] = path.split('.'); return [STEP_ALIAS[head] ?? head, ...rest].join('.'); }
+
 export function stepErrors(o: unknown): [string, string][] {
   if (!o || typeof o !== 'object') return [];
   const out: [string, string][] = [];
