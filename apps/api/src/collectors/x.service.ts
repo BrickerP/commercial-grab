@@ -12,7 +12,7 @@ import type { Mention } from '../mentions/types';
 import { StrategyService } from '../strategy/strategy.service';
 
 const BASE = 'https://api.x.com/2';
-const FIELDS = { 'tweet.fields': 'created_at,public_metrics,lang,author_id,referenced_tweets,conversation_id', expansions: 'author_id', 'user.fields': 'username,public_metrics' };
+const FIELDS = { 'tweet.fields': 'created_at,public_metrics,lang,author_id,referenced_tweets,conversation_id', expansions: 'author_id,referenced_tweets.id.author_id', 'user.fields': 'username,public_metrics' };
 /** 不设上限的源首跑回看多久 */
 export const FIRST_RUN_HOURS = 24;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -51,11 +51,23 @@ export class XClient implements XApi {
   }
 }
 
+/**
+ * 官号源不再用 `-is:reply` 过滤：官方公告经常是一串线程，第二条起都算 reply，整串会被丢掉
+ * （2026-09-21 实测 @ManusAI 7 天内唯一一条动态就是这样丢的）。改为取回来之后用 isOwnThread 只留自己的线程。
+ */
 export function xQuery(s: Source, own: boolean): string {
-  const base = s.type === 'x_account' ? `from:${s.params.handle} -is:retweet -is:reply` : s.params.query;
+  const base = s.type === 'x_account' ? `from:${s.params.handle} -is:retweet` : s.params.query;
   let q = base.includes('-is:retweet') ? base : `${base} -is:retweet`;
   if (!own && s.type === 'x_search' && !q.includes('-is:reply')) q += ' -is:reply';
   return q;
+}
+
+/** 官号源保留：原创帖，以及回复自己的线程续帖；回复别人的（客服答疑、互动）不要。 */
+export function isOwnThread(t: { author_id?: string; referenced_tweets?: { type: string; id: string }[] }, byId: Record<string, { author_id?: string }>): boolean {
+  const replied = (t.referenced_tweets ?? []).find((r) => r.type === 'replied_to');
+  if (!replied) return true;
+  const parent = byId[replied.id];
+  return Boolean(parent && t.author_id && parent.author_id === t.author_id);
 }
 
 @Injectable()
@@ -74,7 +86,11 @@ export class XService {
       if (want <= 0) break;
       const data = await client.search(query, want, sinceId, token, startTime);
       const users: Record<string, any> = Object.fromEntries(((data.includes ?? {}).users ?? []).map((u: any) => [u.id, u]));
-      for (const t of data.data ?? []) out.push({ ...fromXTweet(t, users, s.product, query, kind, run), source_id: s.id });
+      const refs: Record<string, any> = Object.fromEntries((((data.includes ?? {}).tweets ?? []) as any[]).map((x: any) => [x.id, x]));
+      for (const t of data.data ?? []) {
+        if (s.type === 'x_account' && !isOwnThread(t, refs)) continue;   // 回复别人的不算官方动态
+        out.push({ ...fromXTweet(t, users, s.product, query, kind, run), source_id: s.id });
+      }
       const meta = data.meta ?? {};
       newest = newest ?? meta.newest_id;
       token = meta.next_token;

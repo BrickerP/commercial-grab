@@ -9,7 +9,7 @@ import { RateLimiter } from '../src/common/rate-limit';
 import { stripTags } from '../src/common/util';
 import { decodeEntities } from '@medo-radar/shared';
 import { SessionService } from '../src/http/session.service';
-import { FIRST_RUN_HOURS, XService, xQuery, type XApi } from '../src/collectors/x.service';
+import { FIRST_RUN_HOURS, XService, isOwnThread, xQuery, type XApi } from '../src/collectors/x.service';
 import { capImpact, isOfficialSource, LabelBatchSchema, LabelingService, RULE_MODEL, rulePrefilter, toLabel } from '../src/labeling/labeling.service';
 import { HOT_MIN_REACH, REFERENCE_MAX, VALUE_MIN, reachScore, tierOfBrand, tierWeight, valueScore } from '@medo-radar/shared';
 import { quota } from '../src/digest/digest.service';
@@ -138,7 +138,17 @@ test('xQuery adds retweet / reply filters', () => {
   const s = { id: 's', type: 'x_search', name: '', enabled: true, params: { query: '(bolt.new OR @boltdotnew)' }, product: 'bolt', cap: 60, schedule: 'daily', note: '', added_by: '', added_at: '' } as const;
   expect(xQuery(s, false)).toBe('(bolt.new OR @boltdotnew) -is:retweet -is:reply');
   expect(xQuery(s, true)).toBe('(bolt.new OR @boltdotnew) -is:retweet');
-  expect(xQuery({ ...s, type: 'x_account', params: { handle: 'v0' } }, false)).toBe('from:v0 -is:retweet -is:reply');
+  // 官号不过滤 reply：官方公告常是线程，第二条起都算 reply，取回来之后再按 isOwnThread 筛
+  expect(xQuery({ ...s, type: 'x_account', params: { handle: 'v0' } }, false)).toBe('from:v0 -is:retweet');
+});
+
+test('官号只留原创帖与自己的线程续帖，回复别人的不算官方动态', () => {
+  const refs = { root: { author_id: 'A' }, other: { author_id: 'B' } };
+  expect(isOwnThread({ author_id: 'A' }, refs)).toBe(true);                                                        // 原创
+  expect(isOwnThread({ author_id: 'A', referenced_tweets: [{ type: 'replied_to', id: 'root' }] }, refs)).toBe(true);  // 自己的线程
+  expect(isOwnThread({ author_id: 'A', referenced_tweets: [{ type: 'replied_to', id: 'other' }] }, refs)).toBe(false); // 回复别人
+  expect(isOwnThread({ author_id: 'A', referenced_tweets: [{ type: 'quoted', id: 'other' }] }, refs)).toBe(true);      // 引用别人的帖子仍是官方动态
+  expect(isOwnThread({ author_id: 'A', referenced_tweets: [{ type: 'replied_to', id: '不在返回里' }] }, refs)).toBe(false); // 拿不到父帖时按回复别人处理
 });
 
 test('extractEntries parses HTML headings, Atom feeds and Markdown changelogs', async () => {
