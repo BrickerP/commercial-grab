@@ -12,7 +12,7 @@ import type { Mention } from '../mentions/types';
 import { StrategyService } from '../strategy/strategy.service';
 
 const BASE = 'https://api.x.com/2';
-const FIELDS = { 'tweet.fields': 'created_at,public_metrics,lang,author_id,referenced_tweets,conversation_id', expansions: 'author_id,referenced_tweets.id.author_id', 'user.fields': 'username,public_metrics' };
+const FIELDS = { 'tweet.fields': 'created_at,public_metrics,lang,author_id,referenced_tweets,conversation_id', expansions: 'author_id,referenced_tweets.id,referenced_tweets.id.author_id', 'user.fields': 'username,public_metrics' };
 /** 不设上限的源首跑回看多久 */
 export const FIRST_RUN_HOURS = 24;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -62,7 +62,12 @@ export function xQuery(s: Source, own: boolean): string {
   return q;
 }
 
-/** 官号源保留：原创帖，以及回复自己的线程续帖；回复别人的（客服答疑、互动）不要。 */
+/**
+ * 官号源保留：原创帖，以及回复自己的线程续帖；回复别人的（客服答疑、互动）不要。
+ * 父帖要靠 `referenced_tweets.id` 展开才会出现在 includes.tweets 里；
+ * 只展开 `referenced_tweets.id.author_id` 拿不到父帖，续帖会被误判成回复别人（2026-09-21 实测）。
+ * 父帖确实拿不到（已删除、受保护）时按回复别人处理，宁少不错。
+ */
 export function isOwnThread(t: { author_id?: string; referenced_tweets?: { type: string; id: string }[] }, byId: Record<string, { author_id?: string }>): boolean {
   const replied = (t.referenced_tweets ?? []).find((r) => r.type === 'replied_to');
   if (!replied) return true;

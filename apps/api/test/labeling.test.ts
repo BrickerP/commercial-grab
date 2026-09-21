@@ -9,7 +9,7 @@ import { RateLimiter } from '../src/common/rate-limit';
 import { stripTags } from '../src/common/util';
 import { decodeEntities } from '@medo-radar/shared';
 import { SessionService } from '../src/http/session.service';
-import { FIRST_RUN_HOURS, XService, isOwnThread, xQuery, type XApi } from '../src/collectors/x.service';
+import { FIRST_RUN_HOURS, XClient, XService, isOwnThread, xQuery, type XApi } from '../src/collectors/x.service';
 import { capImpact, isOfficialSource, LabelBatchSchema, LabelingService, RULE_MODEL, rulePrefilter, toLabel } from '../src/labeling/labeling.service';
 import { HOT_MIN_REACH, REFERENCE_MAX, VALUE_MIN, reachScore, tierOfBrand, tierWeight, valueScore } from '@medo-radar/shared';
 import { quota } from '../src/digest/digest.service';
@@ -149,6 +149,20 @@ test('官号只留原创帖与自己的线程续帖，回复别人的不算官�
   expect(isOwnThread({ author_id: 'A', referenced_tweets: [{ type: 'replied_to', id: 'other' }] }, refs)).toBe(false); // 回复别人
   expect(isOwnThread({ author_id: 'A', referenced_tweets: [{ type: 'quoted', id: 'other' }] }, refs)).toBe(true);      // 引用别人的帖子仍是官方动态
   expect(isOwnThread({ author_id: 'A', referenced_tweets: [{ type: 'replied_to', id: '不在返回里' }] }, refs)).toBe(false); // 拿不到父帖时按回复别人处理
+});
+
+test('搜索请求展开父帖，否则线程续帖会被误判成回复别人', async () => {
+  const seen: string[] = [];
+  const real = globalThis.fetch;
+  (globalThis as any).fetch = async (u: URL) => { seen.push(String(u)); return { ok: true, status: 200, json: async () => ({ data: [] }) } as any; };
+  try {
+    await new XClient('token').search('from:v0 -is:retweet', 10);
+  } finally {
+    (globalThis as any).fetch = real;
+  }
+  const exp = new URL(seen[0]).searchParams.get('expansions') ?? '';
+  expect(exp.split(',')).toContain('referenced_tweets.id');            // 父帖本体，isOwnThread 要用
+  expect(exp.split(',')).toContain('referenced_tweets.id.author_id');  // 父帖作者
 });
 
 test('extractEntries parses HTML headings, Atom feeds and Markdown changelogs', async () => {
