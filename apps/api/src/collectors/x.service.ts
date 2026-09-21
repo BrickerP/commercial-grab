@@ -12,7 +12,7 @@ import type { Mention } from '../mentions/types';
 import { StrategyService } from '../strategy/strategy.service';
 
 const BASE = 'https://api.x.com/2';
-const FIELDS = { 'tweet.fields': 'created_at,public_metrics,lang,author_id,referenced_tweets,conversation_id', expansions: 'author_id,referenced_tweets.id,referenced_tweets.id.author_id', 'user.fields': 'username,public_metrics' };
+const FIELDS = { 'tweet.fields': 'created_at,public_metrics,lang,author_id,referenced_tweets,conversation_id,in_reply_to_user_id', expansions: 'author_id', 'user.fields': 'username,public_metrics' };
 /** 不设上限的源首跑回看多久 */
 export const FIRST_RUN_HOURS = 24;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -64,15 +64,13 @@ export function xQuery(s: Source, own: boolean): string {
 
 /**
  * 官号源保留：原创帖，以及回复自己的线程续帖；回复别人的（客服答疑、互动）不要。
- * 父帖要靠 `referenced_tweets.id` 展开才会出现在 includes.tweets 里；
- * 只展开 `referenced_tweets.id.author_id` 拿不到父帖，续帖会被误判成回复别人（2026-09-21 实测）。
- * 父帖确实拿不到（已删除、受保护）时按回复别人处理，宁少不错。
+ * 判据是 in_reply_to_user_id == author_id。不用展开父帖来比作者：官方线程的父帖常常取不回来
+ * （2026-09-20 实测 @ManusAI 的续帖父帖返回 resource-not-found），那样续帖会被误判成回复别人。
  */
-export function isOwnThread(t: { author_id?: string; referenced_tweets?: { type: string; id: string }[] }, byId: Record<string, { author_id?: string }>): boolean {
+export function isOwnThread(t: { author_id?: string; in_reply_to_user_id?: string; referenced_tweets?: { type: string; id: string }[] }): boolean {
   const replied = (t.referenced_tweets ?? []).find((r) => r.type === 'replied_to');
   if (!replied) return true;
-  const parent = byId[replied.id];
-  return Boolean(parent && t.author_id && parent.author_id === t.author_id);
+  return Boolean(t.author_id && t.in_reply_to_user_id === t.author_id);
 }
 
 @Injectable()
@@ -91,9 +89,8 @@ export class XService {
       if (want <= 0) break;
       const data = await client.search(query, want, sinceId, token, startTime);
       const users: Record<string, any> = Object.fromEntries(((data.includes ?? {}).users ?? []).map((u: any) => [u.id, u]));
-      const refs: Record<string, any> = Object.fromEntries((((data.includes ?? {}).tweets ?? []) as any[]).map((x: any) => [x.id, x]));
       for (const t of data.data ?? []) {
-        if (s.type === 'x_account' && !isOwnThread(t, refs)) continue;   // 回复别人的不算官方动态
+        if (s.type === 'x_account' && !isOwnThread(t)) continue;   // 回复别人的不算官方动态
         out.push({ ...fromXTweet(t, users, s.product, query, kind, run), source_id: s.id });
       }
       const meta = data.meta ?? {};

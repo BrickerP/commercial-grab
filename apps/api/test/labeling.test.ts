@@ -143,15 +143,14 @@ test('xQuery adds retweet / reply filters', () => {
 });
 
 test('官号只留原创帖与自己的线程续帖，回复别人的不算官方动态', () => {
-  const refs = { root: { author_id: 'A' }, other: { author_id: 'B' } };
-  expect(isOwnThread({ author_id: 'A' }, refs)).toBe(true);                                                        // 原创
-  expect(isOwnThread({ author_id: 'A', referenced_tweets: [{ type: 'replied_to', id: 'root' }] }, refs)).toBe(true);  // 自己的线程
-  expect(isOwnThread({ author_id: 'A', referenced_tweets: [{ type: 'replied_to', id: 'other' }] }, refs)).toBe(false); // 回复别人
-  expect(isOwnThread({ author_id: 'A', referenced_tweets: [{ type: 'quoted', id: 'other' }] }, refs)).toBe(true);      // 引用别人的帖子仍是官方动态
-  expect(isOwnThread({ author_id: 'A', referenced_tweets: [{ type: 'replied_to', id: '不在返回里' }] }, refs)).toBe(false); // 拿不到父帖时按回复别人处理
+  expect(isOwnThread({ author_id: 'A' })).toBe(true);                                                                              // 原创
+  expect(isOwnThread({ author_id: 'A', in_reply_to_user_id: 'A', referenced_tweets: [{ type: 'replied_to', id: 'x' }] })).toBe(true);   // 自己的线程续帖
+  expect(isOwnThread({ author_id: 'A', in_reply_to_user_id: 'B', referenced_tweets: [{ type: 'replied_to', id: 'x' }] })).toBe(false);  // 回复别人
+  expect(isOwnThread({ author_id: 'A', referenced_tweets: [{ type: 'replied_to', id: 'x' }] })).toBe(false);                            // 缺字段按回复别人处理
+  expect(isOwnThread({ author_id: 'A', referenced_tweets: [{ type: 'quoted', id: 'x' }] })).toBe(true);                                 // 引用别人的帖子仍是官方动态
 });
 
-test('搜索请求展开父帖，否则线程续帖会被误判成回复别人', async () => {
+test('搜索请求带上 in_reply_to_user_id，否则判不出线程续帖', async () => {
   const seen: string[] = [];
   const real = globalThis.fetch;
   (globalThis as any).fetch = async (u: URL) => { seen.push(String(u)); return { ok: true, status: 200, json: async () => ({ data: [] }) } as any; };
@@ -160,9 +159,7 @@ test('搜索请求展开父帖，否则线程续帖会被误判成回复别人',
   } finally {
     (globalThis as any).fetch = real;
   }
-  const exp = new URL(seen[0]).searchParams.get('expansions') ?? '';
-  expect(exp.split(',')).toContain('referenced_tweets.id');            // 父帖本体，isOwnThread 要用
-  expect(exp.split(',')).toContain('referenced_tweets.id.author_id');  // 父帖作者
+  expect((new URL(seen[0]).searchParams.get('tweet.fields') ?? '').split(',')).toContain('in_reply_to_user_id');
 });
 
 test('extractEntries parses HTML headings, Atom feeds and Markdown changelogs', async () => {
