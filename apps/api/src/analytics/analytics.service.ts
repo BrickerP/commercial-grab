@@ -157,6 +157,28 @@ export class AnalyticsService {
     return out;
   }
 
+  /**
+   * 按 OR 子句拆开算 ROI：同一个源里哪个词在贡献噪音。命中多个子句的条目在每个子句里各计一次，
+   * 所以各子句之和会大于源的总数；一个子句都没命中的（靠展开链接、引用等命中的）归到「无命中」。
+   */
+  async clauseStats(days: number, sources: { id: string; clauses: string[] }[]): Promise<Record<string, { clause: string; fetched: number; labeled: number; relevant: number; useful: number }[]>> {
+    const usable = sources.filter((x) => x.clauses.length > 1);
+    if (!usable.length) return {};
+    const arms = usable.map((x) => `m.source_id = '${esc(x.id)}', [${x.clauses.map((c) => `'${esc(c)}'`).join(', ')}]`).join(', ');
+    const rows = await this.db.query<Row>(`WITH multiIf(${arms}, []) AS clauses,
+        arrayFilter(c -> positionCaseInsensitive(concat(m.title, ' ', m.text), c) > 0, clauses) AS hit
+      SELECT m.source_id AS source_id, arrayJoin(if(empty(hit), ['(无命中)'], hit)) AS clause,
+        count() AS fetched, countIf(v.external_id != '') AS labeled, countIf(v.relevant = 1) AS relevant, countIf(v.useful = 1) AS useful
+      FROM ${this.d}.mentions AS m LEFT JOIN ${this.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
+      WHERE m.fetched_at >= now() - INTERVAL ${Math.trunc(days)} DAY AND m.source_id IN (${usable.map((x) => `'${esc(x.id)}'`).join(', ')})
+      GROUP BY source_id, clause ORDER BY source_id, fetched DESC`);
+    const out: Record<string, { clause: string; fetched: number; labeled: number; relevant: number; useful: number }[]> = {};
+    for (const r of rows) {
+      (out[String(r.source_id)] ??= []).push({ clause: String(r.clause), fetched: Number(r.fetched), labeled: Number(r.labeled), relevant: Number(r.relevant), useful: Number(r.useful) });
+    }
+    return out;
+  }
+
   /** 质检候选：近几天有用、有话题短句、非官方来源、且 topic 没被人工改过的提及。 */
   auditCandidates(days: number, limit: number): Promise<Row[]> {
     return this.db.query<Row>(`SELECT m.platform AS platform, m.external_id AS external_id, m.url AS url, m.title AS title, m.text AS text, m.metrics AS metrics,

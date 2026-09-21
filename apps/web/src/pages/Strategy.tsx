@@ -231,11 +231,13 @@ function ProposalCard({ p, s, admin }: { p: Proposal; s: StrategyView; admin: bo
   const [open, setOpen] = useState(p.status === 'pending');
   const mut = useMutation({ mutationFn: (d: 'approve' | 'reject') => api.decide(p.proposal_id, d, note), onSuccess: () => { qc.invalidateQueries({ queryKey: ['proposals'] }); qc.invalidateQueries({ queryKey: ['strategy'] }); } });
   const STATUS: Record<string, string> = { pending: '待审批', approved: '已批准', rejected: '已拒绝' };
+  const auto = p.status === 'approved' && p.decided_by.startsWith('agent:');   // 收紧且可回滚的改动由复盘 Agent 自己落地
   return (
     <li className="card p-5">
       <div className="flex flex-wrap items-center gap-2">
         <span className={`text-xs font-medium ${p.status === 'pending' ? 'text-warning' : p.status === 'approved' ? 'text-success' : 'text-fg-quaternary'}`}>{STATUS[p.status]}</span>
         <span className="text-xs text-fg-tertiary">{p.created_by === 'agent:review' ? '复盘 Agent' : p.created_by} · {fmtDateTime(p.created_at)}</span>
+        {auto && <span className="rounded-full border border-border-l1 px-2 py-0.5 text-[11px] text-fg-tertiary">自动采纳</span>}
         {p.applied_version > 0 && <span className="text-xs text-fg-tertiary">→ v{p.applied_version}</span>}
         <button type="button" className="ml-auto text-xs text-fg-link" onClick={() => setOpen(!open)}>{open ? '收起' : '展开'}</button>
       </div>
@@ -245,7 +247,7 @@ function ProposalCard({ p, s, admin }: { p: Proposal; s: StrategyView; admin: bo
         <div className="mt-3 space-y-3">
           {p.evidence && <div className="rounded-lg border border-border-l1 p-3 text-sm"><div className="kicker mb-1">依据</div><Markdown text={p.evidence} /></div>}
           <div><div className="kicker mb-1">改动</div><ul className="space-y-2">{p.changes.map((c, i) => <ChangeLine key={i} c={c} s={s} />)}</ul></div>
-          {p.status !== 'pending' && <p className="text-sm text-fg-tertiary">{p.decided_by} 于 {fmtDateTime(p.updated_at)} {p.status === 'approved' ? '批准' : '拒绝'}{p.decision_note && `：${p.decision_note}`}</p>}
+          {p.status !== 'pending' && <p className="text-sm text-fg-tertiary">{auto ? '复盘 Agent' : p.decided_by} 于 {fmtDateTime(p.updated_at)} {p.status === 'approved' ? '批准' : '拒绝'}{p.decision_note && `：${p.decision_note}`}{auto && '（可在版本列表回滚）'}</p>}
           {p.status === 'pending' && admin && (
             <div className="flex flex-wrap items-center gap-2">
               <input className="input w-full sm:w-72" placeholder="备注（拒绝时写原因，Agent 下次会看）" value={note} onChange={(e) => setNote(e.target.value)} />

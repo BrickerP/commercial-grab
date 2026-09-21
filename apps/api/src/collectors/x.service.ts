@@ -56,9 +56,12 @@ export class XClient implements XApi {
  * （2026-09-21 实测 @ManusAI 7 天内唯一一条动态就是这样丢的）。改为取回来之后用 isOwnThread 只留自己的线程。
  */
 export function xQuery(s: Source, own: boolean): string {
-  const base = s.type === 'x_account' ? `from:${s.params.handle} -is:retweet` : s.params.query;
-  let q = base.includes('-is:retweet') ? base : `${base} -is:retweet`;
-  if (!own && s.type === 'x_search' && !q.includes('-is:reply')) q += ' -is:reply';
+  const base = s.params.query ? s.params.query.trim() : `from:${s.params.handle} -is:retweet`;
+  // 源自己的查询整体裹一层括号：不裹的话追加的过滤器只绑最后一个 OR 分支
+  // （`a OR b -is:retweet` ≡ `a OR (b AND 非转推)`，含 a 的转推照样进来）
+  let q = `(${base})`;
+  if (!base.includes('-is:retweet')) q += ' -is:retweet';
+  if (!own && s.type === 'x_search' && !base.includes('-is:reply')) q += ' -is:reply';
   return q;
 }
 

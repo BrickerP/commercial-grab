@@ -53,7 +53,7 @@ export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'label', 'cluster'
 export type TaskKind = (typeof TASK_KINDS)[number];
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
-  enrich: 'enrich_v4', cluster: 'cluster_v4', consolidate: 'consolidate_v3', digest: 'digest_v4', review: 'review_v5', audit: 'audit_v1',
+  enrich: 'enrich_v4', cluster: 'cluster_v4', consolidate: 'consolidate_v3', digest: 'digest_v4', review: 'review_v6', audit: 'audit_v1',
 };
 /** 打标标签上记的版本，同时充当重洗游标：换 enrich 文件即触发全量重新打标。 */
 export const PROMPT_VERSION = PROMPT_FILES.enrich;
@@ -109,6 +109,139 @@ export type Budget = Record<string, number>;
 export type Strategy = { products: Product[]; sources: Source[]; budget: Budget; prompts: Record<string, string> };
 export type StrategyVersion = { version: number; created_by: string; reason: string; changed_keys: string[]; created_at: string };
 export type Change = { key: StrategyKey; op: 'add' | 'update' | 'remove' | 'set'; id?: string; field?: string; value?: unknown };
+/** 按 OR 切开，但不切引号里的 OR（`"a OR b"` 是一个精确短语） */
+function splitOr(body: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let quoted = false;
+  const toks = body.split(/(\s+)/);
+  for (const t of toks) {
+    for (const ch of t) if (ch === '"') quoted = !quoted;
+    if (!quoted && t.trim() === t && t.trim() === 'OR') { out.push(cur); cur = ''; continue; }   // X 里只有大写 OR 是运算符，小写 or 是普通词
+    cur += t;
+  }
+  out.push(cur);
+  return out.map((x) => x.trim()).filter(Boolean);
+}
+/**
+ * 原样切出 OR 子句（保留引号、保留以 - 开头的分支）：判断「只删子句」要用它。
+ * 引号不能动（`"a b"` 是精确短语、`a b` 是词的 AND，去引号是放宽）；`-` 分支也不能当成不存在，
+ * `(x OR -is:reply)` 匹配所有非回复推文，是极大放宽（2026-09-20 复评实测会被误判成收窄）。
+ */
+export function rawClauses(query: string): string[] {
+  const m = /\(([^()]*)\)/.exec(query);
+  const body = m ? m[1] : query.split(/\s+/).filter((t) => t && !t.startsWith('-')).join(' ');
+  return [...new Set(splitOr(body))];
+}
+/**
+ * 把查询拆成 OR 子句并去掉包裹引号与过滤分支：用来按子句算 ROI（拿子句去正文里做文本匹配）。
+ * 判断一次改动是不是「只删子句」不能用它，见 rawClauses。
+ */
+export function queryClauses(query: string): string[] {
+  return [...new Set(rawClauses(query).filter((x) => !x.startsWith('-')).map((x) => x.replace(/^"(.*)"$/, '$1').trim()).filter(Boolean))];
+}
+/** 查询里的过滤器：有括号时是括号外的全部词，没括号时是以 - 开头的词（其余都是子句） */
+export function queryFilters(query: string): string[] {
+  const m = /\(([^()]*)\)/.exec(query);
+  const rest = m ? query.replace(/\([^()]*\)/, ' ') : query.split(/\s+/).filter((t) => t.startsWith('-')).join(' ');
+  return rest.split(/\s+/).filter(Boolean).sort();
+}
+/**
+ * 规范形态：全部 OR 子句在唯一一个括号组里，括号组前面没有负号，括号内外都没有独立的小写 or。
+ * 不是这个形态就判不出「谁包含谁」，一律不认：
+ *   - 丢掉括号时追加的过滤器只绑最后一个分支（`a OR b -is:retweet` ≡ `a OR (b AND 非转推)`），是放宽
+ *   - `-(a OR b)` 是排除组，删里面的词等于少排除，是放宽
+ *   - 小写 or 在 X 里是普通词而不是运算符
+ */
+function canonicalQuery(q: string): boolean {
+  const m = /^([^()]*)\(([^()]*)\)([^()]*)$/.exec(q);
+  if (!m) return false;
+  if (/-\s*$/.test(m[1])) return false;
+  if ([m[1], m[3]].some((x) => /(^|\s)or(\s|$)/i.test(x))) return false;   // 括号外还有 OR：判不了谁包含谁
+  return !/(^|\s)or(\s|$)/.test(m[2]);                                     // 括号内的小写 or 是普通词，不是运算符
+}
+/** newQ 是否只是删掉了 oldQ 的若干子句：两边都是规范形态、子句原文为真子集、至少留一个、过滤器一字不改 */
+export function narrowsQuery(oldQ: string, newQ: string): boolean {
+  if (!canonicalQuery(oldQ)) return false;
+  // 只剩一个子句时允许不写括号
+  if (!canonicalQuery(newQ) && !(!/[()]/.test(newQ) && !/(^|\s)or(\s|$)/i.test(newQ) && rawClauses(newQ).length === 1)) return false;
+  const a = rawClauses(oldQ);
+  const b = rawClauses(newQ);
+  if (!b.length || b.length >= a.length || !b.every((x) => a.includes(x))) return false;
+  return queryFilters(oldQ).join('\u0001') === queryFilters(newQ).join('\u0001');
+}
+
+/** 一轮复盘最多自动落地几条提案：越界的留给人 */
+export const AUTO_APPLY_MAX = 3;
+/** 自动停抓要求的最小样本：判过这么多条还一条有用都没有，才算证明这个源是死的 */
+export const AUTO_DISABLE_MIN_LABELED = 20;
+/**
+ * 自动删子句要求的最小样本：这个子句必须实测**打过标**这么多条、且最多 1 条有用，才算证明它在白花钱。
+ * 用打过标的条数而不是抓取条数：打标停过几天时，子句会显示成「抓了 25 条 0 条有用」，证据其实是空的。
+ * 不给「一条有用都没有」开后门：分子句统计靠正文文本匹配，`medo.dev` 这类靠链接命中的子句在统计里就是 0 条，
+ * 放行等于允许静默删掉一个其实在产出的子句（2026-09-20 复评）。抓得少的子句留给人判断。
+ */
+export const AUTO_NARROW_MIN_LABELED = 20;
+export type AutoApplyCtx = {
+  sources: Record<string, Pick<Source, 'type' | 'cap' | 'enabled' | 'params' | 'product'>>;
+  stats: Record<string, { labeled: number; useful: number }>;
+  /** 分子句统计：源 id → 子句（已去引号）→ 打标 / 有用条数。删子句要靠它证明这个子句确实差 */
+  clauseStats?: Record<string, Record<string, { labeled: number; useful: number }>>;
+  /** 自家产品（is_own）的 slug：它们的源不限流、不停抓是有意为之，不许自动改 */
+  ownProducts: string[];
+};
+/**
+ * 低风险提案自动落地的判据。只认三类「收紧」改动，且都可以一键回滚到上一版策略：
+ * 下调抓取上限、停抓已证明零产出的源、只删 OR 子句地收窄查询。
+ * 其它一律返回 null 留给人：加源、删源、改产品名单、动预算与提示词、放宽上限、重新启用源。
+ */
+export function autoApplyRule(changes: Change[], ctx: AutoApplyCtx): { rule: string; why: string } | null {
+  if (changes.length !== 1) return null;   // 一条提案只做一件事，才能把「自动采纳了什么」说清楚
+  const rules: string[] = [];
+  const whys: string[] = [];
+  for (const c of changes) {
+    if (c.key !== 'sources' || c.op !== 'update' || !c.id) return null;
+    const s = ctx.sources[c.id];
+    if (!s) return null;
+    if (s.product && ctx.ownProducts.includes(s.product)) return null;   // 自家产品的源不自动动
+    const st = ctx.stats[c.id] ?? { labeled: 0, useful: 0 };
+    // 改动可以写成 field + value，也可以写成一个补丁对象，统一成补丁再看
+    const patch = (c.field ? { [c.field]: c.value } : c.value) as Record<string, unknown> | null;
+    if (!patch || typeof patch !== 'object' || !Object.keys(patch).length) return null;
+    for (const [field, value] of Object.entries(patch)) {
+      if (field === 'cap') {
+        const v = value;
+        if (typeof v !== 'number' || !Number.isInteger(v) || v <= 0 || !(s.cap === 0 || v < s.cap)) return null;
+        rules.push('下调上限');
+        whys.push(`${c.id} 上限 ${s.cap === 0 ? '不限' : s.cap} → ${v}`);
+      } else if (field === 'enabled') {
+        if (value !== false || !s.enabled) return null;
+        if (st.useful !== 0 || st.labeled < AUTO_DISABLE_MIN_LABELED) return null;
+        rules.push('停抓零产出源');
+        whys.push(`${c.id} 判过 ${st.labeled} 条 0 条有用`);
+      } else if (field === 'params') {
+        if (s.type !== 'x_search') return null;   // 只有 X 搜索语法里的括号与 OR 是运算符，HN 走全文检索，删词是放宽
+        const v = (value ?? {}) as Record<string, string>;
+        const keys = Object.keys(v);
+        if (keys.length !== Object.keys(s.params).length || !keys.every((k) => Object.hasOwn(s.params, k))) return null;
+        if (keys.some((k) => k !== 'query' && v[k] !== s.params[k])) return null;
+        if (!s.params.query || !narrowsQuery(s.params.query, String(v.query ?? ''))) return null;
+        const kept = rawClauses(String(v.query));
+        const dropped = rawClauses(s.params.query).filter((x) => !kept.includes(x));
+        // 每个被删的子句都要有数据支撑：实测打过标够了样本、且最多 1 条有用。统计里查不到的留给人
+        const cs = ctx.clauseStats?.[c.id] ?? {};
+        for (const d of dropped) {
+          const st2 = cs[d.replace(/^"(.*)"$/, '$1').trim()];
+          if (!st2 || st2.labeled < AUTO_NARROW_MIN_LABELED || st2.useful > 1) return null;
+        }
+        rules.push('收窄查询子句');
+        whys.push(`${c.id} 删掉子句 ${dropped.join(' / ')}`);
+      } else return null;
+    }
+  }
+  return { rule: [...new Set(rules)].join(' + '), why: whys.join('；') };
+}
+
 export type Proposal = {
   proposal_id: string; created_by: string; status: 'pending' | 'approved' | 'rejected'; title: string; reason: string; evidence: string;
   changes: Change[]; decided_by: string; decision_note: string; applied_version: number; created_at: string; updated_at: string;

@@ -11,6 +11,7 @@ import { AnalyticsService } from '../src/analytics/analytics.service';
 import { rangeOf } from '../src/http/public.controller';
 import { TasksService } from '../src/tasks/tasks.service';
 import { StrategyService } from '../src/strategy/strategy.service';
+import { AUTO_NARROW_MIN_LABELED, queryFilters, rawClauses } from '@medo-radar/shared';
 import { label, mention } from '../src/mentions/types';
 import { PROMPT_VERSION } from '../src/labeling/labeling.service';
 
@@ -131,6 +132,16 @@ test('proposals: create, preview, decide', async () => {
   const s2 = (await request(srv()).get('/api/strategy')).body;
   expect(s2.products.some((p: any) => p.name === 'softgen2')).toBe(true); expect(s2.sources.find((x: any) => x.id === src.id).enabled).toBe(false);
   expect((await request(srv()).get('/api/admin/proposals').set('Cookie', cookie)).body.items[0]).toMatchObject({ status: 'approved', decided_by: 'u', decision_note: '好', applied_version: 4 });
+});
+
+test('字段名写错的改动被挡住，不会静默不生效', async () => {
+  const s = (await request(srv()).get('/api/strategy')).body;
+  const src = s.sources.find((x: any) => x.type === 'x_search');
+  // params.query 这种点号路径会被 schema 静默丢掉，必须报错而不是「改成功但没变」
+  const bad = await request(srv()).post('/api/admin/strategy/preview').set('Cookie', cookie)
+    .send({ changes: [{ key: 'sources', op: 'update', id: src.id, field: 'params.query', value: 'x' }] });
+  expect(bad.status).toBe(400);
+  expect(String(bad.body.message)).toContain('params.query');
 });
 
 test('topics: cluster via task, list, detail, update, merge', async () => {
@@ -277,6 +288,66 @@ test('visitor feedback: validate, trap bots, rate limit, admin triage, fed to re
   expect(d.item).toMatchObject({ status: 'adopted', note: '已加为 Reddit 社区源', handled_by: 'u', text: 'r/nocode 讨论 AI 建站很多' });
   expect((await request(srv()).get('/api/admin/feedback?status=pending').set('Cookie', cookie)).body.items).toHaveLength(3);
   expect((await request(srv()).post('/api/admin/feedback/decide').set('Cookie', cookie).send({ feedback_id: 'nope', status: 'adopted' })).status).toBe(400);
+});
+
+test('复盘自己落地收紧类提案，其余留在收件箱', async () => {
+  const s = (await request(srv()).get('/api/strategy')).body;
+  // 不挑带 @ 的源：改动理由会写进策略版本，别的用例在查公开版本列表里不含邮箱
+  const src = s.sources.find((x: any) => x.type === 'x_search' && rawClauses(String(x.params.query)).length > 2 && !x.params.query.includes('@'));
+  expect(src).toBeTruthy();
+  // 子句要原样保留（含引号）：给 v0.dev 这种裸词凭空加引号会改变语义，不算收窄
+  const all = rawClauses(String(src.params.query));
+  const keep = all.slice(0, -1);
+  const dropped = all[all.length - 1].replace(/^"(.*)"$/, '$1');
+  const narrowed = `(${keep.join(' OR ')}) ${queryFilters(String(src.params.query)).join(' ')}`.trim();
+  // 自动采纳要求被删的子句实测抓够样本且几乎没产出：造 20 条命中该子句、判过但不有用的内容
+  const store = app.get(StoreService);
+  const at = new Date();
+  await store.upsertMentions(Array.from({ length: AUTO_NARROW_MIN_LABELED }, (_, i) =>
+    mention({ platform: 'x', external_id: `nz${i}`, source_id: src.id, text: `promo junk about ${dropped} number ${i}`, published_at: at })));
+  await store.upsertLabels(Array.from({ length: AUTO_NARROW_MIN_LABELED }, (_, i) =>
+    label({ platform: 'x', external_id: `nz${i}`, relevant: false, useful: false, model: 'm', prompt_version: PROMPT_VERSION })));
+  llm.handler = () => ({
+    assessment: '本轮有一个子句在白花钱',
+    proposals: [
+      { title: '收窄一个查询的子句', reason: 'r', evidence: 'e', changes: [{ key: 'sources', op: 'update', id: src.id, value: { params: { query: narrowed } } }] },
+      { title: '把某产品加进名单', reason: 'r', evidence: 'e', changes: [{ key: 'products', op: 'add', id: 'autoprod', value: { label: 'Auto Prod' } }] },
+    ],
+  });
+  await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'review' })).body.run_id);
+  const input = JSON.parse(llm.calls[llm.calls.length - 1].user);
+  expect(input.clause_stats).toBeDefined();                       // 分子句 ROI 要进模型输入
+  const after = (await request(srv()).get('/api/strategy')).body;
+  expect(after.sources.find((x: any) => x.id === src.id).params.query).toBe(narrowed);   // 收窄自己落地了
+  expect(after.products.some((p: any) => p.name === 'autoprod')).toBe(false);            // 加产品没落地
+  const items = (await request(srv()).get('/api/admin/proposals').set('Cookie', cookie)).body.items;
+  const narrow = items.find((p: any) => p.title === '收窄一个查询的子句');
+  const add = items.find((p: any) => p.title === '把某产品加进名单');
+  expect(narrow).toMatchObject({ status: 'approved', decided_by: 'agent:review' });
+  expect(narrow.decision_note).toContain('自动采纳');
+  expect(add).toMatchObject({ status: 'pending' });
+});
+
+test('写错 op 的提案不落成空改动，进 proposals_invalid 并回喂下一轮', async () => {
+  llm.handler = () => ({ assessment: '', proposals: [{ title: '把上限降到 10', reason: 'r', evidence: 'e', changes: [{ key: 'sources', op: 'tweak', id: 'x_search-003', field: 'cap', value: 10 }] }] });
+  const before = (await request(srv()).get('/api/admin/proposals').set('Cookie', cookie)).body.items.length;
+  const out = await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'review' })).body.run_id);
+  expect(JSON.stringify(out.output)).toContain('提案没有改动');   // zod 会把写错 op 的 changes 降级成空数组
+  expect(JSON.stringify(out.output)).toContain('"proposals_created":0');
+  expect((await request(srv()).get('/api/admin/proposals').set('Cookie', cookie)).body.items).toHaveLength(before);
+  // 下一轮把它回喂给模型，否则同一个错每轮重犯
+  llm.handler = () => ({ assessment: '', proposals: [] });
+  await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'review' })).body.run_id);
+  expect(String(JSON.parse(llm.calls[llm.calls.length - 1].user).invalid_last_round)).toContain('提案没有改动');
+});
+
+test('落地前判据失效时不自动采纳，提案留给人', async () => {
+  const strategy = app.get(StrategyService);
+  const id = await strategy.createProposal({ title: '降一个源的上限', reason: 'r', evidence: 'e', changes: [{ key: 'sources', op: 'update', id: 'x_search-003', field: 'cap', value: 9 }] }, 'agent:review');
+  await expect(strategy.decide(id, 'approve', 'agent:review', '自动采纳', () => '判据在落地前失效了')).rejects.toThrow('判据在落地前失效了');
+  const p = (await strategy.proposals('pending')).find((x) => x.proposal_id === id);
+  expect(p).toBeTruthy();   // 仍是 pending，策略没动
+  expect((await strategy.get()).sources.find((x) => x.id === 'x_search-003')?.cap).not.toBe(9);
 });
 
 test('bad query params are 400, not 500', async () => {

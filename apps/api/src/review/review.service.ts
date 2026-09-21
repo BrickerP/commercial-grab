@@ -1,7 +1,9 @@
-// 复盘 Agent：读近期每个信息源的相关率 / 有用率 / 单位成本、名单外冒出来的产品与社区、上一轮提案的裁决，
-// 判断当前策略抓得对不对，产出评估 + 提案（进收件箱，等人批）。它不能自己改策略。
+// 复盘 Agent：读近期每个信息源的相关率 / 有用率 / 单位成本、每个多子句查询的分子句 ROI、名单外冒出来的产品与社区、上一轮提案的裁决，
+// 判断当前策略抓得对不对，产出评估 + 提案。
+// 提案默认进收件箱等人批；只有 autoApplyRule 认下的「收紧且可回滚」三类（下调上限 / 停抓零产出源 / 只删子句地收窄查询）
+// 会由本任务自己批准落地，每轮最多 AUTO_APPLY_MAX 条，全部记在策略版本与提案裁决里，随时可回滚。
 import { Injectable } from '@nestjs/common';
-import { SOURCE_PROVIDER, type Change, type Source } from '@medo-radar/shared';
+import { AUTO_APPLY_MAX, SOURCE_PROVIDER, autoApplyRule, queryClauses, type AutoApplyCtx, type Change, type Source } from '@medo-radar/shared';
 import { z } from 'zod';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { FeedbackService } from '../feedback/feedback.service';
@@ -9,8 +11,10 @@ import { EFFORT_MID, LlmService } from '../llm/llm.service';
 import { reachScore, valueScore, type AuditReport, type AuditSuspect } from '@medo-radar/shared';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
+import type { Strategy } from '@medo-radar/shared';
 
-const ChangeSchema = z.object({ key: z.enum(['sources', 'products', 'budget', 'prompts']), op: z.enum(['add', 'update', 'remove', 'set']).catch('update'), id: z.string().optional(), field: z.string().optional(), value: z.unknown().optional() });
+// op 不给默认值：写错的 op 让提案直接进 proposals_invalid，不要静默落到 update（update 是唯一能自动采纳的 op）
+const ChangeSchema = z.object({ key: z.enum(['sources', 'products', 'budget', 'prompts']), op: z.enum(['add', 'update', 'remove', 'set']), id: z.string().optional(), field: z.string().optional(), value: z.unknown().optional() });
 const ReviewSchema = z.object({
   assessment: z.string().catch(''),
   proposals: z.array(z.object({ title: z.string(), reason: z.string().catch(''), evidence: z.string().catch(''), changes: z.array(ChangeSchema).catch([]) })).catch([]),
@@ -43,9 +47,12 @@ export class ReviewService {
     // 访客建议：近 14 天待处理的，截断后当不可信数据给模型（提示词里说明了不能当指令）
     const visitor = (await this.feedback.list({ status: 'pending', since: new Date(Date.now() - 14 * 86400_000), limit: 20 }))
       .map((f) => ({ feedback_id: f.feedback_id, kind: f.kind, text: f.text.slice(0, 300), url: f.url.slice(0, 200), created_at: f.created_at }));
+    const clauses = await this.analytics.clauseStats(days, s.sources.filter((x) => x.enabled && typeof x.params.query === 'string').map((x) => ({ id: x.id, clauses: queryClauses(x.params.query) })));
     const proposals = (await this.strategy.proposals('', 15)).map((p) => ({ title: p.title, status: p.status, decision_note: p.decision_note, created_at: p.created_at }));
+    // 上一轮连入库都没通过的提案（changes 写错）：不回喂就会每轮重犯同一个错
+    const lastRun = await this.store.getState<{ rejected?: string[] }>('review', 'last', {});
     return { window_days: days, products: s.products.map((p) => ({ name: p.name, label: p.label, aliases: p.aliases, enabled: p.enabled, is_own: p.is_own, tier: p.tier })), budget: s.budget, month_spend_usd: Math.round((await this.store.monthSpend()) * 100) / 100,
-      sources, pipeline_errors: (await this.analytics.pipelineErrors(days)).filter((e) => e.failing_now), emerging_products: emerging.products, emerging_communities: emerging.communities, recent_proposals: proposals, visitor_feedback: visitor };
+      sources, clause_stats: clauses, pipeline_errors: (await this.analytics.pipelineErrors(days)).filter((e) => e.failing_now), emerging_products: emerging.products, emerging_communities: emerging.communities, recent_proposals: proposals, invalid_last_round: (lastRun?.rejected ?? []).slice(0, 5), visitor_feedback: visitor };
   }
 
   async run(by = 'agent:review', days = 7): Promise<Record<string, unknown>> {
@@ -59,8 +66,43 @@ export class ReviewService {
         created.push(id);
       } catch (e) { rejected.push(`${p.title}: ${String((e as Error).message).slice(0, 160)}`); }
     }
-    await this.store.setState('review', 'last', { at: new Date().toISOString(), assessment: r.value.assessment, created, rejected });
-    return { assessment: r.value.assessment, proposals_created: created.length, proposals_invalid: rejected, usage: r.usage };
+    const auto = await this.autoApply(created, days, by);
+    await this.store.setState('review', 'last', { at: new Date().toISOString(), assessment: r.value.assessment, created, rejected, applied: auto.applied, auto_failed: auto.failed });
+    return { assessment: r.value.assessment, proposals_created: created.length, proposals_invalid: rejected, proposals_applied: auto.applied, auto_apply_failed: auto.failed, usage: r.usage };
+  }
+
+  /** 把本轮提案里「收紧且可回滚」的自动批准掉，其余留在收件箱。判据在 autoApplyRule，这里只负责取上下文和记账。 */
+  private async autoApply(ids: string[], days: number, by: string): Promise<{ applied: { proposal_id: string; title: string; rule: string; version: number }[]; failed: { proposal_id: string; error: string }[] }> {
+    const applied: { proposal_id: string; title: string; rule: string; version: number }[] = [];
+    const failed: { proposal_id: string; error: string }[] = [];
+    if (!ids.length) return { applied, failed };
+    const stats = await this.analytics.sourceStats(days);
+    const ctxOf = (cur: Strategy, clauseStats: AutoApplyCtx['clauseStats']): AutoApplyCtx => ({
+      sources: Object.fromEntries(cur.sources.map((x) => [x.id, { type: x.type, cap: x.cap, enabled: x.enabled, params: x.params, product: x.product }])),
+      stats: Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, { labeled: v.labeled, useful: v.useful }])),
+      ownProducts: cur.products.filter((x) => x.is_own).map((x) => x.name),
+      clauseStats,
+    });
+    const clausesOf = async (cur: Strategy) => {
+      const rows = await this.analytics.clauseStats(days, cur.sources.filter((x) => typeof x.params.query === 'string').map((x) => ({ id: x.id, clauses: queryClauses(x.params.query) })));
+      return Object.fromEntries(Object.entries(rows).map(([id, list]) => [id, Object.fromEntries(list.map((r) => [r.clause, { labeled: r.labeled, useful: r.useful }]))]));
+    };
+    for (const id of ids) {
+      if (applied.length >= AUTO_APPLY_MAX) break;
+      try {
+        const p = await this.strategy.proposal(id);
+        if (!p || p.status !== 'pending') continue;
+        const cur0 = await this.strategy.get();   // 每条都重新读：前一条已经改过策略
+        const cs = await clausesOf(cur0);
+        const verdict = autoApplyRule(p.changes, ctxOf(cur0, cs));
+        if (!verdict) continue;
+        // precheck 在批准的锁里再判一次：中间可能有人批了别的改同一个源的提案
+        const res = await this.strategy.decide(id, 'approve', by, `自动采纳（${verdict.rule}）：${verdict.why}`,
+          (pp, cur) => (autoApplyRule(pp.changes, ctxOf(cur, cs)) ? null : '判据在落地前失效了，留给人处理'));
+        applied.push({ proposal_id: id, title: p.title, rule: verdict.rule, version: res.version ?? 0 });
+      } catch (e) { failed.push({ proposal_id: id, error: String((e as Error).message).slice(0, 200) }); }
+    }
+    return { applied, failed };
   }
 
   async last(): Promise<{ at: string; assessment: string } | null> { return this.store.getState('review', 'last', null); }

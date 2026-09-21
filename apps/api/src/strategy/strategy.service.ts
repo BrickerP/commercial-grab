@@ -1,5 +1,6 @@
 // 策略（白盒配置）：产品名单 / 信息源 / 预算 / 提示词。每次改动写一行 strategy_versions（含完整快照，可回滚），读取取最新版本。
-// 提案（proposals）：复盘 Agent 或人提出的改动，批准时通过 applyChanges 落成新版本。Agent 永远不能自己批准。
+// 提案（proposals）：复盘 Agent 或人提出的改动，批准时通过 applyChanges 落成新版本。
+// Agent 只能自己批准 autoApplyRule 认下的「收紧且可回滚」三类（见 review.service），其余一律等人批。
 import { Inject, Injectable } from '@nestjs/common';
 import { PRODUCT_TIERS, PRODUCT_TIER_LABEL, PROMPT_FILES, PROMPT_NAMES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type Change, type Product, type ProductTier, type Proposal, type Source, type Strategy, type StrategyKey, type StrategyVersion } from '@medo-radar/shared';
 import { existsSync, readFileSync } from 'node:fs';
@@ -212,6 +213,9 @@ export class StrategyService {
           const i = list.findIndex((x) => idOf(x) === c.id);
           if (i < 0) throw new Error(`${c.key} 里没有 ${c.id}`);
           const patch = (c.field ? { [c.field]: c.value } : (c.value as Record<string, unknown>)) ?? {};
+          // 字段名写错（例如 params.query 这种点号路径）会被 schema 静默丢掉，改动看着成功其实没生效，所以先挡住
+          const allowed = c.key === 'sources' ? SourceSchema.shape : ProductSchema.shape;
+          for (const k of Object.keys(patch)) if (!Object.hasOwn(allowed, k)) throw new Error(`${c.key} 没有字段 ${k}`);
           list[i] = { ...list[i], ...patch, ...(c.key === 'sources' ? { id: (list[i] as Source).id } : { name: (list[i] as Product).name }) } as Product | Source;
         } else if (c.op === 'remove') {
           const i = list.findIndex((x) => idOf(x) === c.id);
@@ -231,6 +235,8 @@ export class StrategyService {
 
   // ---------- 提案 ----------
   async createProposal(p: Pick<Proposal, 'title' | 'reason' | 'evidence' | 'changes'>, by: string): Promise<string> {
+    // 没有改动的提案不收：模型把 op 之类写错时 zod 会把整个 changes 降级成空数组，收下来就是一条什么都不改的提案
+    if (!p.changes.length) throw new Error('提案没有改动');
     await this.preview(p.changes); // 提案本身必须能套上去，否则不收
     const id = newRunId('prop');
     const now = new Date();
@@ -246,13 +252,15 @@ export class StrategyService {
     return rows.map(({ created_first, updated_last, ...r }) => ({ ...r, created_at: created_first, updated_at: updated_last, changes: JSON.parse(String(r.changes || '[]')), applied_version: Number(r.applied_version) })) as unknown as Proposal[];
   }
   async proposal(id: string): Promise<Proposal | undefined> { return (await this.proposals('', 1000)).find((p) => p.proposal_id === id); }
-  decide(id: string, decision: 'approve' | 'reject', by: string, note = ''): Promise<{ status: string; version?: number }> {
-    return this.serial('decide', () => this.decideOnce(id, decision, by, note));
+  /** precheck 在锁内、拿到当前策略之后跑：自动采纳要在这里再确认一次判据，否则「算的时候合格、落地时已被别人改过」 */
+  decide(id: string, decision: 'approve' | 'reject', by: string, note = '', precheck?: (p: Proposal, cur: Strategy) => string | null): Promise<{ status: string; version?: number }> {
+    return this.serial('decide', () => this.decideOnce(id, decision, by, note, precheck));
   }
-  private async decideOnce(id: string, decision: 'approve' | 'reject', by: string, note = ''): Promise<{ status: string; version?: number }> {
+  private async decideOnce(id: string, decision: 'approve' | 'reject', by: string, note = '', precheck?: (p: Proposal, cur: Strategy) => string | null): Promise<{ status: string; version?: number }> {
     const p = await this.proposal(id);
     if (!p) throw new Error('提案不存在');
     if (p.status !== 'pending') throw new Error(`提案已经是 ${p.status}`);
+    if (precheck) { const why = precheck(p, await this.get()); if (why) throw new Error(why); }
     let version: number | undefined;
     if (decision === 'approve') version = await this.applyChanges(p.changes, by, `批准提案「${p.title}」${note ? '：' + note : ''}`);
     const status = decision === 'approve' ? 'approved' : 'rejected';
