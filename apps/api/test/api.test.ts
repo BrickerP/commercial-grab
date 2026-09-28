@@ -10,7 +10,7 @@ import { StoreService } from '../src/mentions/store.service';
 import { AnalyticsService } from '../src/analytics/analytics.service';
 import { rangeOf } from '../src/http/public.controller';
 import { TasksService } from '../src/tasks/tasks.service';
-import { StrategyService } from '../src/strategy/strategy.service';
+import { StrategyService, toDate } from '../src/strategy/strategy.service';
 import { AUTO_NARROW_MIN_LABELED, queryFilters, rawClauses } from '@medo-radar/shared';
 import { label, mention } from '../src/mentions/types';
 import { PROMPT_VERSION } from '../src/labeling/labeling.service';
@@ -39,7 +39,7 @@ afterAll(async () => { await app.get(ClickHouseService).command(`DROP DATABASE I
 const srv = () => app.getHttpServer();
 /** 手动任务是后台跑的（立即返回 run_id），等它结束再看输出。 */
 async function waitTask(runId: string): Promise<{ status: string; output: Record<string, unknown>; tokens_in: number; run_id: string; kind: string; trigger: string }> {
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 600; i++) {
     const t = (await request(srv()).get(`/api/admin/tasks/${runId}`).set('Cookie', cookie)).body;
     if (t.status && t.status !== 'running') return { ...t, output: typeof t.output === 'string' ? JSON.parse(t.output) : t.output };
     await new Promise((r) => setTimeout(r, 50));
@@ -348,6 +348,43 @@ test('落地前判据失效时不自动采纳，提案留给人', async () => {
   const p = (await strategy.proposals('pending')).find((x) => x.proposal_id === id);
   expect(p).toBeTruthy();   // 仍是 pending，策略没动
   expect((await strategy.get()).sources.find((x) => x.id === 'x_search-003')?.cap).not.toBe(9);
+});
+
+test('冷却期接线：刚被自动改过的源，这一轮的收紧提案留在收件箱', async () => {
+  const strategy = app.get(StrategyService);
+  const sid = 'reddit_subreddit-025';
+  const before = (await strategy.get()).sources.find((x) => x.id === sid)!.cap;
+  // 先模拟一次「自动采纳」，把该源写进冷却名单
+  const first = await strategy.createProposal({ title: '先降一次', reason: 'r', evidence: 'e', changes: [{ key: 'sources', op: 'update', id: sid, field: 'cap', value: Math.max(5, Math.ceil(before / 2)) }] }, 'agent:review');
+  await strategy.decide(first, 'approve', 'agent:review', '自动采纳（下调上限）：测试');
+  expect(await strategy.autoTouchedSources(7)).toContain(sid);   // 时区解析错会让它读不到，等于冷却失效
+  const mid = (await strategy.get()).sources.find((x) => x.id === sid)!.cap;
+  // 复盘再对同一个源提收紧
+  llm.handler = () => ({ assessment: '', proposals: [{ title: '再降一次', reason: 'r', evidence: 'e', changes: [{ key: 'sources', op: 'update', id: sid, field: 'cap', value: 5 }] }] });
+  await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'review' })).body.run_id);
+  expect((await strategy.get()).sources.find((x) => x.id === sid)!.cap).toBe(mid);   // 没再被动
+  expect((await strategy.proposals('pending')).some((p) => p.title === '再降一次')).toBe(true);
+  // 冷却名单也要进模型输入，省得它反复提注定被拒的改动
+  expect(JSON.parse(llm.calls[llm.calls.length - 1].user).auto_cooldown_sources).toContain(sid);
+});
+
+test('冷却名单按 UTC 算天数：ClickHouse 的时间串没有时区后缀', async () => {
+  // ClickHouse 给的是 UTC 但不带后缀，直接 new Date 会按本地时区解释，天数就差一个时区
+  expect(toDate('2026-09-28 10:00:00.000').getTime()).toBe(Date.UTC(2026, 8, 28, 10, 0, 0, 0));
+  expect(toDate('2026-09-28T10:00:00.000Z').getTime()).toBe(Date.UTC(2026, 8, 28, 10, 0, 0, 0));
+  const db = app.get(ClickHouseService);
+  const strategy = app.get(StrategyService);
+  const row = (id: string, sid: string, daysAgo: number) => {
+    const at = new Date(Date.now() - daysAgo * 86400_000);
+    return { proposal_id: id, created_by: 'agent:review', status: 'approved', title: id, reason: '', evidence: '',
+      changes: JSON.stringify([{ key: 'sources', op: 'update', id: sid, field: 'cap', value: 5 }]),
+      decided_by: 'agent:review', decision_note: '自动采纳', applied_version: 1, created_at: at, updated_at: at };
+  };
+  // 6.5 天前算在冷却期内，7.5 天前算出去。按本地时区解释会整体偏 8 小时，边界就判错
+  await db.insert('proposals', [row('prop-cool-in', 'cooldown-in', 6.5), row('prop-cool-out', 'cooldown-out', 7.5)]);
+  const touched = await strategy.autoTouchedSources(7);
+  expect(touched).toContain('cooldown-in');
+  expect(touched).not.toContain('cooldown-out');
 });
 
 test('bad query params are 400, not 500', async () => {

@@ -98,6 +98,12 @@ export const DEFAULT_BUDGET: Budget = {
   reddit_comment_posts_per_day: 20, label_batch: 40, label_max_batches_per_run: 40, label_concurrency: 4,
 };
 
+/**
+ * 出厂上限：源 id → 默认策略里的 cap。自动上调只许把上限恢复到这里，不许超过；
+ * 后来加的源没有出厂值，只能由人加量。
+ */
+export const FACTORY_CAPS: Record<string, number> = Object.fromEntries(DEFAULT_SOURCES.map((x) => [x.id, x.cap]));
+
 /** 领域词：规则预筛用，正文 / 标题 / 社区里一个都不含的 Reddit / YouTube / 订阅源内容不送模型。产品别名会在运行时并进来。 */
 export const DOMAIN_TERMS = ['vibe cod', 'vibecod', 'app builder', 'ai builder', 'no-code', 'nocode', 'no code', 'low-code', 'lowcode', 'website builder', 'site builder',
   'generate an app', 'build an app', 'build apps', 'build a saas', 'ai coding', 'coding agent', 'ai agent', 'copilot', 'codex', 'text to app', 'prompt to app', 'ai generated app', 'ai website'];

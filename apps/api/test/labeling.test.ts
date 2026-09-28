@@ -11,7 +11,7 @@ import { decodeEntities } from '@medo-radar/shared';
 import { SessionService } from '../src/http/session.service';
 import { FIRST_RUN_HOURS, XClient, XService, isOwnThread, xQuery, type XApi } from '../src/collectors/x.service';
 import { capImpact, isOfficialSource, LabelBatchSchema, LabelingService, RULE_MODEL, rulePrefilter, toLabel } from '../src/labeling/labeling.service';
-import { AUTO_APPLY_MAX, AUTO_DISABLE_MIN_LABELED, AUTO_NARROW_MIN_LABELED, HOT_MIN_REACH, REFERENCE_MAX, VALUE_MIN, autoApplyRule, narrowsQuery, queryClauses, queryFilters, rawClauses, reachScore, tierOfBrand, tierWeight, valueScore, type AutoApplyCtx } from '@medo-radar/shared';
+import { AUTO_APPLY_MAX, AUTO_CAP_FLOOR, AUTO_CAP_MIN_LABELED, AUTO_DISABLE_MIN_LABELED, AUTO_NARROW_MIN_LABELED, HOT_MIN_REACH, REFERENCE_MAX, VALUE_MIN, autoApplyRule, narrowsQuery, queryClauses, queryFilters, rawClauses, reachScore, tierOfBrand, tierWeight, valueScore, type AutoApplyCtx } from '@medo-radar/shared';
 import { quota } from '../src/digest/digest.service';
 import { TIER_SEED } from '../src/strategy/defaults';
 import { withTierDefaults } from '../src/strategy/strategy.service';
@@ -215,9 +215,20 @@ describe('低风险提案自动落地的判据', () => {
       'own': { type: 'x_search', cap: 0, enabled: true, product: 'medo', params: { query: '("a" OR "b") -is:reply' } },
       'multi': { type: 'x_search', cap: 30, enabled: true, product: 'bolt', params: { query: '("a" OR "b") -is:reply', lang: 'en' } },
       'hn': { type: 'hn_query', cap: 30, enabled: true, product: '', params: { query: '("a" OR "b") -is:reply' } },
+      'good': { type: 'reddit_subreddit', cap: 25, enabled: true, product: 'lovable', params: { subreddit: 'lovable' } },
+      'fresh': { type: 'reddit_subreddit', cap: 25, enabled: true, product: '', params: { subreddit: 'new' } },
+      'cool': { type: 'reddit_subreddit', cap: 25, enabled: true, product: '', params: { subreddit: 'cool' } },
+      'added': { type: 'reddit_subreddit', cap: 10, enabled: true, product: '', params: { subreddit: 'added' } },
+      'small': { type: 'reddit_subreddit', cap: 8, enabled: true, product: '', params: { subreddit: 'small' } },
+      'near': { type: 'reddit_subreddit', cap: 50, enabled: true, product: '', params: { subreddit: 'near' } },
     },
     ownProducts: ['medo'],
-    stats: { s1: { labeled: 90, useful: 11 }, s2: { labeled: AUTO_DISABLE_MIN_LABELED, useful: 0 }, s3: { labeled: 0, useful: 0 } },
+    capCeiling: { s1: 60, multi: 30, good: 75, cool: 75, small: 25, near: 60 },   // 'added' 是后加的源，没有出厂上限
+    cooldownSources: ['cool'],
+    budget: { monthSpendUsd: 20, monthlyCapUsd: 120 },
+    stats: { s1: { labeled: 90, useful: 11 }, s2: { labeled: AUTO_DISABLE_MIN_LABELED, useful: 0 }, s3: { labeled: 0, useful: 0 },
+      good: { labeled: 100, useful: 60 }, fresh: { labeled: AUTO_CAP_MIN_LABELED - 1, useful: 0 },
+      cool: { labeled: 100, useful: 2 }, added: { labeled: 100, useful: 60 }, small: { labeled: 100, useful: 2 }, near: { labeled: 100, useful: 60 } },
     clauseStats: {
       s1: { a: { labeled: 60, useful: 9 }, b: { labeled: AUTO_NARROW_MIN_LABELED, useful: 1 } },
       hn: { a: { labeled: 60, useful: 9 }, b: { labeled: AUTO_NARROW_MIN_LABELED, useful: 0 } },
@@ -228,11 +239,54 @@ describe('低风险提案自动落地的判据', () => {
   const rule = (changes: Parameters<typeof autoApplyRule>[0]) => autoApplyRule(changes, ctx)?.rule ?? null;
 
   test('收紧的三类认下来', () => {
-    expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: 15 }])).toBe('下调上限');
+    expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: 20 }])).toBe('下调上限');
     expect(rule([{ key: 'sources', op: 'update', id: 's2', value: { cap: 12 } }])).toBe('下调上限');   // 不限 → 有限也是收紧
     expect(rule([{ key: 'sources', op: 'update', id: 's2', value: { enabled: false } }])).toBe('停抓零产出源');
     expect(rule([{ key: 'sources', op: 'update', id: 's1', value: { params: { query: '("a") -is:reply' } } }])).toBe('收窄查询子句');
     expect(autoApplyRule([{ key: 'sources', op: 'update', id: 's1', value: { params: { query: '("a") -is:reply' } } }], ctx)?.why).toContain('b');
+  });
+
+  test('下调上限要有证据：主力源与样本不足的源都不砍', () => {
+    // 有用率 60% 的主力源不自动限量，哪怕提案写得再像收紧
+    expect(rule([{ key: 'sources', op: 'update', id: 'good', field: 'cap', value: 20 }])).toBe(null);
+    // 判过的条数不够，好坏都判不出来
+    expect(rule([{ key: 'sources', op: 'update', id: 'fresh', field: 'cap', value: 20 }])).toBe(null);
+    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: 20 }], ctx)?.why).toContain('有用率 12%');
+  });
+
+  test('下调有地板，一次也砍不过半', () => {
+    expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: 20 }])).toBe('下调上限');   // 40 → 20 正好一半
+    expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: 19 }])).toBe(null);         // 超过一半
+    expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: AUTO_CAP_FLOOR - 1 }])).toBe(null);
+    // 上限已经很低时「砍半」拦不住，得靠地板：8 → 4 没过半，但低于地板
+    expect(rule([{ key: 'sources', op: 'update', id: 'small', field: 'cap', value: AUTO_CAP_FLOOR }])).toBe('下调上限');
+    expect(rule([{ key: 'sources', op: 'update', id: 'small', field: 'cap', value: AUTO_CAP_FLOOR - 1 }])).toBe(null);
+    expect(rule([{ key: 'sources', op: 'update', id: 's2', field: 'cap', value: 12 }])).toBe('下调上限');   // 不限 → 有限不受「砍半」约束
+  });
+
+  test('上调上限也能自动落地，但只许恢复到出厂上限且要有预算余量', () => {
+    expect(rule([{ key: 'sources', op: 'update', id: 'good', field: 'cap', value: 50 }])).toBe('上调上限');
+    expect(rule([{ key: 'sources', op: 'update', id: 'good', field: 'cap', value: 80 }])).toBe(null);        // 超出厂上限 75
+    // 没到「翻倍」上限但超过出厂上限：只有出厂上限这道能挡住
+    expect(rule([{ key: 'sources', op: 'update', id: 'near', field: 'cap', value: 60 }])).toBe('上调上限');
+    expect(rule([{ key: 'sources', op: 'update', id: 'near', field: 'cap', value: 90 }])).toBe(null);
+    expect(rule([{ key: 'sources', op: 'update', id: 'good', field: 'cap', value: 51 }])).toBe(null);        // 超过原上限两倍
+    expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: 60 }])).toBe(null);          // 有用率 12%，不够好
+    expect(rule([{ key: 'sources', op: 'update', id: 'added', field: 'cap', value: 20 }])).toBe(null);        // 后加的源没有出厂上限
+    expect(rule([{ key: 'sources', op: 'update', id: 'good', field: 'cap', value: 25 }])).toBe(null);         // 没变
+    const tight = { ...ctx, budget: { monthSpendUsd: 60, monthlyCapUsd: 120 } };
+    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'good', field: 'cap', value: 50 }], tight)).toBe(null);   // 预算已过半
+    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'good', field: 'cap', value: 50 }], { ...ctx, budget: undefined })).toBe(null);
+  });
+
+  test('冷却期内不再自动动同一个源：防止单向棘轮', () => {
+    // cool 有用率 2%、样本充足，不在冷却期本该可以砍
+    expect(rule([{ key: 'sources', op: 'update', id: 'cool', field: 'cap', value: 13 }])).toBe(null);
+    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'cool', field: 'cap', value: 13 }], { ...ctx, cooldownSources: [] })?.rule).toBe('下调上限');
+    // 停抓也受冷却约束：不许「周一砍上限、周二直接停抓」
+    const dead = { ...ctx, stats: { ...ctx.stats, cool: { labeled: 100, useful: 0 } } };
+    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'cool', value: { enabled: false } }], dead)).toBe(null);
+    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'cool', value: { enabled: false } }], { ...dead, cooldownSources: [] })?.rule).toBe('停抓零产出源');
   });
 
   test('放宽、改名单、动预算与提示词都不认', () => {

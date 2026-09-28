@@ -251,6 +251,19 @@ export class StrategyService {
       FROM ${this.d}.proposals GROUP BY proposal_id ${status ? `HAVING status = '${esc(status)}'` : ''} ORDER BY created_first DESC LIMIT ${Math.trunc(limit)}`);
     return rows.map(({ created_first, updated_last, ...r }) => ({ ...r, created_at: created_first, updated_at: updated_last, changes: JSON.parse(String(r.changes || '[]')), applied_version: Number(r.applied_version) })) as unknown as Proposal[];
   }
+  /**
+   * 最近 days 天被「自动采纳」动过的源 id。给 autoApplyRule 当冷却名单：
+   * 同一个源短期内被自动改第二次，几乎都是复盘在同一个方向上反复加码。
+   */
+  async autoTouchedSources(days: number): Promise<string[]> {
+    const since = Date.now() - days * 86400_000;
+    const out = new Set<string>();
+    for (const p of await this.proposals('approved', 200)) {
+      if (!p.decided_by.startsWith('agent:') || toDate(p.updated_at).getTime() < since) continue;
+      for (const c of p.changes) if (c.key === 'sources' && c.id) out.add(c.id);
+    }
+    return [...out];
+  }
   async proposal(id: string): Promise<Proposal | undefined> { return (await this.proposals('', 1000)).find((p) => p.proposal_id === id); }
   /** precheck 在锁内、拿到当前策略之后跑：自动采纳要在这里再确认一次判据，否则「算的时候合格、落地时已被别人改过」 */
   decide(id: string, decision: 'approve' | 'reject', by: string, note = '', precheck?: (p: Proposal, cur: Strategy) => string | null): Promise<{ status: string; version?: number }> {
@@ -265,9 +278,14 @@ export class StrategyService {
     if (decision === 'approve') version = await this.applyChanges(p.changes, by, `批准提案「${p.title}」${note ? '：' + note : ''}`);
     const status = decision === 'approve' ? 'approved' : 'rejected';
     await this.db.insert('proposals', [{ proposal_id: id, created_by: p.created_by, status, title: p.title, reason: p.reason, evidence: p.evidence, changes: JSON.stringify(p.changes),
-      decided_by: by, decision_note: note, applied_version: version ?? 0, created_at: new Date(p.created_at.replace(' ', 'T') + (p.created_at.endsWith('Z') ? '' : 'Z')), updated_at: new Date() }]);
+      decided_by: by, decision_note: note, applied_version: version ?? 0, created_at: toDate(p.created_at), updated_at: new Date() }]);
     return { status, version };
   }
+}
+
+/** ClickHouse 返回的是 'YYYY-MM-DD hh:mm:ss.SSS'（UTC），没有时区后缀，直接 new Date 会按本地时区解释 */
+export function toDate(v: string): Date {
+  return new Date(v.replace(' ', 'T') + (v.endsWith('Z') ? '' : 'Z'));
 }
 
 function newId(type: string): string {

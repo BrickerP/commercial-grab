@@ -53,7 +53,7 @@ export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'label', 'cluster'
 export type TaskKind = (typeof TASK_KINDS)[number];
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
-  enrich: 'enrich_v4', cluster: 'cluster_v4', consolidate: 'consolidate_v3', digest: 'digest_v4', review: 'review_v6', audit: 'audit_v1',
+  enrich: 'enrich_v4', cluster: 'cluster_v4', consolidate: 'consolidate_v3', digest: 'digest_v4', review: 'review_v7', audit: 'audit_v1',
 };
 /** 打标标签上记的版本，同时充当重洗游标：换 enrich 文件即触发全量重新打标。 */
 export const PROMPT_VERSION = PROMPT_FILES.enrich;
@@ -173,6 +173,22 @@ export function narrowsQuery(oldQ: string, newQ: string): boolean {
 
 /** 一轮复盘最多自动落地几条提案：越界的留给人 */
 export const AUTO_APPLY_MAX = 3;
+/**
+ * 同一个源多少天内只允许一次自动改动。
+ * 没有这条时「收紧」是单向棘轮：复盘每天都能找到「当前最差的源」再砍一刀，这个目标永远不会用尽，
+ * 2026-09-21 ～ 09-28 七天里自动落地了 20 次全是下调，同一个源被连日砍两次，最后砍到了有用率最高的源。
+ */
+export const AUTO_COOLDOWN_DAYS = 7;
+/** 自动改上限要求的最小样本：判过这么多条，有用率才有意义 */
+export const AUTO_CAP_MIN_LABELED = 20;
+/** 有用率低于这个百分比才允许自动下调上限；高于它的是主力源，要限量由人定 */
+export const AUTO_CAP_LOW_PCT = 20;
+/** 有用率不低于这个百分比才允许自动上调上限 */
+export const AUTO_CAP_HIGH_PCT = 30;
+/** 自动改动的绝对地板：上限再低就抽不出有意义的样本，也就没法再判断这个源好不好 */
+export const AUTO_CAP_FLOOR = 5;
+/** 月预算用掉超过这个比例就不再自动上调：省钱不是目标，但花超了要人来拍 */
+export const AUTO_RAISE_MAX_SPEND_RATIO = 0.5;
 /** 自动停抓要求的最小样本：判过这么多条还一条有用都没有，才算证明这个源是死的 */
 export const AUTO_DISABLE_MIN_LABELED = 20;
 /**
@@ -189,11 +205,19 @@ export type AutoApplyCtx = {
   clauseStats?: Record<string, Record<string, { labeled: number; useful: number }>>;
   /** 自家产品（is_own）的 slug：它们的源不限流、不停抓是有意为之，不许自动改 */
   ownProducts: string[];
+  /** 出厂上限：源 id → 默认策略里的 cap。自动上调不得超过它；没有出厂值的源（后加的）不自动上调 */
+  capCeiling?: Record<string, number>;
+  /** 冷却名单：最近 AUTO_COOLDOWN_DAYS 天被自动改过的源 */
+  cooldownSources?: string[];
+  /** 本月已花与月预算：自动上调要看还有没有余量 */
+  budget?: { monthSpendUsd: number; monthlyCapUsd: number };
 };
 /**
- * 低风险提案自动落地的判据。只认三类「收紧」改动，且都可以一键回滚到上一版策略：
- * 下调抓取上限、停抓已证明零产出的源、只删 OR 子句地收窄查询。
- * 其它一律返回 null 留给人：加源、删源、改产品名单、动预算与提示词、放宽上限、重新启用源。
+ * 低风险提案自动落地的判据。只认四类可一键回滚的改动：
+ * 按数据下调或上调抓取上限、停抓已证明零产出的源、只删 OR 子句地收窄查询。
+ * 上调和下调都要有样本与有用率支撑，同一个源 AUTO_COOLDOWN_DAYS 天内只许动一次，
+ * 上调还不得超过出厂上限、不得在预算过半后发生 —— 只让它单向收紧会把系统慢慢收到不抓东西。
+ * 其它一律返回 null 留给人：加源、删源、改产品名单、动预算与提示词、重新启用源。
  */
 export function autoApplyRule(changes: Change[], ctx: AutoApplyCtx): { rule: string; why: string } | null {
   if (changes.length !== 1) return null;   // 一条提案只做一件事，才能把「自动采纳了什么」说清楚
@@ -204,6 +228,7 @@ export function autoApplyRule(changes: Change[], ctx: AutoApplyCtx): { rule: str
     const s = ctx.sources[c.id];
     if (!s) return null;
     if (s.product && ctx.ownProducts.includes(s.product)) return null;   // 自家产品的源不自动动
+    if (ctx.cooldownSources?.includes(c.id)) return null;                // 冷却期内不再自动动同一个源
     const st = ctx.stats[c.id] ?? { labeled: 0, useful: 0 };
     // 改动可以写成 field + value，也可以写成一个补丁对象，统一成补丁再看
     const patch = (c.field ? { [c.field]: c.value } : c.value) as Record<string, unknown> | null;
@@ -211,9 +236,26 @@ export function autoApplyRule(changes: Change[], ctx: AutoApplyCtx): { rule: str
     for (const [field, value] of Object.entries(patch)) {
       if (field === 'cap') {
         const v = value;
-        if (typeof v !== 'number' || !Number.isInteger(v) || v <= 0 || !(s.cap === 0 || v < s.cap)) return null;
-        rules.push('下调上限');
-        whys.push(`${c.id} 上限 ${s.cap === 0 ? '不限' : s.cap} → ${v}`);
+        if (typeof v !== 'number' || !Number.isInteger(v) || v <= 0 || v === s.cap) return null;
+        if (st.labeled < AUTO_CAP_MIN_LABELED) return null;   // 样本不够，好坏都判不出来
+        const pct = (100 * st.useful) / st.labeled;
+        const from = s.cap === 0 ? '不限' : String(s.cap);
+        if (s.cap === 0 || v < s.cap) {
+          if (pct >= AUTO_CAP_LOW_PCT) return null;                              // 主力源不自动限量
+          if (v < AUTO_CAP_FLOOR) return null;                                   // 地板
+          if (s.cap > 0 && v < Math.ceil(s.cap / 2)) return null;                // 一次最多砍一半
+          rules.push('下调上限');
+          whys.push(`${c.id} 上限 ${from} 降到 ${v}，判过 ${st.labeled} 条有用率 ${Math.round(pct)}%`);
+        } else {
+          if (pct < AUTO_CAP_HIGH_PCT) return null;                              // 产出不够好不自动加量
+          const ceiling = ctx.capCeiling?.[c.id];
+          if (!ceiling || v > ceiling) return null;                              // 只许恢复到出厂上限
+          if (v > s.cap * 2) return null;                                        // 一次最多翻倍
+          const b = ctx.budget;
+          if (!b || !(b.monthlyCapUsd > 0) || b.monthSpendUsd >= b.monthlyCapUsd * AUTO_RAISE_MAX_SPEND_RATIO) return null;
+          rules.push('上调上限');
+          whys.push(`${c.id} 上限 ${from} 提到 ${v}，判过 ${st.labeled} 条有用率 ${Math.round(pct)}%`);
+        }
       } else if (field === 'enabled') {
         if (value !== false || !s.enabled) return null;
         if (st.useful !== 0 || st.labeled < AUTO_DISABLE_MIN_LABELED) return null;
