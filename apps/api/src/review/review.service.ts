@@ -75,7 +75,7 @@ export class ReviewService {
     return { assessment: r.value.assessment, proposals_created: created.length, proposals_invalid: rejected, proposals_applied: auto.applied, auto_apply_failed: auto.failed, usage: r.usage };
   }
 
-  /** 把本轮提案里「收紧且可回滚」的自动批准掉，其余留在收件箱。判据在 autoApplyRule，这里只负责取上下文和记账。 */
+  /** 把本轮提案里判据认下的（收紧或按数据加量，都可回滚）自动批准掉，其余留在收件箱。判据在 autoApplyRule，这里只负责取上下文和记账。 */
   private async autoApply(ids: string[], days: number, by: string, cooldown: string[]): Promise<{ applied: { proposal_id: string; title: string; rule: string; version: number }[]; failed: { proposal_id: string; error: string }[] }> {
     let cs: AutoApplyCtx['clauseStats'];
     const applied: { proposal_id: string; title: string; rule: string; version: number }[] = [];
@@ -83,13 +83,15 @@ export class ReviewService {
     if (!ids.length) return { applied, failed };
     const stats = await this.analytics.sourceStats(days);
     const monthSpendUsd = await this.store.monthSpend();
+    // 本轮已经落地的源要立刻进冷却名单：只查一次就固定的话，同一个源在一轮里能被连改三次，冷却期等于没有
+    const touched = new Set(cooldown);
     const ctxOf = (cur: Strategy, clauseStats: AutoApplyCtx['clauseStats']): AutoApplyCtx => ({
       sources: Object.fromEntries(cur.sources.map((x) => [x.id, { type: x.type, cap: x.cap, enabled: x.enabled, params: x.params, product: x.product }])),
       stats: Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, { labeled: v.labeled, useful: v.useful }])),
       ownProducts: cur.products.filter((x) => x.is_own).map((x) => x.name),
       clauseStats,
       capCeiling: FACTORY_CAPS,
-      cooldownSources: cooldown,
+      cooldownSources: [...touched],
       budget: { monthSpendUsd, monthlyCapUsd: Number(cur.budget.monthly_cap_usd ?? 0) },
     });
     const clausesOf = async (cur: Strategy) => {
@@ -108,6 +110,7 @@ export class ReviewService {
         // precheck 在批准的锁里再判一次：中间可能有人批了别的改同一个源的提案
         const res = await this.strategy.decide(id, 'approve', by, `自动采纳（${verdict.rule}）：${verdict.why}`,
           (pp, cur) => (autoApplyRule(pp.changes, ctxOf(cur, cs)) ? null : '判据在落地前失效了，留给人处理'));
+        for (const ch of p.changes) if (ch.key === 'sources' && ch.id) touched.add(ch.id);
         applied.push({ proposal_id: id, title: p.title, rule: verdict.rule, version: res.version ?? 0 });
       } catch (e) { failed.push({ proposal_id: id, error: String((e as Error).message).slice(0, 200) }); }
     }

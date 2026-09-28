@@ -1,6 +1,6 @@
 // 策略（白盒配置）：产品名单 / 信息源 / 预算 / 提示词。每次改动写一行 strategy_versions（含完整快照，可回滚），读取取最新版本。
 // 提案（proposals）：复盘 Agent 或人提出的改动，批准时通过 applyChanges 落成新版本。
-// Agent 只能自己批准 autoApplyRule 认下的「收紧且可回滚」三类（见 review.service），其余一律等人批。
+// Agent 只能自己批准 autoApplyRule 认下的四类按数据调参（见 review.service），其余一律等人批。
 import { Inject, Injectable } from '@nestjs/common';
 import { PRODUCT_TIERS, PRODUCT_TIER_LABEL, PROMPT_FILES, PROMPT_NAMES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type Change, type Product, type ProductTier, type Proposal, type Source, type Strategy, type StrategyKey, type StrategyVersion } from '@medo-radar/shared';
 import { existsSync, readFileSync } from 'node:fs';
@@ -252,15 +252,22 @@ export class StrategyService {
     return rows.map(({ created_first, updated_last, ...r }) => ({ ...r, created_at: created_first, updated_at: updated_last, changes: JSON.parse(String(r.changes || '[]')), applied_version: Number(r.applied_version) })) as unknown as Proposal[];
   }
   /**
-   * 最近 days 天被「自动采纳」动过的源 id。给 autoApplyRule 当冷却名单：
-   * 同一个源短期内被自动改第二次，几乎都是复盘在同一个方向上反复加码。
+   * 最近 days 天被批准的提案动过的源 id，给 autoApplyRule 当冷却名单。
+   * 自动采纳与人工批准都算：前者防复盘在同一个方向上反复加码，后者让人刚定下的上限能安稳待一周。
+   * 已知缺口：直接走 PUT /strategy 或回滚改的源不在这里（那条路没有逐源的改动记录）。
    */
   async autoTouchedSources(days: number): Promise<string[]> {
-    const since = Date.now() - days * 86400_000;
+    // 直接在 SQL 里按裁决时间筛，不走 proposals()：那个方法按创建时间排序并截断 200 条，
+    // 早创建、晚批准的提案会被截掉，该源第二天就能被自动改回去
+    const rows = await this.db.query<Row>(`SELECT changes FROM (
+        SELECT proposal_id, argMax(status, updated_at) AS st, argMax(changes, updated_at) AS changes, max(updated_at) AS decided_at
+        FROM ${this.d}.proposals GROUP BY proposal_id
+        HAVING st = 'approved' AND decided_at >= now() - INTERVAL ${Math.trunc(days)} DAY)`);
     const out = new Set<string>();
-    for (const p of await this.proposals('approved', 200)) {
-      if (!p.decided_by.startsWith('agent:') || toDate(p.updated_at).getTime() < since) continue;
-      for (const c of p.changes) if (c.key === 'sources' && c.id) out.add(c.id);
+    for (const r of rows) {
+      let cs: Change[] = [];
+      try { cs = JSON.parse(String(r.changes || '[]')) as Change[]; } catch { continue; }
+      for (const c of cs) if (c.key === 'sources' && c.id) out.add(c.id);
     }
     return [...out];
   }

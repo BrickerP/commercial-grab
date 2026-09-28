@@ -217,6 +217,7 @@ export type AutoApplyCtx = {
  * 按数据下调或上调抓取上限、停抓已证明零产出的源、只删 OR 子句地收窄查询。
  * 上调和下调都要有样本与有用率支撑，同一个源 AUTO_COOLDOWN_DAYS 天内只许动一次，
  * 上调还不得超过出厂上限、不得在预算过半后发生 —— 只让它单向收紧会把系统慢慢收到不抓东西。
+ * 冷却名单由调用方维护，必须把本轮已经落地的源也算进去，否则一轮里连改三次就把冷却期绕过去了。
  * 其它一律返回 null 留给人：加源、删源、改产品名单、动预算与提示词、重新启用源。
  */
 export function autoApplyRule(changes: Change[], ctx: AutoApplyCtx): { rule: string; why: string } | null {
@@ -240,21 +241,27 @@ export function autoApplyRule(changes: Change[], ctx: AutoApplyCtx): { rule: str
         if (st.labeled < AUTO_CAP_MIN_LABELED) return null;   // 样本不够，好坏都判不出来
         const pct = (100 * st.useful) / st.labeled;
         const from = s.cap === 0 ? '不限' : String(s.cap);
+        const ceiling = ctx.capCeiling?.[c.id];          // undefined = 后加的源，没有出厂值；0 = 出厂就不限
+        const shown = `判过 ${st.labeled} 条有用率 ${Math.floor(pct)}%`;   // 向下取整，19.6% 不要显示成 20%
         if (s.cap === 0 || v < s.cap) {
           if (pct >= AUTO_CAP_LOW_PCT) return null;                              // 主力源不自动限量
           if (v < AUTO_CAP_FLOOR) return null;                                   // 地板
-          if (s.cap > 0 && v < Math.ceil(s.cap / 2)) return null;                // 一次最多砍一半
+          // 一次最多砍一半。当前不限时拿出厂上限当基线，否则「不限 → 5」一步就到地板，照样是棘轮
+          const baseline = s.cap > 0 ? s.cap : (ceiling ?? 0);
+          if (baseline > 0 && v < Math.ceil(baseline / 2)) return null;
+          if (s.cap === 0 && !baseline) return null;    // 出厂也不限、又没有基线，砍多少全凭模型说了算，留给人
           rules.push('下调上限');
-          whys.push(`${c.id} 上限 ${from} 降到 ${v}，判过 ${st.labeled} 条有用率 ${Math.round(pct)}%`);
+          whys.push(`${c.id} 上限 ${from} 降到 ${v}，${shown}`);
         } else {
           if (pct < AUTO_CAP_HIGH_PCT) return null;                              // 产出不够好不自动加量
-          const ceiling = ctx.capCeiling?.[c.id];
-          if (!ceiling || v > ceiling) return null;                              // 只许恢复到出厂上限
+          if (ceiling === undefined) return null;                                // 后加的源没有出厂值，只能由人加量
+          if (ceiling > 0 && v > ceiling) return null;                           // 只许恢复到出厂上限
           if (v > s.cap * 2) return null;                                        // 一次最多翻倍
           const b = ctx.budget;
-          if (!b || !(b.monthlyCapUsd > 0) || b.monthSpendUsd >= b.monthlyCapUsd * AUTO_RAISE_MAX_SPEND_RATIO) return null;
+          if (!b || !(b.monthlyCapUsd > 0) || !Number.isFinite(b.monthSpendUsd)) return null;
+          if (b.monthSpendUsd >= b.monthlyCapUsd * AUTO_RAISE_MAX_SPEND_RATIO) return null;
           rules.push('上调上限');
-          whys.push(`${c.id} 上限 ${from} 提到 ${v}，判过 ${st.labeled} 条有用率 ${Math.round(pct)}%`);
+          whys.push(`${c.id} 上限 ${from} 提到 ${v}，${shown}`);
         }
       } else if (field === 'enabled') {
         if (value !== false || !s.enabled) return null;

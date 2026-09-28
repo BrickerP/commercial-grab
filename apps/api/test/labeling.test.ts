@@ -220,15 +220,18 @@ describe('低风险提案自动落地的判据', () => {
       'cool': { type: 'reddit_subreddit', cap: 25, enabled: true, product: '', params: { subreddit: 'cool' } },
       'added': { type: 'reddit_subreddit', cap: 10, enabled: true, product: '', params: { subreddit: 'added' } },
       'small': { type: 'reddit_subreddit', cap: 8, enabled: true, product: '', params: { subreddit: 'small' } },
+      'frac': { type: 'reddit_subreddit', cap: 40, enabled: true, product: '', params: { subreddit: 'frac' } },
       'near': { type: 'reddit_subreddit', cap: 50, enabled: true, product: '', params: { subreddit: 'near' } },
+      'unl': { type: 'reddit_subreddit', cap: 0, enabled: true, product: '', params: { subreddit: 'unl' } },
+      'unlf': { type: 'reddit_subreddit', cap: 0, enabled: true, product: '', params: { subreddit: 'unlf' } },
     },
     ownProducts: ['medo'],
-    capCeiling: { s1: 60, multi: 30, good: 75, cool: 75, small: 25, near: 60 },   // 'added' 是后加的源，没有出厂上限
+    capCeiling: { s1: 60, multi: 30, good: 75, cool: 75, small: 25, near: 60, unl: 40, unlf: 0 },   // unlf 出厂就不限   // 'added' 是后加的源，没有出厂上限
     cooldownSources: ['cool'],
     budget: { monthSpendUsd: 20, monthlyCapUsd: 120 },
     stats: { s1: { labeled: 90, useful: 11 }, s2: { labeled: AUTO_DISABLE_MIN_LABELED, useful: 0 }, s3: { labeled: 0, useful: 0 },
       good: { labeled: 100, useful: 60 }, fresh: { labeled: AUTO_CAP_MIN_LABELED - 1, useful: 0 },
-      cool: { labeled: 100, useful: 2 }, added: { labeled: 100, useful: 60 }, small: { labeled: 100, useful: 2 }, near: { labeled: 100, useful: 60 } },
+      cool: { labeled: 100, useful: 2 }, added: { labeled: 100, useful: 60 }, small: { labeled: 100, useful: 2 }, near: { labeled: 100, useful: 60 }, unl: { labeled: 100, useful: 2 }, unlf: { labeled: 100, useful: 2 }, frac: { labeled: 51, useful: 10 } },
     clauseStats: {
       s1: { a: { labeled: 60, useful: 9 }, b: { labeled: AUTO_NARROW_MIN_LABELED, useful: 1 } },
       hn: { a: { labeled: 60, useful: 9 }, b: { labeled: AUTO_NARROW_MIN_LABELED, useful: 0 } },
@@ -240,7 +243,8 @@ describe('低风险提案自动落地的判据', () => {
 
   test('收紧的三类认下来', () => {
     expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: 20 }])).toBe('下调上限');
-    expect(rule([{ key: 'sources', op: 'update', id: 's2', value: { cap: 12 } }])).toBe('下调上限');   // 不限 → 有限也是收紧
+    // s2 当前不限、又没有出厂上限做基线，砍多少全凭模型说了算，交给人；有基线的情形见下一条用例
+    expect(rule([{ key: 'sources', op: 'update', id: 's2', value: { cap: 12 } }])).toBe(null);
     expect(rule([{ key: 'sources', op: 'update', id: 's2', value: { enabled: false } }])).toBe('停抓零产出源');
     expect(rule([{ key: 'sources', op: 'update', id: 's1', value: { params: { query: '("a") -is:reply' } } }])).toBe('收窄查询子句');
     expect(autoApplyRule([{ key: 'sources', op: 'update', id: 's1', value: { params: { query: '("a") -is:reply' } } }], ctx)?.why).toContain('b');
@@ -252,6 +256,8 @@ describe('低风险提案自动落地的判据', () => {
     // 判过的条数不够，好坏都判不出来
     expect(rule([{ key: 'sources', op: 'update', id: 'fresh', field: 'cap', value: 20 }])).toBe(null);
     expect(autoApplyRule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: 20 }], ctx)?.why).toContain('有用率 12%');
+    // 有用率向下取整：10/51 = 19.6%，记成「20%」会让审计日志看起来违反了 <20% 的门槛
+    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'frac', field: 'cap', value: 20 }], ctx)?.why).toContain('有用率 19%');
   });
 
   test('下调有地板，一次也砍不过半', () => {
@@ -261,7 +267,11 @@ describe('低风险提案自动落地的判据', () => {
     // 上限已经很低时「砍半」拦不住，得靠地板：8 → 4 没过半，但低于地板
     expect(rule([{ key: 'sources', op: 'update', id: 'small', field: 'cap', value: AUTO_CAP_FLOOR }])).toBe('下调上限');
     expect(rule([{ key: 'sources', op: 'update', id: 'small', field: 'cap', value: AUTO_CAP_FLOOR - 1 }])).toBe(null);
-    expect(rule([{ key: 'sources', op: 'update', id: 's2', field: 'cap', value: 12 }])).toBe('下调上限');   // 不限 → 有限不受「砍半」约束
+    // 当前不限时拿出厂上限当砍半基线，否则「不限 → 5」一步到地板，照样是棘轮
+    expect(rule([{ key: 'sources', op: 'update', id: 'unl', field: 'cap', value: 20 }])).toBe('下调上限');   // 出厂 40，砍到一半可以
+    expect(rule([{ key: 'sources', op: 'update', id: 'unl', field: 'cap', value: 19 }])).toBe(null);
+    // 出厂也不限、拿不到基线，砍多少全凭模型说，留给人
+    expect(rule([{ key: 'sources', op: 'update', id: 'unlf', field: 'cap', value: 20 }])).toBe(null);
   });
 
   test('上调上限也能自动落地，但只许恢复到出厂上限且要有预算余量', () => {
@@ -273,6 +283,13 @@ describe('低风险提案自动落地的判据', () => {
     expect(rule([{ key: 'sources', op: 'update', id: 'good', field: 'cap', value: 51 }])).toBe(null);        // 超过原上限两倍
     expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: 60 }])).toBe(null);          // 有用率 12%，不够好
     expect(rule([{ key: 'sources', op: 'update', id: 'added', field: 'cap', value: 20 }])).toBe(null);        // 后加的源没有出厂上限
+    // 出厂就不限的源可以自动加量（没有上限约束，仍受「翻倍」与预算约束）
+    const unlGood = { ...ctx, stats: { ...ctx.stats, unlf: { labeled: 100, useful: 60 } },
+      sources: { ...ctx.sources, unlf: { ...ctx.sources.unlf, cap: 10 } } };
+    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'unlf', field: 'cap', value: 20 }], unlGood)?.rule).toBe('上调上限');
+    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'unlf', field: 'cap', value: 21 }], unlGood)).toBe(null);
+    // 月花费读成 NaN 时不能静默放行
+    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'good', field: 'cap', value: 50 }], { ...ctx, budget: { monthSpendUsd: Number.NaN, monthlyCapUsd: 120 } })).toBe(null);
     expect(rule([{ key: 'sources', op: 'update', id: 'good', field: 'cap', value: 25 }])).toBe(null);         // 没变
     const tight = { ...ctx, budget: { monthSpendUsd: 60, monthlyCapUsd: 120 } };
     expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'good', field: 'cap', value: 50 }], tight)).toBe(null);   // 预算已过半

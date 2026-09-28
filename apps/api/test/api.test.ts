@@ -374,17 +374,41 @@ test('冷却名单按 UTC 算天数：ClickHouse 的时间串没有时区后缀'
   expect(toDate('2026-09-28T10:00:00.000Z').getTime()).toBe(Date.UTC(2026, 8, 28, 10, 0, 0, 0));
   const db = app.get(ClickHouseService);
   const strategy = app.get(StrategyService);
-  const row = (id: string, sid: string, daysAgo: number) => {
+  const row = (id: string, sid: string, daysAgo: number, by = 'agent:review') => {
     const at = new Date(Date.now() - daysAgo * 86400_000);
     return { proposal_id: id, created_by: 'agent:review', status: 'approved', title: id, reason: '', evidence: '',
       changes: JSON.stringify([{ key: 'sources', op: 'update', id: sid, field: 'cap', value: 5 }]),
-      decided_by: 'agent:review', decision_note: '自动采纳', applied_version: 1, created_at: at, updated_at: at };
+      decided_by: by, decision_note: '裁决', applied_version: 1, created_at: at, updated_at: at };
   };
-  // 6.5 天前算在冷却期内，7.5 天前算出去。按本地时区解释会整体偏 8 小时，边界就判错
-  await db.insert('proposals', [row('prop-cool-in', 'cooldown-in', 6.5), row('prop-cool-out', 'cooldown-out', 7.5)]);
+  // 6.9 天前算在冷却期内，7.1 天前算出去。取贴边值：按本地时区解释会整体偏一个时区，边界就判错
+  await db.insert('proposals', [row('prop-cool-in', 'cooldown-in', 6.9), row('prop-cool-out', 'cooldown-out', 7.1),
+    row('prop-cool-human', 'cooldown-human', 1, 'someone@baidu.com')]);
   const touched = await strategy.autoTouchedSources(7);
   expect(touched).toContain('cooldown-in');
   expect(touched).not.toContain('cooldown-out');
+  // 人批准的改动同样进冷却：人刚定下的上限要能安稳待一周，不许 Agent 第二天改回去
+  expect(touched).toContain('cooldown-human');
+});
+
+test('一轮里同一个源只自动改一次：本轮落地的源立刻进冷却', async () => {
+  const strategy = app.get(StrategyService);
+  const sid = 'reddit_subreddit-030';
+  const start = (await strategy.get()).sources.find((x) => x.id === sid)!.cap;
+  // 下调要有证据：造 25 条判过但不有用的内容，让这个源的有用率是 0
+  const store = app.get(StoreService);
+  await store.upsertMentions(Array.from({ length: 25 }, (_, i) =>
+    mention({ platform: 'reddit', external_id: `cd${i}`, source_id: sid, title: 'off topic', text: `junk ${i}`, published_at: new Date() })));
+  await store.upsertLabels(Array.from({ length: 25 }, (_, i) =>
+    label({ platform: 'reddit', external_id: `cd${i}`, relevant: false, useful: false, model: 'm', prompt_version: PROMPT_VERSION })));
+  // 同一轮给同一个源提三条越来越狠的下调，只有第一条该落地
+  llm.handler = () => ({ assessment: '', proposals: [1, 2, 3].map((i) => ({
+    title: `第 ${i} 刀`, reason: 'r', evidence: 'e',
+    changes: [{ key: 'sources', op: 'update', id: sid, field: 'cap', value: Math.max(5, Math.ceil(start / 2 ** i)) }],
+  })) });
+  const out = await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'review' })).body.run_id);
+  expect((out.output as { proposals_applied: unknown[] }).proposals_applied).toHaveLength(1);
+  expect((await strategy.get()).sources.find((x) => x.id === sid)!.cap).toBe(Math.max(5, Math.ceil(start / 2)));
+  expect((await strategy.proposals('pending')).filter((p) => p.title.endsWith('刀'))).toHaveLength(2);
 });
 
 test('bad query params are 400, not 500', async () => {

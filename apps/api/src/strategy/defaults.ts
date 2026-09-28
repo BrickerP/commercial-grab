@@ -100,7 +100,8 @@ export const DEFAULT_BUDGET: Budget = {
 
 /**
  * 出厂上限：源 id → 默认策略里的 cap。自动上调只许把上限恢复到这里，不许超过；
- * 后来加的源没有出厂值，只能由人加量。
+ * 后来加的源没有出厂值，只能由人加量；出厂值 0 表示出厂就不限。
+ * 注意 id 由上面的位置计数器生成，往 DEFAULT_SOURCES 中间插一条会让后续 id 整体错位，只能往末尾加。
  */
 export const FACTORY_CAPS: Record<string, number> = Object.fromEntries(DEFAULT_SOURCES.map((x) => [x.id, x.cap]));
 
