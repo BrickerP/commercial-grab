@@ -13,6 +13,18 @@ import { StrategyService } from '../strategy/strategy.service';
 
 const BASE = 'https://api.x.com/2';
 const FIELDS = { 'tweet.fields': 'created_at,public_metrics,lang,author_id,referenced_tweets,conversation_id,in_reply_to_user_id', expansions: 'author_id', 'user.fields': 'username,public_metrics' };
+/** X 的 search/recent 只覆盖 7 天：比这个再老的 since_id 会被接口按 400 拒掉 */
+export const SEARCH_WINDOW_HOURS = 7 * 24;
+/**
+ * 推文 id 是 snowflake，高位就是毫秒时间戳。源安静超过 7 天后，存下来的 since_id 会掉出检索窗口，
+ * X 直接返回 400（`'since_id' must be a tweet id created after ...`），这个源就再也抓不到东西
+ * （2026-09-28 实测 @ManusAI 官号源连错 5 轮）。留 2 小时余量，过期就当没有游标。
+ */
+export function staleSinceId(id: string, now = Date.now()): boolean {
+  if (!/^\d+$/.test(id)) return true;
+  const ms = Number(BigInt(id) >> 22n) + 1288834974657;
+  return !Number.isFinite(ms) || ms < now - (SEARCH_WINDOW_HOURS - 2) * 3600_000;
+}
 /** 不设上限的源首跑回看多久 */
 export const FIRST_RUN_HOURS = 24;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -39,7 +51,12 @@ export class XClient implements XApi {
     for (let attempt = 0; attempt < 3; attempt++) {
       const r = await this.get('/tweets/search/recent', params);
       if (r.status === 429) { await sleep(15_000 * (attempt + 1)); continue; }
-      if (!r.ok) throw new Error(`X API ${r.status}: ${(await r.text()).slice(0, 200)}`);
+      if (!r.ok) {
+        const body = (await r.text()).slice(0, 400);
+        // 兜底：游标掉出检索窗口时去掉它重试一次，否则这个源会一直卡在 400
+        if (r.status === 400 && params.since_id && body.includes('since_id')) { delete params.since_id; continue; }
+        throw new Error(`X API ${r.status}: ${body.slice(0, 200)}`);
+      }
       return r.json();
     }
     throw new Error('X API 限流，重试 3 次仍失败');
@@ -86,11 +103,13 @@ export class XService {
     const out: Mention[] = [];
     let token: string | undefined;
     let newest: string | undefined;
-    const startTime = !sinceId && cap === 0 ? new Date(Date.now() - FIRST_RUN_HOURS * 3600_000).toISOString() : undefined;
+    const since = sinceId && !staleSinceId(sinceId) ? sinceId : undefined;
+    // 游标过期时按首跑处理：不限量的源回看 FIRST_RUN_HOURS，限量的源直接取最新 cap 条（重复的靠去重挡住）
+    const startTime = !since && cap === 0 ? new Date(Date.now() - FIRST_RUN_HOURS * 3600_000).toISOString() : undefined;
     for (;;) {
       const want = cap === 0 ? 100 : Math.min(100, cap - out.length);
       if (want <= 0) break;
-      const data = await client.search(query, want, sinceId, token, startTime);
+      const data = await client.search(query, want, since, token, startTime);
       const users: Record<string, any> = Object.fromEntries(((data.includes ?? {}).users ?? []).map((u: any) => [u.id, u]));
       for (const t of data.data ?? []) {
         if (s.type === 'x_account' && !isOwnThread(t)) continue;   // 回复别人的不算官方动态

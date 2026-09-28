@@ -9,7 +9,7 @@ import { RateLimiter } from '../src/common/rate-limit';
 import { stripTags } from '../src/common/util';
 import { decodeEntities } from '@medo-radar/shared';
 import { SessionService } from '../src/http/session.service';
-import { FIRST_RUN_HOURS, XClient, XService, isOwnThread, xQuery, type XApi } from '../src/collectors/x.service';
+import { FIRST_RUN_HOURS, SEARCH_WINDOW_HOURS, XClient, XService, isOwnThread, staleSinceId, xQuery, type XApi } from '../src/collectors/x.service';
 import { capImpact, isOfficialSource, LabelBatchSchema, LabelingService, RULE_MODEL, rulePrefilter, toLabel } from '../src/labeling/labeling.service';
 import { AUTO_APPLY_MAX, AUTO_CAP_FLOOR, AUTO_CAP_MIN_LABELED, AUTO_DISABLE_MIN_LABELED, AUTO_NARROW_MIN_LABELED, HOT_MIN_REACH, REFERENCE_MAX, VALUE_MIN, autoApplyRule, narrowsQuery, queryClauses, queryFilters, rawClauses, reachScore, tierOfBrand, tierWeight, valueScore, type AutoApplyCtx } from '@medo-radar/shared';
 import { quota } from '../src/digest/digest.service';
@@ -354,6 +354,37 @@ describe('低风险提案自动落地的判据', () => {
   });
 });
 
+test('掉出 7 天检索窗口的 since_id 当过期处理', () => {
+  const at = (ms: number) => String((BigInt(Math.round(ms - 1288834974657)) << 22n) | 1n);
+  const now = Date.UTC(2026, 8, 28, 12, 0, 0);
+  expect(staleSinceId(at(now - 3600_000), now)).toBe(false);                                   // 1 小时前
+  expect(staleSinceId(at(now - (SEARCH_WINDOW_HOURS - 3) * 3600_000), now)).toBe(false);        // 窗口内，还留着余量
+  expect(staleSinceId(at(now - (SEARCH_WINDOW_HOURS - 1) * 3600_000), now)).toBe(true);         // 只剩 1 小时，按过期处理
+  expect(staleSinceId(at(now - 30 * 24 * 3600_000), now)).toBe(true);                           // 30 天前
+  expect(staleSinceId('not-a-number', now)).toBe(true);
+  expect(staleSinceId('', now)).toBe(true);
+});
+
+test('游标过期时不再把它发给 X，接口报 400 也会去掉游标重试', async () => {
+  const seen: string[] = [];
+  const real = globalThis.fetch;
+  let n = 0;
+  (globalThis as any).fetch = async (u: URL) => {
+    seen.push(String(u));
+    n += 1;
+    // 第一次带着游标，模拟 X 的 400；去掉游标后成功
+    if (n === 1) return { ok: false, status: 400, text: async () => '{"errors":[{"message":"\'since_id\' must be a tweet id created after ..."}]}' } as any;
+    return { ok: true, status: 200, json: async () => ({ data: [] }) } as any;
+  };
+  try {
+    await new XClient('token').search('from:v0 -is:retweet', 10, '1234567890');
+  } finally {
+    (globalThis as any).fetch = real;
+  }
+  expect(new URL(seen[0]).searchParams.get('since_id')).toBe('1234567890');
+  expect(new URL(seen[1]).searchParams.get('since_id')).toBe(null);   // 重试时去掉了游标
+});
+
 test('extractEntries parses HTML headings, Atom feeds and Markdown changelogs', async () => {
   const html = '<html><body><nav>skip</nav><h2><a href="/changelog/a">Custom domains launched</a></h2><p>Now you can bind domains.</p><p>More.</p><h2>Short</h2><h3>Second entry here</h3><div>details</div></body></html>';
   const es = await extractEntries('https://example.com/changelog', html);
@@ -423,8 +454,10 @@ describe('db-backed', () => {
 
   test('uncapped own X source: first run only looks back 24h, later runs use since_id', async () => {
     const calls: { since?: string; start?: string }[] = [];
+    // 游标要用真实形状的 snowflake id：小数字解码出来是 2010 年，会被当成掉出检索窗口而丢掉
+    const fresh = String((BigInt(Date.now() - 1288834974657) << 22n) | 1n);
     const fake: XApi = {
-      search: async (_q, _n, sinceId, _t, startTime) => { calls.push({ since: sinceId, start: startTime }); return { data: [], meta: { newest_id: '900' } }; },
+      search: async (_q, _n, sinceId, _t, startTime) => { calls.push({ since: sinceId, start: startTime }); return { data: [], meta: { newest_id: fresh } }; },
       count: async () => 0,
     };
     const st = mod.get(StrategyService);
@@ -439,7 +472,13 @@ describe('db-backed', () => {
     expect(calls[1].start).toBeUndefined(); // 有上限的源首跑不限时间窗，靠 cap 控量
     calls.length = 0;
     await x.runSources([src], fake);
-    expect(calls[0]).toEqual({ since: '900', start: undefined });
+    expect(calls[0]).toEqual({ since: fresh, start: undefined });
+    // 游标老过检索窗口时按首跑处理，不再把它发给 X
+    await mod.get(StoreService).setState('x_cursor', src.id, { since_id: '900' });
+    calls.length = 0;
+    await x.runSources([src], fake);
+    expect(calls[0].since).toBeUndefined();
+    expect(calls[0].start).toBeDefined();
   });
 
   test('reddit trigger from sources', async () => {
