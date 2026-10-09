@@ -49,11 +49,11 @@ export type SourceType = (typeof SOURCE_TYPES)[number];
 export const STRATEGY_KEYS = ['products', 'sources', 'budget', 'prompts'] as const;
 export type StrategyKey = (typeof STRATEGY_KEYS)[number];
 export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'digest', 'review', 'audit'] as const;
-export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'review', 'audit', 'recluster', 'source_test', 'pipeline'] as const;
+export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'review', 'audit', 'source_state', 'recluster', 'source_test', 'pipeline'] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
-  enrich: 'enrich_v4', cluster: 'cluster_v4', consolidate: 'consolidate_v3', digest: 'digest_v4', review: 'review_v7', audit: 'audit_v1',
+  enrich: 'enrich_v4', cluster: 'cluster_v4', consolidate: 'consolidate_v3', digest: 'digest_v4', review: 'review_v8', audit: 'audit_v1',
 };
 /** 打标标签上记的版本，同时充当重洗游标：换 enrich 文件即触发全量重新打标。 */
 export const PROMPT_VERSION = PROMPT_FILES.enrich;
@@ -71,9 +71,12 @@ export const SENTIMENT_LABEL: Record<string, string> = { positive: '正面', neg
 export const SOURCE_TYPE_LABEL: Record<SourceType, string> = {
   x_search: 'X 搜索', x_account: 'X 账号', reddit_subreddit: 'Reddit 社区', reddit_keyword: 'Reddit 关键词', hn_query: 'Hacker News 搜索', feed: 'RSS / Atom', changelog: '更新日志页', producthunt: 'Product Hunt',
 };
-/** 平时走哪个计费方。Reddit 平时走免费 RSS，被拒时才由 Bright Data 兜底（那部分花费仍记在 brightdata 名下）。 */
+/**
+ * 平时走哪个计费方。X 官号按账号走 Bright Data（单条成本约为 X 官方接口的三分之一），它不可用时回退到 X 官方接口；
+ * Reddit 平时走免费 RSS，被拒时才由 Bright Data 兜底。回退与兜底的花费按实际计费方记账。
+ */
 export const SOURCE_PROVIDER: Record<SourceType, 'x_api' | 'brightdata' | 'free'> = {
-  x_search: 'x_api', x_account: 'x_api', reddit_subreddit: 'free', reddit_keyword: 'free', hn_query: 'free', feed: 'free', changelog: 'free', producthunt: 'free',
+  x_search: 'x_api', x_account: 'brightdata', reddit_subreddit: 'free', reddit_keyword: 'free', hn_query: 'free', feed: 'free', changelog: 'free', producthunt: 'free',
 };
 
 // ---------- 策略（白盒配置） ----------
@@ -102,7 +105,7 @@ export type Source = {
   /** 类型相关参数：x_search.query / x_account.handle / reddit_subreddit.subreddit / reddit_keyword.keyword / hn_query.query / feed.url / changelog.url */
   params: Record<string, string>;
   product: string;            // 归属产品 slug；'' = 领域
-  cap: number;                // 每次最多取多少条（0 = 不限）
+  cap: number;                // 人手工设的硬上限，0 = 不设。付费源每天抓多少条由预算分配器算（SourceState.quota），这里只是封顶；免费的页面源是每轮最多收几条新条目
   schedule: 'hourly' | 'daily';
   note: string; added_by: string; added_at: string;
 };
@@ -180,16 +183,6 @@ export const AUTO_APPLY_MAX = 3;
  * 2026-09-21 ～ 09-28 七天里自动落地了 20 次全是下调，同一个源被连日砍两次，最后砍到了有用率最高的源。
  */
 export const AUTO_COOLDOWN_DAYS = 7;
-/** 自动改上限要求的最小样本：判过这么多条，有用率才有意义 */
-export const AUTO_CAP_MIN_LABELED = 20;
-/** 有用率低于这个百分比才允许自动下调上限；高于它的是主力源，要限量由人定 */
-export const AUTO_CAP_LOW_PCT = 20;
-/** 有用率不低于这个百分比才允许自动上调上限 */
-export const AUTO_CAP_HIGH_PCT = 30;
-/** 自动改动的绝对地板：上限再低就抽不出有意义的样本，也就没法再判断这个源好不好 */
-export const AUTO_CAP_FLOOR = 5;
-/** 月预算用掉超过这个比例就不再自动上调：省钱不是目标，但花超了要人来拍 */
-export const AUTO_RAISE_MAX_SPEND_RATIO = 0.5;
 /** 自动停抓要求的最小样本：判过这么多条还一条有用都没有，才算证明这个源是死的 */
 export const AUTO_DISABLE_MIN_LABELED = 20;
 /**
@@ -199,6 +192,17 @@ export const AUTO_DISABLE_MIN_LABELED = 20;
  * 放行等于允许静默删掉一个其实在产出的子句（2026-09-20 复评）。抓得少的子句留给人判断。
  */
 export const AUTO_NARROW_MIN_LABELED = 20;
+/** 看起来是公网上的 https 域名：不是 IP 字面量、不是单标签主机名、不是内网后缀、没有账号密码和端口。抓取时还会再按解析结果拦一次内网地址。 */
+export function isPublicHttpsUrl(url: string): boolean {
+  let u: URL;
+  try { u = new URL(url); } catch { return false; }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
+  const h = u.hostname.toLowerCase();
+  if (!/^[a-z0-9.-]+$/.test(h) || !h.includes('.') || /^[0-9.]+$/.test(h)) return false;
+  return !/(^|\.)(localhost|local|internal|intranet|lan|corp|home|svc|cluster\.local)$/.test(h) && !h.endsWith('.arpa');
+}
+/** 月预算用掉超过这个比例就不再自动加付费源：花超了要人来拍 */
+export const AUTO_ADD_MAX_SPEND_RATIO = 0.7;
 export type AutoApplyCtx = {
   sources: Record<string, Pick<Source, 'type' | 'cap' | 'enabled' | 'params' | 'product'>>;
   stats: Record<string, { labeled: number; useful: number }>;
@@ -206,88 +210,83 @@ export type AutoApplyCtx = {
   clauseStats?: Record<string, Record<string, { labeled: number; useful: number }>>;
   /** 自家产品（is_own）的 slug：它们的源不限流、不停抓是有意为之，不许自动改 */
   ownProducts: string[];
-  /** 出厂上限：源 id → 默认策略里的 cap。自动上调不得超过它；没有出厂值的源（后加的）不自动上调 */
-  capCeiling?: Record<string, number>;
   /** 冷却名单：最近 AUTO_COOLDOWN_DAYS 天被自动改过的源 */
   cooldownSources?: string[];
-  /** 本月已花与月预算：自动上调要看还有没有余量 */
+  /** 本月已花与月预算：自动加付费源要看还有没有余量 */
   budget?: { monthSpendUsd: number; monthlyCapUsd: number };
 };
 /**
- * 低风险提案自动落地的判据。只认四类可一键回滚的改动：
- * 按数据下调或上调抓取上限、停抓已证明零产出的源、只删 OR 子句地收窄查询。
- * 上调和下调都要有样本与有用率支撑，同一个源 AUTO_COOLDOWN_DAYS 天内只许动一次，
- * 上调还不得超过出厂上限、不得在预算过半后发生 —— 只让它单向收紧会把系统慢慢收到不抓东西。
+ * 低风险提案自动落地的判据。只认可一键回滚、且最坏结果有上界的改动：
+ *   - 加产品（不是自家产品）：只影响归类，不直接花钱
+ *   - 加免费源：不花采集费；打标费被「每源每天新条目上限」和「有用率长期过低自动停用」两头封住
+ *   - 加 X 官号：走 Bright Data 按账号抓，单条成本低；月预算过了 AUTO_ADD_MAX_SPEND_RATIO 就不再自动加
+ *   - 停抓已证明零产出的源、只删 OR 子句地收窄查询
+ * 付费源抓多少条不在这里：每天由预算分配器按真实新增量和单条有用内容成本算（见 api 的 source-rules），所以没有「调上限」这类提案。
  * 冷却名单由调用方维护，必须把本轮已经落地的源也算进去，否则一轮里连改三次就把冷却期绕过去了。
- * 其它一律返回 null 留给人：加源、删源、改产品名单、动预算与提示词、重新启用源。
+ * 其它一律返回 null 留给人：加 X 关键词搜索、删源删产品、改产品字段、动预算与提示词、重新启用源。
  */
 export function autoApplyRule(changes: Change[], ctx: AutoApplyCtx): { rule: string; why: string } | null {
   if (changes.length !== 1) return null;   // 一条提案只做一件事，才能把「自动采纳了什么」说清楚
+  const c = changes[0];
+  if (c.op === 'add') {
+    const v = c.value as Record<string, unknown> | null;
+    if (!v || typeof v !== 'object') return null;
+    if (c.key === 'products') {
+      const name = String(v.name ?? c.id ?? '');   // slug 可以写在 value.name，也可以写在改动的 id 上
+      if (v.is_own === true || !name) return null;
+      return { rule: '加产品', why: `名单加入 ${String(v.label || name)}` };
+    }
+    if (c.key !== 'sources') return null;
+    const type = String(v.type ?? '') as SourceType;
+    if (!(SOURCE_TYPES as readonly string[]).includes(type)) return null;
+    if (v.enabled === false) return null;                                             // 加一个不启用的源没有意义，多半是写错
+    if (typeof v.product === 'string' && ctx.ownProducts.includes(v.product)) return null;   // 自家产品的源由人定
+    const name = String(v.name || type);
+    // 自动加的源不许自带上限和频率：上限放大了「每轮新条目封顶」就封不住打标费，每小时抓会把请求量翻 24 倍
+    if ((v.cap !== undefined && v.cap !== 0) || (v.schedule !== undefined && v.schedule !== 'daily')) return null;
+    // 页面与订阅源的地址只认公网 https 域名：这类提案的线索可能来自匿名访客建议
+    if ((type === 'feed' || type === 'changelog') && !isPublicHttpsUrl(String((v.params as Record<string, unknown> | undefined)?.url ?? ''))) return null;
+    if (SOURCE_PROVIDER[type] === 'free') return { rule: '加免费源', why: `新增 ${SOURCE_TYPE_LABEL[type]}「${name}」` };
+    if (type !== 'x_account') return null;                                            // X 关键词搜索按条计费最贵，留给人
+    const b = ctx.budget;
+    if (!b || !(b.monthlyCapUsd > 0) || !Number.isFinite(b.monthSpendUsd) || b.monthSpendUsd >= b.monthlyCapUsd * AUTO_ADD_MAX_SPEND_RATIO) return null;
+    return { rule: '加 X 官号', why: `新增官号「${name}」，本月已花 $${b.monthSpendUsd.toFixed(2)} / $${b.monthlyCapUsd}` };
+  }
+  if (c.key !== 'sources' || c.op !== 'update' || !c.id) return null;
+  const s = ctx.sources[c.id];
+  if (!s) return null;
+  if (s.product && ctx.ownProducts.includes(s.product)) return null;   // 自家产品的源不自动动
+  if (ctx.cooldownSources?.includes(c.id)) return null;                // 冷却期内不再自动动同一个源
+  const st = ctx.stats[c.id] ?? { labeled: 0, useful: 0 };
+  // 改动可以写成 field + value，也可以写成一个补丁对象，统一成补丁再看
+  const patch = (c.field ? { [c.field]: c.value } : c.value) as Record<string, unknown> | null;
+  if (!patch || typeof patch !== 'object' || !Object.keys(patch).length) return null;
   const rules: string[] = [];
   const whys: string[] = [];
-  for (const c of changes) {
-    if (c.key !== 'sources' || c.op !== 'update' || !c.id) return null;
-    const s = ctx.sources[c.id];
-    if (!s) return null;
-    if (s.product && ctx.ownProducts.includes(s.product)) return null;   // 自家产品的源不自动动
-    if (ctx.cooldownSources?.includes(c.id)) return null;                // 冷却期内不再自动动同一个源
-    const st = ctx.stats[c.id] ?? { labeled: 0, useful: 0 };
-    // 改动可以写成 field + value，也可以写成一个补丁对象，统一成补丁再看
-    const patch = (c.field ? { [c.field]: c.value } : c.value) as Record<string, unknown> | null;
-    if (!patch || typeof patch !== 'object' || !Object.keys(patch).length) return null;
-    for (const [field, value] of Object.entries(patch)) {
-      if (field === 'cap') {
-        const v = value;
-        if (typeof v !== 'number' || !Number.isInteger(v) || v <= 0 || v === s.cap) return null;
-        if (st.labeled < AUTO_CAP_MIN_LABELED) return null;   // 样本不够，好坏都判不出来
-        const pct = (100 * st.useful) / st.labeled;
-        const from = s.cap === 0 ? '不限' : String(s.cap);
-        const ceiling = ctx.capCeiling?.[c.id];          // undefined = 后加的源，没有出厂值；0 = 出厂就不限
-        const shown = `判过 ${st.labeled} 条有用率 ${Math.floor(pct)}%`;   // 向下取整，19.6% 不要显示成 20%
-        if (s.cap === 0 || v < s.cap) {
-          if (pct >= AUTO_CAP_LOW_PCT) return null;                              // 主力源不自动限量
-          if (v < AUTO_CAP_FLOOR) return null;                                   // 地板
-          // 一次最多砍一半。当前不限时拿出厂上限当基线，否则「不限 → 5」一步就到地板，照样是棘轮
-          const baseline = s.cap > 0 ? s.cap : (ceiling ?? 0);
-          if (baseline > 0 && v < Math.ceil(baseline / 2)) return null;
-          if (s.cap === 0 && !baseline) return null;    // 出厂也不限、又没有基线，砍多少全凭模型说了算，留给人
-          rules.push('下调上限');
-          whys.push(`${c.id} 上限 ${from} 降到 ${v}，${shown}`);
-        } else {
-          if (pct < AUTO_CAP_HIGH_PCT) return null;                              // 产出不够好不自动加量
-          if (ceiling === undefined) return null;                                // 后加的源没有出厂值，只能由人加量
-          if (ceiling > 0 && v > ceiling) return null;                           // 只许恢复到出厂上限
-          if (v > s.cap * 2) return null;                                        // 一次最多翻倍
-          const b = ctx.budget;
-          if (!b || !(b.monthlyCapUsd > 0) || !Number.isFinite(b.monthSpendUsd)) return null;
-          if (b.monthSpendUsd >= b.monthlyCapUsd * AUTO_RAISE_MAX_SPEND_RATIO) return null;
-          rules.push('上调上限');
-          whys.push(`${c.id} 上限 ${from} 提到 ${v}，${shown}`);
-        }
-      } else if (field === 'enabled') {
-        if (value !== false || !s.enabled) return null;
-        if (st.useful !== 0 || st.labeled < AUTO_DISABLE_MIN_LABELED) return null;
-        rules.push('停抓零产出源');
-        whys.push(`${c.id} 判过 ${st.labeled} 条 0 条有用`);
-      } else if (field === 'params') {
-        if (s.type !== 'x_search') return null;   // 只有 X 搜索语法里的括号与 OR 是运算符，HN 走全文检索，删词是放宽
-        const v = (value ?? {}) as Record<string, string>;
-        const keys = Object.keys(v);
-        if (keys.length !== Object.keys(s.params).length || !keys.every((k) => Object.hasOwn(s.params, k))) return null;
-        if (keys.some((k) => k !== 'query' && v[k] !== s.params[k])) return null;
-        if (!s.params.query || !narrowsQuery(s.params.query, String(v.query ?? ''))) return null;
-        const kept = rawClauses(String(v.query));
-        const dropped = rawClauses(s.params.query).filter((x) => !kept.includes(x));
-        // 每个被删的子句都要有数据支撑：实测打过标够了样本、且最多 1 条有用。统计里查不到的留给人
-        const cs = ctx.clauseStats?.[c.id] ?? {};
-        for (const d of dropped) {
-          const st2 = cs[d.replace(/^"(.*)"$/, '$1').trim()];
-          if (!st2 || st2.labeled < AUTO_NARROW_MIN_LABELED || st2.useful > 1) return null;
-        }
-        rules.push('收窄查询子句');
-        whys.push(`${c.id} 删掉子句 ${dropped.join(' / ')}`);
-      } else return null;
-    }
+  for (const [field, value] of Object.entries(patch)) {
+    if (field === 'enabled') {
+      if (value !== false || !s.enabled) return null;
+      if (st.useful !== 0 || st.labeled < AUTO_DISABLE_MIN_LABELED) return null;
+      rules.push('停抓零产出源');
+      whys.push(`${c.id} 判过 ${st.labeled} 条 0 条有用`);
+    } else if (field === 'params') {
+      if (s.type !== 'x_search') return null;   // 只有 X 搜索语法里的括号与 OR 是运算符，HN 走全文检索，删词是放宽
+      const v = (value ?? {}) as Record<string, string>;
+      const keys = Object.keys(v);
+      if (keys.length !== Object.keys(s.params).length || !keys.every((k) => Object.hasOwn(s.params, k))) return null;
+      if (keys.some((k) => k !== 'query' && v[k] !== s.params[k])) return null;
+      if (!s.params.query || !narrowsQuery(s.params.query, String(v.query ?? ''))) return null;
+      const kept = rawClauses(String(v.query));
+      const dropped = rawClauses(s.params.query).filter((x) => !kept.includes(x));
+      // 每个被删的子句都要有数据支撑：实测打过标够了样本、且最多 1 条有用。统计里查不到的留给人
+      const cs = ctx.clauseStats?.[c.id] ?? {};
+      for (const d of dropped) {
+        const st2 = cs[d.replace(/^"(.*)"$/, '$1').trim()];
+        if (!st2 || st2.labeled < AUTO_NARROW_MIN_LABELED || st2.useful > 1) return null;
+      }
+      rules.push('收窄查询子句');
+      whys.push(`${c.id} 删掉子句 ${dropped.join(' / ')}`);
+    } else return null;
   }
   return { rule: [...new Set(rules)].join(' + '), why: whys.join('；') };
 }
@@ -358,6 +357,17 @@ export type SourceStat = {
   cost_per_useful?: number;
   /** 窗口内失败的轮数、最近一次报错与时间；last_error_at 晚于 last_run 表示现在还在失败 */
   failed_runs?: number; last_error?: string; last_error_at?: string;
+};
+/** 信息源的健康状态。failed 的源平时不抓，每周一试一次，恢复后自动回来。 */
+export const SOURCE_HEALTH = ['unknown', 'healthy', 'degraded', 'failed'] as const;
+export type SourceHealth = (typeof SOURCE_HEALTH)[number];
+export const SOURCE_HEALTH_LABEL: Record<SourceHealth, string> = { unknown: '还没跑过', healthy: '正常', degraded: '不稳定或停更', failed: '失效' };
+/** 信息源的运行状态：每天早上重算一次（source_stats 表），不进策略版本。 */
+export type SourceState = {
+  source_id: string; health: SourceHealth; consecutive_failures: number; failing_since: string; last_error: string; last_ok_at: string; last_item_at: string;
+  items_per_day: number; labeled: number; useful: number; cost_usd: number; quality: number;
+  /** 付费源当日额度（条）：-1 不限，0 今天不抓 */
+  quota: number; cadence_days: number; slow_since: string; note: string; updated_at: string;
 };
 export type Overview = {
   range: [string, string]; total: number; relevant: number; useful: number; unlabeled: number; authors: number;

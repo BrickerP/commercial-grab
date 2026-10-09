@@ -6,7 +6,7 @@ import { api, TASK_LABEL, type Task, type UsageView } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDateTime, fmtDuration, fmtUsd, fmtPrice } from '../lib/format';
 
-const RUNNABLE = ['collect_hourly', 'collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'review', 'audit', 'recluster'] as const;
+const RUNNABLE = ['collect_hourly', 'collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'review', 'audit', 'source_state', 'recluster'] as const;
 const STATUS_CLS: Record<string, string> = { running: 'text-info', done: 'text-success', failed: 'text-danger' };
 
 function TaskRow({ t }: { t: Task }) {

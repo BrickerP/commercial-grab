@@ -42,6 +42,26 @@ export function fromBdRedditComment(r: Raw, brand: string, keyword: string, run 
     parent_id: String(r.post_id || redditId(r.post_url ?? '')), published_at: parseDate(r.date_posted), raw: js(r), source_run: run,
   });
 }
+/**
+ * Bright Data 的 X 帖子（按账号抓）。和 X 官方接口抓到的同一条帖子用同一个 external_id，两条路可以互为回退而不重复入库。
+ * 转推不要（那是别人的内容）；回复别人的不要（客服答疑、互动），回复自己的线程续帖保留。
+ * 判回复对象用 parent_post_details.profile_id 和 user_id 比：profile_name 有时是账号名有时是显示名，不可靠（2026-10-09 实测）。
+ */
+export function fromBdXPost(r: Raw, brand: string, keyword: string, run = ''): Mention | null {
+  const id = String(r.id ?? '');
+  if (!/^\d+$/.test(id) || r.is_repost === true) return null;
+  const parent = r.parent_post_details ?? {};
+  if (parent.post_id && String(parent.post_id) !== id && parent.profile_id && String(parent.profile_id) !== String(r.user_id ?? '')) return null;
+  const handle = String(r.user_posted ?? '');
+  const slim = { id, user_posted: handle, date_posted: r.date_posted, url: r.url, external_url: r.external_url, quoted_post: r.quoted_post, parent_post_details: parent, hashtags: r.hashtags };
+  return mention({
+    platform: 'x', external_id: id, kind: 'official', brand_hint: brand, keyword, author: handle, author_id: String(r.user_id ?? ''),
+    text: clip(r.description), url: r.url || `https://x.com/${handle || 'i'}/status/${id}`,
+    metrics: { likes: toInt(r.likes), replies: toInt(r.replies), reposts: toInt(r.reposts) + toInt(r.quotes), views: toInt(r.views), followers: toInt(r.followers) },
+    parent_id: parent.post_id && String(parent.post_id) !== id ? String(parent.post_id) : '', published_at: parseDate(r.date_posted), raw: js(slim, 8000), source_run: run,
+  });
+}
+
 // ---------- 免费源 ----------
 export function fromHn(h: Raw, brand: string, keyword: string, run = ''): Mention {
   const oid = String(h.objectID);

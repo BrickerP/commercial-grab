@@ -3,7 +3,7 @@ import { BrightDataService } from '../src/collectors/brightdata.service';
 import { RedditRssService, RSS_DOWN_HOURS, commentsUrl, fallbackCap, parseRedditFeed, postsUrl, searchUrl, type RedditResponse } from '../src/collectors/reddit-rss.service';
 import { AnalyticsService } from '../src/analytics/analytics.service';
 import { StoreService } from '../src/mentions/store.service';
-import { label } from '../src/mentions/types';
+import { label, labelRow } from '../src/mentions/types';
 import { StrategyService } from '../src/strategy/strategy.service';
 import { PipelineService } from '../src/tasks/pipeline.service';
 import { coreModule } from './helpers';
@@ -37,7 +37,7 @@ describe('reddit rss', () => {
   test('parses posts and comments, strips id prefix and the submitted-by footer', async () => {
     const { posts, comments } = await parseRedditFeed(feed(post('1x1edd1', 'lovable', 'Deploy broken'), comment('pegv7vx', '1x1edd1', 'lovable', 'Same here, since Tuesday')), 'lovable', 'r/lovable', 'run1', 'src1');
     expect(posts).toHaveLength(1);
-    expect(posts[0]).toMatchObject({ platform: 'reddit', external_id: '1x1edd1', title: 'Deploy broken', author: 'alice', community: 'lovable', source_id: 'src1', brand_hint: 'lovable',
+    expect(posts[0]).toMatchObject({ platform: 'reddit', external_id: 't3_1x1edd1', title: 'Deploy broken', author: 'alice', community: 'lovable', source_id: 'src1', brand_hint: 'lovable',
       url: 'https://www.reddit.com/r/lovable/comments/1x1edd1/slug/' });
     expect(posts[0].text).toBe('Deploy keeps failing after the last update');
     expect(posts[0].published_at.toISOString().slice(0, 19)).toBe(recent.slice(0, 19));
@@ -48,6 +48,7 @@ describe('reddit rss', () => {
   test('urls', () => {
     expect(postsUrl('r/lovable')).toBe('https://www.reddit.com/r/lovable/new/.rss?limit=100');
     expect(commentsUrl('lovable', 'abc')).toBe('https://www.reddit.com/r/lovable/comments/abc/.rss?limit=100');
+    expect(commentsUrl('lovable', 't3_abc')).toBe(commentsUrl('lovable', 'abc'));   // 库里的帖子 id 带 t3_ 前缀，拼地址时去掉
     expect(searchUrl('medo.dev')).toBe('https://www.reddit.com/search.rss?q=%22medo.dev%22&sort=new&t=week&limit=50');
   });
 
@@ -97,8 +98,8 @@ describe('reddit rss', () => {
     const fresh = new Date(Date.now() - 3600_000);
     const mk = (id: string, at: Date) => ({ platform: 'reddit', external_id: id, kind: 'longform', brand_hint: 'lovable', keyword: '', source_id: 's-lov', author: 'a', author_id: '', title: id, text: '', url: '', lang: '',
       community: 'lovable', metrics: {}, parent_id: '', published_at: at, raw: '{}', source_run: '' });
-    await store.upsertMentions([mk('useful1', old), mk('notuseful', old), mk('toofresh', fresh)]);
-    await store.upsertLabels([label({ platform: 'reddit', external_id: 'useful1', relevant: true, useful: true, model: 't', prompt_version: 'v' }),
+    await store.upsertMentions([mk('t3_useful1', old), mk('notuseful', old), mk('toofresh', fresh)]);
+    await store.upsertLabels([label({ platform: 'reddit', external_id: 't3_useful1', relevant: true, useful: true, model: 't', prompt_version: 'v' }),
       label({ platform: 'reddit', external_id: 'notuseful', relevant: true, useful: false, model: 't', prompt_version: 'v' }),
       label({ platform: 'reddit', external_id: 'toofresh', relevant: true, useful: true, model: 't', prompt_version: 'v' })]);
     const urls: string[] = [];
@@ -155,5 +156,36 @@ describe('reddit rss', () => {
     expect(st['src-paid']).toMatchObject({ records: 100, new_records: 8, new_ratio: 0.08, useful: 1, cost_per_useful: 0.15 });
     expect(st['src-dead'].new_ratio).toBe(1);
     expect(st['src-dead'].cost_per_useful).toBeUndefined();   // 花了钱却没有产出：不给数字，界面显示「无产出」
+  });
+
+  test('帖子 id 与历史数据同一种写法；上线第一轮留下的不带前缀的重复帖被折叠，也不会再进来一次', async () => {
+    const sources = (await mod.get(StrategyService).sources()).filter((s) => s.name === 'r/replit');
+    const at = new Date(Date.now() - 3600_000);
+    const mk = (id: string) => ({ platform: 'reddit', external_id: id, kind: 'longform', brand_hint: 'replit', keyword: '', source_id: sources[0].id, author: 'a', author_id: '', title: id, text: '', url: '', lang: '',
+      community: 'replit', metrics: {}, parent_id: '', published_at: at, raw: '{}', source_run: '' });
+    // twin：两种写法都在库里（重复）；solo：只有不带前缀的那条（第一轮 RSS 抓到、付费源没抓过的新帖）
+    await store.upsertMentions([mk('t3_twin'), mk('twin'), mk('solo')]);
+    // 模型标签写在一分钟前：labels 的版本列是秒级时间，和折叠标签落在同一秒会分不出先后
+    await store.db.insert('labels', [{ ...labelRow(label({ platform: 'reddit', external_id: 'twin', relevant: true, useful: true, model: 'llm', prompt_version: 'v' })), judged_at: new Date(Date.now() - 60_000) }]);
+    // 重复的那条已经被归进话题：折叠时要把它放出来，否则话题计数里还留着它
+    await store.db.insert('topic_assignments', [{ platform: 'reddit', external_id: 'twin', topic_id: 'tp-twin', kind: '卡点', assigned_by: 'agent:cluster', assigned_at: new Date(Date.now() - 60_000) }]);
+    reddit.fetcher = async () => ok(feed(post('twin', 'replit', 'twin'), post('solo', 'replit', 'solo'), post('brandnew', 'replit', 'new one')));
+    const res = await reddit.runPosts(sources) as any;
+    expect(res.folded_duplicates).toBe(1);
+    expect(res.sources[sources[0].id]).toEqual({ got: 3, new: 1 });           // solo 不会以 t3_solo 再进来一次
+    const ids = (await store.db.query<{ external_id: string }>(`SELECT external_id FROM ${store.d}.mentions WHERE platform = 'reddit' AND external_id IN ('twin', 't3_twin', 'solo', 't3_solo', 'brandnew', 't3_brandnew') ORDER BY external_id`)).map((r) => r.external_id);
+    expect(ids).toEqual(['solo', 't3_brandnew', 't3_twin', 'twin']);
+    const view = await store.db.query<{ external_id: string; useful: number; model: string }>(`SELECT external_id, useful, model FROM ${mod.get(AnalyticsService).labeledViewSql()} WHERE platform = 'reddit' AND external_id = 'twin'`);
+    expect(view).toEqual([{ external_id: 'twin', useful: 0, model: 'rule/duplicate' }]);   // 原来被模型判成有用的那条被盖掉
+    const assigned = await store.db.query<{ topic_id: string }>(`SELECT topic_id FROM ${mod.get(AnalyticsService).assignmentsSql()} WHERE platform = 'reddit' AND external_id = 'twin'`);
+    expect(assigned).toEqual([{ topic_id: '' }]);
+    expect(await reddit.foldLegacyTwins()).toBe(0);
+    // 打标那一步先给它记了重复标签、但它还挂在话题上：折叠仍然认得出来，把归属放掉
+    await store.upsertMentions([mk('t3_twin2'), mk('twin2')]);
+    await store.upsertLabels([label({ platform: 'reddit', external_id: 'twin2', relevant: false, model: 'rule/duplicate', prompt_version: 'v' })]);
+    await store.db.insert('topic_assignments', [{ platform: 'reddit', external_id: 'twin2', topic_id: 'tp-twin', kind: '卡点', assigned_by: 'agent:cluster', assigned_at: new Date(Date.now() - 60_000) }]);
+    expect(await reddit.foldLegacyTwins()).toBe(1);
+    expect(await store.db.query(`SELECT topic_id FROM ${mod.get(AnalyticsService).assignmentsSql()} WHERE platform = 'reddit' AND external_id = 'twin2'`)).toEqual([{ topic_id: '' }]);
+    expect(await reddit.foldLegacyTwins()).toBe(0);                            // 收拾完就是空操作
   });
 });

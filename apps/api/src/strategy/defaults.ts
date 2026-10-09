@@ -93,17 +93,17 @@ export const DEFAULT_SOURCES: Source[] = [
     .map(([url, p]) => S('feed', url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, ''), { url }, p, 20)),
 ];
 
+/**
+ * 预算。月度：monthly_cap_usd 是总闸，到了就只留自家产品的采集、停掉打标；competitor_stop_usd 到了先停竞品与领域的付费采集。
+ * 当日：x_daily_usd / bd_daily_usd 是竞品与领域每天能花在 X 官方接口 / Bright Data 上的钱，预算分配器按它给各付费源分当日额度，采集时再封一次顶。
+ * x_accounts_via_bd：1 = X 官号走 Bright Data，0 = 全部回到 X 官方接口（Bright Data 出问题时不用发版就能切回去）。
+ */
+// 注意 DEFAULT_SOURCES 的 id 由位置计数器生成，往中间插一条会让后续 id 整体错位，只能往末尾加。
 export const DEFAULT_BUDGET: Budget = {
-  monthly_cap_usd: 120, competitor_stop_usd: 100, x_price_per_post: 0.005, bd_price_per_1k: 1.5, llm_in_per_1m: 0.15, llm_out_per_1m: 0.6, llm_cache_in_per_1m: 0.003,
+  monthly_cap_usd: 45, competitor_stop_usd: 40, x_daily_usd: 0.3, bd_daily_usd: 0.4, x_accounts_via_bd: 1,
+  x_price_per_post: 0.005, bd_price_per_1k: 1.5, llm_in_per_1m: 0.15, llm_out_per_1m: 0.6, llm_cache_in_per_1m: 0.003,
   reddit_comment_posts_per_day: 20, label_batch: 40, label_max_batches_per_run: 40, label_concurrency: 4,
 };
-
-/**
- * 出厂上限：源 id → 默认策略里的 cap。自动上调只许把上限恢复到这里，不许超过；
- * 后来加的源没有出厂值，只能由人加量；出厂值 0 表示出厂就不限。
- * 注意 id 由上面的位置计数器生成，往 DEFAULT_SOURCES 中间插一条会让后续 id 整体错位，只能往末尾加。
- */
-export const FACTORY_CAPS: Record<string, number> = Object.fromEntries(DEFAULT_SOURCES.map((x) => [x.id, x.cap]));
 
 /** 领域词：规则预筛用，正文 / 标题 / 社区里一个都不含的 Reddit / YouTube / 订阅源内容不送模型。产品别名会在运行时并进来。 */
 export const DOMAIN_TERMS = ['vibe cod', 'vibecod', 'app builder', 'ai builder', 'no-code', 'nocode', 'no code', 'low-code', 'lowcode', 'website builder', 'site builder',

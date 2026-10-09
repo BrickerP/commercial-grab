@@ -1,6 +1,6 @@
 // 策略（白盒配置）：产品名单 / 信息源 / 预算 / 提示词。每次改动写一行 strategy_versions（含完整快照，可回滚），读取取最新版本。
 // 提案（proposals）：复盘 Agent 或人提出的改动，批准时通过 applyChanges 落成新版本。
-// Agent 只能自己批准 autoApplyRule 认下的四类按数据调参（见 review.service），其余一律等人批。
+// Agent 只能自己批准 autoApplyRule 认下的几类低风险改动（见 review.service），其余一律等人批。
 import { Inject, Injectable } from '@nestjs/common';
 import { PRODUCT_TIERS, PRODUCT_TIER_LABEL, PROMPT_FILES, PROMPT_NAMES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type Change, type Product, type ProductTier, type Proposal, type Source, type Strategy, type StrategyKey, type StrategyVersion } from '@medo-radar/shared';
 import { existsSync, readFileSync } from 'node:fs';

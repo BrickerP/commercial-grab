@@ -1,7 +1,8 @@
 // 复盘 Agent：读近期每个信息源的相关率 / 有用率 / 单位成本、每个多子句查询的分子句 ROI、名单外冒出来的产品与社区、上一轮提案的裁决，
 // 判断当前策略抓得对不对，产出评估 + 提案。
-// 提案默认进收件箱等人批；只有 autoApplyRule 认下的「收紧且可回滚」三类（下调上限 / 停抓零产出源 / 只删子句地收窄查询）
+// 提案默认进收件箱等人批；只有 autoApplyRule 认下的几类（加产品 / 加免费源 / 加 X 官号 / 停抓零产出源 / 只删子句地收窄查询）
 // 会由本任务自己批准落地，每轮最多 AUTO_APPLY_MAX 条，全部记在策略版本与提案裁决里，随时可回滚。
+// 付费源每天抓多少条不归复盘管：由预算分配器按数据算（sources/source-rules）。
 import { Injectable } from '@nestjs/common';
 import { AUTO_APPLY_MAX, AUTO_COOLDOWN_DAYS, SOURCE_PROVIDER, autoApplyRule, queryClauses, type AutoApplyCtx, type Change, type Source } from '@medo-radar/shared';
 import { z } from 'zod';
@@ -12,7 +13,7 @@ import { reachScore, valueScore, type AuditReport, type AuditSuspect } from '@me
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
 import type { Strategy } from '@medo-radar/shared';
-import { FACTORY_CAPS } from '../strategy/defaults';
+import { SourceStateService } from '../sources/source-state.service';
 
 // op 不给默认值：写错的 op 让提案直接进 proposals_invalid，不要静默落到 update（update 是唯一能自动采纳的 op）
 const ChangeSchema = z.object({ key: z.enum(['sources', 'products', 'budget', 'prompts']), op: z.enum(['add', 'update', 'remove', 'set']), id: z.string().optional(), field: z.string().optional(), value: z.unknown().optional() });
@@ -29,7 +30,7 @@ const AuditSchema = z.object({ items: z.array(z.object({ id: z.string(), ok: z.b
 
 @Injectable()
 export class ReviewService {
-  constructor(private readonly analytics: AnalyticsService, private readonly strategy: StrategyService, private readonly llm: LlmService, private readonly store: StoreService, private readonly feedback: FeedbackService) {}
+  constructor(private readonly analytics: AnalyticsService, private readonly strategy: StrategyService, private readonly llm: LlmService, private readonly store: StoreService, private readonly feedback: FeedbackService, private readonly sourceState: SourceStateService) {}
 
   async input(days = 7, cooldown?: string[]): Promise<Record<string, unknown>> {
     const s = await this.strategy.get();
@@ -38,9 +39,11 @@ export class ReviewService {
     for (const p of s.products) { known.add(p.name); known.add(p.label.toLowerCase()); for (const a of p.aliases) known.add(a.toLowerCase()); }
     const knownSubs = new Set(s.sources.filter((x) => x.type === 'reddit_subreddit').map((x) => x.params.subreddit.toLowerCase()));
     const emerging = await this.analytics.emerging(14, known, knownSubs);
+    const states = await this.sourceState.states();
     const sources = s.sources.map((x: Source) => {
       const st = stats[x.id];
-      return { id: x.id, type: x.type, name: x.name, product: x.product, enabled: x.enabled, cap: x.cap, schedule: x.schedule, paid: SOURCE_PROVIDER[x.type] !== 'free', params: x.params,
+      const state = states[x.id];
+      return { health: state?.health ?? 'unknown', quality: state?.quality ?? null, quota_today: state && SOURCE_PROVIDER[x.type] !== 'free' ? state.quota : null, id: x.id, type: x.type, name: x.name, product: x.product, enabled: x.enabled, cap: x.cap, schedule: x.schedule, paid: SOURCE_PROVIDER[x.type] !== 'free', params: x.params,
         records: st?.records ?? 0, new_records: st?.new_records ?? 0, labeled: st?.labeled ?? 0, relevant: st?.relevant ?? 0, useful: st?.useful ?? 0, cost_usd: st?.cost ?? 0,
         relevant_rate: st?.labeled ? Math.round((100 * st.relevant) / st.labeled) : null, useful_rate: st?.labeled ? Math.round((100 * st.useful) / st.labeled) : null, last_run: st?.last_run ?? '',
         failed_runs: st?.failed_runs ?? 0, last_error: st?.last_error ?? '', failing_now: Boolean(st?.last_error_at && (!st.last_run || st.last_error_at > st.last_run)) };
@@ -75,7 +78,7 @@ export class ReviewService {
     return { assessment: r.value.assessment, proposals_created: created.length, proposals_invalid: rejected, proposals_applied: auto.applied, auto_apply_failed: auto.failed, usage: r.usage };
   }
 
-  /** 把本轮提案里判据认下的（收紧或按数据加量，都可回滚）自动批准掉，其余留在收件箱。判据在 autoApplyRule，这里只负责取上下文和记账。 */
+  /** 把本轮提案里判据认下的（都可回滚、最坏结果有上界）自动批准掉，其余留在收件箱。判据在 autoApplyRule，这里只负责取上下文和记账。 */
   private async autoApply(ids: string[], days: number, by: string, cooldown: string[]): Promise<{ applied: { proposal_id: string; title: string; rule: string; version: number }[]; failed: { proposal_id: string; error: string }[] }> {
     let cs: AutoApplyCtx['clauseStats'];
     const applied: { proposal_id: string; title: string; rule: string; version: number }[] = [];
@@ -90,7 +93,6 @@ export class ReviewService {
       stats: Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, { labeled: v.labeled, useful: v.useful }])),
       ownProducts: cur.products.filter((x) => x.is_own).map((x) => x.name),
       clauseStats,
-      capCeiling: FACTORY_CAPS,
       cooldownSources: [...touched],
       budget: { monthSpendUsd, monthlyCapUsd: Number(cur.budget.monthly_cap_usd ?? 0) },
     });
@@ -104,7 +106,7 @@ export class ReviewService {
         const p = await this.strategy.proposal(id);
         if (!p || p.status !== 'pending') continue;
         const cur0 = await this.strategy.get();   // 每条都重新读：前一条已经改过策略
-        cs ??= await clausesOf(cur0);             // 一轮只算一次：改上限不影响分子句统计
+        cs ??= await clausesOf(cur0);             // 一轮只算一次：加源、停源都不影响已有子句的统计
         const verdict = autoApplyRule(p.changes, ctxOf(cur0, cs));
         if (!verdict) continue;
         // precheck 在批准的锁里再判一次：中间可能有人批了别的改同一个源的提案

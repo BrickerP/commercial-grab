@@ -280,6 +280,18 @@ export function stepErrors(o: unknown): [string, string][] {
   return out;
 }
 
+/**
+ * 采集任务输出里每个源这一轮的成败：[源 id, 报错 | null（成功）]。
+ * 因预算或额度被跳过的（值是字符串）不算成功也不算失败。
+ */
+export function sourceOutcomes(o: unknown, out: [string, string | null][] = []): [string, string | null][] {
+  if (!o || typeof o !== 'object') return out;
+  const srcs = (o as Record<string, unknown>).sources;
+  if (srcs && typeof srcs === 'object') for (const [id, v] of Object.entries(srcs as Record<string, unknown>)) if (v && typeof v === 'object') out.push([id, typeof (v as any).error === 'string' ? (v as any).error : null]);
+  for (const [k, v] of Object.entries(o as Record<string, unknown>)) if (k !== 'sources' && v && typeof v === 'object') sourceOutcomes(v, out);
+  return out;
+}
+
 export function sourceErrors(o: unknown, out: [string, string][] = []): [string, string][] {
   if (!o || typeof o !== 'object') return out;
   const srcs = (o as Record<string, unknown>).sources;

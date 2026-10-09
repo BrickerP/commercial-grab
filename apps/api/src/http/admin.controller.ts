@@ -61,7 +61,6 @@ export class AdminController {
     const s: Source = { id: 'test', name: 'test', enabled: true, product: '', schedule: 'daily', note: '', added_by: '', added_at: '', ...body.source };
     try {
       const items = await this.pipeline.sampleSource(s, body.source.cap);
-      await this.pipeline.recordSampleCost(s, items.length);
       return { items: items.map((m) => ({ platform: m.platform, external_id: m.external_id, title: m.title, text: m.text.slice(0, 400), url: m.url, author: m.author, community: m.community, published_at: m.published_at, metrics: m.metrics })) };
     } catch (e) { throw new BadRequestException((e as Error).message); }
   }

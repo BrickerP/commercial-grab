@@ -56,6 +56,13 @@ export class StoreService {
     return rows.length ? Number(rows[0].s ?? 0) : 0;
   }
 
+  /** 今天（UTC）某个计费方已经花了多少；exceptBrand 用来把自家产品的花费排除在外（当日预算只约束竞品与领域）。 */
+  async daySpend(provider: string, exceptBrand = ''): Promise<number> {
+    const not = exceptBrand ? ` AND brand != '${esc(exceptBrand)}'` : '';
+    const rows = await this.db.query<{ s: number | string | null }>(`SELECT sum(cost_usd) AS s FROM ${this.d}.usage WHERE dt = today() AND provider = '${esc(provider)}'${not}`);
+    return rows.length ? Number(rows[0].s ?? 0) : 0;
+  }
+
   async getState<T = unknown>(scope: string, key: string, fallback: T): Promise<T> {
     const rows = await this.db.query<{ value: string }>(
       `SELECT argMax(value, updated_at) AS value FROM ${this.d}.state WHERE scope = '${esc(scope)}' AND key = '${esc(key)}'`);
@@ -84,6 +91,21 @@ export class StoreService {
       WHERE l.has = 0 OR l.has IS NULL
       ORDER BY m.published_at DESC
       LIMIT ${Math.trunc(limit)}`);
+  }
+  /**
+   * 近 days 天、指定平台里已经由**模型**判过（当前提示词版本）的记录的标题与链接：打标前折叠重复用。
+   * 规则标签不算：被预筛掉的那一条没让模型看过，拿它当「已经判过」会把后来能过预筛的同标题内容也挡掉。
+   */
+  async labeledRecent(platforms: string[], days: number, promptVersion: string): Promise<Row[]> {
+    if (!platforms.length) return [];
+    const ps = platforms.map((x) => `'${esc(x)}'`).join(',');
+    return this.db.query(`
+      SELECT m.platform AS platform, m.title AS title, m.url AS url
+      FROM ${this.d}.mentions AS m
+      INNER JOIN (SELECT DISTINCT platform, external_id FROM ${this.d}.labels WHERE prompt_version = '${esc(promptVersion)}' AND NOT startsWith(model, 'rule/') AND platform IN (${ps})) AS l
+        ON l.platform = m.platform AND l.external_id = m.external_id
+      WHERE m.platform IN (${ps}) AND m.fetched_at >= now() - INTERVAL ${Math.trunc(days)} DAY
+      LIMIT 20000`);
   }
   async unlabeledCount(promptVersion?: string): Promise<number> {
     const cond = promptVersion ? ` WHERE prompt_version = '${esc(promptVersion)}'` : '';

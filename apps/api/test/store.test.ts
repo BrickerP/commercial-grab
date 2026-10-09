@@ -61,7 +61,7 @@ test('normalize sources', () => {
 test('pages: first crawl skips undated entries, later crawls pick up new ones', async () => {
   const free = mod.get(FreeSourcesService);
   let html = '<html><body><h2>Custom domains launched</h2><p>Bind your own domain.</p><h2>Team workspaces</h2><p>Invite teammates.</p></body></html>';
-  const atom = '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><id>a1</id><title>v1.2 released</title><link href="https://x/1"/><updated>2026-09-01T00:00:00Z</updated><summary>fix</summary></entry></feed>';
+  const atom = `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><id>a1</id><title>v1.2 released</title><link href="https://x/1"/><updated>${new Date(Date.now() - 86400_000).toISOString()}</updated><summary>fix</summary></entry></feed>`;
   const fetcher = async (url: string) => ({ ok: true, status: 200, text: async () => (url.includes('feed') ? atom : html), json: async () => ({}) });
   const src = (id: string, type: 'changelog' | 'feed', url: string) => ({ id, type, name: id, enabled: true, product: 'lovable', params: { url }, cap: 10, schedule: 'daily' as const, note: '', added_by: '', added_at: '' });
   const first = await free.runPages([src('changelog-1', 'changelog', 'https://example.com/changelog'), src('feed-1', 'feed', 'https://example.com/feed')], fetcher) as any;

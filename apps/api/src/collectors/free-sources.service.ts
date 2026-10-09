@@ -1,9 +1,11 @@
 // 免费来源：Hacker News（Algolia）、Product Hunt（Atom）、任意网页更新页 / 博客（HTML 标题块逐日对比）、RSS / Atom、原始 Markdown 更新日志。
 // 全部从 AWS 直连实测可达。首次抓一个页面只入库最新 cap 条并建基线，之后只入新条目。
+// 页面与订阅源带条件请求（ETag / Last-Modified）：没变化时对方回 304，不用下载也不用解析。
 import { Injectable } from '@nestjs/common';
 import type { Source } from '@medo-radar/shared';
 import * as cheerio from 'cheerio';
 import Parser from 'rss-parser';
+import { safeFetch } from '../common/safe-fetch';
 import { newRunId, sha1 } from '../common/util';
 import { fromFeedEntry, fromHn, type FeedEntry } from '../mentions/normalize';
 import { StoreService } from '../mentions/store.service';
@@ -17,8 +19,13 @@ const HN = 'https://hn.algolia.com/api/v1/search_by_date';
 const PH_FEED = 'https://www.producthunt.com/feed';
 const parser = new Parser({ customFields: { item: [['summary', 'summary'], ['content', 'content_text'], ['id', 'id'], ['updated', 'updated'], ['author', 'author']] } });
 
-export type Fetcher = (url: string, headers?: Record<string, string>) => Promise<{ ok: boolean; status: number; text: () => Promise<string>; json: () => Promise<any> }>;
-const defaultFetch: Fetcher = (url, headers = {}) => fetch(url, { headers, redirect: 'follow', signal: AbortSignal.timeout(40_000) });
+export type Fetcher = (url: string, headers?: Record<string, string>) => Promise<{ ok: boolean; status: number; text: () => Promise<string>; json: () => Promise<any>; headers?: { get(name: string): string | null } }>;
+/** 一个页面 / 订阅源一轮最多收几条新条目（源自己设了上限的按源的）：高产的源不该一天塞进来几十条去花打标的钱 */
+export const PAGE_NEW_PER_RUN = 15;
+/** 带日期的条目比这个还老就不收：订阅源重排、补发旧文时会冒出一批「新」条目 */
+export const PAGE_MAX_AGE_DAYS = 30;
+type PageState = { ids: string[]; etag?: string; modified?: string };
+const defaultFetch: Fetcher = (url, headers = {}) => safeFetch(url, { headers });
 
 /** xml2js 对带属性的节点会给出原型为 null 的对象（例如 blog.google 的 <author> 带 xmlns），String() 会直接抛错；这里把任何形状都收成字符串。 */
 export function feedText(v: unknown): string {
@@ -191,12 +198,18 @@ export class FreeSourcesService {
     return { run, got, new: nw };
   }
 
-  private async fetchEntries(s: Source, f: Fetcher): Promise<FeedEntry[]> {
+  /** prev 带上次的 ETag / Last-Modified 时发条件请求；没变化返回 null。 */
+  private async fetchPage(s: Source, f: Fetcher, prev?: PageState | null): Promise<{ entries: FeedEntry[]; etag?: string; modified?: string } | null> {
     const url = s.params.url;
-    const r = await f(url, { 'User-Agent': s.type === 'feed' ? UA : BROWSER_UA, Accept: s.type === 'feed' ? 'application/atom+xml, application/rss+xml, application/xml, text/xml, */*' : 'text/html,*/*' });
+    const cond: Record<string, string> = {};
+    if (prev?.etag) cond['If-None-Match'] = prev.etag;
+    if (prev?.modified) cond['If-Modified-Since'] = prev.modified;
+    const r = await f(url, { 'User-Agent': s.type === 'feed' ? UA : BROWSER_UA, Accept: s.type === 'feed' ? 'application/atom+xml, application/rss+xml, application/xml, text/xml, */*' : 'text/html,*/*', ...cond });
+    if (r.status === 304) return null;
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    return extractEntries(url, await r.text());
+    return { entries: await extractEntries(url, await r.text()), etag: r.headers?.get('etag') ?? undefined, modified: r.headers?.get('last-modified') ?? undefined };
   }
+  private async fetchEntries(s: Source, f: Fetcher): Promise<FeedEntry[]> { return (await this.fetchPage(s, f))!.entries; }
   private toMentions(s: Source, entries: FeedEntry[], run: string): Mention[] {
     const platform = s.type === 'feed' ? 'feed' : 'changelog';
     const kind = s.type === 'feed' ? 'longform' : 'changelog';
@@ -204,23 +217,30 @@ export class FreeSourcesService {
     return entries.map((e) => ({ ...fromFeedEntry(e, platform, s.product, s.params.url, kind, run, community), source_id: s.id }));
   }
 
-  /** 网页更新页 / 博客 / RSS：和上次条目 id 集合比对，新条目入库。首次只入最新 cap 条。 */
+  /** 网页更新页 / 博客 / RSS：和上次条目 id 集合比对，新条目入库。首次只入最新 cap 条；之后每轮最多收 cap（没设则 PAGE_NEW_PER_RUN）条，多出来的只记为已见。 */
   async runPages(sources: Source[], f: Fetcher = defaultFetch): Promise<Record<string, unknown>> {
     const run = newRunId('pg');
     const res: Record<string, any> = { run, sources: {} };
     for (const s of sources.filter((x) => x.type === 'changelog' || x.type === 'feed')) {
       // 一个源出错只记到它自己头上，不能拖垮整轮
       try {
-        const entries = await this.fetchEntries(s, f);
+        const prev = await this.store.getState<PageState | null>('page_seen', s.params.url, null);
+        const page = await this.fetchPage(s, f, prev);
+        if (!page) {
+          await this.store.recordUsage('free', s.type, s.product, 0, 0, `${run}:${s.id}`, 0, s.id);   // 记一行 0：信源状态靠它知道这个源最近成功跑过
+          res.sources[s.id] = { entries: 0, new: 0, not_modified: true };
+          continue;
+        }
+        const entries = page.entries;
         const ids = new Set(entries.map((e) => String(e.id)));
-        const prev = await this.store.getState<{ ids: string[] } | null>('page_seen', s.params.url, null);
         const prevIds = new Set(prev?.ids ?? []);
         // 首次抓取只收自带日期的条目（RSS / Atom）；HTML / Markdown 更新页的条目没有日期，
         // 若按抓取时间入库会把几个月前的旧更新当成「今天发布」，所以首次只记为已见，之后新出现的才收（那时抓取时间≈发布时间）
-        const fresh = prev ? entries.filter((e) => !prevIds.has(String(e.id))) : entries.filter((e) => e.published || e.updated).slice(0, s.cap || 10);
+        const tooOld = (e: FeedEntry) => { const t = Date.parse(String(e.published || e.updated || '')); return Number.isFinite(t) && t < Date.now() - PAGE_MAX_AGE_DAYS * 86400_000; };
+        const fresh = prev ? entries.filter((e) => !prevIds.has(String(e.id)) && !tooOld(e)).slice(0, s.cap || PAGE_NEW_PER_RUN) : entries.filter((e) => (e.published || e.updated) && !tooOld(e)).slice(0, s.cap || 10);
         const [got, nw] = await this.store.upsertMentions(this.toMentions(s, fresh, run));
         await this.store.recordUsage('free', s.type, s.product, got, nw, `${run}:${s.id}`, 0, s.id);
-        await this.store.setState('page_seen', s.params.url, { ids: [...new Set([...ids, ...prevIds])].sort().slice(-3000) });
+        await this.store.setState('page_seen', s.params.url, { ids: [...new Set([...ids, ...prevIds])].sort().slice(-3000), etag: page.etag, modified: page.modified });
         res.sources[s.id] = { entries: entries.length, new: nw, baseline: !prev };
       } catch (e) { res.sources[s.id] = { error: String((e as Error).message ?? e).slice(0, 200) }; res.failed = (res.failed ?? 0) + 1; }
     }

@@ -11,7 +11,7 @@ import { decodeEntities } from '@medo-radar/shared';
 import { SessionService } from '../src/http/session.service';
 import { FIRST_RUN_HOURS, SEARCH_WINDOW_HOURS, XClient, XService, isOwnThread, staleSinceId, xQuery, type XApi } from '../src/collectors/x.service';
 import { capImpact, isOfficialSource, LabelBatchSchema, LabelingService, RULE_MODEL, rulePrefilter, toLabel } from '../src/labeling/labeling.service';
-import { AUTO_APPLY_MAX, AUTO_CAP_FLOOR, AUTO_CAP_MIN_LABELED, AUTO_DISABLE_MIN_LABELED, AUTO_NARROW_MIN_LABELED, HOT_MIN_REACH, REFERENCE_MAX, VALUE_MIN, autoApplyRule, narrowsQuery, queryClauses, queryFilters, rawClauses, reachScore, tierOfBrand, tierWeight, valueScore, type AutoApplyCtx } from '@medo-radar/shared';
+import { isPublicHttpsUrl, AUTO_ADD_MAX_SPEND_RATIO, AUTO_APPLY_MAX, AUTO_DISABLE_MIN_LABELED, AUTO_NARROW_MIN_LABELED, HOT_MIN_REACH, REFERENCE_MAX, VALUE_MIN, autoApplyRule, narrowsQuery, queryClauses, queryFilters, rawClauses, reachScore, tierOfBrand, tierWeight, valueScore, type AutoApplyCtx } from '@medo-radar/shared';
 import { quota } from '../src/digest/digest.service';
 import { TIER_SEED } from '../src/strategy/defaults';
 import { withTierDefaults } from '../src/strategy/strategy.service';
@@ -226,11 +226,10 @@ describe('低风险提案自动落地的判据', () => {
       'unlf': { type: 'reddit_subreddit', cap: 0, enabled: true, product: '', params: { subreddit: 'unlf' } },
     },
     ownProducts: ['medo'],
-    capCeiling: { s1: 60, multi: 30, good: 75, cool: 75, small: 25, near: 60, unl: 40, unlf: 0 },   // unlf 出厂就不限   // 'added' 是后加的源，没有出厂上限
     cooldownSources: ['cool'],
     budget: { monthSpendUsd: 20, monthlyCapUsd: 120 },
     stats: { s1: { labeled: 90, useful: 11 }, s2: { labeled: AUTO_DISABLE_MIN_LABELED, useful: 0 }, s3: { labeled: 0, useful: 0 },
-      good: { labeled: 100, useful: 60 }, fresh: { labeled: AUTO_CAP_MIN_LABELED - 1, useful: 0 },
+      good: { labeled: 100, useful: 60 }, fresh: { labeled: AUTO_DISABLE_MIN_LABELED - 1, useful: 0 },
       cool: { labeled: 100, useful: 2 }, added: { labeled: 100, useful: 60 }, small: { labeled: 100, useful: 2 }, near: { labeled: 100, useful: 60 }, unl: { labeled: 100, useful: 2 }, unlf: { labeled: 100, useful: 2 }, frac: { labeled: 51, useful: 10 } },
     clauseStats: {
       s1: { a: { labeled: 60, useful: 9 }, b: { labeled: AUTO_NARROW_MIN_LABELED, useful: 1 } },
@@ -241,66 +240,49 @@ describe('低风险提案自动落地的判据', () => {
   };
   const rule = (changes: Parameters<typeof autoApplyRule>[0]) => autoApplyRule(changes, ctx)?.rule ?? null;
 
-  test('收紧的三类认下来', () => {
-    expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: 20 }])).toBe('下调上限');
-    // s2 当前不限、又没有出厂上限做基线，砍多少全凭模型说了算，交给人；有基线的情形见下一条用例
-    expect(rule([{ key: 'sources', op: 'update', id: 's2', value: { cap: 12 } }])).toBe(null);
+  test('停抓零产出源、收窄查询认下来', () => {
     expect(rule([{ key: 'sources', op: 'update', id: 's2', value: { enabled: false } }])).toBe('停抓零产出源');
     expect(rule([{ key: 'sources', op: 'update', id: 's1', value: { params: { query: '("a") -is:reply' } } }])).toBe('收窄查询子句');
     expect(autoApplyRule([{ key: 'sources', op: 'update', id: 's1', value: { params: { query: '("a") -is:reply' } } }], ctx)?.why).toContain('b');
   });
 
-  test('下调上限要有证据：主力源与样本不足的源都不砍', () => {
-    // 有用率 60% 的主力源不自动限量，哪怕提案写得再像收紧
-    expect(rule([{ key: 'sources', op: 'update', id: 'good', field: 'cap', value: 20 }])).toBe(null);
-    // 判过的条数不够，好坏都判不出来
-    expect(rule([{ key: 'sources', op: 'update', id: 'fresh', field: 'cap', value: 20 }])).toBe(null);
-    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: 20 }], ctx)?.why).toContain('有用率 12%');
-    // 有用率向下取整：10/51 = 19.6%，记成「20%」会让审计日志看起来违反了 <20% 的门槛
-    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'frac', field: 'cap', value: 20 }], ctx)?.why).toContain('有用率 19%');
+  test('调上限不再自动落地：付费源抓多少条由预算分配器每天算', () => {
+    for (const v of [20, 80, 0, 5]) expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: v }])).toBe(null);
+    expect(rule([{ key: 'sources', op: 'update', id: 'good', value: { cap: 50 } }])).toBe(null);
   });
 
-  test('下调有地板，一次也砍不过半', () => {
-    expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: 20 }])).toBe('下调上限');   // 40 → 20 正好一半
-    expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: 19 }])).toBe(null);         // 超过一半
-    expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: AUTO_CAP_FLOOR - 1 }])).toBe(null);
-    // 上限已经很低时「砍半」拦不住，得靠地板：8 → 4 没过半，但低于地板
-    expect(rule([{ key: 'sources', op: 'update', id: 'small', field: 'cap', value: AUTO_CAP_FLOOR }])).toBe('下调上限');
-    expect(rule([{ key: 'sources', op: 'update', id: 'small', field: 'cap', value: AUTO_CAP_FLOOR - 1 }])).toBe(null);
-    // 当前不限时拿出厂上限当砍半基线，否则「不限 → 5」一步到地板，照样是棘轮
-    expect(rule([{ key: 'sources', op: 'update', id: 'unl', field: 'cap', value: 20 }])).toBe('下调上限');   // 出厂 40，砍到一半可以
-    expect(rule([{ key: 'sources', op: 'update', id: 'unl', field: 'cap', value: 19 }])).toBe(null);
-    // 出厂也不限、拿不到基线，砍多少全凭模型说，留给人
-    expect(rule([{ key: 'sources', op: 'update', id: 'unlf', field: 'cap', value: 20 }])).toBe(null);
+  test('加产品、加免费源、加 X 官号能自动落地；加 X 搜索与自家产品的源留给人', () => {
+    expect(rule([{ key: 'products', op: 'add', id: 'newco', value: { name: 'newco', label: 'NewCo', aliases: ['newco.ai'] } }])).toBe('加产品');
+    expect(rule([{ key: 'products', op: 'add', id: 'evil', value: { name: 'evil', label: 'Evil', is_own: true } }])).toBe(null);   // 不许自动换掉「我们自己」
+    expect(rule([{ key: 'products', op: 'add', value: { label: '没有 slug' } }])).toBe(null);
+    expect(rule([{ key: 'sources', op: 'add', value: { type: 'feed', name: 'Some blog', params: { url: 'https://example.com/feed' } } }])).toBe('加免费源');
+    expect(rule([{ key: 'sources', op: 'add', value: { type: 'hn_query', name: 'x', params: { query: 'a' } } }])).toBe('加免费源');
+    expect(rule([{ key: 'sources', op: 'add', value: { type: 'reddit_subreddit', name: 'r/x', params: { subreddit: 'x' } } }])).toBe('加免费源');
+    expect(rule([{ key: 'sources', op: 'add', value: { type: 'x_account', name: '@newco', params: { handle: 'newco' }, product: 'newco' } }])).toBe('加 X 官号');
+    expect(rule([{ key: 'sources', op: 'add', value: { type: 'x_search', name: 'x', params: { query: '(a)' } } }])).toBe(null);          // 关键词搜索按条计费最贵
+    expect(rule([{ key: 'sources', op: 'add', value: { type: 'feed', name: 'own', params: { url: 'https://example.com/feed' }, product: 'medo' } }])).toBe(null);
+    expect(rule([{ key: 'sources', op: 'add', value: { type: 'feed', name: 'off', params: { url: 'https://example.com/feed' }, enabled: false } }])).toBe(null);
+    expect(rule([{ key: 'sources', op: 'add', value: { type: '不存在的类型', name: 'x', params: {} } }])).toBe(null);
+    expect(rule([{ key: 'sources', op: 'add', value: null }])).toBe(null);
+    // 自动加的源不许自带上限和频率；页面与订阅源只认公网 https 域名（线索可能来自匿名访客建议）
+    const feedAdd = (v: Record<string, unknown>) => rule([{ key: 'sources', op: 'add', value: { type: 'feed', name: 'f', params: { url: 'https://example.com/feed' }, ...v } }]);
+    expect(feedAdd({ cap: 0, schedule: 'daily' })).toBe('加免费源');
+    expect(feedAdd({ cap: 1000 })).toBe(null);
+    expect(feedAdd({ schedule: 'hourly' })).toBe(null);
+    for (const url of ['http://example.com/feed', 'https://10.0.0.5/feed', 'https://localhost/feed', 'https://metabase/feed', 'https://svc.cluster.local/feed', 'https://foo.internal/x', 'https://user:pw@example.com/feed', 'https://example.com:8443/feed', 'not a url', ''])
+      expect(feedAdd({ params: { url } })).toBe(null);
+    expect(rule([{ key: 'sources', op: 'add', value: { type: 'changelog', name: 'c', params: { url: 'http://169.254.169.254/latest' } } }])).toBe(null);
+    expect(isPublicHttpsUrl('https://blog.example.co.uk/a?b=1')).toBe(true);
+    // 加付费源要看月预算余量；免费源不看
+    const tight = { ...ctx, budget: { monthSpendUsd: 120 * AUTO_ADD_MAX_SPEND_RATIO, monthlyCapUsd: 120 } };
+    const acct = [{ key: 'sources' as const, op: 'add' as const, value: { type: 'x_account', name: '@newco', params: { handle: 'newco' } } }];
+    expect(autoApplyRule(acct, tight)).toBe(null);
+    expect(autoApplyRule(acct, { ...ctx, budget: undefined })).toBe(null);
+    expect(autoApplyRule(acct, { ...ctx, budget: { monthSpendUsd: Number.NaN, monthlyCapUsd: 120 } })).toBe(null);
+    expect(autoApplyRule([{ key: 'sources', op: 'add', value: { type: 'feed', name: 'b', params: { url: 'https://example.com/feed' } } }], tight)?.rule).toBe('加免费源');
   });
 
-  test('上调上限也能自动落地，但只许恢复到出厂上限且要有预算余量', () => {
-    expect(rule([{ key: 'sources', op: 'update', id: 'good', field: 'cap', value: 50 }])).toBe('上调上限');
-    expect(rule([{ key: 'sources', op: 'update', id: 'good', field: 'cap', value: 80 }])).toBe(null);        // 超出厂上限 75
-    // 没到「翻倍」上限但超过出厂上限：只有出厂上限这道能挡住
-    expect(rule([{ key: 'sources', op: 'update', id: 'near', field: 'cap', value: 60 }])).toBe('上调上限');
-    expect(rule([{ key: 'sources', op: 'update', id: 'near', field: 'cap', value: 90 }])).toBe(null);
-    expect(rule([{ key: 'sources', op: 'update', id: 'good', field: 'cap', value: 51 }])).toBe(null);        // 超过原上限两倍
-    expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: 60 }])).toBe(null);          // 有用率 12%，不够好
-    expect(rule([{ key: 'sources', op: 'update', id: 'added', field: 'cap', value: 20 }])).toBe(null);        // 后加的源没有出厂上限
-    // 出厂就不限的源可以自动加量（没有上限约束，仍受「翻倍」与预算约束）
-    const unlGood = { ...ctx, stats: { ...ctx.stats, unlf: { labeled: 100, useful: 60 } },
-      sources: { ...ctx.sources, unlf: { ...ctx.sources.unlf, cap: 10 } } };
-    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'unlf', field: 'cap', value: 20 }], unlGood)?.rule).toBe('上调上限');
-    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'unlf', field: 'cap', value: 21 }], unlGood)).toBe(null);
-    // 月花费读成 NaN 时不能静默放行
-    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'good', field: 'cap', value: 50 }], { ...ctx, budget: { monthSpendUsd: Number.NaN, monthlyCapUsd: 120 } })).toBe(null);
-    expect(rule([{ key: 'sources', op: 'update', id: 'good', field: 'cap', value: 25 }])).toBe(null);         // 没变
-    const tight = { ...ctx, budget: { monthSpendUsd: 60, monthlyCapUsd: 120 } };
-    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'good', field: 'cap', value: 50 }], tight)).toBe(null);   // 预算已过半
-    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'good', field: 'cap', value: 50 }], { ...ctx, budget: undefined })).toBe(null);
-  });
-
-  test('冷却期内不再自动动同一个源：防止单向棘轮', () => {
-    // cool 有用率 2%、样本充足，不在冷却期本该可以砍
-    expect(rule([{ key: 'sources', op: 'update', id: 'cool', field: 'cap', value: 13 }])).toBe(null);
-    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'cool', field: 'cap', value: 13 }], { ...ctx, cooldownSources: [] })?.rule).toBe('下调上限');
-    // 停抓也受冷却约束：不许「周一砍上限、周二直接停抓」
+  test('冷却期内不再自动动同一个源', () => {
     const dead = { ...ctx, stats: { ...ctx.stats, cool: { labeled: 100, useful: 0 } } };
     expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'cool', value: { enabled: false } }], dead)).toBe(null);
     expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'cool', value: { enabled: false } }], { ...dead, cooldownSources: [] })?.rule).toBe('停抓零产出源');
@@ -311,8 +293,8 @@ describe('低风险提案自动落地的判据', () => {
     expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: 0 }])).toBe(null);         // 改成不限
     expect(rule([{ key: 'sources', op: 'update', id: 's1', value: { enabled: false } }])).toBe(null);      // 有产出的源不自动停
     expect(rule([{ key: 'sources', op: 'update', id: 's3', value: { enabled: true } }])).toBe(null);       // 重新启用
-    expect(rule([{ key: 'sources', op: 'add', value: { type: 'hn_query', name: 'x', params: { query: 'a' } } }])).toBe(null);
     expect(rule([{ key: 'sources', op: 'remove', id: 's1' }])).toBe(null);
+    expect(rule([{ key: 'products', op: 'remove', id: 'lovable' }])).toBe(null);
     expect(rule([{ key: 'products', op: 'update', id: 'lovable', field: 'tier', value: 'reference' }])).toBe(null);
     expect(rule([{ key: 'budget', op: 'update', field: 'x_price_per_post', value: 0.001 }])).toBe(null);
     expect(rule([{ key: 'prompts', op: 'set', field: 'enrich', value: 'x' }])).toBe(null);
@@ -344,12 +326,9 @@ describe('低风险提案自动落地的判据', () => {
     expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'hn', value: { params: { query: '("a") -is:reply' } } }], ctx)).toBe(null);
   });
 
-  test('一条提案只做一件事，cap 必须真是整数', () => {
-    expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: 15 }, { key: 'sources', op: 'update', id: 's2', field: 'cap', value: 12 }])).toBe(null);
-    expect(rule([{ key: 'sources', op: 'update', id: 's1', value: { cap: 15, enabled: false } }])).toBe(null);
-    for (const bad of ['15', [5], true, 1.5, Number.NaN, Number.POSITIVE_INFINITY, null]) {
-      expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: bad }])).toBe(null);
-    }
+  test('一条提案只做一件事', () => {
+    expect(rule([{ key: 'sources', op: 'update', id: 's2', value: { enabled: false } }, { key: 'sources', op: 'add', value: { type: 'feed', name: 'b', params: { url: 'https://example.com/feed' } } }])).toBe(null);
+    expect(rule([{ key: 'sources', op: 'update', id: 's2', value: { cap: 15, enabled: false } }])).toBe(null);
     expect(AUTO_APPLY_MAX).toBe(3);
   });
 });
@@ -437,7 +416,7 @@ describe('db-backed', () => {
     expect((await st.sources(false)).find((x) => x.params.subreddit === 'SaaS')?.enabled).toBe(false);
     await expect(st.decide(pid, 'reject', 'u')).rejects.toThrow('已经是');
     expect(await st.rollback(1, 'u')).toBe(4);
-    expect((await st.budget()).monthly_cap_usd).toBe(120); expect((await st.sources()).some((x) => x.params.subreddit === 'SaaS')).toBe(true);
+    expect((await st.budget()).monthly_cap_usd).toBe(45); expect((await st.sources()).some((x) => x.params.subreddit === 'SaaS')).toBe(true);
     expect((await st.proposals('approved')).map((p) => p.applied_version)).toEqual([3]);
     // 提示词覆盖必须保留占位符
     await expect(st.set('prompts', { enrich: 'no placeholder' }, 'u')).rejects.toThrow('{{PRODUCTS}}');

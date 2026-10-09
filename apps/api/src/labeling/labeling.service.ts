@@ -1,5 +1,6 @@
 // AI 打标 v2：相关 → 有用 → 信号类型 / 话题短句 / 产品 / 摘要 / 原话。提示词在策略中心可改（{{PRODUCTS}} 由产品名单渲染）。
 // 规则预筛：正文和标题都不含任何产品别名 / 领域词的 Reddit / YouTube / 订阅源记录不送模型，直接记一条 relevant=0 的规则标签，省钱。
+// 重复折叠：订阅源之间同一篇文章（同链接或同标题）只让模型判一次，其余记规则标签。
 import { Injectable } from '@nestjs/common';
 import { MODULES, PROMPT_VERSION, SENTIMENTS, SIGNAL_TYPES, SOURCE_ROLES, TOPIC_KINDS, reachScore } from '@medo-radar/shared';
 import { z } from 'zod';
@@ -26,6 +27,40 @@ export function rulePrefilter(rows: Row[], terms: readonly string[] = DOMAIN_TER
     if (PREFILTER_PLATFORMS.has(String(r.platform)) && !termHit(r, terms)) {
       rules.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, brand: 'other', summary_zh: '规则：正文不含任何产品或领域词', model: RULE_MODEL, prompt_version: version }));
     } else keep.push(r);
+  }
+  return [keep, rules];
+}
+
+export const RULE_DUP_MODEL = 'rule/duplicate';
+/** 模型漏判时写的占位标签。用 rule/ 前缀：它不是模型判过的结果，不能进去重种子，也不能算进信源有用率的分母 */
+export const RULE_MISSING_MODEL = 'rule/model-missing';
+/** 只折叠订阅源：同一篇文章常被原站、聚合站、新闻搜索各收一次。HN / Reddit 的同链接帖子是另一场讨论，不折叠；更新页的标题（「Bug fixes」）跨产品会撞，也不折叠。 */
+export const DEDUP_PLATFORMS = new Set(['feed', 'producthunt']);
+/** 跟踪参数：去掉它们不改变指向的文章。其余查询参数保留 —— 不少站点靠它区分文章（YouTube 的 ?v=、论坛的 ?id=）。 */
+const TRACKING_PARAM = /^(utm_[a-z_]+|ref|ref_src|source|fbclid|gclid|mc_cid|mc_eid|share|si)$/i;
+export function canonicalUrl(raw: string): string {
+  let u: URL;
+  try { u = new URL(raw.trim()); } catch { return ''; }
+  const q = [...u.searchParams.entries()].filter(([k]) => !TRACKING_PARAM.test(k)).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join('&');
+  return `${u.hostname.toLowerCase().replace(/^www\./, '')}${u.pathname.replace(/\/+$/, '')}${q ? '?' + q : ''}`;
+}
+/** 一条记录的去重键：规范化后的链接、规范化后的标题（太短的标题不算，容易误撞）。 */
+export function dupKeys(row: Row): string[] {
+  if (!DEDUP_PLATFORMS.has(String(row.platform))) return [];
+  const keys: string[] = [];
+  const url = canonicalUrl(String(row.url ?? ''));
+  if (url.includes('/') && url.length >= 12) keys.push('u:' + url);
+  const title = String(row.title ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  if (title.length >= 24) keys.push('t:' + title);
+  return keys;
+}
+/** 拆成 [送模型的行, 重复项的规则标签]。seen 里是已经判过（或本批已经留下）的键，会被就地补充。 */
+export function foldDuplicates(rows: Row[], seen: Set<string>, version = PROMPT_VERSION): [Row[], Label[]] {
+  const keep: Row[] = [], rules: Label[] = [];
+  for (const r of rows) {
+    const keys = dupKeys(r);
+    if (keys.some((k) => seen.has(k))) rules.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, brand: 'other', summary_zh: '规则：与另一条订阅源内容重复（同链接或同标题）', model: RULE_DUP_MODEL, prompt_version: version }));
+    else { keep.push(r); for (const k of keys) seen.add(k); }
   }
   return [keep, rules];
 }
@@ -110,16 +145,35 @@ export class LabelingService {
     const terms = await this.terms();
     const out: Row[] = [];
     const seen = new Set<string>();
+    let dup: Set<string> | undefined;
     for (let i = 0; i < maxRounds; i++) {
       const rows = (await this.store.unlabeled(Math.max(limit * 4, 200), PROMPT_VERSION)).filter((r) => !seen.has(`${r.platform}:${r.external_id}`));
       if (!rows.length) break;
       for (const r of rows) seen.add(`${r.platform}:${r.external_id}`);
-      const [keep, rules] = rulePrefilter(rows, terms);
+      const [hit, rules] = rulePrefilter(rows, terms);
+      // 近 7 天已经判过的订阅源内容的键只查一次；本批留下的会补进同一个集合
+      if (hit.some((r) => DEDUP_PLATFORMS.has(String(r.platform)))) dup ??= new Set((await this.store.labeledRecent([...DEDUP_PLATFORMS], 7, PROMPT_VERSION)).flatMap(dupKeys));
+      const [keep, dups] = dup ? foldDuplicates(hit, dup) : [hit, []];
+      rules.push(...dups);
+      // Reddit 帖子历史上有两种 id 写法（带不带 t3_），同一帖两条都在库里时只判带前缀的那条
+      const [kept, twins] = await this.legacyRedditTwins(keep);
+      rules.push(...twins);
       if (rules.length) await this.store.upsertLabels(rules);
-      out.push(...keep);
+      out.push(...kept);
       if (out.length >= limit || !rules.length) break;
     }
     return out.slice(0, limit);
+  }
+
+  /** 不带前缀的 Reddit 帖子如果有带 t3_ 前缀的孪生记录，记规则标签，不送模型。重洗时也走这里，所以这批重复不会被模型标签盖回去。 */
+  private async legacyRedditTwins(rows: Row[]): Promise<[Row[], Label[]]> {
+    const bare = rows.filter((r) => r.platform === 'reddit' && !String(r.external_id).startsWith('t3_'));
+    if (!bare.length) return [rows, []];
+    const have = await this.store.existingKeys('reddit', bare.map((r) => `t3_${r.external_id}`));
+    const dup = new Set(bare.filter((r) => have.has(`t3_${r.external_id}`)).map((r) => String(r.external_id)));
+    if (!dup.size) return [rows, []];
+    return [rows.filter((r) => !(r.platform === 'reddit' && dup.has(String(r.external_id)))),
+      [...dup].map((id) => label({ platform: 'reddit', external_id: id, relevant: false, brand: 'other', summary_zh: '规则：与另一条 Reddit 帖子重复（同一帖两种 id 写法）', model: RULE_DUP_MODEL, prompt_version: PROMPT_VERSION }))];
   }
 
   async labelBatch(rows: Row[]): Promise<[Label[], Record<string, unknown>]> {
@@ -153,7 +207,7 @@ export class LabelingService {
         const [labels, usage] = res.value;
         // 模型漏掉的条目：写一条低置信度的空标签，避免死循环重复送
         const got = new Set(labels.map((l) => `${l.platform}:${l.external_id}`));
-        for (const r of chunks[i]) if (!got.has(`${r.platform}:${r.external_id}`)) labels.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, brand: 'other', summary_zh: '模型未返回该条', model: String(usage.model ?? 'unknown'), prompt_version: PROMPT_VERSION }));
+        for (const r of chunks[i]) if (!got.has(`${r.platform}:${r.external_id}`)) labels.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, brand: 'other', summary_zh: '模型未返回该条', model: RULE_MISSING_MODEL, prompt_version: PROMPT_VERSION }));
         stats.labeled += await this.store.upsertLabels(labels);
         stats.relevant += labels.filter((l) => l.relevant).length; stats.useful += labels.filter((l) => l.useful).length;
         stats.tokens_in += Number(usage.tokens_in ?? 0); stats.tokens_out += Number(usage.tokens_out ?? 0); stats.cost_usd += Number(usage.cost_usd ?? 0);

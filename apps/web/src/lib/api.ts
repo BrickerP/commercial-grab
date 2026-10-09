@@ -1,6 +1,6 @@
 // MeDo 雷达 前端数据层：所有请求走同源 /api，写接口带 cookie。类型与枚举来自 @medo-radar/shared。
-import type { AuditReport, Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Product, ProductTier, Proposal, QualityDrift, Report, Source, SourceStat, StrategyVersion, Task, Topic } from '@medo-radar/shared';
-export type { Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Product, ProductTier, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic };
+import type { AuditReport, Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Product, ProductTier, Proposal, QualityDrift, Report, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Task, Topic } from '@medo-radar/shared';
+export type { SourceHealth, SourceState, Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Product, ProductTier, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic };
 
 export class ApiError extends Error { status: number; constructor(status: number, msg: string) { super(msg); this.status = status; } }
 
@@ -20,6 +20,10 @@ const post = <T,>(path: string, body?: unknown) => call<T>(path, { method: 'POST
 export type StrategyView = {
   products: Product[]; sources: Source[]; budget: Budget; prompts: { name: string; text: string; customized: boolean }[]; signal_types: readonly string[]; prompt_version: string;
   versions: StrategyVersion[]; source_stats: Record<string, SourceStat>; month_spend: number;
+  /** 每个源的运行状态（健康、质量分、付费源的当日额度），每天早上重算一次 */
+  source_states?: Record<string, SourceState>;
+  /** 今天竞品与领域在两个付费方上已经花的钱，只对管理员返回 */
+  day_spend?: { x_api: number; brightdata: number } | null;
   /** 采集步骤级的报错（不属于任何单个源），只对管理员返回 */
   pipeline_errors?: { step: string; failed_runs: number; last_error: string; last_error_at: string; failing_now: boolean }[];
 };
@@ -54,7 +58,7 @@ export const api = {
   runTask: (kind: string, params: Record<string, unknown> = {}) => post<{ run_id: string; output: unknown }>('/api/admin/tasks/run', { kind, params }),
 };
 
-export { FEEDBACK_KINDS, LANDSCAPE_SIGNALS, MODULES, PRODUCT_TIERS, PRODUCT_TIER_HINT, PRODUCT_TIER_LABEL, PLATFORM_LABEL, SENTIMENT_LABEL, SOURCE_TYPE_LABEL, SOURCE_TYPES, SIGNAL_TYPES, TOPIC_KINDS, TOPIC_STATUS, TASK_KINDS } from '@medo-radar/shared';
+export { SOURCE_HEALTH, SOURCE_HEALTH_LABEL, SOURCE_PROVIDER, FEEDBACK_KINDS, LANDSCAPE_SIGNALS, MODULES, PRODUCT_TIERS, PRODUCT_TIER_HINT, PRODUCT_TIER_LABEL, PLATFORM_LABEL, SENTIMENT_LABEL, SOURCE_TYPE_LABEL, SOURCE_TYPES, SIGNAL_TYPES, TOPIC_KINDS, TOPIC_STATUS, TASK_KINDS } from '@medo-radar/shared';
 /** 信号色的 CSS 变量名（热力格、要点圆点用 color-mix 调深浅） */
 export const SIGNAL_VAR: Record<string, string> = {
   需求: '--color-signal-demand', 卡点: '--color-signal-blocker', 产品动作: '--color-signal-move', 领域事件: '--color-signal-event', 可学做法: '--color-signal-learn', 口碑: '--color-signal-voice', 其他: '--color-neutral-300',
@@ -63,5 +67,5 @@ export const SIGNAL_COLOR: Record<string, string> = {
   需求: 'bg-signal-demand', 卡点: 'bg-signal-blocker', 产品动作: 'bg-signal-move', 领域事件: 'bg-signal-event', 可学做法: 'bg-signal-learn', 口碑: 'bg-signal-voice', 其他: 'bg-neutral-300',
 };
 export const TASK_LABEL: Record<string, string> = {
-  collect_hourly: '每小时采集', collect_daily: '每日采集', collect_reddit: 'Reddit 采集', label: 'AI 打标', cluster: '归并话题', consolidate: '话题去重', digest: '生成日报', weekly_digest: '生成近 7 天简报', review: '策略复盘', audit: '热点质检', recluster: '重新清洗话题', source_test: '试抓', pipeline: '打标 + 归并',
+  collect_hourly: '每小时采集', collect_daily: '每日采集', collect_reddit: 'Reddit 采集', label: 'AI 打标', cluster: '归并话题', consolidate: '话题去重', digest: '生成日报', weekly_digest: '生成近 7 天简报', review: '策略复盘', audit: '热点质检', source_state: '重算信源状态与额度', recluster: '重新清洗话题', source_test: '试抓', pipeline: '打标 + 归并',
 };

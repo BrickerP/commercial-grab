@@ -302,6 +302,22 @@ export class TopicsService {
     return members.length;
   }
 
+  /** 把一批提及从话题里放出来（写一行空归属）并重算受影响话题的统计：内容被判成重复之后用，否则话题计数里还留着它。 */
+  async releaseMentions(platform: string, externalIds: string[], by: string): Promise<number> {
+    if (!externalIds.length) return 0;
+    // 和归并、去重排队：它们的 refresh 都是读出统计再整行重写，并发会互相盖掉
+    return this.exclusive(() => this.releaseMentionsOnce(platform, externalIds, by));
+  }
+  private async releaseMentionsOnce(platform: string, externalIds: string[], by: string): Promise<number> {
+    const inList = externalIds.map((x) => `'${esc(x)}'`).join(',');
+    const rows = await this.db.query<Row>(`SELECT platform, external_id, topic_id FROM ${this.analytics.assignmentsSql()} WHERE platform = '${esc(platform)}' AND external_id IN (${inList}) AND topic_id != ''`);
+    if (!rows.length) return 0;
+    const now = new Date();
+    await this.db.insert('topic_assignments', rows.map((r) => ({ platform: r.platform, external_id: r.external_id, topic_id: '', kind: '', assigned_by: by, assigned_at: now })));
+    await this.refresh([...new Set(rows.map((r) => String(r.topic_id)))]);
+    return rows.length;
+  }
+
   /** 从归属表重算话题统计列；ids 为空则全量。 */
   async refresh(ids?: string[]): Promise<number> {
     const d = this.d;

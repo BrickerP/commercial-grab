@@ -10,6 +10,7 @@ import { StoreService } from '../src/mentions/store.service';
 import { AnalyticsService } from '../src/analytics/analytics.service';
 import { rangeOf } from '../src/http/public.controller';
 import { TasksService } from '../src/tasks/tasks.service';
+import { SourceStateService } from '../src/sources/source-state.service';
 import { StrategyService, toDate } from '../src/strategy/strategy.service';
 import { AUTO_NARROW_MIN_LABELED, queryFilters, rawClauses } from '@medo-radar/shared';
 import { label, mention } from '../src/mentions/types';
@@ -83,8 +84,18 @@ test('visitors never see money: strategy, brief, tasks and usage are gated', asy
   const pub = (await request(srv()).get('/api/strategy')).body;
   expect(pub.budget).toEqual({}); expect(pub.month_spend).toBe(0); expect(pub.source_stats['reddit_subreddit-023'].cost).toBe(0);
   expect(pub.source_stats['reddit_subreddit-023'].records).toBe(100); // 抓取量照常公开
+  // 信源状态：访客只看健康与质量，报错原文、花费、额度及其说明（带预算信息）都不给
+  const db0 = app.get(ClickHouseService);
+  await db0.insert('source_stats', [{ source_id: 'x_search-003', health: 'degraded', consecutive_failures: 3, failing_since: '', last_error: 'X API 401: token', last_ok_at: '', last_item_at: '', items_per_day: 2, labeled: 30, useful: 3, cost_usd: 1.5, quality: 0.4, quota: 12, cadence_days: 3, slow_since: '2026-10-01', note: '当日预算不够，按比例缩到 12 条', updated_at: new Date() }]);
+  await new Promise((r) => setTimeout(r, 0));
+  (app.get(SourceStateService) as any).cache = undefined;
+  const pub2 = (await request(srv()).get('/api/strategy')).body;
+  expect(pub2.day_spend).toBe(null);
+  expect(pub2.source_states['x_search-003']).toMatchObject({ health: 'degraded', quality: 0.4, cost_usd: 0, last_error: '', quota: -1, cadence_days: 1, slow_since: '', note: '' });
   const adm = (await request(srv()).get('/api/strategy').set('Cookie', cookie)).body;
-  expect(adm.budget.monthly_cap_usd).toBe(120); expect(adm.source_stats['reddit_subreddit-023'].cost).toBeCloseTo(0.15, 3);
+  expect(adm.source_states['x_search-003']).toMatchObject({ cost_usd: 1.5, last_error: 'X API 401: token', quota: 12, note: '当日预算不够，按比例缩到 12 条' });
+  expect(adm.day_spend).toEqual({ x_api: expect.any(Number), brightdata: expect.any(Number) });
+  expect(adm.budget.monthly_cap_usd).toBe(45); expect(adm.source_stats['reddit_subreddit-023'].cost).toBeCloseTo(0.15, 3);
   expect((await request(srv()).get('/api/brief')).body.live.counts.cost_usd).toBe(0);
   expect((await request(srv()).get('/api/brief')).body.unlabeled).toBe(0); expect((await request(srv()).get('/api/brief').set('Cookie', cookie)).body.unlabeled).toBe(1);
   for (const path of ['/api/admin/usage', '/api/admin/tasks', '/api/admin/tasks/x', '/api/admin/proposals', '/api/admin/feedback']) expect((await request(srv()).get(path)).status).toBe(401);
@@ -105,10 +116,10 @@ test('strategy read, put, rollback, source stats', async () => {
   const put = await request(srv()).put('/api/admin/strategy').set('Cookie', cookie).send({ key: 'budget', value: { ...s.budget, monthly_cap_usd: 99 }, reason: '试' });
   expect(put.body).toEqual({ ok: true, version: 2 });
   expect((await request(srv()).get('/api/admin/usage').set('Cookie', cookie)).body.budget.monthly_cap_usd).toBe(99);
-  expect((await request(srv()).get('/api/strategy/versions/1').set('Cookie', cookie)).body.budget.monthly_cap_usd).toBe(120);
+  expect((await request(srv()).get('/api/strategy/versions/1').set('Cookie', cookie)).body.budget.monthly_cap_usd).toBe(45);
   expect((await request(srv()).get('/api/strategy/versions/1')).body.budget).toEqual({});
   expect((await request(srv()).post('/api/admin/strategy/rollback').set('Cookie', cookie).send({ version: 1 })).body.version).toBe(3);
-  expect((await request(srv()).get('/api/admin/usage').set('Cookie', cookie)).body.budget.monthly_cap_usd).toBe(120);
+  expect((await request(srv()).get('/api/admin/usage').set('Cookie', cookie)).body.budget.monthly_cap_usd).toBe(45);
   const usage = (await request(srv()).get('/api/admin/usage').set('Cookie', cookie)).body;
   expect(usage.total_cost).toBeCloseTo(0.15, 3); expect(usage.by_source[0].source_id).toBe('reddit_subreddit-023');
   // month 直接拼进 SQL，不合法的形状回落到当月
@@ -290,7 +301,7 @@ test('visitor feedback: validate, trap bots, rate limit, admin triage, fed to re
   expect((await request(srv()).post('/api/admin/feedback/decide').set('Cookie', cookie).send({ feedback_id: 'nope', status: 'adopted' })).status).toBe(400);
 });
 
-test('复盘自己落地收紧类提案，其余留在收件箱', async () => {
+test('复盘自己落地低风险提案，其余留在收件箱', async () => {
   const s = (await request(srv()).get('/api/strategy')).body;
   // 不挑带 @ 的源：改动理由会写进策略版本，别的用例在查公开版本列表里不含邮箱
   const src = s.sources.find((x: any) => x.type === 'x_search' && rawClauses(String(x.params.query)).length > 2 && !x.params.query.includes('@'));
@@ -312,6 +323,7 @@ test('复盘自己落地收紧类提案，其余留在收件箱', async () => {
     proposals: [
       { title: '收窄一个查询的子句', reason: 'r', evidence: 'e', changes: [{ key: 'sources', op: 'update', id: src.id, value: { params: { query: narrowed } } }] },
       { title: '把某产品加进名单', reason: 'r', evidence: 'e', changes: [{ key: 'products', op: 'add', id: 'autoprod', value: { label: 'Auto Prod' } }] },
+      { title: '加一条 X 关键词搜索', reason: 'r', evidence: 'e', changes: [{ key: 'sources', op: 'add', value: { type: 'x_search', name: 'X · autoprod', params: { query: '(autoprod)' }, product: 'autoprod' } }] },
     ],
   });
   await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'review' })).body.run_id);
@@ -319,10 +331,12 @@ test('复盘自己落地收紧类提案，其余留在收件箱', async () => {
   expect(input.clause_stats).toBeDefined();                       // 分子句 ROI 要进模型输入
   const after = (await request(srv()).get('/api/strategy')).body;
   expect(after.sources.find((x: any) => x.id === src.id).params.query).toBe(narrowed);   // 收窄自己落地了
-  expect(after.products.some((p: any) => p.name === 'autoprod')).toBe(false);            // 加产品没落地
+  expect(after.products.some((p: any) => p.name === 'autoprod')).toBe(true);             // 加产品自己落地了
+  expect(after.sources.some((x: any) => x.name === 'X · autoprod')).toBe(false);         // 加按条计费的 X 搜索留给人
   const items = (await request(srv()).get('/api/admin/proposals').set('Cookie', cookie)).body.items;
   const narrow = items.find((p: any) => p.title === '收窄一个查询的子句');
-  const add = items.find((p: any) => p.title === '把某产品加进名单');
+  const add = items.find((p: any) => p.title === '加一条 X 关键词搜索');
+  expect(items.find((p: any) => p.title === '把某产品加进名单')).toMatchObject({ status: 'approved', decided_by: 'agent:review' });
   expect(narrow).toMatchObject({ status: 'approved', decided_by: 'agent:review' });
   expect(narrow.decision_note).toContain('自动采纳');
   expect(add).toMatchObject({ status: 'pending' });
@@ -392,23 +406,31 @@ test('冷却名单按 UTC 算天数：ClickHouse 的时间串没有时区后缀'
 
 test('一轮里同一个源只自动改一次：本轮落地的源立刻进冷却', async () => {
   const strategy = app.get(StrategyService);
-  const sid = 'reddit_subreddit-030';
-  const start = (await strategy.get()).sources.find((x) => x.id === sid)!.cap;
-  // 下调要有证据：造 25 条判过但不有用的内容，让这个源的有用率是 0
+  const s0 = await strategy.get();
+  const cooling = await strategy.autoTouchedSources(7);   // 前面的用例已经动过的源在冷却期里，挑一个没动过的
+  const src = s0.sources.find((x) => x.type === 'x_search' && x.enabled && !s0.products.find((p) => p.name === x.product)?.is_own && rawClauses(String(x.params.query)).length > 2 && !x.params.query.includes('@') && !cooling.includes(x.id))!;
+  expect(src).toBeTruthy();
+  const sid = src.id;
+  // 这个源判过 25 条一条有用都没有：停抓有证据；每个子句也都抓够了样本：收窄同样有证据。两条都合规，但同一轮只该落地第一条
+  const clauses = rawClauses(String(src.params.query)).map((c) => c.replace(/^"(.*)"$/, '$1'));
   const store = app.get(StoreService);
-  await store.upsertMentions(Array.from({ length: 25 }, (_, i) =>
-    mention({ platform: 'reddit', external_id: `cd${i}`, source_id: sid, title: 'off topic', text: `junk ${i}`, published_at: new Date() })));
-  await store.upsertLabels(Array.from({ length: 25 }, (_, i) =>
-    label({ platform: 'reddit', external_id: `cd${i}`, relevant: false, useful: false, model: 'm', prompt_version: PROMPT_VERSION })));
-  // 同一轮给同一个源提三条越来越狠的下调，只有第一条该落地
-  llm.handler = () => ({ assessment: '', proposals: [1, 2, 3].map((i) => ({
-    title: `第 ${i} 刀`, reason: 'r', evidence: 'e',
-    changes: [{ key: 'sources', op: 'update', id: sid, field: 'cap', value: Math.max(5, Math.ceil(start / 2 ** i)) }],
-  })) });
+  const n = 25 * clauses.length;
+  await store.upsertMentions(Array.from({ length: n }, (_, i) =>
+    mention({ platform: 'x', external_id: `cd${i}`, source_id: sid, text: `junk about ${clauses[i % clauses.length]} number ${i}`, published_at: new Date() })));
+  await store.upsertLabels(Array.from({ length: n }, (_, i) =>
+    label({ platform: 'x', external_id: `cd${i}`, relevant: false, useful: false, model: 'm', prompt_version: PROMPT_VERSION })));
+  const all = rawClauses(String(src.params.query));
+  const narrowed = `(${all.slice(0, -1).join(' OR ')}) ${queryFilters(String(src.params.query)).join(' ')}`.trim();
+  llm.handler = () => ({ assessment: '', proposals: [
+    { title: '第 1 刀', reason: 'r', evidence: 'e', changes: [{ key: 'sources', op: 'update', id: sid, value: { params: { ...src.params, query: narrowed } } }] },
+    { title: '第 2 刀', reason: 'r', evidence: 'e', changes: [{ key: 'sources', op: 'update', id: sid, value: { enabled: false } }] },
+  ] });
   const out = await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'review' })).body.run_id);
   expect((out.output as { proposals_applied: unknown[] }).proposals_applied).toHaveLength(1);
-  expect((await strategy.get()).sources.find((x) => x.id === sid)!.cap).toBe(Math.max(5, Math.ceil(start / 2)));
-  expect((await strategy.proposals('pending')).filter((p) => p.title.endsWith('刀'))).toHaveLength(2);
+  const after = (await strategy.get()).sources.find((x) => x.id === sid)!;
+  expect(after.params.query).toBe(narrowed);
+  expect(after.enabled).toBe(true);
+  expect((await strategy.proposals('pending')).filter((p) => p.title.endsWith('刀'))).toHaveLength(1);
 });
 
 test('bad query params are 400, not 500', async () => {

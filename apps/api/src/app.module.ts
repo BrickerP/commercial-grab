@@ -19,6 +19,7 @@ import { LabelingService } from './labeling/labeling.service';
 import { LlmService } from './llm/llm.service';
 import { StoreService } from './mentions/store.service';
 import { ReviewService } from './review/review.service';
+import { SourceStateService } from './sources/source-state.service';
 import { StrategyService } from './strategy/strategy.service';
 import { PipelineService } from './tasks/pipeline.service';
 import { SchedulerService } from './tasks/scheduler.service';
@@ -27,7 +28,7 @@ import { TasksService } from './tasks/tasks.service';
 import { TopicsService } from './topics/topics.service';
 
 export const CORE_PROVIDERS = [TaskContext, StrategyService, StoreService, AnalyticsService, LlmService, LabelingService, TopicsService, DigestService, ReviewService,
-  XService, BrightDataService, FreeSourcesService, RedditRssService, TasksService, PipelineService, SessionService, AdminSessionGuard, FeedbackService, EvalService];
+  XService, BrightDataService, FreeSourcesService, RedditRssService, SourceStateService, TasksService, PipelineService, SessionService, AdminSessionGuard, FeedbackService, EvalService];
 
 const scheduler = loadConfig().MEDO_RADAR_SCHEDULER && process.env.NODE_ENV !== 'test';
 

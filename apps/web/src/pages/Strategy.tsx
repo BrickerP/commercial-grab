@@ -6,7 +6,7 @@ import { FeedbackDialog } from '../components/FeedbackDialog';
 import { Markdown } from '../components/Markdown';
 import { Empty, ErrorBox, Loading, Modal, Page, Section, Select, Stat, Tabs } from '../components/ui';
 import type { AuditReport, QualityDrift } from '@medo-radar/shared';
-import { api, PRODUCT_TIERS, PRODUCT_TIER_HINT, PRODUCT_TIER_LABEL, SOURCE_TYPE_LABEL, SOURCE_TYPES, type Change, type Feedback, type Product, type ProductTier, type Proposal, type Source, type SourceStat, type StrategyView } from '../lib/api';
+import { api, SOURCE_HEALTH, SOURCE_HEALTH_LABEL, SOURCE_PROVIDER, type SourceHealth, type SourceState, PRODUCT_TIERS, PRODUCT_TIER_HINT, PRODUCT_TIER_LABEL, SOURCE_TYPE_LABEL, SOURCE_TYPES, type Change, type Feedback, type Product, type ProductTier, type Proposal, type Source, type SourceStat, type StrategyView } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDateTime, fmtUsd, pct } from '../lib/format';
 
@@ -41,11 +41,38 @@ function SourceEditor({ s, setS, onTest }: { s: Source; setS: (s: Source) => voi
       {key && <label className="text-sm text-fg-tertiary sm:col-span-2">{PARAM_HINT[s.type]}<input className="input mt-1 font-mono" value={s.params[key] ?? ''} onChange={(e) => setS({ ...s, params: { ...s.params, [key]: e.target.value } })} /></label>}
       <label className="text-sm text-fg-tertiary">归属产品（slug，空 = 领域）<input className="input mt-1" value={s.product} onChange={(e) => setS({ ...s, product: e.target.value })} /></label>
       <div className="grid grid-cols-2 gap-3">
-        <label className="text-sm text-fg-tertiary">每次上限<input className="input mt-1" type="number" value={s.cap} onChange={(e) => setS({ ...s, cap: Number(e.target.value) })} /></label>
+        <label className="text-sm text-fg-tertiary">硬上限（0 = 不设；付费源每天抓多少条由系统按预算分配）<input className="input mt-1" type="number" value={s.cap} onChange={(e) => setS({ ...s, cap: Number(e.target.value) })} /></label>
         <label className="text-sm text-fg-tertiary">频率<select className="input mt-1" value={s.schedule} onChange={(e) => setS({ ...s, schedule: e.target.value as 'hourly' | 'daily' })}><option value="daily">每天</option><option value="hourly">每小时</option></select></label>
       </div>
       <label className="text-sm text-fg-tertiary sm:col-span-2">备注<input className="input mt-1" value={s.note} onChange={(e) => setS({ ...s, note: e.target.value })} /></label>
       <div className="sm:col-span-2"><button type="button" className="btn-secondary btn-sm" onClick={() => onTest(s)}>试抓 10 条（不入库）</button></div>
+    </div>
+  );
+}
+
+const HEALTH_CLS: Record<SourceHealth, string> = { healthy: 'text-success', degraded: 'text-warning', failed: 'text-danger', unknown: 'text-fg-quaternary' };
+/** 健康状态 + 质量分。不只靠颜色：状态写成字。 */
+function HealthCell({ x }: { x?: SourceState }) {
+  if (!x) return <span className="text-fg-quaternary">还没算过</span>;
+  const why = x.health === 'healthy' ? '' : x.last_error ? `最近报错：${x.last_error}` : x.last_item_at ? `最近一条内容：${x.last_item_at.slice(0, 10)}` : '';
+  return (
+    <div title={why}>
+      <span className={`font-medium ${HEALTH_CLS[x.health]}`}>{SOURCE_HEALTH_LABEL[x.health]}</span>
+      <div className="text-xs text-fg-tertiary tabular-nums">质量 {x.quality.toFixed(2)}{x.consecutive_failures > 0 && ` · 连错 ${x.consecutive_failures} 轮`}</div>
+    </div>
+  );
+}
+/** 付费源：今天的额度与频率；免费源：每轮新条目的封顶。 */
+function QuotaCell({ r, x, admin }: { r: Source; x?: SourceState; admin: boolean }) {
+  const every = r.schedule === 'hourly' ? '每小时' : '每天';
+  if (!admin) return <span className="text-fg-secondary">{every}</span>;   // 额度与预算有关，只给管理员
+  if (SOURCE_PROVIDER[r.type] === 'free') return <span className="text-fg-secondary">{every}{r.cap ? ` · 每轮最多 ${r.cap} 条新的` : ''}</span>;
+  if (!x) return <span className="text-fg-secondary">{every} · 额度待算{r.cap ? `（封顶 ${r.cap}）` : ''}</span>;
+  const main = x.quota < 0 ? '不限量' : x.quota === 0 ? '今天不抓' : `今天 ${x.quota} 条`;
+  return (
+    <div title={x.note}>
+      <span className={x.quota === 0 ? 'text-warning' : 'text-fg-secondary'}>{main}{x.cadence_days > 1 && ` · 每 ${x.cadence_days} 天一次`}</span>
+      {x.note && <div className="max-w-[14rem] truncate text-xs text-fg-quaternary">{x.note}</div>}
     </div>
   );
 }
@@ -55,6 +82,7 @@ function SourcesTab({ s, admin }: { s: StrategyView; admin: boolean }) {
   const [editing, setEditing] = useState<{ draft: Source; isNew: boolean } | null>(null);
   const [test, setTest] = useState<{ s: Source; items?: Partial<{ title: string; text: string; url: string; author: string; community: string }>[]; error?: string; loading: boolean } | null>(null);
   const [filter, setFilter] = useState('');
+  const [health, setHealth] = useState('');
   const mut = useSave('sources');
   const dirty = JSON.stringify(rows) !== JSON.stringify(s.sources);
   const st = (id: string): SourceStat | undefined => s.source_stats[id];
@@ -62,18 +90,21 @@ function SourcesTab({ s, admin }: { s: StrategyView; admin: boolean }) {
     setTest({ s: src, loading: true });
     try { const r = await api.sourceTest({ type: src.type, params: src.params, cap: 10 }); setTest({ s: src, items: r.items as any, loading: false }); } catch (e) { setTest({ s: src, error: (e as Error).message, loading: false }); }
   };
-  const list = rows.filter((r) => !filter || r.type === filter);
+  const state = (id: string): SourceState | undefined => s.source_states?.[id];
+  const list = rows.filter((r) => (!filter || r.type === filter) && (!health || (state(r.id)?.health ?? 'unknown') === health));
+  const healthCount = (h: string) => rows.filter((r) => r.enabled && (state(r.id)?.health ?? 'unknown') === h).length;
   const totals = { enabled: rows.filter((r) => r.enabled).length, cost: Object.values(s.source_stats).reduce((a, x) => a + x.cost, 0) };
   return (
     <div>
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <Select label="类型" value={filter} onChange={setFilter} options={[{ value: '', label: `全部类型（${rows.length}）` }, ...SOURCE_TYPES.map((t) => ({ value: t, label: `${SOURCE_TYPE_LABEL[t]}（${rows.filter((r) => r.type === t).length}）` }))]} />
-        <span className="text-sm text-fg-tertiary">启用 {totals.enabled}{admin && ` · 近 7 天花费 ${fmtUsd(totals.cost)}`}</span>
+        <Select label="状态" value={health} onChange={setHealth} options={[{ value: '', label: '全部状态' }, ...SOURCE_HEALTH.map((h) => ({ value: h, label: `${SOURCE_HEALTH_LABEL[h]}（${healthCount(h)}）` }))]} />
+        <span className="text-sm text-fg-tertiary">启用 {totals.enabled}{admin && ` · 近 7 天花费 ${fmtUsd(totals.cost)}`}{admin && s.day_spend && ` · 今天 X ${fmtUsd(s.day_spend.x_api)} / ${fmtUsd(Number(s.budget.x_daily_usd ?? 0))}，Bright Data ${fmtUsd(s.day_spend.brightdata)} / ${fmtUsd(Number(s.budget.bd_daily_usd ?? 0))}`}</span>
         {admin && <button type="button" className="btn-secondary btn-sm ml-auto" onClick={() => setEditing({ isNew: true, draft: { id: `src-${Date.now().toString(36)}`, type: 'changelog', name: '', enabled: true, params: {}, product: '', cap: 10, schedule: 'daily', note: '', added_by: '', added_at: new Date().toISOString().slice(0, 10) } })}>+ 新增信息源</button>}
       </div>
       <div className="overflow-x-auto rounded-xl border border-border-l1">
-        <table className={`w-full ${admin ? 'min-w-[70rem]' : 'min-w-[48rem]'} text-sm`}>
-          <thead className="bg-surface-l1 text-left text-xs text-fg-tertiary"><tr>{['启用', '信息源', '产品', '7 天抓取', '相关率', '有用率', ...(admin ? ['花费', '每条有用成本'] : []), '上限 / 频率', '类型', '参数', ...(admin ? ['操作'] : [])].map((h) => <th key={h} scope="col" className="whitespace-nowrap px-3 py-2 font-medium">{h}</th>)}</tr></thead>
+        <table className={`w-full ${admin ? 'min-w-[78rem]' : 'min-w-[56rem]'} text-sm`}>
+          <thead className="bg-surface-l1 text-left text-xs text-fg-tertiary"><tr>{['启用', '信息源', '状态', '产品', '7 天抓取', '相关率', '有用率', ...(admin ? ['花费', '每条有用成本'] : []), admin ? '频率与额度' : '频率', '类型', '参数', ...(admin ? ['操作'] : [])].map((h) => <th key={h} scope="col" className="whitespace-nowrap px-3 py-2 font-medium">{h}</th>)}</tr></thead>
           <tbody>
             {list.map((r) => { const x = st(r.id); return (
               <tr key={r.id} className={`border-t border-border-l1 align-top ${r.enabled ? '' : 'opacity-50'}`}>
@@ -81,13 +112,14 @@ function SourcesTab({ s, admin }: { s: StrategyView; admin: boolean }) {
                 <td className="px-3 py-2 font-medium"><Link to={`/stream?source=${encodeURIComponent(r.id)}&mode=all&days=30`} className="hover:underline">{r.name}</Link>
                   {x?.last_error_at && (!x.last_run || x.last_error_at > x.last_run) && <div className="mt-0.5 max-w-[18rem] text-xs text-danger" title={x.last_error}>正在报错：{x.last_error?.slice(0, 80)}</div>}
                   {r.note && <div className="text-xs text-fg-quaternary">{r.note}</div>}</td>
+                <td className="whitespace-nowrap px-3 py-2"><HealthCell x={state(r.id)} /></td>
                 <td className="whitespace-nowrap px-3 py-2 text-fg-secondary">{r.product || <span className="text-fg-quaternary">领域</span>}</td>
                 <td className="whitespace-nowrap px-3 py-2 tabular-nums">{x ? <>{x.records}（新 {x.new_records}）{x.new_ratio !== undefined && x.new_ratio < 0.5 && x.cost > 0 && <div className="text-xs text-danger" title="付费源按抓回条数计费，新增占比低说明在为已经入库的内容付钱">新增只占 {Math.round(x.new_ratio * 100)}%</div>}</> : <span className="text-fg-quaternary">—</span>}</td>
                 <td className="whitespace-nowrap px-3 py-2 tabular-nums">{x?.labeled ? pct(x.relevant, x.labeled) : <span className="text-fg-quaternary">—</span>}</td>
                 <td className="whitespace-nowrap px-3 py-2 tabular-nums">{x?.labeled ? pct(x.useful, x.labeled) : <span className="text-fg-quaternary">—</span>}</td>
                 {admin && <td className="whitespace-nowrap px-3 py-2 tabular-nums">{x?.cost ? fmtUsd(x.cost) : <span className="text-fg-quaternary">免费</span>}</td>}
                 {admin && <td className="whitespace-nowrap px-3 py-2 tabular-nums">{!x?.cost ? <span className="text-fg-quaternary">—</span> : x.cost_per_useful !== undefined ? `$${x.cost_per_useful.toFixed(3)}` : <span className="text-danger">无产出</span>}</td>}
-                <td className="whitespace-nowrap px-3 py-2 tabular-nums text-fg-secondary">{r.cap || '不限'} · {r.schedule === 'hourly' ? '每小时' : '每天'}</td>
+                <td className="whitespace-nowrap px-3 py-2 tabular-nums"><QuotaCell r={r} x={state(r.id)} admin={admin} /></td>
                 <td className="whitespace-nowrap px-3 py-2 text-fg-secondary">{SOURCE_TYPE_LABEL[r.type]}</td>
                 <td className="max-w-[14rem] truncate px-3 py-2 font-mono text-xs text-fg-secondary" title={paramOf(r)}>{paramOf(r)}</td>
                 {admin && <td className="whitespace-nowrap px-3 py-2"><><button type="button" className="btn-ghost btn-sm" onClick={() => setEditing({ isNew: false, draft: r })}>编辑</button><button type="button" className="btn-ghost btn-sm text-danger" onClick={() => setRows(rows.filter((y) => y.id !== r.id))}>删除</button></></td>}
@@ -176,7 +208,7 @@ function PromptsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
 }
 
 // ---------- 预算 ----------
-const BUDGET_LABEL: Record<string, string> = { monthly_cap_usd: '每月总预算（美元）', competitor_stop_usd: '停止非自家采集的线（美元）', x_price_per_post: 'X 每条价格', bd_price_per_1k: 'Bright Data 每千条价格', llm_in_per_1m: '模型输入价 / 百万 token', llm_out_per_1m: '模型输出价 / 百万 token', reddit_comment_posts_per_day: '每天抓评论的帖子数', label_batch: '每批打标条数', label_max_batches_per_run: '每轮最多批数', label_concurrency: '打标并发批数' };
+const BUDGET_LABEL: Record<string, string> = { monthly_cap_usd: '每月总预算（美元）', competitor_stop_usd: '停止非自家采集的线（美元）', x_daily_usd: 'X 官方接口每日预算（美元，不含自家产品）', bd_daily_usd: 'Bright Data 每日预算（美元）', x_accounts_via_bd: 'X 官号走 Bright Data（1 是 / 0 回到 X 官方接口）', x_price_per_post: 'X 每条价格', bd_price_per_1k: 'Bright Data 每千条价格', llm_in_per_1m: '模型输入价 / 百万 token', llm_out_per_1m: '模型输出价 / 百万 token', reddit_comment_posts_per_day: '每天抓评论的帖子数', label_batch: '每批打标条数', label_max_batches_per_run: '每轮最多批数', label_concurrency: '打标并发批数' };
 function BudgetTab({ s, admin }: { s: StrategyView; admin: boolean }) {
   const [b, setB] = useState(s.budget);
   const mut = useSave('budget');
@@ -186,7 +218,7 @@ function BudgetTab({ s, admin }: { s: StrategyView; admin: boolean }) {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {Object.keys(b).map((k) => <label key={k} className="text-sm text-fg-tertiary">{BUDGET_LABEL[k] ?? k}<input className="input mt-1" type="number" step="any" value={b[k]} disabled={!admin} onChange={(e) => setB({ ...b, [k]: Number(e.target.value) })} /></label>)}
       </div>
-      <p className="mt-3 text-sm text-fg-secondary">本月已花 {fmtUsd(s.month_spend)}。到「停止线」后只跑自家产品的付费源；模型调用不受预算限制。</p>
+      <p className="mt-3 text-sm text-fg-secondary">本月已花 {fmtUsd(s.month_spend)}。付费源每天抓多少条由系统按两个「每日预算」和各源的真实新增量、单条有用内容成本来分；到「停止线」后只跑自家产品的付费源，到「每月总预算」后连打标也停。</p>
       {admin && <SaveBar mut={mut} dirty={dirty} onSave={(reason) => mut.mutate({ value: b, reason })} />}
     </div>
   );
