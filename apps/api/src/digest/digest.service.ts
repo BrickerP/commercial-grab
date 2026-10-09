@@ -65,7 +65,7 @@ function toMetrics(v: unknown): Record<string, number> {
 }
 
 /** 模型有时把公司名填进产品字段：它们不是「新冒出来的产品」。 */
-const NOT_A_PRODUCT = new Set(['openai', 'anthropic', 'google', 'meta', 'microsoft', 'amazon', 'apple', 'xai', 'nvidia', 'github', 'vercel']);
+const NOT_A_PRODUCT = new Set(['openai', 'anthropic', 'google', 'meta', 'microsoft', 'amazon', 'aws', 'apple', 'xai', 'nvidia', 'github', 'vercel', 'deepseek', 'mistral', 'alibaba', 'tencent', 'baidu', 'bytedance']);
 
 @Injectable()
 export class DigestService {

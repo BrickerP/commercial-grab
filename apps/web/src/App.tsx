@@ -51,7 +51,7 @@ export default function App() {
       <aside className="sticky top-0 hidden h-dvh flex-col border-r border-border-l1 bg-surface-inset/60 md:flex">
         <NavLink to="/" className="mx-3 mt-4 flex items-center gap-2.5 rounded-xl px-2 py-1.5" aria-label="MeDo 雷达 首页">
           <LogoMark size={32} />
-          <span className="leading-tight"><span className="block text-[15px] font-semibold tracking-tight">MeDo 雷达</span><span className="block text-xs text-fg-tertiary">AI 应用生成领域情报</span></span>
+          <span className="leading-tight"><span className="block text-[15px] font-semibold tracking-tight">MeDo 雷达</span><span className="block text-xs text-fg-tertiary">Agent 产品领域情报</span></span>
         </NavLink>
         <nav aria-label="主导航" className="mt-5 flex flex-col gap-0.5 px-3">
           {NAV.map((n, i) => (

@@ -10,6 +10,7 @@ import { fmtDateTime, fmtUsd, spaced } from '../lib/format';
 import { useProductLabel, useProductTrack } from '../lib/products';
 
 type Period = BriefView['period'];
+const RANGE_KEY = 'radar-brief-range';
 const SHORT: Record<string, string> = { 产品动作: '动作', 可学做法: '做法' };
 const WEEKDAY = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const md = (day: string) => `${Number(day.slice(5, 7))} 月 ${Number(day.slice(8, 10))} 日`;
@@ -237,7 +238,7 @@ function EventRow({ e }: { e: BriefT['events'][number] }) {
           <span className="group-hover:underline">{spaced(e.title)}</span>
           <ProductTag value={e.product} label={label(e.product)} />
           <RoleTag role={e.source_role} />
-          <span className="ml-2 align-middle text-xs tabular-nums text-fg-quaternary">{md(e.dt)}</span>
+          <span className="ml-2 whitespace-nowrap align-middle text-xs tabular-nums text-fg-quaternary">{md(e.dt)}</span>
         </span>
         {e.summary && e.summary !== e.title && <span className="mt-0.5 block text-sm text-fg-tertiary line-clamp-2">{spaced(e.summary)}</span>}
       </a>
@@ -290,7 +291,9 @@ function Newcomers({ items, showTrack }: { items: NonNullable<BriefT['newcomers'
 }
 
 export function Brief() {
-  const [type, setType] = useState<'daily' | 'weekly'>('daily');
+  // 默认看近 7 天：单日的内容可能很少，第一次来的人先看到一周的全貌；切换过就记住上次的选择
+  const [type, setTypeState] = useState<'daily' | 'weekly'>(() => { try { return localStorage.getItem(RANGE_KEY) === 'daily' ? 'daily' : 'weekly'; } catch { return 'weekly'; } });
+  const setType = (v: 'daily' | 'weekly') => { setTypeState(v); try { localStorage.setItem(RANGE_KEY, v); } catch { /* 私密窗口等情况忽略 */ } };
   const [track, setTrack] = useState<Track | ''>('');
   const q = useQuery({ queryKey: ['brief', type], queryFn: () => api.brief(type) });
   const label = useProductLabel();
@@ -308,7 +311,7 @@ export function Brief() {
   const title = d ? (type === 'daily' ? <>{md(d.period.start)}<span className="ml-2 text-fg-tertiary">{weekday(d.period.start)}</span></> : <>{md(d.period.start)} – {md(d.period.end)}</>) : type === 'daily' ? '今日简报' : '近 7 天简报';
   return (
     <Page eyebrow={type === 'daily' ? '今日简报' : '近 7 天简报'} title={title} intro={d?.updated_at ? `Agent 产品领域发生了什么 · 数据更新于 ${fmtDateTime(d.updated_at)}` : 'Agent 产品领域发生了什么'}
-      actions={<Tabs label="简报范围" value={type} onChange={(v) => setType(v as 'daily' | 'weekly')} items={[{ value: 'daily', label: '今日' }, { value: 'weekly', label: '近 7 天' }]} />}>
+      actions={<Tabs label="简报范围" value={type} onChange={(v) => setType(v as 'daily' | 'weekly')} items={[{ value: 'weekly', label: '近 7 天' }, { value: 'daily', label: '今日' }]} />}>
       {q.error && <ErrorBox error={q.error} />}
       {!d || !b ? <div className="card p-7"><Loading lines={5} /></div> : (
         <>
