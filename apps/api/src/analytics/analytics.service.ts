@@ -143,9 +143,14 @@ export class AnalyticsService {
     const at = (id: string) => (out[id] ??= { source_id: id, records: 0, new_records: 0, labeled: 0, relevant: 0, useful: 0, cost: 0, last_run: '' });
     for (const r of u) { const s = at(String(r.source_id)); s.records = Number(r.records); s.new_records = Number(r.new_records); s.cost = Math.round(Number(r.cost) * 1e4) / 1e4; s.last_run = String(r.last_run); }
     for (const r of l) { const s = at(String(r.source_id)); s.labeled = Number(r.labeled); s.relevant = Number(r.relevant); s.useful = Number(r.useful); }
+    for (const s of Object.values(out)) {
+      if (s.records > 0) s.new_ratio = Math.round((s.new_records / s.records) * 100) / 100;
+      if (s.useful > 0) s.cost_per_useful = Math.round((s.cost / s.useful) * 1e4) / 1e4;
+      else if (s.cost === 0) s.cost_per_useful = 0;
+    }
     // 失败的源不记用量，只写在采集任务的输出里（{x|pages|…: {sources: {id: {error}}}}）：汇总出来，否则源断了在统计里只是一片空白
     const runs = await this.db.query<Row>(`SELECT argMax(output, updated_at) AS output, min(started_at) AS started FROM ${d}.tasks
-      WHERE kind IN ('collect_hourly', 'collect_daily') AND started_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY run_id ORDER BY started`);
+      WHERE kind IN ('collect_hourly', 'collect_daily', 'collect_reddit') AND started_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY run_id ORDER BY started`);
     for (const r of runs) {
       let o: unknown;
       try { o = JSON.parse(String(r.output || '{}')); } catch { continue; }
@@ -218,7 +223,7 @@ export class AnalyticsService {
    */
   async pipelineErrors(days = 7): Promise<{ step: string; failed_runs: number; last_error: string; last_error_at: string; failing_now: boolean }[]> {
     const runs = await this.db.query<Row>(`SELECT argMax(output, updated_at) AS output, min(started_at) AS started FROM ${this.d}.tasks
-      WHERE kind IN ('collect_hourly', 'collect_daily') AND started_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY run_id ORDER BY started`);
+      WHERE kind IN ('collect_hourly', 'collect_daily', 'collect_reddit') AND started_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY run_id ORDER BY started`);
     const acc = new Map<string, { step: string; failed_runs: number; last_error: string; last_error_at: string }>();
     const lastRan = new Map<string, string>();
     for (const r of runs) {

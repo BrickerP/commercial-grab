@@ -15,7 +15,7 @@ export class DdlCommand extends CommandRunner {
   async run() { out({ applied: (await this.db.applyDdl()).length }); }
 }
 
-@Command({ name: 'run', arguments: '<kind> [json]', description: '跑一个任务：hourly / daily / morning / collect_hourly / collect_daily / label / cluster / consolidate / digest / weekly_digest / review / pipeline；json 是参数' })
+@Command({ name: 'run', arguments: '<kind> [json]', description: '跑一个任务：hourly / daily / morning / collect_hourly / collect_daily / collect_reddit / label / cluster / consolidate / digest / weekly_digest / review / pipeline；json 是参数' })
 export class RunCommand extends CommandRunner {
   constructor(private readonly pipeline: PipelineService) { super(); }
   async run([kind, json = '{}']: string[]) {

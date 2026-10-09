@@ -3,6 +3,7 @@ import { AnalyticsService } from './analytics/analytics.service';
 import { ClickHouseModule } from './clickhouse/clickhouse.module';
 import { BrightDataService } from './collectors/brightdata.service';
 import { FreeSourcesService } from './collectors/free-sources.service';
+import { RedditRssService } from './collectors/reddit-rss.service';
 import { XService } from './collectors/x.service';
 import { AppConfigModule } from './config/config.module';
 import { loadConfig } from './config/config';
@@ -26,7 +27,7 @@ import { TasksService } from './tasks/tasks.service';
 import { TopicsService } from './topics/topics.service';
 
 export const CORE_PROVIDERS = [TaskContext, StrategyService, StoreService, AnalyticsService, LlmService, LabelingService, TopicsService, DigestService, ReviewService,
-  XService, BrightDataService, FreeSourcesService, TasksService, PipelineService, SessionService, AdminSessionGuard, FeedbackService, EvalService];
+  XService, BrightDataService, FreeSourcesService, RedditRssService, TasksService, PipelineService, SessionService, AdminSessionGuard, FeedbackService, EvalService];
 
 const scheduler = loadConfig().MEDO_RADAR_SCHEDULER && process.env.NODE_ENV !== 'test';
 

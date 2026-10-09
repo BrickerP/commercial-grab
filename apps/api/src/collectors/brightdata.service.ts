@@ -1,4 +1,7 @@
 // Bright Data Datasets API v3：Reddit 帖子按社区 / 关键词发现、Reddit 评论按帖子 URL。
+// 2026-10 起只作兜底：Reddit 平时走免费 RSS（reddit-rss.service），RSS 连续 24 小时拿不到内容时才触发这里。
+// 计费教训：按返回条数计费，limit_per_input 给多少就返回多少，「Today」并不生效 —— 上限必须跟着真实新帖量走，
+// 否则大部分钱花在已经入库的帖子上（2026-09-25 ～ 10-08 计费 6454 条里只有 1567 条是新的）。
 // 实测边界（2026-09-16/17）：trigger → ready 约 135 秒，必须两阶段（trigger 落 state.bd_job，稍后 collect）；
 // discover_by=keyword 时 date / sort_by 必填，date 只接受 Today / Past week 等固定值（Past day 会 400）；
 // discover_by=subreddit_url 用 sort_by=New + sort_by_time=Today；假 URL 返回 error 行要过滤；每千条 1.5 美元按 records 记账。
@@ -52,9 +55,9 @@ export class BdClient implements BdApi {
 
 type Job = { snapshot_id: string; dataset: string; brand: string; keyword: string; source_id: string; run: string; status: string; triggered_at: number; records?: number; new?: number; brand_by_url?: Record<string, string>; source_by_url?: Record<string, string> };
 
-export function redditTriggerArgs(s: Source): [Record<string, unknown>[], Record<string, string | number>] {
-  if (s.type === 'reddit_subreddit') return [[{ url: `https://www.reddit.com/r/${s.params.subreddit.replace(/^r\//, '')}/`, sort_by: 'New', sort_by_time: 'Today' }], { type: 'discover_new', discover_by: 'subreddit_url', limit_per_input: s.cap || 25 }];
-  return [[{ keyword: s.params.keyword, date: 'Today', sort_by: 'New' }], { type: 'discover_new', discover_by: 'keyword', limit_per_input: s.cap || 10 }];
+export function redditTriggerArgs(s: Source, cap?: number): [Record<string, unknown>[], Record<string, string | number>] {
+  if (s.type === 'reddit_subreddit') return [[{ url: `https://www.reddit.com/r/${s.params.subreddit.replace(/^r\//, '')}/`, sort_by: 'New', sort_by_time: 'Today' }], { type: 'discover_new', discover_by: 'subreddit_url', limit_per_input: cap || s.cap || 25 }];
+  return [[{ keyword: s.params.keyword, date: 'Today', sort_by: 'New' }], { type: 'discover_new', discover_by: 'keyword', limit_per_input: cap || s.cap || 10 }];
 }
 
 @Injectable()
@@ -68,13 +71,14 @@ export class BrightDataService {
     const cap = Number((await this.strategy.budget()).monthly_cap_usd || 0);
     return cap > 0 && (await this.store.monthSpend()) >= cap;
   }
-  async triggerRedditPosts(sources: Source[], client: BdApi = this.client()): Promise<Record<string, unknown>> {
+  /** caps：源 id → 这一次的条数上限（按真实新帖量算出来的），没给的用源自己的上限。 */
+  async triggerRedditPosts(sources: Source[], client: BdApi = this.client(), caps: Record<string, number> = {}): Promise<Record<string, unknown>> {
     if (await this.overBudget()) return { skipped: 'budget', jobs: 0 };
     const run = newRunId('bdr');
     const res: Record<string, any> = { run, jobs: 0, sources: {} };
     for (const s of sources.filter((x) => x.type === 'reddit_subreddit' || x.type === 'reddit_keyword')) {
       try {
-        const [inputs, params] = redditTriggerArgs(s);
+        const [inputs, params] = redditTriggerArgs(s, caps[s.id]);
         const sid = await client.trigger(DATASET_REDDIT_POSTS, inputs, params);
         const job: Job = { snapshot_id: sid, dataset: 'reddit_posts', brand: s.product, keyword: s.type === 'reddit_keyword' ? s.params.keyword : 'r/' + s.params.subreddit, source_id: s.id, run, status: 'running', triggered_at: Date.now() / 1000 };
         await this.store.setState('bd_job', sid, job);

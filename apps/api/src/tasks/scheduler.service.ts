@@ -1,6 +1,7 @@
 // 进程内定时任务（替代 K8s CronJob）。线上单副本 Recreate，MEDO_RADAR_SCHEDULER=0 时不注册（见 app.module）。
 // 不依赖 cron 库：每分钟醒一次，按 UTC 的「时:分」匹配。时间全是 UTC：
-//   每小时 :07 跑 hourly；16:00（北京 00:00）跑 daily 采集；00:30（北京 08:30）出简报 + 复盘。
+//   每小时 :07 跑 hourly；16:00（北京 00:00）跑 daily 采集；00:30（北京 08:30）出简报 + 复盘；
+//   10:20 与 22:20 跑 Reddit（后一轮带评论，赶在早上的简报之前）。
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { PipelineService } from './pipeline.service';
 
@@ -21,13 +22,15 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
       { name: 'hourly', hour: '*', minute: 7, run: () => this.pipeline.hourly() },
       { name: 'daily', hour: 16, minute: 0, run: () => this.pipeline.daily() },
       { name: 'morning', hour: 0, minute: 30, run: () => this.pipeline.morning() },
+      { name: 'reddit', hour: 10, minute: 20, run: () => this.pipeline.redditRun(false) },
+      { name: 'reddit', hour: 22, minute: 20, run: () => this.pipeline.redditRun(true) },
     ];
   }
 
   onModuleInit() {
     this.timer = setInterval(() => this.tick(new Date()), 20_000);
     this.timer.unref();
-    this.log.log('定时任务已注册：hourly :07 / daily 16:00Z / morning 00:30Z');
+    this.log.log('定时任务已注册：hourly :07 / daily 16:00Z / morning 00:30Z / reddit 10:20Z 22:20Z');
   }
   onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
 

@@ -72,8 +72,8 @@ function SourcesTab({ s, admin }: { s: StrategyView; admin: boolean }) {
         {admin && <button type="button" className="btn-secondary btn-sm ml-auto" onClick={() => setEditing({ isNew: true, draft: { id: `src-${Date.now().toString(36)}`, type: 'changelog', name: '', enabled: true, params: {}, product: '', cap: 10, schedule: 'daily', note: '', added_by: '', added_at: new Date().toISOString().slice(0, 10) } })}>+ 新增信息源</button>}
       </div>
       <div className="overflow-x-auto rounded-xl border border-border-l1">
-        <table className={`w-full ${admin ? 'min-w-[64rem]' : 'min-w-[48rem]'} text-sm`}>
-          <thead className="bg-surface-l1 text-left text-xs text-fg-tertiary"><tr>{['启用', '信息源', '产品', '7 天抓取', '相关率', '有用率', ...(admin ? ['花费'] : []), '上限 / 频率', '类型', '参数', ...(admin ? ['操作'] : [])].map((h) => <th key={h} scope="col" className="whitespace-nowrap px-3 py-2 font-medium">{h}</th>)}</tr></thead>
+        <table className={`w-full ${admin ? 'min-w-[70rem]' : 'min-w-[48rem]'} text-sm`}>
+          <thead className="bg-surface-l1 text-left text-xs text-fg-tertiary"><tr>{['启用', '信息源', '产品', '7 天抓取', '相关率', '有用率', ...(admin ? ['花费', '每条有用成本'] : []), '上限 / 频率', '类型', '参数', ...(admin ? ['操作'] : [])].map((h) => <th key={h} scope="col" className="whitespace-nowrap px-3 py-2 font-medium">{h}</th>)}</tr></thead>
           <tbody>
             {list.map((r) => { const x = st(r.id); return (
               <tr key={r.id} className={`border-t border-border-l1 align-top ${r.enabled ? '' : 'opacity-50'}`}>
@@ -82,10 +82,11 @@ function SourcesTab({ s, admin }: { s: StrategyView; admin: boolean }) {
                   {x?.last_error_at && (!x.last_run || x.last_error_at > x.last_run) && <div className="mt-0.5 max-w-[18rem] text-xs text-danger" title={x.last_error}>正在报错：{x.last_error?.slice(0, 80)}</div>}
                   {r.note && <div className="text-xs text-fg-quaternary">{r.note}</div>}</td>
                 <td className="whitespace-nowrap px-3 py-2 text-fg-secondary">{r.product || <span className="text-fg-quaternary">领域</span>}</td>
-                <td className="whitespace-nowrap px-3 py-2 tabular-nums">{x ? `${x.records}（新 ${x.new_records}）` : <span className="text-fg-quaternary">—</span>}</td>
+                <td className="whitespace-nowrap px-3 py-2 tabular-nums">{x ? <>{x.records}（新 {x.new_records}）{x.new_ratio !== undefined && x.new_ratio < 0.5 && x.cost > 0 && <div className="text-xs text-danger" title="付费源按抓回条数计费，新增占比低说明在为已经入库的内容付钱">新增只占 {Math.round(x.new_ratio * 100)}%</div>}</> : <span className="text-fg-quaternary">—</span>}</td>
                 <td className="whitespace-nowrap px-3 py-2 tabular-nums">{x?.labeled ? pct(x.relevant, x.labeled) : <span className="text-fg-quaternary">—</span>}</td>
                 <td className="whitespace-nowrap px-3 py-2 tabular-nums">{x?.labeled ? pct(x.useful, x.labeled) : <span className="text-fg-quaternary">—</span>}</td>
                 {admin && <td className="whitespace-nowrap px-3 py-2 tabular-nums">{x?.cost ? fmtUsd(x.cost) : <span className="text-fg-quaternary">免费</span>}</td>}
+                {admin && <td className="whitespace-nowrap px-3 py-2 tabular-nums">{!x?.cost ? <span className="text-fg-quaternary">—</span> : x.cost_per_useful !== undefined ? `$${x.cost_per_useful.toFixed(3)}` : <span className="text-danger">无产出</span>}</td>}
                 <td className="whitespace-nowrap px-3 py-2 tabular-nums text-fg-secondary">{r.cap || '不限'} · {r.schedule === 'hourly' ? '每小时' : '每天'}</td>
                 <td className="whitespace-nowrap px-3 py-2 text-fg-secondary">{SOURCE_TYPE_LABEL[r.type]}</td>
                 <td className="max-w-[14rem] truncate px-3 py-2 font-mono text-xs text-fg-secondary" title={paramOf(r)}>{paramOf(r)}</td>

@@ -49,7 +49,7 @@ export type SourceType = (typeof SOURCE_TYPES)[number];
 export const STRATEGY_KEYS = ['products', 'sources', 'budget', 'prompts'] as const;
 export type StrategyKey = (typeof STRATEGY_KEYS)[number];
 export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'digest', 'review', 'audit'] as const;
-export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'review', 'audit', 'recluster', 'source_test', 'pipeline'] as const;
+export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'review', 'audit', 'recluster', 'source_test', 'pipeline'] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
@@ -71,8 +71,9 @@ export const SENTIMENT_LABEL: Record<string, string> = { positive: '正面', neg
 export const SOURCE_TYPE_LABEL: Record<SourceType, string> = {
   x_search: 'X 搜索', x_account: 'X 账号', reddit_subreddit: 'Reddit 社区', reddit_keyword: 'Reddit 关键词', hn_query: 'Hacker News 搜索', feed: 'RSS / Atom', changelog: '更新日志页', producthunt: 'Product Hunt',
 };
+/** 平时走哪个计费方。Reddit 平时走免费 RSS，被拒时才由 Bright Data 兜底（那部分花费仍记在 brightdata 名下）。 */
 export const SOURCE_PROVIDER: Record<SourceType, 'x_api' | 'brightdata' | 'free'> = {
-  x_search: 'x_api', x_account: 'x_api', reddit_subreddit: 'brightdata', reddit_keyword: 'brightdata', hn_query: 'free', feed: 'free', changelog: 'free', producthunt: 'free',
+  x_search: 'x_api', x_account: 'x_api', reddit_subreddit: 'free', reddit_keyword: 'free', hn_query: 'free', feed: 'free', changelog: 'free', producthunt: 'free',
 };
 
 // ---------- 策略（白盒配置） ----------
@@ -351,6 +352,10 @@ export type Usage = {
 };
 export type SourceStat = {
   source_id: string; records: number; new_records: number; labeled: number; relevant: number; useful: number; cost: number; last_run: string;
+  /** 新增占比 = 新入库 / 抓回条数（0～1）。付费源按抓回条数计费，占比低说明在为重复数据付钱；没抓回过东西时不给 */
+  new_ratio?: number;
+  /** 每条有用内容的成本（美元）。免费源是 0；花了钱却一条有用都没有时不给，界面显示「无产出」 */
+  cost_per_useful?: number;
   /** 窗口内失败的轮数、最近一次报错与时间；last_error_at 晚于 last_run 表示现在还在失败 */
   failed_runs?: number; last_error?: string; last_error_at?: string;
 };

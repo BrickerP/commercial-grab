@@ -9,7 +9,7 @@ X、Reddit、Hacker News、Product Hunt、竞品更新日志与博客上的内�
 
 ```
 apps/api/                NestJS 11（TypeScript，CommonJS 构建）：采集、打标、归并、简报、复盘、调度、HTTP、命令行
-  src/collectors/        x（X 官方 API）、brightdata（Reddit 帖子 / 评论）、free-sources（HN / PH / 页面 / RSS）
+  src/collectors/        x（X 官方 API）、reddit-rss（Reddit 免费 RSS：帖子 / 评论 / 关键词）、brightdata（Reddit 的付费兜底）、free-sources（HN / PH / 页面 / RSS）
   src/labeling/          规则预筛 + 模型两级判断（相关 → 有用），信号类型、产品、话题短句、原文引用
   src/topics/            话题归并（模型选「归入哪个 / 新建」）、每天去重合并、统计重算、人工改名 / 状态 / 合并
   src/digest/            日报 / 近 7 天简报：结构化部分 SQL 算，正文模型写，存 reports
@@ -43,7 +43,7 @@ AWS（EKS ns `metabase`，与 Metabase 同集群）跑一个 API 进程：它同
 ```
 信息源（策略里配置，按类型分组）
   X 搜索 / X 账号 ── X API（付费，按读取计费）
-  Reddit 社区 / 关键词 ── Bright Data（付费，帖子 + 已判相关帖子的评论）
+  Reddit 社区 / 关键词 ── Reddit RSS（免费，每分钟 1 次请求；帖子 + 已判有用帖子的评论）；RSS 连续 24 小时不可用时由 Bright Data 兜底（付费）
   HN / Product Hunt / 页面（changelog、博客）/ RSS ── 免费
         │ mentions（原文、作者、互动数、source_id）
         ▼
@@ -62,7 +62,8 @@ AWS（EKS ns `metabase`，与 Metabase 同集群）跑一个 API 进程：它同
 | 时间 | 任务 | 内容 |
 | --- | --- | --- |
 | 每小时 :07 | hourly | 采 `hourly` 频率的信息源（默认只有 MeDo 提及）+ 收 Bright Data 快照 → 打标 → 归并 |
-| 16:00（北京 00:00） | daily | 采全部 `daily` 频率的信息源（竞品 X、官号、Reddit 触发、免费源）→ 打标 → 归并 |
+| 16:00（北京 00:00） | daily | 采全部 `daily` 频率的信息源（竞品 X、官号、免费源）→ 打标 → 归并 |
+| 10:20、22:20 | reddit | Reddit RSS：每个社区 / 关键词一次请求，间隔 70 秒；22:20 那一轮顺带抓已判有用帖子的评论。入库后由下一轮 hourly 打标 |
 | 00:30（北京 08:30） | morning | 收快照 → 打标 → 归并 → 话题去重 → 出日报与近 7 天简报（滚动）→ 复盘 Agent 出提案 |
 
 调度器在 API 进程内，同一种任务同时只跑一个（`TaskBusyError`）；每次运行写 `tasks` 表，token 与费用归到该任务，网页「任务与费用」能看。
@@ -91,7 +92,7 @@ pnpm test                                      # Jest，需要本地 ClickHouse�
 pnpm lint && pnpm typecheck && pnpm build      # shared → web → api
 ```
 
-`cli run <kind> [json]` 的 kind：`hourly` / `daily` / `morning`（整条流水线）；`collect_hourly` / `collect_daily` / `label` / `cluster` / `consolidate` / `digest` / `weekly_digest` / `review`（单步）。
+`cli run <kind> [json]` 的 kind：`hourly` / `daily` / `morning`（整条流水线）；`collect_hourly` / `collect_daily` / `collect_reddit` / `label` / `cluster` / `consolidate` / `digest` / `weekly_digest` / `review`（单步）。
 `cli topics-refresh` 全量重算话题统计；`cli counts` 只查 X 计数不计费。
 
 `ai` 与 `@ai-sdk/deepseek` 是纯 ESM 包：生产构建是 CommonJS，靠 Node 22+ 的 `require(esm)` 加载（已在 Node 22.18 验证）；

@@ -1,12 +1,14 @@
 // 管线：采集 → 打标 → 归并 → 简报 → 复盘。每一步都是一条 tasks 记录；一个源挂了不影响其它源。
 // hourly：自家产品的 X 源 + 收 Bright Data 快照 + 打标 + 归并。
-// daily：全部每日源（X 竞品 / 官号、Reddit 触发、HN、PH、更新页）+ 等快照 + 打标 + 归并。
+// daily：全部每日源（X 竞品 / 官号、HN、PH、更新页）+ 打标 + 归并。
+// reddit：Reddit 走免费 RSS，每分钟只能请求一次，一轮要跑半小时左右，所以单独成任务，不挡每日采集；入库后由下一轮 hourly 打标。
 // morning：收快照 + 打标 + 归并 + 话题去重 + 日报 + 近 7 天简报 + 复盘。
-import { PROMPT_VERSION } from '@medo-radar/shared';
+import { PROMPT_VERSION, SOURCE_PROVIDER } from '@medo-radar/shared';
 import { Injectable, Logger } from '@nestjs/common';
 import type { Source } from '@medo-radar/shared';
 import { BrightDataService } from '../collectors/brightdata.service';
 import { FreeSourcesService } from '../collectors/free-sources.service';
+import { RedditRssService, fallbackCap } from '../collectors/reddit-rss.service';
 import { XService } from '../collectors/x.service';
 import { DigestService } from '../digest/digest.service';
 import { LabelingService } from '../labeling/labeling.service';
@@ -21,7 +23,7 @@ import { TasksService } from './tasks.service';
 @Injectable()
 export class PipelineService {
   private readonly log = new Logger('pipeline');
-  constructor(private readonly tasks: TasksService, private readonly strategy: StrategyService, private readonly x: XService, private readonly bd: BrightDataService, private readonly free: FreeSourcesService,
+  constructor(private readonly tasks: TasksService, private readonly strategy: StrategyService, private readonly x: XService, private readonly bd: BrightDataService, private readonly free: FreeSourcesService, private readonly reddit: RedditRssService,
     private readonly labeling: LabelingService, private readonly topics: TopicsService, private readonly digest: DigestService, private readonly review: ReviewService, private readonly llm: LlmService, private readonly store: StoreService) {}
 
   private async step<T>(kind: string, trigger: string, input: unknown, fn: () => Promise<T>): Promise<T | { error: string }> {
@@ -29,16 +31,36 @@ export class PipelineService {
   }
 
   /** 采集一批信息源（按类型分发），每个源独立失败。 */
-  async collectSources(sources: Source[], wait: boolean): Promise<Record<string, unknown>> {
+  async collectSources(sources: Source[]): Promise<Record<string, unknown>> {
     const res: Record<string, unknown> = {};
     const has = (t: string) => sources.some((s) => s.type === t);
     if (has('x_search') || has('x_account')) res.x = await safe(() => this.x.runSources(sources));
-    if (has('reddit_subreddit') || has('reddit_keyword')) res.reddit_trigger = await safe(() => this.bd.triggerRedditPosts(sources));
     if (has('hn_query')) res.hn = await safe(() => this.free.runHn(sources));
     if (has('producthunt')) res.producthunt = await safe(() => this.free.runProductHunt(sources.find((s) => s.type === 'producthunt')));
     if (has('changelog') || has('feed')) res.pages = await safe(() => this.free.runPages(sources));
-    if (wait && (has('reddit_subreddit') || has('reddit_keyword'))) res.reddit_collect = await safe(() => this.bd.waitAndCollect());
     return res;
+  }
+
+  /**
+   * Reddit：先走免费 RSS；RSS 已经连续 24 小时拿不到任何内容时，这一轮改由 Bright Data 兜底
+   * （条数上限按各源近 7 天的真实新帖量给，快照由 hourly 的 bd_collect 收）。comments=true 的那一轮顺带抓评论。
+   */
+  async collectReddit(sources: Source[], comments: boolean): Promise<Record<string, unknown>> {
+    const reddit = sources.filter((s) => s.type === 'reddit_subreddit' || s.type === 'reddit_keyword');
+    if (!reddit.length) return { skipped: 'no reddit source' };
+    const res: Record<string, unknown> = { rss: await safe(() => this.reddit.runPosts(reddit)) };
+    if (await this.reddit.rssDown()) {
+      const daily = await this.reddit.dailyNew();
+      const caps = Object.fromEntries(reddit.map((s) => [s.id, fallbackCap(daily[s.id], s.cap)]));
+      res.fallback = 'brightdata';
+      res.reddit_trigger = await safe(() => this.bd.triggerRedditPosts(reddit, undefined, caps));
+      if (comments) res.reddit_comments = await safe(() => this.bd.triggerRedditComments());
+    } else if (comments) res.reddit_comments = await safe(() => this.reddit.runComments());
+    return res;
+  }
+
+  async redditRun(comments: boolean, trigger = 'schedule'): Promise<Record<string, unknown>> {
+    return { collect: await this.step('collect_reddit', trigger, { comments }, async () => this.collectReddit(await this.strategy.sources(), comments)) };
   }
 
   async hourly(trigger = 'schedule'): Promise<Record<string, unknown>> {
@@ -46,7 +68,7 @@ export class PipelineService {
     await this.syncLlmPrice();
     out.collect = await this.step('collect_hourly', trigger, {}, async () => {
       const sources = await this.strategy.sources(true, 'hourly');
-      const r = await this.collectSources(sources, false);
+      const r = await this.collectSources(sources);
       r.bd_collect = await safe(() => this.bd.collect());
       return r;
     });
@@ -60,9 +82,7 @@ export class PipelineService {
     await this.syncLlmPrice();
     out.collect = await this.step('collect_daily', trigger, {}, async () => {
       const sources = await this.strategy.sources(true, 'daily');
-      const r = await this.collectSources(sources, true);
-      r.reddit_comments = await safe(() => this.bd.triggerRedditComments());
-      return r;
+      return this.collectSources(sources);
     });
     out.label = await this.step('label', trigger, {}, () => this.labeling.labelPending());
     out.cluster = await this.step('cluster', trigger, {}, () => this.topics.clusterPending());
@@ -90,11 +110,15 @@ export class PipelineService {
     await this.syncLlmPrice();
     const run = <T>(fn: () => Promise<T>) => this.tasks.run(kind, trigger, params, fn, opts);
     switch (kind) {
-      case 'collect_hourly': return run(async () => { const r = await this.collectSources(await this.strategy.sources(true, 'hourly'), false); r.bd_collect = await safe(() => this.bd.collect()); return r; });
+      case 'collect_hourly': return run(async () => { const r = await this.collectSources(await this.strategy.sources(true, 'hourly')); r.bd_collect = await safe(() => this.bd.collect()); return r; });
       case 'collect_daily': return run(async () => {
         const all = await this.strategy.sources(true, 'daily');
         const sources = params.source_id ? all.filter((s) => s.id === params.source_id) : params.type ? all.filter((s) => s.type === params.type) : all;
-        return this.collectSources(sources, Boolean(params.wait ?? true));
+        return this.collectSources(sources);
+      });
+      case 'collect_reddit': return run(async () => {
+        const all = await this.strategy.sources();
+        return this.collectReddit(params.source_id ? all.filter((s) => s.id === params.source_id) : all, Boolean(params.comments ?? true));
       });
       case 'label': return run(() => this.labeling.labelPending(params.max_batches ? Number(params.max_batches) : undefined));
       case 'cluster': return run(() => this.topics.clusterPending('agent:cluster', params.max_batches ? Number(params.max_batches) : 40));
@@ -128,16 +152,16 @@ export class PipelineService {
   }
 
   /** 试抓一个信息源（不写库）。 */
-  /** 试抓也花钱（X 按条、Bright Data 按条），记到 usage 里，provider 按类型、source 固定 sample。 */
+  /** X 的试抓按条收费，记到 usage 里，provider 按类型、source 固定 sample；其余类型的试抓不花钱。 */
   async recordSampleCost(s: Source, n: number): Promise<void> {
     const b = await this.strategy.budget();
-    const provider = s.type === 'x_search' || s.type === 'x_account' ? 'x_api' : s.type === 'reddit_subreddit' || s.type === 'reddit_keyword' ? 'brightdata' : 'free';
-    const cost = provider === 'x_api' ? n * Number(b.x_price_per_post) : provider === 'brightdata' ? (n * Number(b.bd_price_per_1k)) / 1000 : 0;
+    const provider = SOURCE_PROVIDER[s.type];
+    const cost = provider === 'x_api' ? n * Number(b.x_price_per_post) : 0;
     await this.store.recordUsage(provider, 'sample', s.product, n, 0, `sample-${Date.now().toString(36)}`, cost, '');
   }
   async sampleSource(s: Source, cap = 10): Promise<Mention[]> {
     if (s.type === 'x_search' || s.type === 'x_account') return this.x.sample(s, cap);
-    if (s.type === 'reddit_subreddit' || s.type === 'reddit_keyword') return this.bd.sample(s, cap);
+    if (s.type === 'reddit_subreddit' || s.type === 'reddit_keyword') return this.reddit.sample(s, cap);
     return this.free.sample(s, cap);
   }
 }
