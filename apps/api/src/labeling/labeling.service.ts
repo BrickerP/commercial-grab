@@ -2,29 +2,42 @@
 // 规则预筛：正文和标题都不含任何产品别名 / 领域词的 Reddit / YouTube / 订阅源记录不送模型，直接记一条 relevant=0 的规则标签，省钱。
 // 重复折叠：订阅源之间同一篇文章（同链接或同标题）只让模型判一次，其余记规则标签。
 import { Injectable } from '@nestjs/common';
-import { MODULES, PROMPT_VERSION, SENTIMENTS, SIGNAL_TYPES, SOURCE_ROLES, TOPIC_KINDS, reachScore } from '@medo-radar/shared';
+import { MODULES, PROMPT_VERSION, SENTIMENTS, SIGNAL_TYPES, SOURCE_ROLES, TOPIC_KINDS, TRACKS, reachScore, trackOf, type Track } from '@medo-radar/shared';
 import { z } from 'zod';
 import type { Row } from '../clickhouse/clickhouse.service';
 import { LlmService } from '../llm/llm.service';
 import { StoreService } from '../mentions/store.service';
 import { label, type Label } from '../mentions/types';
-import { DOMAIN_TERMS } from '../strategy/defaults';
+import { AMBIGUOUS_NAMES, DOMAIN_TERMS } from '../strategy/defaults';
 import { StrategyService } from '../strategy/strategy.service';
 
 export { PROMPT_VERSION };
 export const RULE_MODEL = 'rule/no-term';
 export const PREFILTER_PLATFORMS = new Set(['reddit', 'reddit_comment', 'feed', 'producthunt']);
 
+const reEsc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const termRe = new Map<string, RegExp>();
+/**
+ * 一个词有没有命中。纯英文数字的词要求前面不是字母数字（dify 不该命中 modify，llm 不该命中 enrollment，cline 不该命中 decline），
+ * 后面不限（agent 要能命中 agents，vibecod 要能命中 vibecoding）。带空格、点号或中文的词按子串找。
+ */
+export function termIn(blob: string, term: string): boolean {
+  if (!/^[a-z0-9]+$/.test(term)) return blob.includes(term);
+  let re = termRe.get(term);
+  if (!re) { re = new RegExp(`(?<![a-z0-9])${reEsc(term)}`); termRe.set(term, re); }
+  return re.test(blob);
+}
 export function termHit(row: Row, terms: readonly string[]): boolean {
   const blob = `${row.title ?? ''} ${row.text ?? ''} ${row.community ?? ''}`.toLowerCase();
-  return terms.some((t) => blob.includes(t));
+  return terms.some((t) => termIn(blob, t));
 }
 
 /** 拆成 [送模型的行, 直接写规则标签的 Label]。X / 更新日志 / HN 一律送模型（本身就是按词抓的）。 */
 export function rulePrefilter(rows: Row[], terms: readonly string[] = DOMAIN_TERMS, version = PROMPT_VERSION): [Row[], Label[]] {
   const keep: Row[] = [], rules: Label[] = [];
   for (const r of rows) {
-    if (PREFILTER_PLATFORMS.has(String(r.platform)) && !termHit(r, terms)) {
+    // 源本身挂了产品的（某产品的社区、Google News 关键词订阅）不预筛：它就是冲着这个产品抓的，产品名是日常词时正文里未必有别的命中词
+    if (PREFILTER_PLATFORMS.has(String(r.platform)) && !String(r.brand_hint ?? '') && !termHit(r, terms)) {
       rules.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, brand: 'other', summary_zh: '规则：正文不含任何产品或领域词', model: RULE_MODEL, prompt_version: version }));
     } else keep.push(r);
   }
@@ -97,6 +110,7 @@ export const LabelItemSchema = z.object({
   topic: str(120), module: z.enum(MODULES).catch('其他'), impact: z.number().catch(2),
   summary_zh: str(160), quote: str(300), quote_zh: str(300), has_comparison: z.boolean().catch(false),
   source_role: z.enum(SOURCE_ROLES).catch('user'),
+  track: z.enum(TRACKS).optional().catch(undefined),
 });
 export const LabelBatchSchema = z.object({ items: z.array(LabelItemSchema) });
 export type LabelItem = z.infer<typeof LabelItemSchema>;
@@ -110,7 +124,7 @@ export function capImpact(impact: number, role: string, reach: number): number {
   return Math.min(impact, reach <= 1 ? 3 : reach === 2 ? 5 : 10);
 }
 
-export function toLabel(it: LabelItem, row: { platform: string; external_id: string; source_id?: unknown; metrics?: unknown }, aliases: Map<string, string>, model: string, version: string): Label {
+export function toLabel(it: LabelItem, row: { platform: string; external_id: string; source_id?: unknown; metrics?: unknown }, aliases: Map<string, string>, model: string, version: string, tracks: Map<string, Track> = new Map()): Label {
   const products = [...new Set(it.products.map((p) => p.toLowerCase().trim()).filter(Boolean))].map((p) => aliases.get(p) ?? p).slice(0, 10);
   let brand = it.brand.toLowerCase().trim();
   if (brand !== 'industry' && brand !== 'other') brand = aliases.get(brand) ?? (products.find((p) => aliases.has(p)) ?? 'other');
@@ -124,6 +138,8 @@ export function toLabel(it: LabelItem, row: { platform: string; external_id: str
     brand: it.relevant ? brand : 'other', products, sentiment: it.sentiment, signal_type: it.relevant ? it.signal_type : '',
     impact, source_role: role, module: it.relevant && it.module !== '其他' ? it.module : (it.relevant ? '其他' : ''),
     summary_zh: it.summary_zh, topic: useful && clusterable ? it.topic : '', quote: it.quote, quote_zh: it.quote_zh, has_comparison: it.has_comparison, model, prompt_version: version,
+    // 赛道：谈的是名单里的产品就跟产品走，不听模型的（Manus Cue 永远是 Personal Agent）；名单外的用模型判的
+    track: it.relevant ? trackOf(brand, it.track, tracks) : '',
   });
 }
 
@@ -134,7 +150,8 @@ export class LabelingService {
   async terms(): Promise<string[]> {
     const out = new Set(DOMAIN_TERMS);
     for (const p of await this.strategy.products(false)) { out.add(p.name); out.add(p.label.toLowerCase()); for (const a of p.aliases) out.add(a.toLowerCase()); }
-    return [...out].filter((t) => t.length >= 3);
+    // 产品名本身是日常词的（today、amp、factory……）不当命中词，只认它们的别名
+    return [...out].filter((t) => t.length >= 3 && !AMBIGUOUS_NAMES.has(t));
   }
   async systemPrompt(): Promise<string> {
     return (await this.strategy.prompt('enrich')).replace('{{PRODUCTS}}', await this.strategy.productLines());
@@ -179,11 +196,12 @@ export class LabelingService {
   async labelBatch(rows: Row[]): Promise<[Label[], Record<string, unknown>]> {
     if (!rows.length) return [[], {}];
     const aliases = await this.strategy.aliasMap();
+    const tracks = await this.strategy.trackMap();
     const system = await this.systemPrompt();
     const r = await this.llm.object(LabelBatchSchema, system, packItems(rows), { maxOutputTokens: Math.min(16000, 320 * rows.length + 800), task: 'label', thinking: 'off' });
     const byId = new Map(rows.map((x) => [`${x.platform}:${x.external_id}`, x as { platform: string; external_id: string }]));
     const labels: Label[] = [];
-    for (const it of r.value.items) { const row = byId.get(it.id); if (row) labels.push(toLabel(it, row, aliases, r.usage.model, PROMPT_VERSION)); }
+    for (const it of r.value.items) { const row = byId.get(it.id); if (row) labels.push(toLabel(it, row, aliases, r.usage.model, PROMPT_VERSION, tracks)); }
     return [labels, { ...r.usage, returned: r.value.items.length, matched: labels.length }];
   }
 

@@ -2,7 +2,7 @@
 // 不依赖 cron 库：每分钟醒一次，按 UTC 的「时:分」匹配。时间全是 UTC：
 //   每小时 :07 跑 hourly；16:00（北京 00:00）跑 daily 采集；00:30（北京 08:30）出简报 + 复盘；
 //   10:20 与 22:20 跑 Reddit（后一轮带评论，赶在早上的简报之前）。
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { PipelineService } from './pipeline.service';
 
 export type Schedule = { name: string; hour: number | '*'; minute: number; run: () => Promise<unknown> };
@@ -12,7 +12,7 @@ export function due(s: Schedule, now: Date): boolean {
 }
 
 @Injectable()
-export class SchedulerService implements OnModuleInit, OnModuleDestroy {
+export class SchedulerService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly log = new Logger('scheduler');
   private timer?: NodeJS.Timeout;
   private lastKey = '';
@@ -27,7 +27,10 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     ];
   }
 
-  onModuleInit() {
+  /** 等所有模块初始化完（建表已执行）再开始。 */
+  async onApplicationBootstrap() {
+    // 先补齐出厂名单再开定时：第一轮打标要用上新名单。失败不挡启动，下次启动再试
+    await this.pipeline.seedOnce().then((r) => this.log.log(`出厂名单 ${JSON.stringify(r).slice(0, 300)}`)).catch((e) => this.log.error(`出厂名单补齐失败: ${(e as Error).message}`));
     this.timer = setInterval(() => this.tick(new Date()), 20_000);
     this.timer.unref();
     this.log.log('定时任务已注册：hourly :07 / daily 16:00Z / morning 00:30Z / reddit 10:20Z 22:20Z');

@@ -30,13 +30,13 @@ export class AnalyticsService {
             coalesce(nullIf(o_module, ''), l.module) AS module,
             l.summary_zh,
             coalesce(nullIf(o_topic, ''), l.topic) AS topic,
-            l.quote, l.quote_zh, l.has_comparison, coalesce(nullIf(o_role, ''), l.source_role) AS source_role, l.judged_last AS judged_at, l.prompt_version, l.model
+            l.quote, l.quote_zh, l.has_comparison, coalesce(nullIf(o_role, ''), l.source_role) AS source_role, l.judged_last AS judged_at, l.prompt_version, l.model, l.track
      FROM (SELECT platform, external_id, argMax(relevant, judged_at) AS relevant, argMax(useful, judged_at) AS useful, argMax(why_useful, judged_at) AS why_useful,
                   argMax(brand, judged_at) AS brand, argMax(products, judged_at) AS products,
                   argMax(sentiment, judged_at) AS sentiment, argMax(signal_type, judged_at) AS signal_type,
                   argMax(impact, judged_at) AS impact, argMax(module, judged_at) AS module,
                   argMax(summary_zh, judged_at) AS summary_zh, argMax(topic, judged_at) AS topic, argMax(quote, judged_at) AS quote, argMax(quote_zh, judged_at) AS quote_zh,
-                  argMax(has_comparison, judged_at) AS has_comparison, argMax(source_role, judged_at) AS source_role, max(judged_at) AS judged_last, argMax(prompt_version, judged_at) AS prompt_version, argMax(model, judged_at) AS model
+                  argMax(has_comparison, judged_at) AS has_comparison, argMax(source_role, judged_at) AS source_role, max(judged_at) AS judged_last, argMax(prompt_version, judged_at) AS prompt_version, argMax(model, judged_at) AS model, argMax(track, judged_at) AS track
            FROM ${d}.labels GROUP BY platform, external_id) AS l
      LEFT JOIN (SELECT platform, external_id,
                        argMaxIf(value, updated_at, field = 'relevant') AS o_relevant,
@@ -240,14 +240,14 @@ export class AnalyticsService {
   }
 
   /** 名单外反复出现的产品名与社区名（复盘 Agent 输入）。 */
-  async emerging(days = 14, known: Set<string>, knownSubs: Set<string>): Promise<{ products: { name: string; c: number }[]; communities: { name: string; c: number; relevant: number }[] }> {
+  async emerging(days = 14, known: Set<string>, knownSubs: Set<string>): Promise<{ products: { name: string; c: number; sources: number }[]; communities: { name: string; c: number; relevant: number }[] }> {
     const d = this.d;
-    const p = await this.db.query<Row>(`SELECT arrayJoin(v.products) AS name, count() AS c FROM ${d}.mentions AS m INNER JOIN ${this.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
+    const p = await this.db.query<Row>(`SELECT arrayJoin(v.products) AS name, count() AS c, uniqExactIf(if(m.source_id = '', m.platform, m.source_id), m.published_at >= now() - INTERVAL 7 DAY) AS sources FROM ${d}.mentions AS m INNER JOIN ${this.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
       WHERE v.relevant = 1 AND m.published_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY name ORDER BY c DESC LIMIT 60`);
     const c = await this.db.query<Row>(`SELECT lower(m.community) AS name, count() AS c, countIf(v.relevant = 1) AS relevant FROM ${d}.mentions AS m INNER JOIN ${this.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
       WHERE m.platform IN ('reddit', 'reddit_comment') AND m.community != '' AND m.published_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY name ORDER BY c DESC LIMIT 60`);
     return {
-      products: p.map((r) => ({ name: String(r.name).toLowerCase(), c: Number(r.c) })).filter((x) => x.name && !known.has(x.name)).slice(0, 20),
+      products: p.map((r) => ({ name: String(r.name).toLowerCase(), c: Number(r.c), sources: Number(r.sources) })).filter((x) => x.name && !known.has(x.name)).slice(0, 20),
       communities: c.map((r) => ({ name: String(r.name), c: Number(r.c), relevant: Number(r.relevant) })).filter((x) => !knownSubs.has(x.name)).slice(0, 20),
     };
   }

@@ -30,12 +30,13 @@ export const HOT_MIN_REACH = 3;
  * 情报价值分：决定各板块的排序，以及低于阈值的不进首页与简报（内容流里仍能查到）。
  * impact 是模型按锚点给的，其余都是代码算的硬指标，避免「模型觉得重要」一票定音。
  */
-export function valueScore(x: { useful: boolean; impact: number; reach: number; people?: number; source_role?: string; module?: string; tier?: ProductTier }): number {
+export function valueScore(x: { useful: boolean; impact: number; reach: number; people?: number; source_role?: string; module?: string; own?: boolean }): number {
   if (!x.useful || x.source_role === 'promo') return 0;
   const role = x.source_role === 'official' ? 2 : x.source_role === 'media' ? 1 : 0;
   const people = Math.min(3, Math.max(0, (x.people ?? 1) - 1));
   const ours = x.module && x.module !== '其他' ? 1 : 0; // 落在我们也有的产品模块上，对 MeDo 更有参考价值
-  return Math.min(10, x.impact) + x.reach + role + people + ours + tierWeight(x.tier);
+  // 赛道不加权：各条赛道在首页有各自的名额（TRACK_SLOTS），用不着靠分数互相挤。只有谈到我们自己的加分
+  return Math.min(10, x.impact) + x.reach + role + people + ours + (x.own ? 2 : 0);
 }
 /** 低于此分的不进首页与简报。单人无传播的用户帖（impact 2 + reach 0）刚好在线下。 */
 export const VALUE_MIN = 4;
@@ -49,11 +50,11 @@ export type SourceType = (typeof SOURCE_TYPES)[number];
 export const STRATEGY_KEYS = ['products', 'sources', 'budget', 'prompts'] as const;
 export type StrategyKey = (typeof STRATEGY_KEYS)[number];
 export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'digest', 'review', 'audit'] as const;
-export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'review', 'audit', 'source_state', 'recluster', 'source_test', 'pipeline'] as const;
+export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'review', 'audit', 'source_state', 'seed_defaults', 'recluster', 'source_test', 'pipeline'] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
-  enrich: 'enrich_v4', cluster: 'cluster_v4', consolidate: 'consolidate_v3', digest: 'digest_v4', review: 'review_v8', audit: 'audit_v1',
+  enrich: 'enrich_v5', cluster: 'cluster_v4', consolidate: 'consolidate_v3', digest: 'digest_v5', review: 'review_v9', audit: 'audit_v1',
 };
 /** 打标标签上记的版本，同时充当重洗游标：换 enrich 文件即触发全量重新打标。 */
 export const PROMPT_VERSION = PROMPT_FILES.enrich;
@@ -81,25 +82,33 @@ export const SOURCE_PROVIDER: Record<SourceType, 'x_api' | 'brightdata' | 'free'
 
 // ---------- 策略（白盒配置） ----------
 /**
- * 产品分层。MeDo 是「一句话生成应用」，所以同赛道的生成类产品才是竞品，面向开发者的编码 Agent / IDE 只是参考：
- * 它们的用户、场景和我们不同，讨论量却比竞品还大，不分层会淹掉真正该看的东西。
+ * 赛道。MeDo 做的是应用生成，正在并入通用 Agent 产品，所以要看的是整个 Agent 产品领域；
+ * 一个产品只归一条赛道，按它的主要形态定，同一家公司的不同产品分开归（Manus 是通用 Agent，Manus Cue 是 Personal Agent）。
  */
-export const PRODUCT_TIERS = ['competitor', 'adjacent', 'reference'] as const;
-export type ProductTier = (typeof PRODUCT_TIERS)[number];
-export const PRODUCT_TIER_LABEL: Record<ProductTier, string> = { competitor: '竞品', adjacent: '相邻赛道', reference: '参考' };
-export const PRODUCT_TIER_HINT: Record<ProductTier, string> = {
-  competitor: 'AI 生成应用 / 网站，和我们正面竞争，第一参考源',
-  adjacent: '无代码建站等相邻赛道，抢同一批用户但路径不同',
-  reference: '面向开发者的编码 Agent / IDE，不是竞品，只在对我们有迁移价值时看',
+export const TRACKS = ['app_builder', 'general_agent', 'coding_agent', 'personal_agent', 'infra'] as const;
+export type Track = (typeof TRACKS)[number];
+export const TRACK_LABEL: Record<Track, string> = { app_builder: '应用生成', general_agent: '通用 Agent', coding_agent: 'Coding Agent', personal_agent: 'Personal Agent', infra: 'Agent 底层' };
+export const TRACK_HINT: Record<Track, string> = {
+  app_builder: '一句话或对话生成应用、网站、小程序；含无代码建站',
+  general_agent: '按任务工作：给一个任务，自己规划、调工具、交付结果，做完即止',
+  coding_agent: '面向开发者的编码 Agent、IDE、CLI',
+  personal_agent: '常驻型：长期在线、有记忆、有自己的云端电脑和连接的应用，主动干活，关键动作先问人',
+  infra: '模型发布、MCP 与 Skill 等协议、Agent 框架、记忆、computer use、沙箱',
 };
-/** 分层在价值分里的加权。参考类不加分，靠内容本身的分量排上来。 */
-export function tierWeight(tier?: ProductTier): number { return tier === 'competitor' ? 2 : tier === 'adjacent' ? 1 : 0; }
-/** 名单外的产品名怎么算：领域整体按相邻，认不出的按参考（新产品在进名单之前不该挤掉竞品）。 */
-export function tierOfBrand(brand: string, byName: Map<string, ProductTier>): ProductTier { return byName.get(brand) ?? (brand === 'industry' ? 'adjacent' : 'reference'); }
-/** 首页每个板块里，纯参考类内容最多占几条。话题只要沾一个竞品或领域整体就不受这个限制。 */
-export const REFERENCE_MAX = { topics: 2, events: 3, learnables: 2 } as const;
+/**
+ * 一条内容归哪条赛道：谈的是名单里的产品就跟产品走（代码定，不听模型的）；否则用模型判的；
+ * 都没有的是改版前的旧标签，当时只看应用生成这一块，名单外的归应用生成。
+ */
+export function trackOf(brand: string, labelTrack: string | undefined, byName: Map<string, Track>): Track {
+  return byName.get(brand) ?? ((TRACKS as readonly string[]).includes(labelTrack ?? '') ? (labelTrack as Track) : 'app_builder');
+}
+/**
+ * 首页每个板块给每条赛道的名额：先保底（有内容的赛道至少露出 min 条），再按价值补齐，单条赛道不超过 max。
+ * 讨论量最大的赛道（编码工具）因此占不满版面，量小的新赛道（Personal Agent）也不会被挤没。
+ */
+export const TRACK_SLOTS = { topics: { min: 1, max: 4 }, events: { min: 2, max: 4 }, learnables: { min: 1, max: 3 } } as const;
 
-export type Product = { name: string; label: string; is_own: boolean; enabled: boolean; tier: ProductTier; aliases: string[]; website: string; note: string };
+export type Product = { name: string; label: string; is_own: boolean; enabled: boolean; track: Track; aliases: string[]; website: string; note: string };
 export type Source = {
   id: string; type: SourceType; name: string; enabled: boolean;
   /** 类型相关参数：x_search.query / x_account.handle / reddit_subreddit.subreddit / reddit_keyword.keyword / hn_query.query / feed.url / changelog.url */
@@ -327,10 +336,13 @@ export type Brief = {
   landscape?: { product: string; total: number; cells: Record<string, number> }[];
   /** 本期「卡点」按产品模块分布 */
   modules?: Record<string, number>;
-  topics: { topic_id: string; kind: string; title: string; count: number; /** 本期提到的不同作者数；旧报告没有 */ people?: number; delta: number; products: string[]; why: string; is_new?: boolean }[];
+  /** track 是 v5 加的赛道，旧报告没有 */
+  topics: { topic_id: string; kind: string; title: string; count: number; /** 本期提到的不同作者数；旧报告没有 */ people?: number; delta: number; products: string[]; why: string; is_new?: boolean; track?: Track }[];
   /** source_role / value 是 v4 加的：前者决定转述口吻，后者是排序用的价值分；旧报告没有 */
-  events: { title: string; product: string; dt: string; url: string; summary: string; source_role?: string; value?: number }[];
-  learnables: { title: string; why: string; url: string; source_role?: string; value?: number }[];
+  events: { title: string; product: string; dt: string; url: string; summary: string; source_role?: string; value?: number; track?: Track }[];
+  learnables: { title: string; why: string; url: string; source_role?: string; value?: number; track?: Track }[];
+  /** 名单外新冒出来的产品：本期被判为「产品动作」、主角不在产品名单里的内容，按产品名去重。v5 新增 */
+  newcomers?: { name: string; title: string; summary: string; url: string; dt: string; track: Track; sources: number }[];
   medo: { summary: string; url: string; sentiment: string }[];
 };
 /** 质检结果：热点里「只读标题会误解原文」的疑似条目，管理员可以一键采纳改写。 */

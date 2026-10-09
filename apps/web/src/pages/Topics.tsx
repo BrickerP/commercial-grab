@@ -3,7 +3,7 @@ import { Lightbulb } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Delta, Empty, ErrorBox, Loading, Page, Select, Sparkline, StatusBadge, Tabs } from '../components/ui';
 import { useAuth } from '../lib/auth';
-import { api, TOPIC_KINDS, TOPIC_STATUS, type Topic } from '../lib/api';
+import { api, TOPIC_KINDS, TOPIC_STATUS, TRACKS, TRACK_LABEL, type Topic } from '../lib/api';
 import { useProductLabel, useProducts } from '../lib/products';
 import { spaced } from '../lib/format';
 
@@ -43,7 +43,10 @@ export function Topics({ blockers = false }: { blockers?: boolean }) {
   const set = (k: string, v: string) => { const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); setSp(n, { replace: true }); };
   const { products } = useProducts();
   const q = useQuery({ queryKey: ['topics', kind, f, tail], queryFn: () => api.topics({ kind, ...f, limit: 200, min_count: tail ? 1 : 2 }) });
-  const items = q.data?.items ?? [];
+  // 话题没有自己的赛道字段：按它涉及的产品算，沾到这条赛道的产品就算
+  const track = sp.get('track') || '';
+  const inTrack = new Set(products.filter((p) => p.track === track).map((p) => p.name));
+  const items = (q.data?.items ?? []).filter((t) => !track || t.products.some((p) => inTrack.has(p)));
   const hidden = q.data?.hidden ?? 0;
   const intro = blockers ? '用户在哪一步卡住、报什么错。同一类问题归成一条，直接当文档、FAQ 或排期的选题。' : '同一个意思的话归成一个话题：多少人在说、趋势往哪走、来自哪些产品的用户。';
   return (
@@ -52,7 +55,8 @@ export function Topics({ blockers = false }: { blockers?: boolean }) {
       <form className="mb-4 flex flex-wrap items-center gap-2" role="search" onSubmit={(e) => e.preventDefault()}>
         <input className="input w-full sm:w-64" type="search" placeholder="搜话题，回车搜索" aria-label="搜索话题" defaultValue={f.q} key={f.q} onKeyDown={(e) => { if (e.key === 'Enter') set('q', (e.target as HTMLInputElement).value.trim()); }} />
         <Select label="状态" value={f.status} onChange={(v) => set('status', v)} options={[{ value: '', label: '全部状态' }, ...TOPIC_STATUS.map((s) => ({ value: s, label: s }))]} />
-        <Select label="产品" value={f.product} onChange={(v) => set('product', v)} options={[{ value: '', label: '全部产品' }, ...products.map((p) => ({ value: p.name, label: p.label }))]} />
+        <Select label="赛道" value={track} onChange={(v) => set('track', v)} options={[{ value: '', label: '全部赛道' }, ...TRACKS.map((t) => ({ value: t, label: TRACK_LABEL[t] }))]} />
+        <Select label="产品" value={f.product} onChange={(v) => set('product', v)} options={[{ value: '', label: '全部产品' }, ...products.filter((p) => !track || p.track === track).map((p) => ({ value: p.name, label: p.label }))]} />
         <Select label="排序" value={f.order} onChange={(v) => set('order', v)} options={[{ value: 'hot', label: '近 7 天最热' }, { value: 'count', label: '累计最多' }, { value: 'new', label: '最近有新提及' }]} />
         <span className="ml-auto text-sm text-fg-tertiary tabular-nums">{items.length} 个话题</span>
       </form>

@@ -1,6 +1,6 @@
 // 简报：日报 / 周报。结构化部分（Brief）由 SQL 算，正文由模型按 digest 提示词写；存 reports 表，首页直接读最新一份。
 import { Injectable } from '@nestjs/common';
-import { HOT_MIN_REACH, LANDSCAPE_SIGNALS, REFERENCE_MAX, SIGNAL_TYPES, VALUE_MIN, reachScore, tierOfBrand, valueScore, type Brief, type Highlight, type ProductTier, type Report } from '@medo-radar/shared';
+import { HOT_MIN_REACH, LANDSCAPE_SIGNALS, SIGNAL_TYPES, TRACKS, TRACK_SLOTS, VALUE_MIN, reachScore, trackOf, valueScore, type Brief, type Highlight, type Report, type Track } from '@medo-radar/shared';
 import { z } from 'zod';
 import { AnalyticsService, type Range } from '../analytics/analytics.service';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
@@ -16,24 +16,28 @@ const DigestSchema = z.object({
 });
 
 /**
- * 按顺序取前 n 条，其中「受限的那一类」最多 max 条。名额没用完时后面的照常补进来，
- * 所以参考类内容不是被删掉，只是不能占满版面。
+ * 从已经排好序的 rows 里取 n 条，并在赛道之间摊开：有内容的赛道先各保底 min 条，剩下的名额按原顺序补，单条赛道不超过 max。
+ * 结果保持原来的排序。讨论量最大的赛道因此占不满版面，量小的新赛道也不会被挤没。
  */
-export function quota<T>(rows: T[], limited: (x: T) => boolean, max: number, n: number): T[] {
-  const out: T[] = [];
-  let used = 0;
-  for (const r of rows) {
-    if (out.length >= n) break;
-    if (limited(r)) { if (used >= max) continue; used++; }
-    out.push(r);
+export function spread<T>(rows: T[], trackOfRow: (x: T) => Track, slots: { min: number; max: number }, n: number): T[] {
+  const picked = new Set<number>();
+  const used = new Map<Track, number>();
+  const take = (i: number, tr: Track) => { picked.add(i); used.set(tr, (used.get(tr) ?? 0) + 1); };
+  for (const tr of TRACKS) {
+    for (let i = 0; i < rows.length && (used.get(tr) ?? 0) < slots.min && picked.size < n; i++) if (!picked.has(i) && trackOfRow(rows[i]) === tr) take(i, tr);
   }
-  return out;
+  for (let i = 0; i < rows.length && picked.size < n; i++) {
+    if (picked.has(i)) continue;
+    const tr = trackOfRow(rows[i]);
+    if ((used.get(tr) ?? 0) < slots.max) take(i, tr);
+  }
+  return rows.filter((_, i) => picked.has(i));
 }
 
 /** 只留下指向输入里真实存在的话题 / 链接的要点；引用不存在就去掉引用但保留结论。最多 5 条。 */
 export function cleanHighlights(raw: z.infer<typeof DigestSchema>['highlights'], brief: Brief): Highlight[] {
   const topicIds = new Set(brief.topics.map((t) => t.topic_id));
-  const urls = new Set([...brief.events.map((e) => e.url), ...brief.learnables.map((l) => l.url), ...brief.medo.map((m) => m.url)].filter(Boolean));
+  const urls = new Set([...brief.events.map((e) => e.url), ...brief.learnables.map((l) => l.url), ...brief.medo.map((m) => m.url), ...(brief.newcomers ?? []).map((x) => x.url)].filter(Boolean));
   return raw.map((h) => {
     const text = h.text.trim().slice(0, 120);
     const signal = (SIGNAL_TYPES as readonly string[]).includes(h.signal) ? h.signal : '其他';
@@ -60,6 +64,9 @@ function toMetrics(v: unknown): Record<string, number> {
   return (v ?? {}) as Record<string, number>;
 }
 
+/** 模型有时把公司名填进产品字段：它们不是「新冒出来的产品」。 */
+const NOT_A_PRODUCT = new Set(['openai', 'anthropic', 'google', 'meta', 'microsoft', 'amazon', 'apple', 'xai', 'nvidia', 'github', 'vercel']);
+
 @Injectable()
 export class DigestService {
   constructor(private readonly db: ClickHouseService, private readonly analytics: AnalyticsService, private readonly topics: TopicsService, private readonly llm: LlmService, private readonly strategy: StrategyService) {}
@@ -79,52 +86,82 @@ export class DigestService {
     // 话题先按人数排（多少人在说比多少条更能说明问题）。全新的单人单条话题要帖子本身有热度才进首页；
     // 历史上已经有 3 条以上的老话题，今天哪怕只新增一条也算数 —— 它已经被验证过不是个例
     const topicReach = await this.topicReach(range);
-    const tiers = await this.strategy.tierMap();
-    // 只涉及参考类产品的话题（纯 Cursor / Codex 的问题）限量：它们讨论量大但不是我们的赛道，
-    // 沾了竞品或领域整体的话题不受限 —— 那才是「大家都有的问题」
-    const refOnly = (products: string[]) => products.length > 0 && products.every((p) => tierOfBrand(p, tiers) === 'reference');
-    const pick = (kinds: string[], n: number) => quota(topicRows.filter((x) => kinds.includes(x.t!.kind))
+    const tracks = await this.strategy.trackMap();
+    const own = (await this.strategy.ownProduct())?.name ?? 'medo';
+    // 话题的赛道：本期归到它名下的内容里，出现最多的那条赛道
+    const topicTrack = await this.topicTracks(range, tracks);
+    const trackOfTopic = (id: string, products: string[]): Track => topicTrack.get(id) ?? trackOf(products[0] ?? '', undefined, tracks);
+    const pick = (kinds: string[], n: number) => spread(topicRows.filter((x) => kinds.includes(x.t!.kind))
       .filter((x) => (people.get(x.t!.topic_id) ?? 0) >= 2 || x.c >= 2 || Number(x.t!.mention_count) >= 3 || (topicReach.get(x.t!.topic_id) ?? 0) >= HOT_MIN_REACH)
       .sort((a, b) => (people.get(b.t!.topic_id) ?? 0) - (people.get(a.t!.topic_id) ?? 0) || b.c - a.c || b.delta - a.delta),
-      (x) => refOnly(x.t!.products), REFERENCE_MAX.topics, n)
-      .map((x) => ({ topic_id: x.t!.topic_id, kind: x.t!.kind, title: x.t!.title_override || x.t!.title, count: x.c, people: people.get(x.t!.topic_id) ?? 0, delta: x.delta, products: x.t!.products, why: x.t!.description }));
-    const topics = [...pick(['需求'], 8), ...pick(['卡点'], 8)].map((t) => ({ ...t, is_new: t.delta === t.count }));
+      (x) => trackOfTopic(x.t!.topic_id, x.t!.products), TRACK_SLOTS.topics, n)
+      .map((x) => ({ topic_id: x.t!.topic_id, kind: x.t!.kind, title: x.t!.title_override || x.t!.title, count: x.c, people: people.get(x.t!.topic_id) ?? 0, delta: x.delta, products: x.t!.products, why: x.t!.description, track: trackOfTopic(x.t!.topic_id, x.t!.products) }));
+    const topics = [...pick(['需求'], 10), ...pick(['卡点'], 10)].map((t) => ({ ...t, is_new: t.delta === t.count }));
     const mentionsIn = (extra: string, limit: number) => this.db.query<Row>(`
-      SELECT m.url AS url, m.title AS title, m.published_at AS dt, m.platform AS platform, m.metrics AS metrics, v.brand AS product, v.summary_zh AS summary, v.topic AS topic, v.why_useful AS why,
-             v.sentiment AS sentiment, v.impact AS impact, v.source_role AS source_role, v.module AS module, ta.topic_id AS cluster
+      SELECT m.url AS url, m.title AS title, m.published_at AS dt, m.platform AS platform, m.metrics AS metrics, m.source_id AS source_id, v.brand AS product, v.products AS products, v.track AS track,
+             v.summary_zh AS summary, v.topic AS topic, v.why_useful AS why, v.sentiment AS sentiment, v.impact AS impact, v.source_role AS source_role, v.module AS module, ta.topic_id AS cluster
       FROM ${this.d}.mentions AS m INNER JOIN ${this.analytics.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
       LEFT JOIN ${this.analytics.assignmentsSql()} AS ta ON ta.platform = m.platform AND ta.external_id = m.external_id
       WHERE m.published_at >= '${chDateTime(range.start)}' AND m.published_at < '${chDateTime(range.end)}' AND v.relevant = 1 AND ${extra} ORDER BY v.impact DESC, m.published_at DESC LIMIT ${limit}`);
     // 价值分排序 + 热点门槛：官方与媒体来源直接过；个人帖要么多人在说，要么帖子本身有热度（粉丝量与互动综合）；推广帖一律不进
     const ranked = (rows: Row[]) => rows.map((r) => {
       const role = String(r.source_role ?? ''), reach = reachScore(String(r.platform), toMetrics(r.metrics)), ppl = people.get(String(r.cluster)) ?? 1;
-      const tier: ProductTier = tierOfBrand(String(r.product ?? ''), tiers);
-      return { r, role, reach, ppl, tier, value: valueScore({ useful: true, impact: Number(r.impact) || 2, reach, people: ppl, source_role: role, module: String(r.module ?? ''), tier }) };
+      const track = trackOf(String(r.product ?? ''), String(r.track ?? ''), tracks);
+      return { r, role, reach, ppl, track, value: valueScore({ useful: true, impact: Number(r.impact) || 2, reach, people: ppl, source_role: role, module: String(r.module ?? ''), own: String(r.product) === own }) };
     // 角色为空的是重新打标之前的旧标签：没有归因信息就不设门槛，保持旧行为，等重洗完自然生效
     }).filter((x) => x.role === '' || (x.role !== 'promo' && x.value >= VALUE_MIN && (x.role === 'official' || x.role === 'media' || x.ppl >= 2 || x.reach >= HOT_MIN_REACH)))
       .sort((a, b) => b.value - a.value);
-    const evRows = ranked(await mentionsIn(`v.useful = 1 AND v.signal_type IN ('产品动作', '领域事件')`, 80));
+    const evAll = ranked(await mentionsIn(`v.useful = 1 AND v.signal_type IN ('产品动作', '领域事件')`, 200));
     const seenEv = new Set<string>();
     // 同一件事去重：优先按归并后的话题 id（两条「Manus 融资」措辞不同但归到同一话题），没归并的退回话题短句
     // 每个产品最多 2 条：归并偶尔把同一件事的不同说法拆成几个话题（如 Bolt Forge 发布），限额能把版面让给别家
     const perProduct = new Map<string, number>();
-    const events = quota(evRows.filter(({ r }) => {
+    const events = spread(evAll.filter(({ r }) => {
       const k = String(r.cluster || r.topic || r.summary), p = String(r.product);
-      if (seenEv.has(k) || (perProduct.get(p) ?? 0) >= 2) return false;
+      if (seenEv.has(k) || (p !== 'other' && p !== 'industry' && (perProduct.get(p) ?? 0) >= 2)) return false;
       seenEv.add(k); perProduct.set(p, (perProduct.get(p) ?? 0) + 1); return true;
-    }), (x) => x.tier === 'reference', REFERENCE_MAX.events, 12)
-      .map(({ r, role, value }) => ({ title: String(r.topic || r.summary), product: String(r.product), dt: String(r.dt).slice(0, 10), url: String(r.url), summary: String(r.summary), source_role: role, value }));
+    }), (x) => x.track, TRACK_SLOTS.events, 16)
+      .map(({ r, role, value, track }) => ({ title: String(r.topic || r.summary), product: String(r.product), dt: String(r.dt).slice(0, 10), url: String(r.url), summary: String(r.summary), source_role: role, value, track }));
     const seenLearn = new Set<string>();
-    const learnables = quota(ranked(await mentionsIn(`v.useful = 1 AND v.signal_type = '可学做法'`, 60))
+    const learnables = spread(ranked(await mentionsIn(`v.useful = 1 AND v.signal_type = '可学做法'`, 80))
       .filter(({ r }) => { const k = String(r.cluster || r.topic || r.summary); if (seenLearn.has(k)) return false; seenLearn.add(k); return true; }),
-      (x) => x.tier === 'reference', REFERENCE_MAX.learnables, 6)
-      .map(({ r, role, value }) => ({ title: String(r.topic || r.summary), why: String(r.why), url: String(r.url), source_role: role, value }));
-    const own = (await this.strategy.ownProduct())?.name ?? 'medo';
+      (x) => x.track, TRACK_SLOTS.learnables, 8)
+      .map(({ r, role, value, track }) => ({ title: String(r.topic || r.summary), why: String(r.why), url: String(r.url), source_role: role, value, track }));
+    // 新冒出来的产品：主角不在名单里的「产品动作」。按产品名归拢，被越多不同来源提到的越靠前
+    const known = new Set<string>([...tracks.keys(), 'other', 'industry', '']);
+    for (const p of await this.strategy.products(false)) { known.add(p.label.toLowerCase()); for (const a of p.aliases) known.add(a.toLowerCase()); }
+    const fresh = new Map<string, { best: (typeof evAll)[number]; sources: Set<string> }>();
+    for (const x of evAll) {
+      if (String(x.r.product) !== 'other' || x.role === 'promo') continue;
+      const name = (Array.isArray(x.r.products) ? (x.r.products as unknown[]).map((p) => String(p).toLowerCase().trim().slice(0, 60)) : []).find((p) => p && !known.has(p) && !NOT_A_PRODUCT.has(p));
+      if (!name) continue;
+      const cur = fresh.get(name) ?? { best: x, sources: new Set<string>() };
+      cur.sources.add(String(x.r.source_id || x.r.platform));
+      fresh.set(name, cur);
+    }
+    const newcomers = [...fresh.entries()].sort((a, b) => b[1].sources.size - a[1].sources.size || b[1].best.value - a[1].best.value).slice(0, 8)
+      .map(([name, { best, sources }]) => ({ name, title: String(best.r.topic || best.r.summary), summary: String(best.r.summary), url: String(best.r.url), dt: String(best.r.dt).slice(0, 10), track: best.track, sources: sources.size }));
     const medo = (await mentionsIn(`v.brand = '${esc(own)}'`, 5)).map((r) => ({ summary: String(r.summary), url: String(r.url), sentiment: String(r.sentiment) }));
-    const land = await this.analytics.landscape(range, LANDSCAPE_SIGNALS);
+    const land = await this.analytics.landscape(range, LANDSCAPE_SIGNALS, 16);
     const brief: Brief = { headline: '', highlights: [], counts: { total: ov.total, relevant: ov.relevant, useful: ov.useful, cost_usd: Math.round(Number(cost.c ?? 0) * 100) / 100, sources: Number(sources.c ?? 0), signals: land.signals },
-      landscape: land.rows, modules: land.modules, topics, events, learnables, medo };
+      landscape: land.rows, modules: land.modules, topics, events, learnables, medo, newcomers };
     return { brief, period };
+  }
+
+  /** 每个话题本期内容的主赛道：归到它名下的内容逐条算赛道（名单内产品跟产品走，其余用标签上的），取出现最多的。 */
+  private async topicTracks(range: { start: Date; end: Date }, tracks: Map<string, Track>): Promise<Map<string, Track>> {
+    const rows = await this.db.query<Row>(`SELECT ta.topic_id AS topic_id, v.brand AS brand, v.track AS track, count() AS c
+      FROM ${this.d}.mentions AS m INNER JOIN ${this.analytics.assignmentsSql()} AS ta ON ta.platform = m.platform AND ta.external_id = m.external_id
+      INNER JOIN ${this.analytics.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
+      WHERE ta.topic_id != '' AND m.published_at >= '${chDateTime(range.start)}' AND m.published_at < '${chDateTime(range.end)}' GROUP BY topic_id, brand, track`);
+    const tally = new Map<string, Map<Track, number>>();
+    for (const r of rows) {
+      const id = String(r.topic_id), tr = trackOf(String(r.brand ?? ''), String(r.track ?? ''), tracks);
+      const m = tally.get(id) ?? new Map<Track, number>();
+      m.set(tr, (m.get(tr) ?? 0) + Number(r.c));
+      tally.set(id, m);
+    }
+    return new Map([...tally.entries()].map(([id, m]) => [id, [...m.entries()].sort((a, b) => b[1] - a[1])[0][0]]));
   }
 
   /** 每个话题本期内最热一条的热度分：单人单条的话题靠它决定能不能进首页。 */

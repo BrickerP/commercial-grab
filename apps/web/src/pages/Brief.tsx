@@ -4,10 +4,10 @@ import { useState, type CSSProperties } from 'react';
 import { Link } from 'react-router-dom';
 import { Markdown } from '../components/Markdown';
 import { Distribution, Empty, ErrorBox, Loading, MoreLink, NewBadge, Page, Section, SignalDot, Tabs } from '../components/ui';
-import { api, LANDSCAPE_SIGNALS, SIGNAL_VAR, type Brief as BriefT, type BriefView, type Highlight } from '../lib/api';
+import { api, LANDSCAPE_SIGNALS, SIGNAL_VAR, TRACKS, TRACK_HINT, TRACK_LABEL, type Brief as BriefT, type BriefView, type Highlight, type Track } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDateTime, fmtUsd, spaced } from '../lib/format';
-import { useProductLabel } from '../lib/products';
+import { useProductLabel, useProductTrack } from '../lib/products';
 
 type Period = BriefView['period'];
 const SHORT: Record<string, string> = { 产品动作: '动作', 可学做法: '做法' };
@@ -102,9 +102,10 @@ function Hero({ b, d, fromReport, type }: { b: BriefT; d: BriefView; fromReport:
 }
 
 /** 产品 × 信号热力表：一眼看出谁在被讨论、讨论的是什么。格子可点，直达对应内容。 */
-function Landscape({ b, period }: { b: BriefT; period: Period }) {
+function Landscape({ b, period, track }: { b: BriefT; period: Period; track: Track | '' }) {
   const label = useProductLabel();
-  const rows = b.landscape ?? [];
+  const trackOf = useProductTrack();
+  const rows = (b.landscape ?? []).filter((r) => !track || trackOf(r.product) === track).slice(0, track ? 16 : 10);
   const modules = b.modules ?? {};
   if (!rows.length) return null;
   const max = Math.max(1, ...rows.flatMap((r) => Object.values(r.cells)));
@@ -168,6 +169,28 @@ function RoleTag({ role }: { role?: string }) {
   return <span className={`ml-2 inline-block shrink-0 rounded px-1.5 py-0.5 align-middle text-[11px] font-normal ${role === 'official' ? 'bg-accent/10 text-accent' : 'bg-surface-l1 text-fg-tertiary'}`}>{text}</span>;
 }
 
+/** 赛道标签：只在「全部赛道」视图里出现，筛到单条赛道后就不用重复标了。 */
+function TrackTag({ track }: { track?: Track }) {
+  if (!track) return null;
+  return <span className="ml-2 inline-block shrink-0 rounded border border-border-l1 px-1.5 py-0.5 align-middle text-[11px] font-normal text-fg-tertiary">{TRACK_LABEL[track]}</span>;
+}
+
+/** 赛道筛选条：数字是本期这条赛道在首页露出的条数。选中后下面所有板块只看这条赛道。 */
+function TrackBar({ b, value, onChange }: { b: BriefT; value: Track | ''; onChange: (t: Track | '') => void }) {
+  const count = (t: Track) => [...b.topics, ...b.events, ...b.learnables, ...(b.newcomers ?? [])].filter((x) => x.track === t).length;
+  const items: { value: Track | ''; label: string; n?: number; hint?: string }[] = [{ value: '', label: '全部赛道' }, ...TRACKS.map((t) => ({ value: t, label: TRACK_LABEL[t], n: count(t), hint: TRACK_HINT[t] }))];
+  return (
+    <div role="group" aria-label="按赛道筛选" className="mt-5 flex flex-wrap gap-2">
+      {items.map((it) => (
+        <button key={it.value || 'all'} type="button" title={it.hint} aria-pressed={value === it.value} onClick={() => onChange(it.value)}
+          className={`chip transition-colors ${value === it.value ? 'border-accent bg-accent/10 text-accent' : 'hover:border-border-l3'}`}>
+          {it.label}{it.n !== undefined && <span className={`tabular-nums ${value === it.value ? '' : 'text-fg-tertiary'}`}>{it.n}</span>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** 产品名也是一个标签，和 RoleTag 同样的尺寸与圆角；点进去是这个产品的内容流。 */
 function ProductTag({ value, label }: { value: string; label?: string }) {
   if (!value || value === 'other') return null;
@@ -180,7 +203,7 @@ function ProductTag({ value, label }: { value: string; label?: string }) {
   );
 }
 
-function TopicList({ items, kind }: { items: BriefT['topics']; kind: '需求' | '卡点' }) {
+function TopicList({ items, kind, showTrack }: { items: BriefT['topics']; kind: '需求' | '卡点'; showTrack: boolean }) {
   const label = useProductLabel();
   if (!items.length) return <Empty text={kind === '需求' ? '这段时间没有新的需求话题' : '这段时间没有新的卡点'} />;
   return (
@@ -190,7 +213,7 @@ function TopicList({ items, kind }: { items: BriefT['topics']; kind: '需求' | 
           <Link to={`/topics/${t.topic_id}`} className="group flex items-start gap-3 rounded-lg px-2 py-2.5 transition-colors hover:bg-button-ghost-hover">
             <span className="w-5 shrink-0 pt-0.5 text-sm tabular-nums text-fg-quaternary">{i + 1}</span>
             <span className="min-w-0 flex-1">
-              <span className="block font-medium leading-snug">{spaced(t.title)}</span>
+              <span className="block font-medium leading-snug">{spaced(t.title)}{showTrack && <TrackTag track={t.track} />}</span>
               {t.why && <span className="mt-0.5 block text-sm text-fg-tertiary line-clamp-1">{spaced(t.why)}</span>}
               {t.products.length > 0 && <span className="mt-0.5 block truncate text-xs text-fg-quaternary">{t.products.slice(0, 3).map(label).join(' · ')}{t.products.length > 3 ? ` 等 ${t.products.length} 个产品` : ''}</span>}
             </span>
@@ -205,34 +228,70 @@ function TopicList({ items, kind }: { items: BriefT['topics']; kind: '需求' | 
   );
 }
 
-/**
- * 各家在做什么：平铺一条一行，产品名当标签跟在标题后面，和「官方 / 报道」同一套样式。
- * 原来按产品分组、左边留一列放产品名，一个产品就占掉一整块版面，窄屏更吃亏。
- */
-function Events({ b }: { b: BriefT }) {
+function EventRow({ e }: { e: BriefT['events'][number] }) {
   const label = useProductLabel();
-  if (!b.events.length) return <Empty text="这段时间没有产品动作或领域事件" />;
   return (
-    <ul className="space-y-2.5">
-      {b.events.map((e, i) => (
-        <li key={i}>
-          <a href={e.url} target="_blank" rel="noopener noreferrer" className="group block rounded-lg hover:text-fg-primary">
-            <span className="font-medium leading-snug">
-              <span className="group-hover:underline">{spaced(e.title)}</span>
-              <ProductTag value={e.product} label={label(e.product)} />
-              <RoleTag role={e.source_role} />
-              <span className="ml-2 align-middle text-xs tabular-nums text-fg-quaternary">{md(e.dt)}</span>
-            </span>
-            {e.summary && e.summary !== e.title && <span className="mt-0.5 block text-sm text-fg-tertiary line-clamp-2">{spaced(e.summary)}</span>}
-          </a>
-        </li>
+    <li>
+      <a href={e.url} target="_blank" rel="noopener noreferrer" className="group block rounded-lg hover:text-fg-primary">
+        <span className="font-medium leading-snug">
+          <span className="group-hover:underline">{spaced(e.title)}</span>
+          <ProductTag value={e.product} label={label(e.product)} />
+          <RoleTag role={e.source_role} />
+          <span className="ml-2 align-middle text-xs tabular-nums text-fg-quaternary">{md(e.dt)}</span>
+        </span>
+        {e.summary && e.summary !== e.title && <span className="mt-0.5 block text-sm text-fg-tertiary line-clamp-2">{spaced(e.summary)}</span>}
+      </a>
+    </li>
+  );
+}
+
+/**
+ * 各赛道在发生什么：看全部赛道时按赛道分小段（每段几条，哪条赛道都占不满版面）；筛到单条赛道后平铺。
+ * 每条一行，产品名当标签跟在标题后面，和「官方 / 报道」同一套样式。旧报告的条目没有赛道，归在最后一段。
+ */
+function Events({ items, grouped }: { items: BriefT['events']; grouped: boolean }) {
+  if (!items.length) return <Empty text="这段时间没有产品动作或领域事件" />;
+  if (!grouped) return <ul className="space-y-2.5">{items.map((e, i) => <EventRow key={i} e={e} />)}</ul>;
+  const groups = [...TRACKS.map((t) => ({ key: t as string, title: TRACK_LABEL[t], rows: items.filter((e) => e.track === t) })), { key: 'none', title: '其他', rows: items.filter((e) => !e.track) }].filter((g) => g.rows.length);
+  return (
+    <div className="space-y-5">
+      {groups.map((g) => (
+        <div key={g.key}>
+          <h3 className="mb-2 flex items-center gap-2 text-xs font-medium text-fg-tertiary"><span>{g.title}</span><span className="h-px flex-1 bg-border-l1" aria-hidden="true" /></h3>
+          <ul className="space-y-2.5">{g.rows.map((e, i) => <EventRow key={i} e={e} />)}</ul>
+        </div>
       ))}
-    </ul>
+    </div>
+  );
+}
+
+/** 新冒出来的产品：主角不在产品名单里的发布与上新。被几个不同来源提到写在后面，来源越多越值得去看一眼。 */
+function Newcomers({ items, showTrack }: { items: NonNullable<BriefT['newcomers']>; showTrack: boolean }) {
+  if (!items.length) return null;
+  return (
+    <Section className="mt-5" title="新冒出来的产品" kicker="名单外 · 还没人盯的">
+      <ul className="grid gap-3 sm:grid-cols-2">
+        {items.map((n) => (
+          <li key={n.name}>
+            <a href={n.url} target="_blank" rel="noopener noreferrer" className="group block h-full rounded-xl border border-border-l1 p-3.5 transition-colors hover:border-border-l3">
+              <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                <span className="font-semibold">{n.name}</span>
+                {showTrack && <TrackTag track={n.track} />}
+                <span className="ml-auto text-xs tabular-nums text-fg-quaternary">{n.sources > 1 ? `${n.sources} 个来源提到 · ` : ''}{md(n.dt)}</span>
+              </span>
+              <span className="mt-1 block text-sm leading-snug text-fg-secondary group-hover:underline">{spaced(n.title)}</span>
+              {n.summary && n.summary !== n.title && <span className="mt-0.5 block text-sm text-fg-tertiary line-clamp-2">{spaced(n.summary)}</span>}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </Section>
   );
 }
 
 export function Brief() {
   const [type, setType] = useState<'daily' | 'weekly'>('daily');
+  const [track, setTrack] = useState<Track | ''>('');
   const q = useQuery({ queryKey: ['brief', type], queryFn: () => api.brief(type) });
   const label = useProductLabel();
   const d = q.data;
@@ -241,32 +300,36 @@ export function Brief() {
   const fromReport = Boolean(stats);
   // 报告只存了生成那一刻的结构；全景表等新字段报告里没有时用实时统计补上。
   // 事件与做法由代码排序、不经过模型，一律用实时的：质检采纳的标题改写、人工改的来源要立刻反映到首页，不等下一份报告
-  const b: BriefT | undefined = d ? (stats ? { ...d.live, ...stats, events: d.live.events, learnables: d.live.learnables, landscape: stats.landscape ?? d.live.landscape, modules: stats.modules ?? d.live.modules, counts: { ...d.live.counts, ...stats.counts, signals: stats.counts.signals ?? d.live.counts.signals } } : d.live) : undefined;
-  const demands = b?.topics.filter((t) => t.kind === '需求') ?? [], blockers = b?.topics.filter((t) => t.kind === '卡点') ?? [];
+  // 话题也用实时的：赛道是后加的字段，旧报告里的话题没有，用实时统计才能按赛道筛
+  const b: BriefT | undefined = d ? (stats ? { ...d.live, ...stats, topics: d.live.topics, events: d.live.events, learnables: d.live.learnables, newcomers: d.live.newcomers, landscape: d.live.landscape ?? stats.landscape, modules: stats.modules ?? d.live.modules, counts: { ...d.live.counts, ...stats.counts, signals: stats.counts.signals ?? d.live.counts.signals } } : d.live) : undefined;
+  const inTrack = <T extends { track?: Track }>(xs: T[]) => (track ? xs.filter((x) => x.track === track) : xs);
+  const demands = inTrack(b?.topics.filter((t) => t.kind === '需求') ?? []), blockers = inTrack(b?.topics.filter((t) => t.kind === '卡点') ?? []);
+  const events = inTrack(b?.events ?? []), learnables = inTrack(b?.learnables ?? []), newcomers = inTrack(b?.newcomers ?? []);
   const title = d ? (type === 'daily' ? <>{md(d.period.start)}<span className="ml-2 text-fg-tertiary">{weekday(d.period.start)}</span></> : <>{md(d.period.start)} – {md(d.period.end)}</>) : type === 'daily' ? '今日简报' : '近 7 天简报';
   return (
-    <Page eyebrow={type === 'daily' ? '今日简报' : '近 7 天简报'} title={title} intro={d?.updated_at ? `AI 应用生成领域发生了什么 · 数据更新于 ${fmtDateTime(d.updated_at)}` : 'AI 应用生成领域发生了什么'}
+    <Page eyebrow={type === 'daily' ? '今日简报' : '近 7 天简报'} title={title} intro={d?.updated_at ? `Agent 产品领域发生了什么 · 数据更新于 ${fmtDateTime(d.updated_at)}` : 'Agent 产品领域发生了什么'}
       actions={<Tabs label="简报范围" value={type} onChange={(v) => setType(v as 'daily' | 'weekly')} items={[{ value: 'daily', label: '今日' }, { value: 'weekly', label: '近 7 天' }]} />}>
       {q.error && <ErrorBox error={q.error} />}
       {!d || !b ? <div className="card p-7"><Loading lines={5} /></div> : (
         <>
           <Hero b={b} d={d} fromReport={fromReport} type={type} />
+          <TrackBar b={b} value={track} onChange={setTrack} />
           {/* 两列看板：每张卡片按自己的内容高度排，短的下面直接接下一张，不跟同排的拉齐。
               窄屏时两个列容器是 display:contents，四张卡片直接成为外层 flex 的子项，order 保证顺序仍是 需求 → 卡点 → 各家 → 做法 */}
           <div className="mt-5 flex flex-col gap-5 lg:grid lg:grid-cols-2 lg:items-start">
             <div className="contents lg:flex lg:flex-col lg:gap-5">
-              <Section className="order-1" title="值得跟进的需求" kicker="用户想要什么" aside={<MoreLink to="/topics">全部</MoreLink>}><TopicList items={demands} kind="需求" /></Section>
-              <Section className="order-3" title="各家在做什么" kicker="产品动作 · 领域事件" aside={<MoreLink to="/timeline">时间线</MoreLink>}><Events b={b} /></Section>
+              <Section className="order-1" title="值得跟进的需求" kicker="用户想要什么" aside={<MoreLink to="/topics">全部</MoreLink>}><TopicList items={demands} kind="需求" showTrack={!track} /></Section>
+              <Section className="order-3" title={track ? `${TRACK_LABEL[track]}在发生什么` : '各赛道在发生什么'} kicker="产品动作 · 领域事件" aside={<MoreLink to="/timeline">时间线</MoreLink>}><Events items={events} grouped={!track} /></Section>
             </div>
             <div className="contents lg:flex lg:flex-col lg:gap-5">
-            <Section className="order-2" title="最集中的卡点" kicker="用户在哪里卡住" aside={<MoreLink to="/blockers">全部</MoreLink>}><TopicList items={blockers} kind="卡点" /></Section>
+            <Section className="order-2" title="最集中的卡点" kicker="用户在哪里卡住" aside={<MoreLink to="/blockers">全部</MoreLink>}><TopicList items={blockers} kind="卡点" showTrack={!track} /></Section>
             <Section className="order-4" title="值得学的做法" kicker="别人是怎么做的" aside={<MoreLink to={streamHref(d.period, { signal: '可学做法' })}>更多</MoreLink>}>
-              {b.learnables.length ? (
+              {learnables.length ? (
                 <ul className="space-y-3">
-                  {b.learnables.map((l, i) => (
+                  {learnables.map((l, i) => (
                     <li key={i}>
                       <a href={l.url} target="_blank" rel="noopener noreferrer" className="group block rounded-xl border border-border-l1 p-3.5 transition-colors hover:border-border-l3">
-                        <span className="flex items-start gap-2 font-medium leading-snug"><SignalDot value="可学做法" className="mt-1.5" /><span><span className="group-hover:underline">{spaced(l.title)}</span><RoleTag role={l.source_role} /></span></span>
+                        <span className="flex items-start gap-2 font-medium leading-snug"><SignalDot value="可学做法" className="mt-1.5" /><span><span className="group-hover:underline">{spaced(l.title)}</span><RoleTag role={l.source_role} />{!track && <TrackTag track={l.track} />}</span></span>
                         {l.why && <span className="mt-1 block pl-4 text-sm text-fg-tertiary line-clamp-2">{l.why}</span>}
                       </a>
                     </li>
@@ -276,6 +339,7 @@ export function Brief() {
             </Section>
             </div>
           </div>
+          <Newcomers items={newcomers} showTrack={!track} />
           <section aria-labelledby="medo-title" className="rise mt-5 rounded-2xl border border-accent/25 bg-accent/5 p-5 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 id="medo-title" className="flex items-center gap-2 font-semibold"><span className="h-2 w-2 rounded-full bg-accent" aria-hidden="true" />有人提到 MeDo 吗</h2>
@@ -293,7 +357,7 @@ export function Brief() {
               </ul>
             ) : <p className="mt-2 text-sm text-fg-secondary">这段时间没人提到 {label('medo')}。</p>}
           </section>
-          <Landscape b={b} period={d.period} />
+          <Landscape b={b} period={d.period} track={track} />
         </>
       )}
     </Page>

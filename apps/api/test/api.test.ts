@@ -541,10 +541,10 @@ test('a collect step that failed in the daily run stops alerting once the hourly
   expect((await analytics.pipelineErrors(7)).find((e) => e.step === 'bd_collect')).toMatchObject({ failed_runs: 1, failing_now: false });
 });
 
-test('提示词里的产品清单带上分层', async () => {
+test('提示词里的产品清单带上赛道', async () => {
   const lines = await app.get(StrategyService).productLines();
-  expect(lines).toContain('cursor：Cursor（参考）');
-  expect(lines).toContain('lovable：Lovable（竞品）');
-  expect(lines).toContain('webflow：Webflow（相邻赛道）');
-  expect(lines).toContain('（我们自己）');
+  expect(lines).toContain('cursor：Cursor（Coding Agent）');
+  expect(lines).toContain('lovable：Lovable（应用生成）');
+  expect(lines).toContain('manus-cue：Manus Cue（Personal Agent）');
+  expect(lines).toContain('（应用生成，我们自己）');
 });

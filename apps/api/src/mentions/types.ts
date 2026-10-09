@@ -8,6 +8,8 @@ export type Label = {
   platform: string; external_id: string; relevant: boolean; useful: boolean; why_useful: string; brand: string; products: string[];
   sentiment: string; signal_type: string; impact: number; module: string; summary_zh: string; topic: string;
   quote: string; quote_zh: string; has_comparison: boolean; source_role: string; model: string; prompt_version: string;
+  /** 赛道；空 = 无关内容或改版前的旧标签 */
+  track: string;
 };
 
 export function mention(p: Partial<Mention> & { platform: string; external_id: string }): Mention {
@@ -19,7 +21,7 @@ export function mention(p: Partial<Mention> & { platform: string; external_id: s
 export function label(p: Partial<Label> & { platform: string; external_id: string }): Label {
   return {
     relevant: false, useful: false, why_useful: '', brand: '', products: [], sentiment: 'neutral', signal_type: '', impact: 2, module: '',
-    summary_zh: '', topic: '', quote: '', quote_zh: '', has_comparison: false, source_role: '', model: '', prompt_version: '', ...p,
+    summary_zh: '', topic: '', quote: '', quote_zh: '', has_comparison: false, source_role: '', model: '', prompt_version: '', track: '', ...p,
   };
 }
 export const mentionKey = (m: { platform: string; external_id: string }) => `${m.platform}:${m.external_id}`;

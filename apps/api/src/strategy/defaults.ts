@@ -2,27 +2,41 @@
 // 关键词要精确：裸 lovable 是英文常用词，一周 8800 条几乎全是噪音；用域名和带产品限定的词组。
 // Reddit 主要按社区发现：按关键词发现的帖子只有约 30% 正文含品牌词，按社区拉最新帖 10/10 相关（2026-09-17 实测）。
 // 官号 handle 以 X counts 接口实测为准（2026-09-17）。信息源在 2026-09-17 逐个探测过可达性，403 / 404 的没收。
-import type { Budget, Product, ProductTier, Source, SourceType } from '@medo-radar/shared';
+import type { Budget, Product, Source, SourceType, Track } from '@medo-radar/shared';
 
 const P = (name: string, label: string, aliases: string[], website: string, extra: Partial<Product> = {}): Product =>
-  ({ name, label, is_own: false, enabled: true, tier: TIER_SEED[name] ?? 'reference', aliases, website, note: '', ...extra });
+  ({ name, label, is_own: false, enabled: true, track: TRACK_SEED[name] ?? 'app_builder', aliases, website, note: '', ...extra });
 
 /**
- * 产品分层的出厂值。也用于给早于分层功能的存量策略补默认值（2026-09-20 加分层时线上已有 26 个产品）。
- * 认不出的按参考算：新产品在被人工归类之前不该挤掉竞品的版面。
+ * 产品赛道的出厂值。也用于给早于赛道功能的存量策略补默认值（存量策略里只有竞品 / 相邻 / 参考三层）。
+ * 同一家公司的不同产品分开归：Manus 是通用 Agent，Manus Cue 是 Personal Agent；Claude 是通用 Agent，Claude Code 是 Coding Agent。
  */
-export const TIER_SEED: Record<string, ProductTier> = {
-  medo: 'competitor',
-  // 竞品：一句话 / 对话式生成应用、网站、小程序
-  lovable: 'competitor', bolt: 'competitor', v0: 'competitor', replit: 'competitor', base44: 'competitor', manus: 'competitor',
-  emergent: 'competitor', softgen: 'competitor', tempo: 'competitor', rork: 'competitor', magicpatterns: 'competitor', 'figma-make': 'competitor',
-  // 相邻赛道：无代码建站 / 应用搭建，抢同一批用户但路径不同
-  webflow: 'adjacent', framer: 'adjacent', bubble: 'adjacent', glide: 'adjacent', softr: 'adjacent',
-  // 参考：面向开发者的编码 Agent / IDE / CLI
-  cursor: 'reference', 'claude-code': 'reference', codex: 'reference', opencode: 'reference', copilot: 'reference',
-  windsurf: 'reference', kiro: 'reference', 'gemini-cli': 'reference',
+export const TRACK_SEED: Record<string, Track> = {
+  // 应用生成：一句话 / 对话生成应用、网站、小程序；含无代码建站
+  medo: 'app_builder', lovable: 'app_builder', bolt: 'app_builder', v0: 'app_builder', replit: 'app_builder', base44: 'app_builder', emergent: 'app_builder',
+  softgen: 'app_builder', tempo: 'app_builder', rork: 'app_builder', magicpatterns: 'app_builder', 'figma-make': 'app_builder', circleeai: 'app_builder',
+  webflow: 'app_builder', framer: 'app_builder', bubble: 'app_builder', glide: 'app_builder', softr: 'app_builder', wix: 'app_builder',
+  // 通用 Agent：按任务工作
+  manus: 'general_agent', genspark: 'general_agent', chatgpt: 'general_agent', claude: 'general_agent', gemini: 'general_agent', perplexity: 'general_agent',
+  'ms-copilot': 'general_agent', flowith: 'general_agent', skywork: 'general_agent', 'minimax-agent': 'general_agent', lindy: 'general_agent',
+  // Coding Agent：面向开发者的编码 Agent / IDE / CLI
+  cursor: 'coding_agent', 'claude-code': 'coding_agent', codex: 'coding_agent', opencode: 'coding_agent', copilot: 'coding_agent', windsurf: 'coding_agent', kiro: 'coding_agent',
+  'gemini-cli': 'coding_agent', devin: 'coding_agent', amp: 'coding_agent', cline: 'coding_agent', openhands: 'coding_agent', factory: 'coding_agent', augment: 'coding_agent',
+  zed: 'coding_agent', warp: 'coding_agent',
+  // Personal Agent：常驻、有记忆、主动干活
+  'meta-muse': 'personal_agent', 'openai-dots': 'personal_agent', 'gemini-spark': 'personal_agent', 'grok-bot': 'personal_agent', 'manus-cue': 'personal_agent',
+  'alexa-plus': 'personal_agent', instinct: 'personal_agent', hark: 'personal_agent', poke: 'personal_agent', today: 'personal_agent', alfred: 'personal_agent',
+  simular: 'personal_agent', openclaw: 'personal_agent', 'hermes-agent': 'personal_agent',
+  // Agent 底层：协议、框架、记忆、computer use、沙箱
+  mcp: 'infra', 'agent-skills': 'infra', 'openai-agents-sdk': 'infra', 'claude-agent-sdk': 'infra', langgraph: 'infra', 'browser-use': 'infra', mem0: 'infra',
+  letta: 'infra', cua: 'infra', e2b: 'infra', composio: 'infra', llamaindex: 'infra', 'ai-sdk': 'infra', dify: 'infra', n8n: 'infra',
 };
 
+/** 2026-10 范围扩大之前就在出厂名单里的产品。补齐出厂名单时不碰它们：线上没有，就是人删掉的。 */
+export const LEGACY_PRODUCTS = new Set(['medo', 'lovable', 'bolt', 'v0', 'replit', 'base44', 'manus', 'emergent', 'cursor', 'windsurf', 'claude-code', 'kiro', 'copilot', 'softgen', 'tempo', 'rork',
+  'magicpatterns', 'figma-make', 'webflow', 'framer', 'glide', 'softr', 'bubble']);
+
+// 只能往末尾加：线上策略按 slug 对齐，顺序只影响展示
 export const DEFAULT_PRODUCTS: Product[] = [
   P('medo', 'MeDo', ['medo.dev', 'medo ai', 'miaoda', '秒哒'], 'https://medo.dev', { is_own: true }),
   P('lovable', 'Lovable', ['lovable.dev', 'lovable ai', 'lovable app'], 'https://lovable.dev'),
@@ -30,7 +44,7 @@ export const DEFAULT_PRODUCTS: Product[] = [
   P('v0', 'v0', ['v0.dev', 'v0.app', 'v0 by vercel', 'vercel v0'], 'https://v0.app'),
   P('replit', 'Replit Agent', ['replit agent', 'replit'], 'https://replit.com'),
   P('base44', 'Base44', ['base44.com'], 'https://base44.com'),
-  P('manus', 'Manus', ['manus.im', 'manus ai'], 'https://manus.im'),
+  P('manus', 'Manus', ['manus.im', 'manus ai', 'manus agent'], 'https://manus.im'),
   P('emergent', 'Emergent', ['emergent.sh', 'emergent ai'], 'https://emergent.sh'),
   P('cursor', 'Cursor', ['cursor.com', 'cursor ai', 'cursor agent'], 'https://cursor.com'),
   P('windsurf', 'Windsurf', ['windsurf.com', 'codeium'], 'https://windsurf.com'),
@@ -47,8 +61,70 @@ export const DEFAULT_PRODUCTS: Product[] = [
   P('glide', 'Glide', ['glideapps.com', 'glide apps'], 'https://www.glideapps.com'),
   P('softr', 'Softr', ['softr.io'], 'https://www.softr.io'),
   P('bubble', 'Bubble', ['bubble.io'], 'https://bubble.io'),
+  P('wix', 'Wix', ['wix.com'], 'https://www.wix.com'),
+  // 通用 Agent
+  P('genspark', 'Genspark', ['genspark.ai', 'genspark ai'], 'https://www.genspark.ai'),
+  P('chatgpt', 'ChatGPT', ['chatgpt agent', 'chatgpt', 'openai operator'], 'https://chatgpt.com'),
+  P('claude', 'Claude', ['claude cowork', 'claude.ai', 'claude ai'], 'https://claude.ai'),
+  P('gemini', 'Gemini', ['gemini agent', 'gemini app', 'google gemini'], 'https://gemini.google.com'),
+  P('perplexity', 'Perplexity', ['perplexity.ai', 'perplexity comet', 'comet browser'], 'https://www.perplexity.ai'),
+  P('ms-copilot', 'Microsoft Copilot', ['microsoft copilot', 'copilot studio', 'm365 copilot'], 'https://copilot.microsoft.com'),
+  P('flowith', 'Flowith', ['flowith.io', 'flowith neo'], 'https://flowith.io'),
+  P('skywork', 'Skywork', ['skywork.ai'], 'https://skywork.ai'),
+  P('minimax-agent', 'MiniMax Agent', ['minimax agent', 'minimax.io'], 'https://www.minimax.io'),
+  P('lindy', 'Lindy', ['lindy.ai', 'lindy ai'], 'https://www.lindy.ai'),
+  // Coding Agent
+  P('codex', 'Codex', ['openai codex', 'codex cli'], 'https://openai.com/codex'),
+  P('opencode', 'OpenCode', ['opencode.ai', 'sst opencode'], 'https://opencode.ai'),
+  P('gemini-cli', 'Gemini CLI', ['gemini cli'], 'https://github.com/google-gemini/gemini-cli'),
+  P('devin', 'Devin', ['devin ai', 'devin.ai', 'cognition devin'], 'https://devin.ai'),
+  P('amp', 'Amp', ['ampcode', 'amp code', 'sourcegraph amp'], 'https://ampcode.com'),
+  P('cline', 'Cline', ['cline.bot', 'cline ai'], 'https://cline.bot'),
+  P('openhands', 'OpenHands', ['open hands', 'all hands ai'], 'https://www.all-hands.dev'),
+  P('factory', 'Factory', ['factory.ai', 'factory droid', 'droid cli'], 'https://factory.ai'),
+  P('augment', 'Augment Code', ['augment code', 'augmentcode'], 'https://www.augmentcode.com'),
+  P('zed', 'Zed', ['zed.dev', 'zed editor'], 'https://zed.dev'),
+  P('warp', 'Warp', ['warp.dev', 'warp terminal'], 'https://www.warp.dev'),
+  // Personal Agent
+  P('meta-muse', 'Meta Muse', ['meta muse', 'muse agent'], 'https://www.meta.ai'),
+  P('openai-dots', 'OpenAI dots', ['openai dots', 'chatgpt dots'], 'https://openai.com'),
+  P('gemini-spark', 'Gemini Spark', ['gemini spark'], 'https://gemini.google.com'),
+  P('grok-bot', 'Grok Bot', ['grok bot', 'grok bots'], 'https://x.ai'),
+  P('manus-cue', 'Manus Cue', ['manus cue'], 'https://manus.im'),
+  P('alexa-plus', 'Alexa+', ['alexa+', 'alexa plus'], 'https://www.amazon.com/alexa'),
+  P('instinct', 'Instinct', ['instinct ai', 'instinct agents'], ''),
+  P('hark', 'Hark', ['hark pro', 'hark ai'], ''),
+  P('poke', 'Poke', ['poke.com', 'poke ai', 'interaction company'], 'https://poke.com'),
+  P('today', 'Today', ['today.ai'], 'https://today.ai'),
+  P('alfred', 'alfred_', ['alfred_', 'get-alfred'], ''),
+  P('simular', 'Simular', ['simular ai', 'simular sai', 'sai agent'], 'https://www.simular.ai'),
+  P('openclaw', 'OpenClaw', ['open claw', 'clawdbot', 'moltbot'], 'https://openclaw.ai'),
+  P('hermes-agent', 'Hermes Agent', ['hermes agent'], 'https://hermes-agent.nousresearch.com'),
+  // Agent 底层
+  P('mcp', 'MCP', ['model context protocol', 'mcp server', 'mcp servers'], 'https://modelcontextprotocol.io'),
+  P('agent-skills', 'Agent Skills', ['agent skills', 'claude skills', 'skill.md'], ''),
+  P('openai-agents-sdk', 'OpenAI Agents SDK', ['agents sdk', 'agentkit'], 'https://github.com/openai/openai-agents-python'),
+  P('claude-agent-sdk', 'Claude Agent SDK', ['claude agent sdk'], 'https://github.com/anthropics/claude-agent-sdk-python'),
+  P('langgraph', 'LangGraph / LangChain', ['langgraph', 'langchain'], 'https://www.langchain.com'),
+  P('browser-use', 'Browser Use', ['browser use', 'browser-use'], 'https://browser-use.com'),
+  P('mem0', 'mem0', ['mem0.ai'], 'https://mem0.ai'),
+  P('letta', 'Letta', ['letta.com', 'memgpt'], 'https://www.letta.com'),
+  P('cua', 'Cua', ['trycua', 'cua.ai'], 'https://github.com/trycua/cua'),
+  P('e2b', 'E2B', ['e2b.dev'], 'https://e2b.dev'),
+  P('composio', 'Composio', ['composio.dev'], 'https://composio.dev'),
+  P('llamaindex', 'LlamaIndex', ['llama index', 'llamaindex'], 'https://www.llamaindex.ai'),
+  P('ai-sdk', 'Vercel AI SDK', ['ai sdk', 'vercel ai sdk'], 'https://ai-sdk.dev'),
+  P('dify', 'Dify', ['dify.ai'], 'https://dify.ai'),
+  P('n8n', 'n8n', ['n8n.io'], 'https://n8n.io'),
 ];
 
+/**
+ * 这些产品名是日常英文词：不拿产品名本身当规则预筛的命中词（否则含 today / amp / factory 的内容全部放行，预筛等于没有），
+ * 只用它们的别名（today.ai、ampcode、factory droid……）。归属判断仍然由模型看上下文来做。
+ */
+export const AMBIGUOUS_NAMES = new Set(['today', 'instinct', 'poke', 'hark', 'amp', 'factory', 'warp', 'zed', 'cua', 'alfred', 'alfred_']);
+
+// 这一段的 id 由位置计数器生成，往中间插一条会让后续 id 整体错位，只能往末尾加；新增的源写到下面的 V4_SOURCES（id 由类型 + 关键参数生成）。
 let n = 0;
 const S = (type: SourceType, name: string, params: Record<string, string>, product = '', cap = 0, schedule: 'hourly' | 'daily' = 'daily'): Source =>
   ({ id: `${type}-${String(++n).padStart(3, '0')}`, type, name, enabled: true, params, product, cap, schedule, note: '', added_by: 'system', added_at: '2026-09-17' });
@@ -93,12 +169,85 @@ export const DEFAULT_SOURCES: Source[] = [
     .map(([url, p]) => S('feed', url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, ''), { url }, p, 20)),
 ];
 
+// ---------- 2026-10 范围扩到 Agent 全赛道时加的源 ----------
+// id 由类型 + 关键参数生成（不靠位置），所以这一段可以随意增删、调顺序。
+// 地址与账号都在 2026-10-09 从线上集群试抓过：订阅源与页面返回 200 且有条目，X 官号能取到近 12 天的帖子。
+const slug = (s: string) => s.toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
+const N = (type: SourceType, key: string, name: string, params: Record<string, string>, product = ''): Source =>
+  ({ id: `${type}-${slug(key)}`, type, name, enabled: true, params, product, cap: 0, schedule: 'daily', note: '', added_by: 'system', added_at: '2026-10-09' });
+const feed = (url: string, product = '', name = '') => N('feed', url, name || url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '').slice(0, 100), { url }, product);
+/** 有产品归属的官方博客订阅源：记成更新页类型，打标时算官方来源（订阅源类型的官方内容会被当成用户说法降权）。 */
+const blog = (url: string, product: string) => N('changelog', url, url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '').slice(0, 100), { url }, product);
+const page = (url: string, product = '') => N('changelog', url, url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '').slice(0, 100), { url }, product);
+const gh = (repo: string, product = '') => N(product ? 'changelog' : 'feed', `gh-${repo}`, `GitHub releases · ${repo}`, { url: `https://github.com/${repo}/releases.atom` }, product);
+/** Google News 关键词订阅：没有自己社区和订阅源的产品（Personal Agent 赛道的大多数）靠它覆盖媒体报道。 */
+const news = (q: string, product = '') => N('feed', `gnews-${q}`, `Google News · ${q.replace(/"/g, '')}`, { url: `https://news.google.com/rss/search?q=${encodeURIComponent(`${q} when:7d`)}&hl=en-US&gl=US&ceid=US:en` }, product);
+const yt = (channel: string, name: string) => N('feed', `yt-${channel}`, `YouTube · ${name}`, { url: `https://www.youtube.com/feeds/videos.xml?channel_id=${channel}` });
+
+/** 出厂名单的批次号：每个环境对每个批次只自动补一次（见 PipelineService.seedOnce），之后人删掉的不会再被加回来。 */
+export const SEED_BATCH = '2026-10';
+
+export const V4_SOURCES: Source[] = [
+  // X 官号（走 Bright Data，按账号 + 时间游标）
+  ...([['magicpatterns', 'magicpatterns'], ['genspark_ai', 'genspark'], ['OpenAI', 'chatgpt'], ['claudeai', 'claude'], ['AnthropicAI', 'claude'], ['perplexity_ai', 'perplexity'], ['MSFTCopilot', 'ms-copilot'],
+    ['GeminiApp', 'gemini'], ['GoogleLabs', 'gemini'], ['OpenAIDevs', 'codex'], ['cognition', 'devin'], ['ampcode', 'amp'], ['opencode', 'opencode'], ['cline', 'cline'], ['OpenHandsDev', 'openhands'],
+    ['FactoryAI', 'factory'], ['augmentcode', 'augment'], ['zeddotdev', 'zed'], ['warpdotdev', 'warp'], ['code', 'copilot'], ['xai', 'grok-bot'], ['AIatMeta', 'meta-muse'], ['interaction', 'poke'],
+    ['openclaw', 'openclaw'], ['NousResearch', 'hermes-agent'], ['SimularAI', 'simular'], ['llama_index', 'llamaindex'], ['mem0ai', 'mem0'], ['Letta_AI', 'letta'], ['browser_use', 'browser-use'],
+    ['trycua', 'cua'], ['e2b', 'e2b'], ['composio', 'composio'], ['aisdk', 'ai-sdk'], ['dify_ai', 'dify'], ['n8n_io', 'n8n'], ['GoogleDeepMind', ''], ['MistralAI', ''], ['ollama', '']] as const)
+    .map(([h, p]) => N('x_account', h, `X 官号 @${h}`, { handle: h }, p)),
+  // Reddit 社区（免费 RSS）
+  ...([['mcp', 'mcp'], ['LocalLLaMA', ''], ['openclaw', 'openclaw'], ['OpenAI', 'chatgpt'], ['ClaudeCode', 'claude-code'], ['GeminiAI', 'gemini'], ['perplexity_ai', 'perplexity'], ['AgentsOfAI', ''], ['codex', 'codex']] as const)
+    .map(([sub, p]) => ({ ...N('reddit_subreddit', sub, `r/${sub}`, { subreddit: sub }, p), cap: 25 })),
+  // Hacker News 关键词
+  ...([['openclaw', 'openclaw'], ['claude cowork', 'claude'], ['mcp server', 'mcp'], ['agent skills', 'agent-skills'], ['personal agent', ''], ['computer use', ''], ['codex', 'codex'], ['gemini cli', 'gemini-cli'], ['devin', 'devin'], ['genspark', 'genspark']] as const)
+    .map(([q, p]) => ({ ...N('hn_query', q, `HN · ${q}`, { query: q }, p), cap: 50 })),
+  // 官方博客与更新（有订阅源的）
+  feed('https://deepmind.google/blog/rss.xml'), feed('https://huggingface.co/blog/feed.xml'), blog('https://www.langchain.com/blog/rss.xml', 'langgraph'), blog('https://www.augmentcode.com/blog/rss.xml', 'augment'),
+  blog('https://ampcode.com/news.rss', 'amp'), feed('https://sourcegraph.com/blog/rss.xml'), blog('https://github.blog/ai-and-ml/feed/', 'copilot'), blog('https://code.visualstudio.com/feed.xml', 'copilot'),
+  feed('https://blog.jetbrains.com/ai/feed/'), feed('https://ollama.com/blog/rss.xml'), feed('https://blog.cloudflare.com/tag/ai/rss/'), feed('https://developers.googleblog.com/feeds/posts/default'),
+  blog('https://zed.dev/blog.rss', 'zed'), blog('https://n8n.io/blog/rss/', 'n8n'), blog('https://blog.modelcontextprotocol.io/index.xml', 'mcp'), blog('https://blog.google/products/gemini/rss/', 'gemini'),
+  // 官方博客与更新（没有订阅源，解析页面）
+  page('https://cursor.com/blog', 'cursor'), page('https://cognition.com/blog', 'devin'), page('https://docs.devin.ai/release-notes/overview', 'devin'), page('https://factory.com/news', 'factory'),
+  page('https://www.augmentcode.com/changelog', 'augment'), page('https://www.warp.dev/blog', 'warp'), page('https://kiro.dev/blog/', 'kiro'), page('https://learn.chatgpt.com/docs/changelog', 'codex'),
+  page('https://www.anthropic.com/engineering', 'claude'), page('https://support.claude.com/en/articles/12138966-release-notes', 'claude'), page('https://gemini.google/release-notes/', 'gemini'),
+  page('https://www.genspark.ai/blog', 'genspark'), page('https://flowith.io/blog/', 'flowith'), page('https://skywork.ai/blog', 'skywork'), page('https://openclaw.ai/blog', 'openclaw'),
+  page('https://www.simular.ai/blog', 'simular'), page('https://rork.com/blog', 'rork'), page('https://e2b.dev/resources', 'e2b'), page('https://composio.dev/blog', 'composio'),
+  page('https://mem0.ai/blog', 'mem0'), page('https://dify.ai/blog', 'dify'), page('https://mistral.ai/news/'), page('https://openrouter.ai/blog/'),
+  // GitHub releases：名单内产品的算官方更新，其余算领域订阅源
+  gh('google-gemini/gemini-cli', 'gemini-cli'), gh('sst/opencode', 'opencode'), gh('All-Hands-AI/OpenHands', 'openhands'), gh('cline/cline', 'cline'), gh('browser-use/browser-use', 'browser-use'),
+  gh('langchain-ai/langgraph', 'langgraph'), gh('openai/openai-agents-python', 'openai-agents-sdk'), gh('anthropics/claude-agent-sdk-python', 'claude-agent-sdk'), gh('modelcontextprotocol/modelcontextprotocol', 'mcp'),
+  gh('mem0ai/mem0', 'mem0'), gh('letta-ai/letta', 'letta'), gh('langgenius/dify', 'dify'), gh('zed-industries/zed', 'zed'), gh('vercel/ai', 'ai-sdk'), gh('openclaw/openclaw', 'openclaw'),
+  gh('NousResearch/hermes-agent', 'hermes-agent'), gh('trycua/cua', 'cua'), gh('microsoft/playwright-mcp', 'mcp'),
+  gh('block/goose'), gh('RooCodeInc/Roo-Code'), gh('Aider-AI/aider'), gh('continuedev/continue'), gh('microsoft/autogen'), gh('crewAIInc/crewAI'), gh('FoundationAgents/OpenManus'), gh('browserbase/stagehand'),
+  gh('huggingface/smolagents'), gh('google/adk-python'), gh('pydantic/pydantic-ai'), gh('mastra-ai/mastra'), gh('QwenLM/qwen-code'), gh('charmbracelet/crush'), gh('paperclipai/paperclip'), gh('badlogic/pi-mono'), gh('Kilo-Org/kilocode'),
+  // Newsletter、个人博客与媒体
+  ...['https://simonwillison.net/atom/everything/', 'https://news.smol.ai/rss.xml', 'https://importai.substack.com/feed', 'https://www.bensbites.com/feed', 'https://rss.beehiiv.com/feeds/2R3C6Bt5wj.xml',
+    'https://lastweekin.ai/feed', 'https://www.interconnects.ai/feed', 'https://www.oneusefulthing.org/feed', 'https://thezvi.substack.com/feed', 'https://diamantai.substack.com/feed',
+    'https://newsletter.pragmaticengineer.com/feed', 'https://hamel.dev/index.xml', 'https://addyosmani.com/rss.xml', 'https://www.testingcatalog.com/rss/', 'https://the-decoder.com/feed/',
+    'https://techcrunch.com/category/artificial-intelligence/feed/', 'https://www.theverge.com/rss/ai-artificial-intelligence/index.xml', 'https://www.wired.com/feed/tag/ai/latest/rss',
+    'https://nlp.elvissaravia.com/feed', 'https://www.ai-supremacy.com/feed', 'https://thesequence.substack.com/feed', 'https://www.lennysnewsletter.com/feed', 'https://www.seangoedecke.com/rss.xml',
+    'https://martinalderson.com/feed.xml', 'https://newsletter.claudecodemasterclass.com/feed', 'https://steipete.me/rss.xml', 'https://ghuntley.com/rss/', 'https://lucumr.pocoo.org/feed.atom',
+    'https://mitchellh.com/feed.xml', 'https://www.swyx.io/rss.xml', 'https://eugeneyan.com/rss/', 'https://www.qbitai.com/feed', 'https://www.leiphone.com/feed', 'https://quaily.com/op7418/feed/atom',
+    'https://baoyu.io/feed.xml', 'https://www.techmeme.com/feed.xml', 'https://lobste.rs/t/ai.rss'].map((u) => feed(u)),
+  // 新品发现
+  feed('https://www.producthunt.com/feed?category=artificial-intelligence', '', 'Product Hunt · AI 类目'), feed('https://mshibanami.github.io/GitHubTrendingRSS/daily/all.xml', '', 'GitHub Trending · 每日'),
+  feed('https://hnrss.org/frontpage?points=200', '', 'Hacker News · 首页高分'),
+  // 播客与 YouTube
+  feed('https://feeds.megaphone.fm/nopriors', '', 'No Priors（播客）'), feed('https://changelog.com/practicalai/feed', '', 'Practical AI（播客）'),
+  yt('UCXZCJLdBC09xxGZ6gcdrc6A', 'OpenAI'), yt('UCrDwWp7EBBv4NwvScIpBDOA', 'Anthropic'), yt('UCP7jMXSY2xbc3KCAE0MHQ-A', 'Google DeepMind'), yt('UCcefcZRL2oaA_uBNeo5UOWg', 'Y Combinator'),
+  yt('UCawZsQWqfGSbCI5yjkdVkTA', 'Matthew Berman'), yt('UCNJ1Ymd5yFuUPtn21xtRbbw', 'AI Explained'), yt('UCbRP3c757lWg9M-U7TyEkXA', 'Theo - t3.gg'), yt('UCXl4i9dYBrFOabk0xGmbkRA', 'Dwarkesh Patel'),
+  // Google News 关键词：没有自己社区的产品
+  news('"Meta Muse" agent', 'meta-muse'), news('"OpenAI dots"', 'openai-dots'), news('"Gemini Spark"', 'gemini-spark'), news('"Grok Bot" xAI', 'grok-bot'), news('"Manus Cue"', 'manus-cue'),
+  news('"Alexa+" agent', 'alexa-plus'), news('"Hark" AI assistant', 'hark'), news('Instinct AI agent startup', 'instinct'), news('"Poke" AI assistant', 'poke'), news('"personal agent" AI'),
+  news('"OpenClaw"', 'openclaw'), news('"Hermes Agent"', 'hermes-agent'), news('"Genspark"', 'genspark'), news('"Claude Cowork"', 'claude'), news('"ChatGPT agent"', 'chatgpt'),
+];
+DEFAULT_SOURCES.push(...V4_SOURCES);
+
 /**
  * 预算。月度：monthly_cap_usd 是总闸，到了就只留自家产品的采集、停掉打标；competitor_stop_usd 到了先停竞品与领域的付费采集。
  * 当日：x_daily_usd / bd_daily_usd 是竞品与领域每天能花在 X 官方接口 / Bright Data 上的钱，预算分配器按它给各付费源分当日额度，采集时再封一次顶。
  * x_accounts_via_bd：1 = X 官号走 Bright Data，0 = 全部回到 X 官方接口（Bright Data 出问题时不用发版就能切回去）。
  */
-// 注意 DEFAULT_SOURCES 的 id 由位置计数器生成，往中间插一条会让后续 id 整体错位，只能往末尾加。
 export const DEFAULT_BUDGET: Budget = {
   monthly_cap_usd: 45, competitor_stop_usd: 40, x_daily_usd: 0.3, bd_daily_usd: 0.4, x_accounts_via_bd: 1,
   x_price_per_post: 0.005, bd_price_per_1k: 1.5, llm_in_per_1m: 0.15, llm_out_per_1m: 0.6, llm_cache_in_per_1m: 0.003,
@@ -107,4 +256,6 @@ export const DEFAULT_BUDGET: Budget = {
 
 /** 领域词：规则预筛用，正文 / 标题 / 社区里一个都不含的 Reddit / YouTube / 订阅源内容不送模型。产品别名会在运行时并进来。 */
 export const DOMAIN_TERMS = ['vibe cod', 'vibecod', 'app builder', 'ai builder', 'no-code', 'nocode', 'no code', 'low-code', 'lowcode', 'website builder', 'site builder',
-  'generate an app', 'build an app', 'build apps', 'build a saas', 'ai coding', 'coding agent', 'ai agent', 'copilot', 'codex', 'text to app', 'prompt to app', 'ai generated app', 'ai website'];
+  'generate an app', 'build an app', 'build apps', 'build a saas', 'ai coding', 'coding agent', 'ai agent', 'subagent', 'multiagent', 'multi-agent', 'copilot', 'codex', 'text to app', 'prompt to app', 'ai generated app', 'ai website',
+  // 2026-10 范围扩到 Agent 全赛道
+  'agent', 'llm', 'mcp', 'chatgpt', 'openai', 'anthropic', 'claude', 'gemini', 'computer use', 'ai assistant', 'ai model', '智能体', '大模型'];

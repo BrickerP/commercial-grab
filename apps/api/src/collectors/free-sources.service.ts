@@ -10,8 +10,6 @@ import { newRunId, sha1 } from '../common/util';
 import { fromFeedEntry, fromHn, type FeedEntry } from '../mentions/normalize';
 import { StoreService } from '../mentions/store.service';
 import type { Mention } from '../mentions/types';
-import { DOMAIN_TERMS } from '../strategy/defaults';
-import { StrategyService } from '../strategy/strategy.service';
 
 const UA = 'medo-radar/0.2 (+https://medo.dev; internal product research)';
 const BROWSER_UA = 'Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/128 Safari/537.36';
@@ -150,7 +148,7 @@ function extractHeadingEntries(url: string, body: string): FeedEntry[] {
 
 @Injectable()
 export class FreeSourcesService {
-  constructor(private readonly store: StoreService, private readonly strategy: StrategyService) {}
+  constructor(private readonly store: StoreService) {}
 
   private async hnHits(q: string, f: Fetcher, days = 3): Promise<any[]> {
     const since = Math.floor(Date.now() / 1000) - days * 86400;
@@ -253,12 +251,5 @@ export class FreeSourcesService {
     if (s.type === 'producthunt') { const r = await f(PH_FEED, { 'User-Agent': UA }); if (!r.ok) throw new Error(`Product Hunt ${r.status}`); return phEntries(await parseFeed(await r.text())).slice(0, cap).map((e) => fromFeedEntry(e, 'producthunt', '', '', 'longform', 'sample', 'producthunt')); }
     if (s.type === 'changelog' || s.type === 'feed') return this.toMentions(s, (await this.fetchEntries(s, f)).slice(0, cap), 'sample');
     throw new Error(`不支持试抓 ${s.type}`);
-  }
-
-  /** 领域词 + 产品别名：规则预筛用。 */
-  async terms(): Promise<string[]> {
-    const out = new Set(DOMAIN_TERMS);
-    for (const p of await this.strategy.products(false)) { out.add(p.name); out.add(p.label.toLowerCase()); for (const a of p.aliases) out.add(a.toLowerCase()); }
-    return [...out].filter((t) => t.length >= 3);
   }
 }

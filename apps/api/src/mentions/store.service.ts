@@ -5,6 +5,9 @@ import { chDate, esc } from '../common/util';
 import { TaskContext } from '../tasks/task-context';
 import { labelRow, mentionKey, mentionRow, type Label, type Mention } from './types';
 
+/** 换打标提示词后只重洗近几天的内容 */
+export const RELABEL_DAYS = 7;
+
 @Injectable()
 export class StoreService {
   constructor(readonly db: ClickHouseService, private readonly ctx: TaskContext) {}
@@ -78,17 +81,23 @@ export class StoreService {
     return this.db.insert('labels', labels.map((l) => ({ ...labelRow(l), judged_at: now })));
   }
 
-  /** 还没有（该提示词版本）标签的提及。换提示词版本后全部历史会重新排队，这就是「重洗」。 */
+  /**
+   * 待打标的提及：还没有任何标签的；以及标签是旧提示词版本、且发布在近 RELABEL_DAYS 天内的（这就是「重洗」）。
+   * 重洗只洗近几天：简报与话题的窗口是 7 天，再早的内容重判一遍只花钱、不改变任何页面上看得到的东西（全量约 2 万条）。
+   */
+  private pendingSql(promptVersion?: string): string {
+    const relabel = promptVersion ? ` OR (l.pv != '${esc(promptVersion)}' AND m.published_at >= now() - INTERVAL ${RELABEL_DAYS} DAY)` : '';
+    return `FROM ${this.d}.mentions AS m
+      LEFT JOIN (SELECT platform, external_id, argMax(prompt_version, judged_at) AS pv FROM ${this.d}.labels GROUP BY platform, external_id) AS l
+        ON l.platform = m.platform AND l.external_id = m.external_id
+      WHERE l.pv = ''${relabel}`;
+  }
   async unlabeled(limit = 200, promptVersion?: string): Promise<Row[]> {
-    const cond = promptVersion ? ` AND prompt_version = '${esc(promptVersion)}'` : '';
     return this.db.query(`
       SELECT m.platform AS platform, m.external_id AS external_id, m.kind AS kind, m.brand_hint AS brand_hint, m.keyword AS keyword, m.source_id AS source_id,
              m.author AS author, m.title AS title, m.text AS text, m.url AS url, m.lang AS lang, m.community AS community,
              m.metrics AS metrics, m.published_at AS published_at
-      FROM ${this.d}.mentions AS m
-      LEFT JOIN (SELECT platform, external_id, 1 AS has FROM ${this.d}.labels WHERE 1=1${cond} GROUP BY platform, external_id) AS l
-        ON l.platform = m.platform AND l.external_id = m.external_id
-      WHERE l.has = 0 OR l.has IS NULL
+      ${this.pendingSql(promptVersion)}
       ORDER BY m.published_at DESC
       LIMIT ${Math.trunc(limit)}`);
   }
@@ -108,10 +117,7 @@ export class StoreService {
       LIMIT 20000`);
   }
   async unlabeledCount(promptVersion?: string): Promise<number> {
-    const cond = promptVersion ? ` WHERE prompt_version = '${esc(promptVersion)}'` : '';
-    const r = await this.db.queryOne<{ c: number | string }>(`SELECT count() AS c FROM ${this.d}.mentions AS m
-      LEFT JOIN (SELECT DISTINCT platform, external_id, 1 AS h FROM ${this.d}.labels${cond}) AS l ON l.platform = m.platform AND l.external_id = m.external_id
-      WHERE l.h = 0 OR l.h IS NULL`);
+    const r = await this.db.queryOne<{ c: number | string }>(`SELECT count() AS c ${this.pendingSql(promptVersion)}`);
     return Number(r.c);
   }
 }

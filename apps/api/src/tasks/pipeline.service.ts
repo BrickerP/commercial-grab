@@ -15,6 +15,7 @@ import { DigestService } from '../digest/digest.service';
 import { LabelingService } from '../labeling/labeling.service';
 import { LlmService } from '../llm/llm.service';
 import { StoreService } from '../mentions/store.service';
+import { SEED_BATCH } from '../strategy/defaults';
 import type { Mention } from '../mentions/types';
 import { ReviewService } from '../review/review.service';
 import { SourceStateService } from '../sources/source-state.service';
@@ -77,6 +78,18 @@ export class PipelineService {
     return res;
   }
 
+  /**
+   * 出厂名单每个批次在每个环境只自动补一次，在定时任务开始之前做完。
+   * 必须抢在第一轮打标之前：提示词换版会让近 7 天的内容重新打标，名单没补齐就打，新产品的内容会按旧名单落成「其他」，而且已是新版本、不会再重打。
+   * 之后人删掉的不会被加回来；需要重补时手动运行 seed_defaults。
+   */
+  async seedOnce(): Promise<Record<string, unknown>> {
+    if ((await this.store.getState<{ at?: string }>('seed', SEED_BATCH, {})).at) return { skipped: 'already seeded' };
+    const out = await this.step('seed_defaults', 'boot', { batch: SEED_BATCH }, () => this.strategy.seedDefaults('system'));
+    if (!('error' in out)) await this.store.setState('seed', SEED_BATCH, { at: new Date().toISOString() });
+    return out;
+  }
+
   async redditRun(comments: boolean, trigger = 'schedule'): Promise<Record<string, unknown>> {
     return { collect: await this.step('collect_reddit', trigger, { comments }, async () => this.collectReddit(await this.strategy.sources(), comments)) };
   }
@@ -84,6 +97,7 @@ export class PipelineService {
   async hourly(trigger = 'schedule'): Promise<Record<string, unknown>> {
     const out: Record<string, unknown> = {};
     await this.syncLlmPrice();
+    await this.seedOnce();   // 启动时没补成（库抖了一下）就在这里再试：打标要用上补齐后的名单；补过了只多读一次状态
     out.collect = await this.step('collect_hourly', trigger, {}, async () => {
       const sources = await this.strategy.sources(true, 'hourly');
       const r = await this.collectSources(sources);
@@ -98,6 +112,7 @@ export class PipelineService {
   async daily(trigger = 'schedule'): Promise<Record<string, unknown>> {
     const out: Record<string, unknown> = {};
     await this.syncLlmPrice();
+    await this.seedOnce();   // 启动时没补成（库抖了一下）就在这里再试：打标要用上补齐后的名单；补过了只多读一次状态
     out.collect = await this.step('collect_daily', trigger, {}, async () => {
       const sources = await this.strategy.sources(true, 'daily');
       return this.collectSources(sources);
@@ -110,6 +125,7 @@ export class PipelineService {
   async morning(trigger = 'schedule'): Promise<Record<string, unknown>> {
     const out: Record<string, unknown> = {};
     await this.syncLlmPrice();
+    await this.seedOnce();   // 启动时没补成（库抖了一下）就在这里再试：打标要用上补齐后的名单；补过了只多读一次状态
     // 早上先把夜里到的快照收掉再写简报
     out.collect = await this.step('collect_hourly', trigger, { morning: true }, async () => ({ bd_collect: await safe(() => this.bd.collect()) }));
     out.label = await this.step('label', trigger, {}, () => this.labeling.labelPending());
@@ -127,6 +143,7 @@ export class PipelineService {
   async runOne(kind: string, by: string, params: Record<string, unknown> = {}, opts: { detached?: boolean } = {}): Promise<{ run_id: string; output: unknown; detached?: boolean }> {
     const trigger = `manual:${by}`;
     await this.syncLlmPrice();
+    await this.seedOnce();   // 启动时没补成（库抖了一下）就在这里再试：打标要用上补齐后的名单；补过了只多读一次状态
     const run = <T>(fn: () => Promise<T>) => this.tasks.run(kind, trigger, params, fn, opts);
     switch (kind) {
       case 'collect_hourly': return run(async () => { const r = await this.collectSources(await this.strategy.sources(true, 'hourly')); r.bd_collect = await safe(() => this.bd.collect()); return r; });
@@ -156,6 +173,7 @@ export class PipelineService {
         return out;
       });
       case 'source_state': return run(() => this.sourceState.refresh());
+      case 'seed_defaults': return run(() => this.strategy.seedDefaults(by));
       case 'audit': return run(() => this.review.audit(params.days ? Number(params.days) : 2, params.sample ? Math.min(60, Number(params.sample)) : 20));
       case 'pipeline': return run(async () => ({ label: await this.labeling.labelPending(), cluster: await this.topics.clusterPending() }));
       default: throw new Error(`未知任务 ${kind}`);

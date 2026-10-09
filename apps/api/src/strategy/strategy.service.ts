@@ -2,20 +2,20 @@
 // 提案（proposals）：复盘 Agent 或人提出的改动，批准时通过 applyChanges 落成新版本。
 // Agent 只能自己批准 autoApplyRule 认下的几类低风险改动（见 review.service），其余一律等人批。
 import { Inject, Injectable } from '@nestjs/common';
-import { PRODUCT_TIERS, PRODUCT_TIER_LABEL, PROMPT_FILES, PROMPT_NAMES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type Change, type Product, type ProductTier, type Proposal, type Source, type Strategy, type StrategyKey, type StrategyVersion } from '@medo-radar/shared';
+import { TRACKS, TRACK_LABEL, PROMPT_FILES, PROMPT_NAMES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type Change, type Product, type Proposal, type Source, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc, newRunId } from '../common/util';
 import { APP_CONFIG, type AppConfig } from '../config/config';
-import { DEFAULT_BUDGET, DEFAULT_PRODUCTS, DEFAULT_SOURCES, TIER_SEED } from './defaults';
+import { DEFAULT_BUDGET, DEFAULT_PRODUCTS, DEFAULT_SOURCES, LEGACY_PRODUCTS, TRACK_SEED, V4_SOURCES } from './defaults';
 
 export { PROMPT_FILES };
 
 export const ProductSchema = z.object({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/), label: z.string().min(1).max(60), is_own: z.boolean().default(false), enabled: z.boolean().default(true),
-  tier: z.enum(PRODUCT_TIERS).default('reference'),
+  track: z.enum(TRACKS).default('app_builder'),
   aliases: z.array(z.string().min(1).max(60)).default([]), website: z.string().max(200).default(''), note: z.string().max(500).default(''),
 });
 export const SourceSchema = z.object({
@@ -24,9 +24,35 @@ export const SourceSchema = z.object({
   schedule: z.enum(['hourly', 'daily']).default('daily'), note: z.string().max(500).default(''), added_by: z.string().max(64).default(''), added_at: z.string().max(32).default(''),
 });
 const REQUIRED_PARAM: Record<string, string | null> = { x_search: 'query', x_account: 'handle', reddit_subreddit: 'subreddit', reddit_keyword: 'keyword', hn_query: 'query', feed: 'url', changelog: 'url', producthunt: null };
-/** 分层是后加的字段：存量策略的快照里没有，按出厂值补上（认不出的按参考），不用改库也不用人工重存一次。 */
-export function withTierDefaults(products: Product[]): Product[] {
-  return products.map((p) => (p.tier ? p : { ...p, tier: TIER_SEED[p.name] ?? 'reference' }));
+/**
+ * 赛道是后加的字段：存量策略的快照里没有（只有更早的 tier：竞品 / 相邻 / 参考），按出厂值补上；
+ * 出厂值里也没有的，参考类归 Coding Agent（当时的参考类都是编码工具），其余归应用生成。不用改库也不用人工重存一次。
+ */
+export function withTrackDefaults(products: Product[]): Product[] {
+  return products.map((p) => {
+    if ((TRACKS as readonly string[]).includes(p.track)) return p;
+    const { tier, ...rest } = p as Product & { tier?: string };
+    return { ...rest, track: TRACK_SEED[p.name] ?? (tier === 'reference' ? 'coding_agent' : 'app_builder') };
+  });
+}
+
+/** 写入路径用：只给没写赛道的产品补出厂值；写了的原样交给 schema 校验（写错要报错，不能悄悄改成别的）。 */
+function fillTrack<T>(p: T): T {
+  if (!p || typeof p !== 'object' || (p as { track?: unknown }).track) return p;
+  return withTrackDefaults([p as unknown as Product])[0] as unknown as T;
+}
+
+/**
+ * 判断两个信息源是不是同一个：类型 + 规范化后的关键参数。
+ * 采集器对写法是宽容的（@handle、r/社区、带不带 www 都认），所以这里也要抹平，否则同一个账号会被当成两个源各抓一遍。
+ * 订阅源与更新页按地址比，不分类型：同一个地址登记成两种类型会各入库一份。
+ */
+export function sourceKey(s: Source): string {
+  const v = (k: string) => String(s.params[k] ?? '').trim().toLowerCase();
+  if (s.type === 'x_account') return `x_account|${v('handle').replace(/^@/, '')}`;
+  if (s.type === 'reddit_subreddit') return `reddit_subreddit|${v('subreddit').replace(/^\/?r\//, '')}`;
+  if (s.type === 'feed' || s.type === 'changelog') return `url|${v('url').replace(/^https?:\/\/(www\.)?/, '').replace(/\/+$/, '')}`;
+  return `${s.type}|${Object.keys(s.params).sort().map((k) => v(k)).join('|')}`;
 }
 
 export function validateSource(s: Source): string | null {
@@ -59,7 +85,7 @@ export class StrategyService {
       await this.initOnce;
       return s;
     }
-    const s: Strategy = { products: withTierDefaults(got.products), sources: got.sources, budget: { ...DEFAULT_BUDGET, ...got.budget }, prompts: got.prompts ?? {} };
+    const s: Strategy = { products: withTrackDefaults(got.products), sources: got.sources, budget: { ...DEFAULT_BUDGET, ...got.budget }, prompts: got.prompts ?? {} };
     this.cache = { at: Date.now(), s };
     return s;
   }
@@ -81,10 +107,10 @@ export class StrategyService {
 
   /** 提示词里 {{PRODUCTS}} 的渲染。打标与评测必须用同一份写法，否则评出来的差异里混着名单格式的差异。 */
   async productLines(): Promise<string> {
-    return (await this.products(false)).map((p) => `- ${p.name}：${p.label}${p.is_own ? '（我们自己）' : `（${PRODUCT_TIER_LABEL[p.tier]}）`}，别名 ${p.aliases.join(' / ') || '无'}`).join('\n');
+    return (await this.products(false)).map((p) => `- ${p.name}：${p.label}（${TRACK_LABEL[p.track]}${p.is_own ? '，我们自己' : ''}），别名 ${p.aliases.join(' / ') || '无'}`).join('\n');
   }
-  /** 产品 slug → 分层。名单外的 brand 用 tierOfBrand 兜底。 */
-  async tierMap(): Promise<Map<string, ProductTier>> { return new Map((await this.products(false)).map((p) => [p.name, p.tier])); }
+  /** 产品 slug → 赛道。名单外的 brand 用 shared 的 trackOf 兜底。 */
+  async trackMap(): Promise<Map<string, Track>> { return new Map((await this.products(false)).map((p) => [p.name, p.track])); }
 
   promptDefault(name: string): string {
     const file = (PROMPT_FILES as Record<string, string | undefined>)[name];
@@ -105,7 +131,8 @@ export class StrategyService {
   // ---------- 写 ----------
   private validate(key: StrategyKey, value: unknown): unknown {
     if (key === 'products') {
-      const v = z.array(ProductSchema).parse(value);
+      // 早于赛道功能的客户端或提案写进来的产品没有 track：先按出厂值补，不让它们静默落成应用生成；写了但写错的照常报错
+      const v = z.array(ProductSchema).parse(Array.isArray(value) ? value.map(fillTrack) : value);
       if (new Set(v.map((p) => p.name)).size !== v.length) throw new Error('产品 slug 重复');
       if (v.filter((p) => p.is_own).length !== 1) throw new Error('必须且只能有一个 is_own 的产品');
       return v;
@@ -182,6 +209,24 @@ export class StrategyService {
     return this.writeAll(by, async () => ({ next: { ...s, budget: { ...DEFAULT_BUDGET, ...s.budget }, prompts: s.prompts ?? {} }, keys: STRATEGY_KEYS, reason: reason || `回滚到第 ${version} 版` }));
   }
 
+  /**
+   * 把 2026-10 范围扩大时新增的产品与信息源补进当前策略（一次策略版本，可回滚）。
+   * 线上策略只在第一次启动时从出厂值生成，之后出厂值的改动不会自己过去。
+   * 只补这一批新增的：更早的出厂项线上没有，就是人删掉的，不加回来。
+   * 产品按 slug 对齐；信息源按「类型 + 规范化后的关键参数」对齐（见 sourceKey），线上已经有的（哪怕 id 不同、被人停用了）不会重复加，也不会被重新启用。
+   */
+  async seedDefaults(by: string): Promise<{ version: number | null; products: string[]; sources: string[] }> {
+    const cur = await this.get();
+    const haveP = new Set(cur.products.map((p) => p.name));
+    const haveS = new Set(cur.sources.map(sourceKey)), haveId = new Set(cur.sources.map((s) => s.id));
+    const products = DEFAULT_PRODUCTS.filter((p) => !LEGACY_PRODUCTS.has(p.name) && !haveP.has(p.name));
+    const sources = V4_SOURCES.filter((s) => !haveS.has(sourceKey(s)) && !haveId.has(s.id));
+    const added = { products: products.map((p) => p.name), sources: sources.map((s) => s.id) };
+    if (!products.length && !sources.length) return { version: null, ...added };
+    const version = await this.setMany({ products: [...cur.products, ...products], sources: [...cur.sources, ...sources] }, by, `补齐出厂名单：新增 ${products.length} 个产品、${sources.length} 个信息源`);
+    return { version, ...added };
+  }
+
   /** 把一组改动套到当前策略上（不落库），供预览与批准共用。 */
   async preview(changes: Change[]): Promise<{ next: Strategy; keys: StrategyKey[] }> {
     const cur = await this.get();
@@ -205,7 +250,7 @@ export class StrategyService {
             if (list.some((x) => idOf(x) === s.id)) throw new Error(`信息源 ${s.id} 已存在`);
             list.push(s);
           } else {
-            const p = ProductSchema.parse({ name: c.id, ...v });
+            const p = ProductSchema.parse(fillTrack({ name: c.id, ...v }));
             if (list.some((x) => idOf(x) === p.name)) throw new Error(`产品 ${p.name} 已存在`);
             list.push(p);
           }

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { api } from './api';
+import { api, type Track } from './api';
 
 /** 产品名单（展示名）：走轻量的 /api/meta，首屏不用拉整份策略。 */
 export function useProducts() {
@@ -10,6 +10,12 @@ export function useProducts() {
 export function useSources(enabled = true) {
   const q = useQuery({ queryKey: ['strategy'], queryFn: api.strategy, staleTime: 5 * 60_000, enabled });
   return { sources: q.data?.sources ?? [] };
+}
+/** 产品 slug → 赛道；名单外的产品没有。 */
+export function useProductTrack(): (slug: string) => Track | undefined {
+  const { products } = useProducts();
+  const map = new Map(products.map((p) => [p.name, p.track]));
+  return (slug: string) => map.get(slug);
 }
 /** 产品 slug → 展示名，未知的原样显示。 */
 export function useProductLabel(): (slug: string) => string {

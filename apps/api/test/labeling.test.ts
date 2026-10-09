@@ -10,11 +10,11 @@ import { stripTags } from '../src/common/util';
 import { decodeEntities } from '@medo-radar/shared';
 import { SessionService } from '../src/http/session.service';
 import { FIRST_RUN_HOURS, SEARCH_WINDOW_HOURS, XClient, XService, isOwnThread, staleSinceId, xQuery, type XApi } from '../src/collectors/x.service';
-import { capImpact, isOfficialSource, LabelBatchSchema, LabelingService, RULE_MODEL, rulePrefilter, toLabel } from '../src/labeling/labeling.service';
-import { isPublicHttpsUrl, AUTO_ADD_MAX_SPEND_RATIO, AUTO_APPLY_MAX, AUTO_DISABLE_MIN_LABELED, AUTO_NARROW_MIN_LABELED, HOT_MIN_REACH, REFERENCE_MAX, VALUE_MIN, autoApplyRule, narrowsQuery, queryClauses, queryFilters, rawClauses, reachScore, tierOfBrand, tierWeight, valueScore, type AutoApplyCtx } from '@medo-radar/shared';
-import { quota } from '../src/digest/digest.service';
-import { TIER_SEED } from '../src/strategy/defaults';
-import { withTierDefaults } from '../src/strategy/strategy.service';
+import { capImpact, isOfficialSource, LabelBatchSchema, LabelingService, RULE_MODEL, rulePrefilter, termIn, toLabel } from '../src/labeling/labeling.service';
+import { isPublicHttpsUrl, AUTO_ADD_MAX_SPEND_RATIO, AUTO_APPLY_MAX, AUTO_DISABLE_MIN_LABELED, AUTO_NARROW_MIN_LABELED, HOT_MIN_REACH, TRACKS, TRACK_SLOTS, VALUE_MIN, trackOf, type Track, autoApplyRule, narrowsQuery, queryClauses, queryFilters, rawClauses, reachScore, valueScore, type AutoApplyCtx } from '@medo-radar/shared';
+import { spread } from '../src/digest/digest.service';
+import { DEFAULT_PRODUCTS, DEFAULT_SOURCES, TRACK_SEED, V4_SOURCES } from '../src/strategy/defaults';
+import { validateSource, withTrackDefaults } from '../src/strategy/strategy.service';
 import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
 import { StrategyService } from '../src/strategy/strategy.service';
@@ -64,44 +64,65 @@ test('热度分按数量级分档，价值分低于阈值的不进首页', () =>
   expect(valueScore({ useful: true, impact: 9, reach: 6, source_role: 'promo' })).toBe(0);
 });
 
-test('产品分层：竞品加分、参考不加分，名单外的按领域/参考兜底', () => {
-  // MeDo 做的是「一句话生成应用」，所以生成类产品是竞品，编码 Agent / IDE 只是参考
-  expect(TIER_SEED.lovable).toBe('competitor');
-  expect(TIER_SEED.replit).toBe('competitor');
-  expect(TIER_SEED.webflow).toBe('adjacent');
-  expect(TIER_SEED.cursor).toBe('reference');
-  expect(TIER_SEED['claude-code']).toBe('reference');
-  expect(tierWeight('competitor')).toBe(2);
-  expect(tierWeight('adjacent')).toBe(1);
-  expect(tierWeight('reference')).toBe(0);
-  expect(tierWeight(undefined)).toBe(0);
-  const byName = new Map([['lovable', 'competitor' as const], ['cursor', 'reference' as const]]);
-  expect(tierOfBrand('lovable', byName)).toBe('competitor');
-  expect(tierOfBrand('industry', byName)).toBe('adjacent');   // 领域整体按相邻
-  expect(tierOfBrand('某个新产品', byName)).toBe('reference'); // 没归类的新产品不该挤掉竞品
-  // 同样的内容，竞品排在参考前面；分层只加分，不放宽热点门槛
+test('赛道：名单内的产品跟产品走，名单外的用模型判的，旧标签归应用生成；价值分不按赛道加权', () => {
+  expect(TRACK_SEED.lovable).toBe('app_builder');
+  expect(TRACK_SEED.manus).toBe('general_agent');
+  expect(TRACK_SEED['manus-cue']).toBe('personal_agent');   // 同一家公司的常驻型产品单独归类
+  expect(TRACK_SEED['claude-code']).toBe('coding_agent');
+  expect(TRACK_SEED.claude).toBe('general_agent');
+  const byName = new Map<string, Track>([['lovable', 'app_builder'], ['manus-cue', 'personal_agent']]);
+  expect(trackOf('manus-cue', 'general_agent', byName)).toBe('personal_agent');   // 模型判错也以名单为准
+  expect(trackOf('other', 'infra', byName)).toBe('infra');
+  expect(trackOf('industry', 'coding_agent', byName)).toBe('coding_agent');
+  expect(trackOf('other', '', byName)).toBe('app_builder');                       // 改版前的旧标签
+  expect(trackOf('other', '乱写的', byName)).toBe('app_builder');
   const same = { useful: true, impact: 4, reach: 2, source_role: 'user' };
-  expect(valueScore({ ...same, tier: 'competitor' })).toBeGreaterThan(valueScore({ ...same, tier: 'reference' }));
-  expect(valueScore({ useful: true, impact: 2, reach: 0, source_role: 'user', tier: 'competitor' })).toBeLessThan(VALUE_MIN + 2);
+  expect(valueScore({ ...same, own: true })).toBe(valueScore(same) + 2);          // 只有谈到我们自己的加分
+  // 出厂名单里每个产品都有赛道，slug 不重复
+  expect(DEFAULT_PRODUCTS.every((p) => TRACK_SEED[p.name] === p.track)).toBe(true);
+  expect(new Set(DEFAULT_PRODUCTS.map((p) => p.name)).size).toBe(DEFAULT_PRODUCTS.length);
+  for (const tr of TRACKS) expect(DEFAULT_PRODUCTS.filter((p) => p.track === tr).length).toBeGreaterThanOrEqual(10);
 });
 
-test('配额：参考类最多占 N 条，名额没用完时后面的照常补进来', () => {
-  const rows = [{ t: 'r', i: 1 }, { t: 'r', i: 2 }, { t: 'r', i: 3 }, { t: 'c', i: 4 }, { t: 'r', i: 5 }, { t: 'c', i: 6 }];
-  const ref = (x: { t: string }) => x.t === 'r';
-  expect(quota(rows, ref, 2, 4).map((x) => x.i)).toEqual([1, 2, 4, 6]);      // 第 3 条参考类被跳过，竞品补上
-  expect(quota(rows, ref, 0, 3).map((x) => x.i)).toEqual([4, 6]);            // 配额为 0 时参考类全不进
-  expect(quota(rows, ref, 9, 3).map((x) => x.i)).toEqual([1, 2, 3]);         // 配额够大时就是普通截断
-  expect(quota([], ref, 2, 5)).toEqual([]);
-  expect(REFERENCE_MAX).toEqual({ topics: 2, events: 3, learnables: 2 });
+test('出厂信息源：id 唯一且合规，归属的产品都在名单里，页面与订阅源都是公网 https 地址', () => {
+  expect(new Set(DEFAULT_SOURCES.map((s) => s.id)).size).toBe(DEFAULT_SOURCES.length);
+  const names = new Set(DEFAULT_PRODUCTS.map((p) => p.name));
+  for (const s of DEFAULT_SOURCES) {
+    expect(s.id).toMatch(/^[a-z0-9][a-z0-9_-]{0,60}$/);
+    expect(s.product === '' || names.has(s.product)).toBe(true);
+    expect(validateSource(s)).toBe(null);
+    if (s.type === 'feed' || s.type === 'changelog') expect(isPublicHttpsUrl(s.params.url)).toBe(true);
+  }
+  // 同一个地址 / 账号 / 社区不重复登记
+  const key = (s: (typeof DEFAULT_SOURCES)[number]) => `${s.type}|${Object.values(s.params).join('|').toLowerCase().replace(/\/+$/, '')}`;
+  expect(new Set(DEFAULT_SOURCES.map(key)).size).toBe(DEFAULT_SOURCES.length);
+  expect(V4_SOURCES.filter((s) => s.type === 'x_account').length).toBeGreaterThanOrEqual(35);
+  expect(V4_SOURCES.every((s) => s.type !== 'x_search')).toBe(true);   // 新赛道不加按条计费的关键词搜索
 });
 
-test('分层上线前存下来的策略：读出来时按出厂值补分层，已有的不动', () => {
-  const legacy = [{ name: 'lovable' }, { name: 'cursor' }, { name: 'webflow' }, { name: '某个没见过的' }, { name: 'bolt', tier: 'reference' }]
-    .map((p) => ({ label: p.name, is_own: false, enabled: true, aliases: [], website: '', note: '', ...p })) as Parameters<typeof withTierDefaults>[0];
-  expect(withTierDefaults(legacy).map((p) => [p.name, p.tier])).toEqual([
-    ['lovable', 'competitor'], ['cursor', 'reference'], ['webflow', 'adjacent'], ['某个没见过的', 'reference'],
-    ['bolt', 'reference'],   // 人工改过的分层不会被出厂值盖掉
+test('在赛道之间摊开：有内容的赛道先保底，单条赛道不超过上限，保持原排序', () => {
+  const row = (i: number, t: Track) => ({ i, t });
+  const rows = [row(1, 'coding_agent'), row(2, 'coding_agent'), row(3, 'coding_agent'), row(4, 'coding_agent'), row(5, 'app_builder'), row(6, 'coding_agent'), row(7, 'personal_agent'), row(8, 'infra')];
+  const of = (x: { t: Track }) => x.t;
+  // 6 个名额：编码工具最多 3 条，排在后面的三条赛道各保底 1 条
+  expect(spread(rows, of, { min: 1, max: 3 }, 6).map((x) => x.i)).toEqual([1, 2, 3, 5, 7, 8]);
+  // 名额很少时保底优先：每条有内容的赛道 1 条
+  expect(spread(rows, of, { min: 1, max: 3 }, 4).map((x) => x.i)).toEqual([1, 5, 7, 8]);
+  // 只有一条赛道有内容：上限仍然生效，不为了凑满而放开
+  expect(spread(rows.filter((x) => x.t === 'coding_agent'), of, { min: 1, max: 3 }, 6).map((x) => x.i)).toEqual([1, 2, 3]);
+  expect(spread([], of, { min: 1, max: 3 }, 5)).toEqual([]);
+  expect(TRACK_SLOTS.events.max).toBeGreaterThan(TRACK_SLOTS.events.min);
+});
+
+test('赛道上线前存下来的策略：读出来时按出厂值补赛道，已有的不动，旧的 tier 字段去掉', () => {
+  const legacy = [{ name: 'lovable', tier: 'competitor' }, { name: 'cursor', tier: 'reference' }, { name: 'manus', tier: 'competitor' }, { name: '某个参考类新产品', tier: 'reference' }, { name: '某个没见过的' }, { name: 'bolt', track: 'infra' }]
+    .map((p) => ({ label: p.name, is_own: false, enabled: true, aliases: [], website: '', note: '', ...p })) as unknown as Parameters<typeof withTrackDefaults>[0];
+  const out = withTrackDefaults(legacy);
+  expect(out.map((p) => [p.name, p.track])).toEqual([
+    ['lovable', 'app_builder'], ['cursor', 'coding_agent'], ['manus', 'general_agent'], ['某个参考类新产品', 'coding_agent'], ['某个没见过的', 'app_builder'],
+    ['bolt', 'infra'],   // 人工改过的赛道不会被出厂值盖掉
   ]);
+  expect(out.every((p) => !('tier' in p) || p.name === 'bolt')).toBe(true);
 });
 
 test('label schema is lenient and toLabel maps aliases', () => {
@@ -295,7 +316,7 @@ describe('低风险提案自动落地的判据', () => {
     expect(rule([{ key: 'sources', op: 'update', id: 's3', value: { enabled: true } }])).toBe(null);       // 重新启用
     expect(rule([{ key: 'sources', op: 'remove', id: 's1' }])).toBe(null);
     expect(rule([{ key: 'products', op: 'remove', id: 'lovable' }])).toBe(null);
-    expect(rule([{ key: 'products', op: 'update', id: 'lovable', field: 'tier', value: 'reference' }])).toBe(null);
+    expect(rule([{ key: 'products', op: 'update', id: 'lovable', field: 'track', value: 'infra' }])).toBe(null);
     expect(rule([{ key: 'budget', op: 'update', field: 'x_price_per_post', value: 0.001 }])).toBe(null);
     expect(rule([{ key: 'prompts', op: 'set', field: 'enrich', value: 'x' }])).toBe(null);
     expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'schedule', value: 'hourly' }])).toBe(null);
@@ -723,4 +744,19 @@ test('sourceErrors finds per-source errors at any depth of a collect task output
   // 步骤级报错：不属于任何源，也要被看见
   expect(stepErrors(out)).toEqual([]);
   expect(stepErrors({ x: { sources: { a: { error: 'e' } } }, bd_collect: { error: 'Unsigned type must not contain -' }, daily: { reddit_comments: { error: 'boom' } } })).toEqual([['bd_collect', 'Unsigned type must not contain -'], ['daily.reddit_comments', 'boom']]);
+});
+
+test('命中词按词首匹配：短词不误伤别的词，复数与词干照常命中', () => {
+  for (const [blob, term] of [['please modify the config', 'dify'], ['enrollment is open', 'llm'], ['i decline the offer', 'cline'], ['recodex', 'codex']]) expect(termIn(blob, term)).toBe(false);
+  for (const [blob, term] of [['ai agents are here', 'agent'], ['vibecoding all day', 'vibecod'], ['r/ai_agents', 'agent'], ['用 dify 搭的', 'dify'], ['try today.ai now', 'today.ai'], ['大模型发布', '大模型'], ['a no-code tool', 'no-code']]) expect(termIn(blob, term)).toBe(true);
+});
+
+test('源本身挂了产品的内容不预筛：产品名是日常词时正文里未必有别的命中词', () => {
+  const rows = [
+    { platform: 'feed', external_id: 'a', title: 'Poke raises $15M', text: '', community: '', brand_hint: 'poke' },
+    { platform: 'feed', external_id: 'b', title: 'Poke raises $15M', text: '', community: '', brand_hint: '' },
+  ];
+  const [keep, rules] = rulePrefilter(rows, ['agent']);
+  expect(keep.map((r) => r.external_id)).toEqual(['a']);
+  expect(rules.map((r) => r.external_id)).toEqual(['b']);
 });
