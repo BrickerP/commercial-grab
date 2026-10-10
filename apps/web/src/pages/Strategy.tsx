@@ -156,7 +156,7 @@ function ProductsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
   const shown = rows.filter((p) => !track || p.track === track).sort((x, y) => TRACKS.indexOf(x.track) - TRACKS.indexOf(y.track));
   return (
     <div>
-      <p className="mb-3 text-sm text-fg-secondary">打标时模型按这份名单识别产品；别名用来做规则预筛和归属。一个产品只归一条赛道，同一家公司的不同产品分开归。名单外的产品会出现在首页的「新冒出来的产品」里，反复出现的由复盘 Agent 提议加入。</p>
+      <p className="mb-3 text-sm text-fg-secondary">打标时模型按这份名单识别产品；别名用来做规则预筛和归属。一个产品只归一条赛道，同一家公司的不同产品分开归。名单外的产品会出现在首页的「新产品」里，反复出现的由复盘 Agent 提议加入。</p>
       <dl className="mb-3 grid gap-x-4 gap-y-1 text-sm text-fg-tertiary sm:grid-cols-2">
         {TRACKS.map((t) => <div key={t}><dt className="inline font-medium text-fg-secondary">{TRACK_LABEL[t]}：</dt> <dd className="inline">{TRACK_HINT[t]}</dd></div>)}
       </dl>

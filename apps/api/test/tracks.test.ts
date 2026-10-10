@@ -58,16 +58,19 @@ describe('赛道改版', () => {
 
   test('简报按赛道摊开，名单外的新产品进新品区，要点可以引用新品的链接', async () => {
     const day = new Date(Date.now() - DAY);
-    const mk = (id: string, brand: string, track: string, o: { products?: string[]; source_id?: string; signal?: string; impact?: number } = {}) => {
-      const m = mention({ platform: 'changelog', external_id: id, title: id, text: `t ${id}`, url: `https://example.com/${id}`, source_id: o.source_id ?? 'changelog-x', published_at: day });
-      return { m, l: label({ platform: 'changelog', external_id: id, relevant: true, useful: true, brand, products: o.products ?? [brand], signal_type: o.signal ?? '产品动作', topic: `topic ${id}`, summary_zh: `sum ${id}`, impact: o.impact ?? 6, source_role: 'official', track, prompt_version: PROMPT_VERSION, model: 'm' }) };
+    const mk = (id: string, brand: string, track: string, o: { products?: string[]; source_id?: string; signal?: string; impact?: number; role?: string } = {}) => {
+      // 用户转述的那条放在 X 上并给足热度：这样它过得了动态的热点门槛，被挡下来只能是因为新产品自己的门槛
+      const platform = o.role === 'user' ? 'x' : 'changelog';
+      const m = mention({ platform, external_id: id, title: id, text: `t ${id}`, url: `https://example.com/${id}`, source_id: o.source_id ?? 'changelog-x', published_at: day, metrics: o.role === 'user' ? { followers: 500_000, likes: 5000 } : {} });
+      return { m, l: label({ platform, external_id: id, relevant: true, useful: true, brand, products: o.products ?? [brand], signal_type: o.signal ?? '产品动作', topic: `topic ${id}`, summary_zh: `sum ${id}`, impact: o.impact ?? 6, source_role: o.role ?? 'official', track, prompt_version: PROMPT_VERSION, model: 'm' }) };
     };
     // 编码工具 8 条（量最大、分最高），其余赛道各 1～2 条；另有一个名单外的新产品被两个来源提到
     const rows = [
       ...Array.from({ length: 8 }, (_, i) => mk(`code-${i}`, ['cursor', 'codex', 'devin', 'amp', 'cline', 'zed', 'warp', 'kiro'][i], '', { impact: 9 })),
       mk('app-1', 'lovable', ''), mk('gen-1', 'manus', ''), mk('per-1', 'openclaw', ''), mk('per-2', 'manus-cue', 'general_agent'), mk('infra-1', 'mcp', ''),
-      mk('new-1', 'other', 'personal_agent', { products: ['wren'], source_id: 'feed-a', impact: 5 }), mk('new-2', 'other', 'personal_agent', { products: ['Wren'], source_id: 'feed-b', impact: 5 }),
-      mk('new-3', 'other', 'infra', { products: ['lovable', 'solo-tool'], source_id: 'feed-a', impact: 5 }),
+      mk('new-1', 'other', 'personal_agent', { products: ['wren'], source_id: 'feed-a', impact: 6 }), mk('new-2', 'other', 'personal_agent', { products: ['Wren'], source_id: 'feed-b', impact: 5 }),
+      mk('new-3', 'other', 'infra', { products: ['lovable', 'Solo-Tool'], source_id: 'feed-a', impact: 5 }),
+      mk('new-4', 'other', 'infra', { products: ['hearsay-tool'], source_id: 'feed-a', impact: 9, role: 'user' }),   // 只有一个用户在转述：不算新产品
       mk('learn-1', 'industry', 'infra', { signal: '可学做法' }),
     ];
     await store.upsertMentions(rows.map((r) => r.m));
@@ -78,10 +81,28 @@ describe('赛道改版', () => {
     expect(byTrack('coding_agent').length).toBeLessThanOrEqual(4);                         // 量最大的赛道占不满版面
     expect(brief.events.find((e) => e.product === 'manus-cue')!.track).toBe('personal_agent');
     expect(brief.learnables[0]).toMatchObject({ track: 'infra' });
-    expect(brief.newcomers!.map((n) => [n.name, n.sources, n.track])).toEqual([['wren', 2, 'personal_agent'], ['solo-tool', 1, 'infra']]);   // 名单内的 lovable 不算新品
+    expect(brief.events.some((e) => e.title === 'topic new-4')).toBe(true);   // 那条用户转述进得了动态（热度够），但不算新产品
+    expect(brief.newcomers!.map((n) => [n.name, n.sources, n.track])).toEqual([['wren', 2, 'personal_agent'], ['Solo-Tool', 1, 'infra']]);   // 名单内的 lovable 不算新品；名字保留原文的写法
     const hl = cleanHighlights([{ text: 'Wren 发布', signal: '产品动作', url: brief.newcomers![0].url, topic_id: undefined }, { text: '编的', signal: '产品动作', url: 'https://nope.example/', topic_id: undefined }], brief);
     expect(hl[0].url).toBe(brief.newcomers![0].url);
     expect(hl[1].url).toBeUndefined();
+  });
+
+  test('首页的动态与做法：官方与报道排在用户转述前面，同档按价值分', async () => {
+    const day = new Date('2026-08-15T05:00:00Z'), at = new Date('2026-08-14T10:00:00Z');   // 用一个没有别的数据的日子
+    const put = async (id: string, role: string, impact: number, metrics: Record<string, number>, signal = '产品动作', brand = 'lovable') => {
+      await store.upsertMentions([mention({ platform: 'x', external_id: id, text: `lovable ${id}`, url: `https://x.com/u/status/${id}`, metrics, published_at: at })]);
+      await store.upsertLabels([label({ platform: 'x', external_id: id, relevant: true, useful: true, brand, signal_type: signal, topic: id, impact, source_role: role, summary_zh: id, model: 'm', prompt_version: PROMPT_VERSION })]);
+    };
+    await put('rank-user-loud', 'user', 5, { followers: 500_000, likes: 5000 }, '产品动作', 'bolt');   // 价值分最高，但是用户转述（换个产品：每个产品最多上 2 条）
+    await put('rank-official-quiet', 'official', 2, {});
+    await put('rank-media', 'media', 4, {});
+    await put('rank-learn-user', 'user', 5, { followers: 500_000, likes: 5000 }, '可学做法');
+    await put('rank-learn-official', 'official', 2, {}, '可学做法');
+    const { brief } = await mod.get(DigestService).brief('daily', day);
+    expect(brief.events.map((e) => e.title)).toEqual(['rank-media', 'rank-official-quiet', 'rank-user-loud']);
+    expect(brief.events.map((e) => e.signal)).toEqual(['产品动作', '产品动作', '产品动作']);
+    expect(brief.learnables.map((l) => l.title)).toEqual(['rank-learn-official', 'rank-learn-user']);
   });
 
   test('补齐出厂名单：只补这一批新增的；已有的（写法不同、被停用的）不重复、不重新启用；更早的出厂项被人删了不加回来', async () => {

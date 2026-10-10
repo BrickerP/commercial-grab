@@ -713,6 +713,30 @@ test('cleanHighlights keeps only references that exist in the brief', () => {
   expect(out).toEqual([{ text: '卡点结论', signal: '卡点', topic_id: 't1' }, { text: '编造的链接', signal: '产品动作' }, { text: '真实链接', signal: '其他', url: 'https://e.example/1' }]);
 });
 
+test('要点的选材：用户反馈最多 1 条且要够多人在说，提到自家的不占名额，不够数时用排在前面的动态补', () => {
+  const topic = (id: string, people: number) => ({ topic_id: id, kind: '卡点', title: id, count: people, people, delta: people, products: [], why: '' });
+  const brief = { headline: '', counts: { total: 0, relevant: 0, useful: 0, cost_usd: 0, sources: 0 }, topics: [topic('few', 2), topic('many', 6), topic('many2', 9)],
+    events: [{ title: 'Base44 上线 Slides', product: 'base44', dt: '2026-10-08', url: 'https://e.example/1', summary: '', signal: '产品动作' }, { title: 'Manus 融资', product: 'manus', dt: '2026-10-08', url: 'https://e.example/2', summary: '', signal: '领域事件' },
+      { title: 'Cursor 上线 /visualize', product: 'cursor', dt: '2026-10-08', url: 'https://e.example/3', summary: '' }],
+    learnables: [], medo: [{ summary: '有人夸 MeDo', url: 'https://m.example/1', sentiment: 'positive' }] };
+  const out = cleanHighlights([
+    { text: '2 人反映的卡点', signal: '卡点', topic_id: 'few' },                       // 人数不够
+    { text: '6 人反映的卡点', signal: '卡点', topic_id: 'many' },                      // 留下
+    { text: '9 人反映的卡点', signal: '卡点', topic_id: 'many2' },                     // 第二条用户反馈：超出名额
+    { text: '没有话题的抱怨', signal: '需求', url: 'https://e.example/1' },            // 用户反馈必须指向话题
+    { text: '有人夸 MeDo', signal: '口碑', url: 'https://m.example/1' },               // 提到自家的不占名额
+  ], brief as never, 5);
+  expect(out).toEqual([{ text: '6 人反映的卡点', signal: '卡点', topic_id: 'many' }, { text: '有人夸 MeDo', signal: '口碑', url: 'https://m.example/1' },
+    { text: 'Base44 上线 Slides', signal: '产品动作', url: 'https://e.example/1' }]);    // 只剩 2 条，用第一条动态补到 3 条
+  // 模型给的全是用户反馈、又都不够人数：要点全部来自动态，信号类型跟着动态走
+  const none = cleanHighlights([{ text: 'x', signal: '卡点', topic_id: 'few' }], brief as never, 5);
+  expect(none.map((h) => [h.text, h.signal])).toEqual([['Base44 上线 Slides', '产品动作'], ['Manus 融资', '领域事件'], ['Cursor 上线 /visualize', '产品动作']]);
+  // 补位不重复已经引用过的动态：模型引用了第一条，补进来的是第二条
+  expect(cleanHighlights([{ text: 'a', signal: '产品动作', url: 'https://e.example/1' }, { text: 'c', signal: '可学做法' }], brief as never, 5).map((h) => h.url)).toEqual(['https://e.example/1', undefined, 'https://e.example/2']);
+  // 动态、做法类的要点不受这条规则影响
+  expect(cleanHighlights([{ text: 'a', signal: '产品动作', url: 'https://e.example/2' }, { text: 'b', signal: '领域事件', url: 'https://e.example/3' }, { text: 'c', signal: '可学做法' }], brief as never, 5)).toHaveLength(3);
+});
+
 test('periodOf: daily is yesterday, weekly is the rolling 7 full days ending yesterday', () => {
   const day = new Date('2026-09-18T05:00:00Z'); // 周五
   const d = periodOf('daily', day), w = periodOf('weekly', day);

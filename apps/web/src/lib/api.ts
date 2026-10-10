@@ -58,7 +58,7 @@ export const api = {
   runTask: (kind: string, params: Record<string, unknown> = {}) => post<{ run_id: string; output: unknown }>('/api/admin/tasks/run', { kind, params }),
 };
 
-export { SOURCE_HEALTH, SOURCE_HEALTH_LABEL, SOURCE_PROVIDER, FEEDBACK_KINDS, LANDSCAPE_SIGNALS, MODULES, TRACKS, TRACK_HINT, TRACK_LABEL, PLATFORM_LABEL, SENTIMENT_LABEL, SOURCE_TYPE_LABEL, SOURCE_TYPES, SIGNAL_TYPES, TOPIC_KINDS, TOPIC_STATUS, TASK_KINDS } from '@medo-radar/shared';
+export { HOME_TOPICS, HOME_TOPIC_MIN_PEOPLE, SOURCE_HEALTH, SOURCE_HEALTH_LABEL, SOURCE_PROVIDER, FEEDBACK_KINDS, LANDSCAPE_SIGNALS, MODULES, TRACKS, TRACK_HINT, TRACK_LABEL, PLATFORM_LABEL, SENTIMENT_LABEL, SOURCE_TYPE_LABEL, SOURCE_TYPES, SIGNAL_TYPES, TOPIC_KINDS, TOPIC_STATUS, TASK_KINDS } from '@medo-radar/shared';
 /** 信号色的 CSS 变量名（热力格、要点圆点用 color-mix 调深浅） */
 export const SIGNAL_VAR: Record<string, string> = {
   需求: '--color-signal-demand', 卡点: '--color-signal-blocker', 产品动作: '--color-signal-move', 领域事件: '--color-signal-event', 可学做法: '--color-signal-learn', 口碑: '--color-signal-voice', 其他: '--color-neutral-300',

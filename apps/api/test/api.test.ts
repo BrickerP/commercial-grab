@@ -213,14 +213,17 @@ test('brief and digest', async () => {
   expect(b0.live.topics[0].is_new).toBe(true);
   expect(b0.live.topics[0]).toMatchObject({ count: 1, people: 1 }); // 不同作者数：简报据此区分个例与普遍
   llm.handler = (system) => (system.includes('简报')
-    ? { headline: 'h', markdown: 'md', highlights: [{ text: '白屏是最集中的卡点', signal: '卡点', topic_id: 'tmp3' }, { text: '编的', signal: '需求', url: 'https://made.up/x' }] }
+    ? { headline: 'h', markdown: 'md', highlights: [{ text: '白屏是最集中的卡点', signal: '卡点', topic_id: 'tmp3' }, { text: '编的', signal: '产品动作', url: 'https://made.up/x' }] }
     : { items: [] });
   const run = await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'digest' })).body.run_id);
   expect(run.status).toBe('done'); expect((run.output as any).markdown).toBe('md'); expect((run.output as any).brief.headline).toBe('h');
-  expect((run.output as any).brief.highlights).toEqual([{ text: '白屏是最集中的卡点', signal: '卡点', topic_id: 'tmp3' }, { text: '编的', signal: '需求' }]);
+  // 只有 1 个人在说的卡点进不了要点（今日至少 3 人）；引用了不存在链接的要点只留结论
+  expect((run.output as any).brief.highlights).toEqual([{ text: '编的', signal: '产品动作' }]);
   const digestInput = JSON.parse(llm.calls[llm.calls.length - 1].user);
   expect(digestInput.counts.cost_usd).toBeUndefined(); expect(digestInput.landscape).toBeUndefined();
-  expect(digestInput.topics[0].people).toBe(1);
+  expect(digestInput.topics[0].people).toBe(1); expect(digestInput.feedback_min_people).toBe(3);
+  await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'weekly_digest' })).body.run_id);
+  expect(JSON.parse(llm.calls[llm.calls.length - 1].user).feedback_min_people).toBe(5);   // 近 7 天的人数门槛更高
   const b1 = (await request(srv()).get('/api/brief')).body;
   expect(b1.report.summary_md).toBe('md'); expect(b1.report.period_start).toBe(b1.period.start); expect(JSON.parse(b1.report.stats).headline).toBe('h');
   expect((await request(srv()).get('/api/reports?report_type=daily')).body.items[0].summary_md).toBe('md');

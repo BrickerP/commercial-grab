@@ -35,7 +35,7 @@ scripts/ch-local.sh      本地 ClickHouse（Docker）起停
 
 ## 架构一句话
 
-AWS（EKS ns `metabase`，与 Metabase 同集群）跑一个 API 进程：它同时托管网页、进程内定时跑采集与 AI 任务、直连 ClickHouse Cloud 与 DeepSeek 官方 API。
+AWS（EKS ns `metabase`，与 Metabase 同集群）跑一个 API 进程：它同时托管网页、进程内定时跑采集与 AI 任务、直连 ClickHouse Cloud 与模型服务（OpenAI 兼容端点；线上经 ZenMux 调 DeepSeek V4.1 Flash）。
 没有 CronJob、没有内网工作流、没有 `/api/internal`；除了访客建议（匿名、限流），所有写操作都要管理员登录。
 访客看得到简报、话题、内容与白盒策略；花费、预算、任务记录、提案与访客建议只对管理员返回（公开接口按会话裁掉花费字段）。
 
@@ -56,7 +56,7 @@ AWS（EKS ns `metabase`，与 Metabase 同集群）跑一个 API 进程：它同
         │
         ├─ 归并（topics / topic_assignments）：有用且带话题短句的 → 归入已有话题或新建；统计列重算
         ├─ 去重（每天早上）：整类话题给模型挑「明显重复」的组并掉；人工动过的话题只当目标
-        ├─ 简报（reports）：日报 / 近 7 天（滚动）；要点 + 产品 × 信号全景 + 话题 / 动态 / 做法（各赛道保底名额）+ 新品区 + 模型正文
+        ├─ 简报（reports）：日报 / 近 7 天（滚动）；要点 + 动态 / 新产品 / 做法 / 话题（各赛道保底名额）+ 产品 × 信号全景 + 模型正文
         └─ 复盘（proposals）：信息源相关率 / 有用率 / 单位成本 + 冒头的产品 / 社区 + 访客建议 → 提案，人批准后写入 strategy_versions
 ```
 
@@ -109,9 +109,9 @@ Jest 因此需要 `--experimental-vm-modules`（已写进 `apps/api` 的 test �
 | `MEDO_RADAR_DB_DATABASE` | 库名，默认 `medo_radar`（测试用独立库名） |
 | `MEDO_X_BEARER` | X API Bearer（pay-per-use） |
 | `MEDO_BRIGHTDATA_TOKEN` | Bright Data API key（User 权限即可） |
-| `MEDO_RADAR_LLM_API_KEY` | LLM 密钥：DeepSeek 官方 key（任何 OpenAI 兼容端点的 Bearer 都行）|
-| `MEDO_RADAR_LLM_ENDPOINT` | LLM 端点，默认 `https://api.deepseek.com/v1` |
-| `MEDO_RADAR_LLM_MODEL` / `MEDO_RADAR_LLM_FALLBACK_MODEL` | 主模型与兜底模型，默认 `deepseek-flash`（= DeepSeek-V4.1-Flash）/ 空（兜底仍用主模型） |
+| `MEDO_RADAR_LLM_API_KEY` | LLM 密钥：OpenAI 兼容端点的 Bearer（线上是 ZenMux 的 key）|
+| `MEDO_RADAR_LLM_ENDPOINT` | LLM 端点，默认 `https://api.deepseek.com/v1`（DeepSeek 官方）；线上是 `https://zenmux.ai/api/v1` |
+| `MEDO_RADAR_LLM_MODEL` / `MEDO_RADAR_LLM_FALLBACK_MODEL` | 主模型与兜底模型，默认 `deepseek-flash`（DeepSeek 官方的叫法）/ 空（兜底仍用主模型）；同一个模型在 ZenMux 上叫 `deepseek/deepseek-v4.1-flash`。换服务商只改这三个变量：端点要支持 `thinking` 开关、`reasoning_effort` 与 `json_object` 输出 |
 | `MEDO_RADAR_ADMIN_USER` | 管理员账号（邮箱，不分大小写）；设了之后只有这个账号能登录，空则只校验口令 |
 | `MEDO_RADAR_ADMIN_PASSWORD` `MEDO_RADAR_SESSION_SECRET` | 管理员口令与会话签名；同一 IP 15 分钟内输错 5 次会被锁到窗口结束 |
 | `MEDO_RADAR_SCHEDULER` | 进程内定时任务，默认开；本地开发 / 测试设 `0` |
@@ -136,7 +136,9 @@ Jest 因此需要 `--experimental-vm-modules`（已写进 `apps/api` 的 test �
 
 - 一条内容的赛道：产品在名单里就取名单上的赛道；不在名单里取模型在打标时判的（存 `labels.track`）；都没有归到应用生成。同一家公司的不同产品各有各的赛道（Manus 是通用 Agent，Manus Cue 是 Personal Agent）。
 - 简报里话题、产品动态、可学做法先给每条赛道留保底名额，再按价值分补满，避免单一赛道占满一页（`TRACK_SLOTS`）；首页可按赛道筛选。
-- 新品区：信号是「产品动作」、产品不在名单里的内容，按产品名聚合、按独立来源数排序；近 7 天有 3 个以上独立来源提到的，复盘 Agent 会提议加入名单。
+- 新产品：信号是「产品动作」、产品不在名单里的内容，按产品名聚合、按独立来源数排序；只认官方与报道，或者至少两个不同来源都提到的。近 7 天有 3 个以上独立来源提到的，复盘 Agent 会提议加入名单。
+- 首页按确定性从高到低排：要点卡 → 各赛道在发生什么 → 新产品 → 值得学的做法 → 用户在说什么（需求与卡点）。动态与做法里官方与报道排在用户转述前面（`sourceTier`），档内按价值分。
+- 用户反馈在首页设门槛：话题要有 `HOME_TOPIC_MIN_PEOPLE` 人以上在说才放，需求与卡点各放前 `HOME_TOPICS` 条；要点卡里用户反馈最多 1 条，且话题人数不低于 `FEEDBACK_HIGHLIGHT_MIN_PEOPLE`（今日 3 人、近 7 天 5 人），被挡掉后不足 3 条的用排在最前面的动态补。提到自家产品的不占这个名额。话题页与内容流不受这些门槛影响。
 - 日常英文词当产品名的（Today、Poke、Amp、Factory 等，见 `AMBIGUOUS_NAMES`）不拿名字本身当规则预筛的命中词，只用别名；归属由模型看上下文判断。
 - 规则预筛的命中词按词首匹配（`dify` 不命中 modify，`agent` 命中 agents）；信息源本身挂了产品的内容不预筛。
 

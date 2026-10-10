@@ -54,7 +54,7 @@ export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 
 export type TaskKind = (typeof TASK_KINDS)[number];
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
-  enrich: 'enrich_v5', cluster: 'cluster_v4', consolidate: 'consolidate_v3', digest: 'digest_v5', review: 'review_v9', audit: 'audit_v1',
+  enrich: 'enrich_v5', cluster: 'cluster_v4', consolidate: 'consolidate_v3', digest: 'digest_v6', review: 'review_v9', audit: 'audit_v1',
 };
 /** 打标标签上记的版本，同时充当重洗游标：换 enrich 文件即触发全量重新打标。 */
 export const PROMPT_VERSION = PROMPT_FILES.enrich;
@@ -106,7 +106,21 @@ export function trackOf(brand: string, labelTrack: string | undefined, byName: M
  * 首页每个板块给每条赛道的名额：先保底（有内容的赛道至少露出 min 条），再按价值补齐，单条赛道不超过 max。
  * 讨论量最大的赛道（编码工具）因此占不满版面，量小的新赛道（Personal Agent）也不会被挤没。
  */
-export const TRACK_SLOTS = { topics: { min: 1, max: 4 }, events: { min: 2, max: 4 }, learnables: { min: 1, max: 3 } } as const;
+export const TRACK_SLOTS = { topics: { min: 1, max: 4 }, events: { min: 3, max: 4 }, learnables: { min: 1, max: 3 } } as const;
+
+/**
+ * 首页先放确定性高的内容（官方发布、媒体报道、新产品），用户反馈放后面并设门槛：
+ * 官方与报道排在用户转述前面；用户反馈的话题要有这么多人在说才上首页，每类最多放这么多条。
+ */
+export const sourceTier = (role?: string): number => (role === 'official' || role === 'media' ? 1 : 0);
+export const HOME_TOPIC_MIN_PEOPLE = 2;
+export const HOME_TOPICS = 5;
+/** 要点卡里用户反馈最多占 1 条，且话题要有这么多不同的人在说（今日 / 近 7 天）。 */
+export const FEEDBACK_SIGNALS: readonly string[] = ['需求', '卡点', '口碑'];
+export const FEEDBACK_HIGHLIGHT_MAX = 1;
+export const FEEDBACK_HIGHLIGHT_MIN_PEOPLE = { daily: 3, weekly: 5 } as const;
+/** 要点卡至少有这么多条：用户反馈被门槛挡掉后不够数时，用排在最前面的动态补。 */
+export const HIGHLIGHTS_MIN = 3;
 
 export type Product = { name: string; label: string; is_own: boolean; enabled: boolean; track: Track; aliases: string[]; website: string; note: string };
 export type Source = {
@@ -339,7 +353,7 @@ export type Brief = {
   /** track 是 v5 加的赛道，旧报告没有 */
   topics: { topic_id: string; kind: string; title: string; count: number; /** 本期提到的不同作者数；旧报告没有 */ people?: number; delta: number; products: string[]; why: string; is_new?: boolean; track?: Track }[];
   /** source_role / value 是 v4 加的：前者决定转述口吻，后者是排序用的价值分；旧报告没有 */
-  events: { title: string; product: string; dt: string; url: string; summary: string; source_role?: string; value?: number; track?: Track }[];
+  events: { title: string; product: string; dt: string; url: string; summary: string; source_role?: string; value?: number; track?: Track; signal?: string }[];
   learnables: { title: string; why: string; url: string; source_role?: string; value?: number; track?: Track }[];
   /** 名单外新冒出来的产品：本期被判为「产品动作」、主角不在产品名单里的内容，按产品名去重。v5 新增 */
   newcomers?: { name: string; title: string; summary: string; url: string; dt: string; track: Track; sources: number }[];

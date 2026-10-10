@@ -328,7 +328,11 @@ describe('db-backed', () => {
     expect((await state.refresh()).muted).toEqual([]);
     expect((await strategy.sources(false)).find((s) => s.id === feed.id)!.enabled).toBe(true);
     // 重算出来的状态直接喂给采集计划：正常的源照常抓，付费源带上额度
-    const real = await state.plan([hn, search, acct], new Date());
+    // 预算不够时付费源会被排成隔几天抓一次，轮到哪天由源 id 决定：挑一个两个源都轮到的日子，测试才不随日期变
+    const st0 = await state.states();
+    let due = new Date();
+    for (let i = 0; i < 60 && ![search, acct].every((x) => dueToday(x.id, st0[x.id].cadence_days, due)); i++) due = new Date(due.getTime() + DAY);
+    const real = await state.plan([hn, search, acct], due);
     expect(real.run.map((s) => s.id).sort()).toEqual([hn.id, search.id, acct.id].sort());
     expect(real.quota[search.id]).toBeGreaterThanOrEqual(10);
     expect(real.quota[acct.id]).toBeGreaterThanOrEqual(5);
