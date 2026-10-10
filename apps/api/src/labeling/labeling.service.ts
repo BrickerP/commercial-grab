@@ -205,11 +205,53 @@ export class LabelingService {
     return [labels, { ...r.usage, returned: r.value.items.length, matched: labels.length }];
   }
 
+  /**
+   * 判一批并把漏掉的补上：模型没返回的条目（输出被截断时一批里靠后的几条会这样）单独再送一次，
+   * 第二次仍没返回的才写占位标签，避免死循环重复送。只补一次，所以一批最多多花一次调用。
+   */
+  async judge(rows: Row[]): Promise<[Label[], Record<string, number>]> {
+    const keyOf = (r: { platform?: unknown; external_id?: unknown }) => `${String(r.platform)}:${String(r.external_id)}`;
+    const usage = { tokens_in: 0, tokens_out: 0, cost_usd: 0, retried: 0, missed: 0 };
+    const add = (u: Record<string, unknown>) => { usage.tokens_in += Number(u.tokens_in ?? 0); usage.tokens_out += Number(u.tokens_out ?? 0); usage.cost_usd += Number(u.cost_usd ?? 0); };
+    const [labels, u1] = await this.labelBatch(rows);
+    add(u1);
+    let got = new Set(labels.map(keyOf));
+    const missing = rows.filter((r) => !got.has(keyOf(r)));
+    if (missing.length) {
+      usage.retried = missing.length;
+      try { const [more, u2] = await this.labelBatch(missing); add(u2); labels.push(...more); } catch { /* 补判失败不影响已经拿到的那部分 */ }
+      got = new Set(labels.map(keyOf));
+    }
+    for (const r of rows) {
+      if (got.has(keyOf(r))) continue;
+      usage.missed++;
+      labels.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, brand: 'other', summary_zh: '模型未返回该条', model: RULE_MISSING_MODEL, prompt_version: PROMPT_VERSION }));
+    }
+    return [labels, usage];
+  }
+
+  /** 把近几天模型漏判的条目（占位标签）重新判一遍。输出上限变小、批次没跟着调小时会留下这类条目，调好之后手动跑一次。 */
+  async relabelMissed(days = 3): Promise<Record<string, unknown>> {
+    const b = await this.strategy.budget();
+    const batch = Number(b.label_batch || 20);
+    const rows = await this.store.missedRecent(days, 400);
+    const stats = { found: rows.length, labeled: 0, still_missed: 0, tokens_in: 0, tokens_out: 0, cost_usd: 0, errors: [] as string[] };
+    for (let i = 0; i < rows.length && stats.errors.length < 3; i += batch) {
+      try {
+        const [labels, usage] = await this.judge(rows.slice(i, i + batch));
+        stats.labeled += await this.store.upsertLabels(labels.filter((l) => l.model !== RULE_MISSING_MODEL));   // 仍然没返回的保留原来的占位，不重复写
+        stats.still_missed += usage.missed; stats.tokens_in += usage.tokens_in; stats.tokens_out += usage.tokens_out; stats.cost_usd += usage.cost_usd;
+      } catch (e) { stats.errors.push(String((e as Error).message).slice(0, 300)); }
+    }
+    stats.cost_usd = Math.round(stats.cost_usd * 1e4) / 1e4;
+    return stats;
+  }
+
   /** 把积压的全部打完：每轮取 label_batch × label_concurrency 条，切成几批并行调模型，最多 maxBatches 批。 */
   async labelPending(maxBatches?: number): Promise<Record<string, unknown>> {
     const b = await this.strategy.budget();
-    const batch = Number(b.label_batch || 40), max = maxBatches ?? Number(b.label_max_batches_per_run || 40), conc = Math.max(1, Math.min(8, Number(b.label_concurrency || 4)));
-    const stats = { batches: 0, labeled: 0, relevant: 0, useful: 0, tokens_in: 0, tokens_out: 0, cost_usd: 0, errors: [] as string[] };
+    const batch = Number(b.label_batch || 20), max = maxBatches ?? Number(b.label_max_batches_per_run || 80), conc = Math.max(1, Math.min(8, Number(b.label_concurrency || 4)));
+    const stats = { batches: 0, labeled: 0, relevant: 0, useful: 0, tokens_in: 0, tokens_out: 0, cost_usd: 0, retried: 0, missed: 0, errors: [] as string[] };
     const cap = Number(b.monthly_cap_usd || 0);
     if (cap > 0 && (await this.store.monthSpend()) >= cap) return { ...stats, skipped: 'budget', remaining: await this.store.unlabeledCount(PROMPT_VERSION) };
     while (stats.batches < max && stats.errors.length < 3) {
@@ -218,17 +260,14 @@ export class LabelingService {
       if (!rows.length) break;
       const chunks: Row[][] = [];
       for (let i = 0; i < rows.length; i += batch) chunks.push(rows.slice(i, i + batch));
-      const results = await Promise.allSettled(chunks.map((c) => this.labelBatch(c)));
+      const results = await Promise.allSettled(chunks.map((c) => this.judge(c)));
       for (let i = 0; i < chunks.length; i++) {
         const res = results[i];
         if (res.status === 'rejected') { stats.errors.push(String((res.reason as Error)?.message ?? res.reason).slice(0, 300)); continue; }
         const [labels, usage] = res.value;
-        // 模型漏掉的条目：写一条低置信度的空标签，避免死循环重复送
-        const got = new Set(labels.map((l) => `${l.platform}:${l.external_id}`));
-        for (const r of chunks[i]) if (!got.has(`${r.platform}:${r.external_id}`)) labels.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, brand: 'other', summary_zh: '模型未返回该条', model: RULE_MISSING_MODEL, prompt_version: PROMPT_VERSION }));
         stats.labeled += await this.store.upsertLabels(labels);
         stats.relevant += labels.filter((l) => l.relevant).length; stats.useful += labels.filter((l) => l.useful).length;
-        stats.tokens_in += Number(usage.tokens_in ?? 0); stats.tokens_out += Number(usage.tokens_out ?? 0); stats.cost_usd += Number(usage.cost_usd ?? 0);
+        stats.tokens_in += usage.tokens_in; stats.tokens_out += usage.tokens_out; stats.cost_usd += usage.cost_usd; stats.retried += usage.retried; stats.missed += usage.missed;
         stats.batches++;
       }
     }

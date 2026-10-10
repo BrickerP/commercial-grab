@@ -52,6 +52,8 @@ AWS（EKS ns `metabase`，与 Metabase 同集群）跑一个 API 进程：它同
 打标（labels，prompt_version=enrich_v5）
   规则预筛：不含产品名 / 领域词 → 直接无关，不花模型
   模型：relevant → useful，信号类型（需求 / 卡点 / 产品动作 / 领域事件 / 可学做法 / 口碑 / 其他），产品，赛道，话题短句，摘要，原文引用
+  一批 20 条（`label_batch`）：不思考模式下单次输出在 ZenMux 封顶 8192 token，40 条会被截断；一批里模型没返回的条目自动补判一次，
+  仍没返回的写占位标签（`rule/model-missing`），之后可用 `label` 任务带 `{"missed": true}` 手动补判近 3 天的
   提示词换版后只重打近 7 天发布的内容，更早的保留旧标签；重打完跑一次「重新清洗话题」（`recluster`），把不再有用的内容从话题里放掉
         │
         ├─ 归并（topics / topic_assignments）：有用且带话题短句的 → 归入已有话题或新建；统计列重算

@@ -160,4 +160,27 @@ describe('赛道改版', () => {
     for (const t of ['today', 'poke', 'amp', 'factory', 'hark']) expect(terms).not.toContain(t);
     for (const t of ['today.ai', 'ampcode', 'lovable', 'openclaw', 'agent']) expect(terms).toContain(t);
   });
+  test('输出被截断时一批里靠后的条目补判一次；仍没返回的写占位，之后可以手动补判', async () => {
+    const labeling = mod.get(LabelingService);
+    const ids = ['t1', 't2', 't3', 't4', 't5', 'never'].map((x) => `trunc-${x}`);
+    const rows = ids.map((id) => ({ platform: 'x', external_id: id, text: `lovable ${id}`, published_at: new Date() }));
+    let giveNever = false;
+    const before = llm.calls.length;
+    // 模拟服务商的输出上限：一次最多返回 4 条；另有一条模型始终不返回
+    llm.handler = (_system, user) => ({ items: [...user.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]).filter((id) => giveNever || id !== 'x:trunc-never').slice(0, 4)
+      .map((id) => ({ id, relevant: true, useful: false, brand: 'lovable', summary_zh: 's' })) });
+    const [labels, usage] = await labeling.judge(rows);
+    expect(llm.calls.length - before).toBe(2);                                        // 第一次 6 条只回 4 条，剩下 2 条再送一次，只补这一次
+    expect(usage).toMatchObject({ retried: 2, missed: 1 });
+    expect(labels.filter((l) => l.model === 'fake').map((l) => l.external_id).sort()).toEqual(ids.slice(0, 5).sort());
+    expect(labels.filter((l) => l.model === 'rule/model-missing').map((l) => l.external_id)).toEqual(['trunc-never']);
+    // 占位标签落库之后，手动补判：这次模型返回了，占位被真实判断取代
+    await store.upsertMentions([mention({ platform: 'x', external_id: 'trunc-never', text: 'lovable trunc-never', published_at: new Date() })]);
+    const placeholder = labels.find((l) => l.external_id === 'trunc-never')!;
+    await store.db.insert('labels', [{ ...labelRow(placeholder), judged_at: new Date(Date.now() - 60_000) }]);   // 早一分钟：标签时间只到秒，同一秒写两条分不出先后
+    expect((await store.missedRecent()).map((r) => r.external_id)).toEqual(['trunc-never']);
+    giveNever = true;
+    expect(await labeling.relabelMissed()).toMatchObject({ found: 1, labeled: 1, still_missed: 0 });
+    expect(await store.missedRecent()).toEqual([]);
+  });
 });

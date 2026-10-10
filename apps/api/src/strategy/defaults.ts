@@ -251,7 +251,7 @@ DEFAULT_SOURCES.push(...V4_SOURCES);
 export const DEFAULT_BUDGET: Budget = {
   monthly_cap_usd: 45, competitor_stop_usd: 40, x_daily_usd: 0.3, bd_daily_usd: 0.4, x_accounts_via_bd: 1,
   x_price_per_post: 0.005, bd_price_per_1k: 1.5, llm_in_per_1m: 0.15, llm_out_per_1m: 0.6, llm_cache_in_per_1m: 0.003,
-  reddit_comment_posts_per_day: 20, label_batch: 40, label_max_batches_per_run: 40, label_concurrency: 4,
+  reddit_comment_posts_per_day: 20, label_batch: 20, label_max_batches_per_run: 80, label_concurrency: 4,   // 一批 20 条：不思考模式单次输出在部分服务商封顶 8192 token，40 条会被截断
 };
 
 /** 领域词：规则预筛用，正文 / 标题 / 社区里一个都不含的 Reddit / YouTube / 订阅源内容不送模型。产品别名会在运行时并进来。 */

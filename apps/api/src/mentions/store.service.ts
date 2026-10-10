@@ -116,6 +116,19 @@ export class StoreService {
       WHERE m.platform IN (${ps}) AND m.fetched_at >= now() - INTERVAL ${Math.trunc(days)} DAY
       LIMIT 20000`);
   }
+  /** 近 days 天里模型漏判的条目（最新一条标签是占位的「模型未返回该条」）：输出被截断时一批里靠后的几条会这样，手动补判用。 */
+  async missedRecent(days = 3, limit = 200): Promise<Row[]> {
+    return this.db.query(`
+      SELECT m.platform AS platform, m.external_id AS external_id, m.kind AS kind, m.brand_hint AS brand_hint, m.keyword AS keyword, m.source_id AS source_id,
+             m.author AS author, m.title AS title, m.text AS text, m.url AS url, m.lang AS lang, m.community AS community,
+             m.metrics AS metrics, m.published_at AS published_at
+      FROM ${this.d}.mentions AS m
+      INNER JOIN (SELECT platform, external_id, argMax(model, judged_at) AS model FROM ${this.d}.labels GROUP BY platform, external_id) AS l
+        ON l.platform = m.platform AND l.external_id = m.external_id
+      WHERE l.model = 'rule/model-missing' AND m.published_at >= now() - INTERVAL ${Math.trunc(days)} DAY
+      ORDER BY m.published_at DESC
+      LIMIT ${Math.trunc(limit)}`);
+  }
   async unlabeledCount(promptVersion?: string): Promise<number> {
     const r = await this.db.queryOne<{ c: number | string }>(`SELECT count() AS c ${this.pendingSql(promptVersion)}`);
     return Number(r.c);

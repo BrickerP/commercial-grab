@@ -43,7 +43,7 @@ export class CountsCommand extends CommandRunner {
 export class EvalCommand extends CommandRunner {
   constructor(private readonly ev: EvalService) { super(); }
   @Option({ flags: '--model <id>', description: '覆盖模型（标注 / 裁判用更强的模型）' }) model(v: string) { return v; }
-  @Option({ flags: '--effort <off|high|max>', description: '思考档位，默认 off' }) effort(v: string) { return v; }
+  @Option({ flags: '--effort <off|low|high|max>', description: '思考档位，默认 off' }) effort(v: string) { return v; }
   @Option({ flags: '--batch <n>', description: '每次送几条，默认 40（与线上一致）' }) batch(v: string) { return Number(v); }
   @Option({ flags: '--limit <n>', description: '只跑前 n 条' }) limit(v: string) { return Number(v); }
   async run([what, file]: string[], o: { model?: string; effort?: LlmEffort; batch?: number; limit?: number } = {}) {
