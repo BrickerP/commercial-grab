@@ -13,7 +13,11 @@ export const ConfigSchema = z.object({
   MEDO_CH_SECURE: bool(true),               // 本地 Docker 测试关 TLS
   MEDO_X_BEARER: z.string().default(''),
   MEDO_BRIGHTDATA_TOKEN: z.string().default(''),
-  // LLM：DeepSeek 官方 API（任何 OpenAI 兼容端点都行）
+  // LLM 主服务商：OpenAI 兼容中转，不收费；端点要带 /v1。key 为空就不用它，只走下面的 ZenMux
+  MEDO_RADAR_OPENAI_API_KEY: z.string().default(''),
+  MEDO_RADAR_OPENAI_ENDPOINT: z.string().default(''),
+  MEDO_RADAR_OPENAI_MODEL: z.string().default('gpt-6.1-sol'),
+  // LLM 兜底服务商：线上是 ZenMux（DeepSeek 官方端点也行）
   MEDO_RADAR_LLM_API_KEY: z.string().default(''),
   MEDO_RADAR_LLM_ENDPOINT: z.string().default('https://api.deepseek.com/v1'),
   MEDO_RADAR_LLM_MODEL: z.string().default('deepseek-flash'),

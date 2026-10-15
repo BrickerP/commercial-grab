@@ -3,8 +3,9 @@
 // 两个黄金集都只存「提及 / 话题的键 + 期望结果」，正文运行时从库里取 ——
 // 生产内容不进仓库，文件也就几十 KB。标注流程见 apps/api/evals/README.md。
 //
-// model 参数留着是为了「用更强的模型当标注员或裁判」这条路：现在我们只用 deepseek-flash，
-// 所以黄金集是人工标的；等有更强模型可用时，用 --model 指过去重新标一遍并冻结即可，代码不用改。
+// provider / model 参数用来钉死一家、一个模型来比：线上是中转的 gpt-6.1-sol 在前、ZenMux 的 deepseek 兜底，
+// 评测时用 --provider openai|zenmux 分别跑，不会跨家兜底把两家的结果混在一起。黄金集是人工标的；
+// 要「用更强的模型当标注员或裁判」时，用 --model 指过去重新标一遍并冻结即可，代码不用改。
 import { Inject, Injectable } from '@nestjs/common';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -14,7 +15,7 @@ import { esc } from '../common/util';
 import { APP_CONFIG, type AppConfig } from '../config/config';
 import { ConsolidateSchema } from '../topics/topics.service';
 import { LabelBatchSchema, packItems } from '../labeling/labeling.service';
-import { LlmService, type LlmEffort } from '../llm/llm.service';
+import { LlmService, type LlmEffort, type ProviderName } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
 
 export type GoldLabel = { id: string; relevant: boolean; useful: boolean; signal_type: string; note?: string };
@@ -72,7 +73,7 @@ export class EvalService {
    * 跑打标评测。batch 保持与线上一致（默认 40），否则比出来的不是提示词的差别而是批量大小的差别。
    * model / effort 留空时用线上配置；标注模式下可传更强的模型。
    */
-  async labels(file: string, opts: { model?: string; effort?: LlmEffort; batch?: number; limit?: number } = {}) {
+  async labels(file: string, opts: { model?: string; provider?: ProviderName; effort?: LlmEffort; batch?: number; limit?: number } = {}) {
     const gold = this.read<GoldLabel>('labels.jsonl').slice(0, opts.limit ?? 10_000);
     const byId = await this.mentions(gold.map((g) => g.id));
     const missing = gold.filter((g) => !byId.has(g.id)).map((g) => g.id);
@@ -84,7 +85,7 @@ export class EvalService {
     for (let i = 0; i < usable.length; i += batch) {
       const rows = usable.slice(i, i + batch).map((g) => byId.get(g.id)!);
       const r = await this.llm.object(LabelBatchSchema, system, packItems(rows), {
-        maxOutputTokens: Math.min(32000, 400 * rows.length + 4000), task: `eval:${file}`, thinking: opts.effort ?? 'off', model: opts.model,
+        maxOutputTokens: Math.min(32000, 400 * rows.length + 4000), task: `eval:${file}`, thinking: opts.effort ?? 'off', model: opts.model, provider: opts.provider,
       });
       cost += r.usage.cost_usd; calls++;
       for (const it of r.value.items) pred.set(it.id, { relevant: it.relevant, useful: it.useful, signal_type: it.signal_type, quote: it.quote, topic: it.topic });
@@ -101,7 +102,7 @@ export class EvalService {
     const diffs = scored.filter((g) => { const p = pred.get(g.id)!; return p.relevant !== g.relevant || (g.relevant && p.useful !== g.useful) || (g.relevant && g.signal_type && p.signal_type !== g.signal_type); })
       .map((g) => { const p = pred.get(g.id)!; const m = byId.get(g.id)!; return { id: g.id, gold: { relevant: g.relevant, useful: g.useful, signal_type: g.signal_type }, pred: { relevant: p.relevant, useful: p.useful, signal_type: p.signal_type }, note: g.note ?? '', text: String(m.title || m.text).slice(0, 200) }; });
     const summary = {
-      prompt: file, model: opts.model || this.cfg.MEDO_RADAR_LLM_MODEL, effort: opts.effort ?? 'off', batch,
+      prompt: file, model: this.llm.target(opts), effort: opts.effort ?? 'off', batch,
       n: scored.length, missing_in_db: missing.length, no_prediction: usable.length - scored.length,
       relevant: rel, useful_given_relevant: use,
       signal_accuracy: sigOn.length ? r3(sigHit / sigOn.length) : null, signal_n: sigOn.length,
@@ -116,7 +117,7 @@ export class EvalService {
    * 跑去重评测：每一对话题单独送一次，看提示词会不会把它们并起来。
    * 单独送是为了拿到干净的「该合 / 不该合」判断；线上一次送几百个，那是召回问题，不是判断问题。
    */
-  async pairs(file: string, opts: { model?: string; effort?: LlmEffort; limit?: number } = {}) {
+  async pairs(file: string, opts: { model?: string; provider?: ProviderName; effort?: LlmEffort; limit?: number } = {}) {
     const gold = this.read<GoldPair>('topic-pairs.jsonl').slice(0, opts.limit ?? 10_000);
     const ids = [...new Set(gold.flatMap((g) => [g.a, g.b]))];
     const rows = await this.db.query<Row>(`SELECT topic_id, kind, if(title_override != '', title_override, title) AS title, description, mention_count
@@ -130,14 +131,14 @@ export class EvalService {
       if (!a || !b) continue;
       const items = [a, b].map((t) => ({ id: t.topic_id, title: t.title, description: String(t.description).slice(0, 120), count: Number(t.mention_count), products: [] }));
       const r = await this.llm.object(ConsolidateSchema, template.replace(/\{\{KIND\}\}/g, String(a.kind)), JSON.stringify(items), {
-        maxOutputTokens: 8000, task: `eval:${file}`, thinking: opts.effort ?? 'off', model: opts.model,
+        maxOutputTokens: 8000, task: `eval:${file}`, thinking: opts.effort ?? 'off', model: opts.model, provider: opts.provider,
       });
       cost += r.usage.cost_usd;
       const merged = r.value.groups.some((grp) => grp.title.trim() && [grp.target, ...grp.members].includes(String(a.topic_id)) && [grp.target, ...grp.members].includes(String(b.topic_id)));
       results.push({ a: g.a, b: g.b, same: g.same, merged, note: `${a.title} | ${b.title}` });
     }
     const m = prf(results.map((r) => [r.same, r.merged] as [boolean, boolean]));
-    const summary = { prompt: file, model: opts.model || this.cfg.MEDO_RADAR_LLM_MODEL, effort: opts.effort ?? 'off', n: results.length, pair: m, cost_usd: Math.round(cost * 1e5) / 1e5 };
+    const summary = { prompt: file, model: this.llm.target(opts), effort: opts.effort ?? 'off', n: results.length, pair: m, cost_usd: Math.round(cost * 1e5) / 1e5 };
     const path = this.write(`pairs-${file}-${Date.now()}.json`, JSON.stringify({ summary, results: results.filter((r) => r.same !== r.merged) }, null, 2));
     return { ...summary, detail: path };
   }

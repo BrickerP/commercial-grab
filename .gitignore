@@ -2,6 +2,7 @@ data/
 node_modules/
 .env
 credentials.env
+.openai.env
 .DS_Store
 deploy/secret.yaml
 dist/

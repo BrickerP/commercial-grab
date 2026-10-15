@@ -19,7 +19,7 @@ apps/api/                NestJS 11（TypeScript，CommonJS 构建）：采集、
   src/strategy/          策略（信息源 / 产品名单 / 提示词 / 预算）：默认值、版本快照、回滚、提案预览与应用
   src/tasks/             任务运行记录与费用归集（TaskContext）、进程内调度器
   src/tasks/pipeline     hourly / daily / morning 三条流水线与单步任务
-  src/llm/               Vercel AI SDK + DeepSeek provider，只暴露「结构化输出」一种调用
+  src/llm/               Vercel AI SDK，服务商链（OpenAI 兼容中转在前、ZenMux 兜底，providers.ts）+ 熔断，只暴露「结构化输出」一种调用
   src/analytics/         概览、内容流查询、信息源效果、冒头的产品 / 社区
   src/http/              public（公开读 + 访客建议）/ admin（登录后）控制器、Guard、SPA 兜底；花费与任务只对管理员
   src/commands/          nest-commander 命令（本地手工跑任务）
@@ -35,7 +35,7 @@ scripts/ch-local.sh      本地 ClickHouse（Docker）起停
 
 ## 架构一句话
 
-AWS（EKS ns `metabase`，与 Metabase 同集群）跑一个 API 进程：它同时托管网页、进程内定时跑采集与 AI 任务、直连 ClickHouse Cloud 与模型服务（OpenAI 兼容端点；线上经 ZenMux 调 DeepSeek V4.1 Flash）。
+AWS（EKS ns `metabase`，与 Metabase 同集群）跑一个 API 进程：它同时托管网页、进程内定时跑采集与 AI 任务、直连 ClickHouse Cloud 与模型服务（OpenAI 兼容端点；线上先走不收费的中转 gpt-6.1-sol，挂了自动换 ZenMux 上的 DeepSeek V4.1 Flash）。
 没有 CronJob、没有内网工作流、没有 `/api/internal`；除了访客建议（匿名、限流），所有写操作都要管理员登录。
 访客看得到简报、话题、内容与白盒策略；花费、预算、任务记录、提案与访客建议只对管理员返回（公开接口按会话裁掉花费字段）。
 
@@ -111,9 +111,10 @@ Jest 因此需要 `--experimental-vm-modules`（已写进 `apps/api` 的 test �
 | `MEDO_RADAR_DB_DATABASE` | 库名，默认 `medo_radar`（测试用独立库名） |
 | `MEDO_X_BEARER` | X API Bearer（pay-per-use） |
 | `MEDO_BRIGHTDATA_TOKEN` | Bright Data API key（User 权限即可） |
-| `MEDO_RADAR_LLM_API_KEY` | LLM 密钥：OpenAI 兼容端点的 Bearer（线上是 ZenMux 的 key）|
-| `MEDO_RADAR_LLM_ENDPOINT` | LLM 端点，默认 `https://api.deepseek.com/v1`（DeepSeek 官方）；线上是 `https://zenmux.ai/api/v1` |
-| `MEDO_RADAR_LLM_MODEL` / `MEDO_RADAR_LLM_FALLBACK_MODEL` | 主模型与兜底模型，默认 `deepseek-flash`（DeepSeek 官方的叫法）/ 空（兜底仍用主模型）；同一个模型在 ZenMux 上叫 `deepseek/deepseek-v4.1-flash`。换服务商只改这三个变量：端点要支持 `thinking` 开关、`reasoning_effort` 与 `json_object` 输出 |
+| `MEDO_RADAR_OPENAI_API_KEY` / `MEDO_RADAR_OPENAI_ENDPOINT` / `MEDO_RADAR_OPENAI_MODEL` | 主服务商：OpenAI 兼容中转（不收费），端点要带 `/v1`，模型默认 `gpt-6.1-sol`。key 为空就只用下面的 ZenMux。它会忽略 `json_schema`，schema 由代码写进 system，只发 `json_object`；思考参数是 `reasoning_effort`（不思考发 `none`，要思考一律 `medium`） |
+| `MEDO_RADAR_LLM_API_KEY` | 兜底服务商的密钥：OpenAI 兼容端点的 Bearer（线上是 ZenMux 的 key）|
+| `MEDO_RADAR_LLM_ENDPOINT` | 兜底服务商的端点，默认 `https://api.deepseek.com/v1`（DeepSeek 官方）；线上是 `https://zenmux.ai/api/v1` |
+| `MEDO_RADAR_LLM_MODEL` / `MEDO_RADAR_LLM_FALLBACK_MODEL` | 主模型与兜底模型，默认 `deepseek-flash`（DeepSeek 官方的叫法）/ 空（兜底仍用主模型）；同一个模型在 ZenMux 上叫 `deepseek/deepseek-v4.1-flash`。换兜底服务商只改这三个变量：端点要支持 `thinking` 开关、`reasoning_effort` 与 `json_object` 输出 |
 | `MEDO_RADAR_ADMIN_USER` | 管理员账号（邮箱，不分大小写）；设了之后只有这个账号能登录，空则只校验口令 |
 | `MEDO_RADAR_ADMIN_PASSWORD` `MEDO_RADAR_SESSION_SECRET` | 管理员口令与会话签名；同一 IP 15 分钟内输错 5 次会被锁到窗口结束 |
 | `MEDO_RADAR_SCHEDULER` | 进程内定时任务，默认开；本地开发 / 测试设 `0` |
@@ -184,5 +185,5 @@ Deployment 是 `Recreate` 策略：调度器在进程内，同一时刻只能有
 
 X 官方接口按读取计费 $0.005/条：只用于关键词搜索和自家产品的官号。MeDo 提及全抓，其余按当日额度抓，竞品与领域当天花到 `x_daily_usd` 就停。
 Bright Data $1.5/千条：X 官号按账号抓（当天花到 `bd_daily_usd` 就不再触发）；Reddit 平时走免费 RSS，只有 RSS 连续 24 小时不可用时才由它兜底。
-模型按 token 计（DeepSeek-V4.1-Flash 约 $0.15 / $0.60 每百万 token，打标一整轮几千条约 $0.4）。
+模型按 token 计（DeepSeek-V4.1-Flash 约 $0.15 / $0.60 每百万 token，打标一整轮几千条约 $0.4）；主服务商（中转）不收费，只有落到 ZenMux 的调用记费用。
 月度：`competitor_stop_usd` 到了停掉竞品与领域的付费采集，`monthly_cap_usd` 到了连打标也停。各项预算在策略中心「预算」页改；「任务与费用」页按来源与模型分开显示本月花费。

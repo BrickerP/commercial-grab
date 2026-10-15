@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { NoObjectGeneratedError } from 'ai';
-import { classifyErr, EFFORT_MID, extractJson, LlmService, warnLine, type GenArgs, type GenResult } from '../src/llm/llm.service';
+import { BREAKER_FAILS, BREAKER_MS, classifyErr, EFFORT_MID, extractJson, LlmService, warnLine, type GenArgs, type GenResult } from '../src/llm/llm.service';
 import { TaskContext, newRunState } from '../src/tasks/task-context';
 import type { AppConfig } from '../src/config/config';
 
@@ -13,8 +13,8 @@ const cfg = { MEDO_RADAR_LLM_API_KEY: 'k', MEDO_RADAR_LLM_ENDPOINT: 'https://api
 /** 可编排的假 LLM：按脚本依次抛错或返回，并记下每次收到的入参。 */
 class StubLlm extends LlmService {
   seen: GenArgs[] = [];
-  constructor(private readonly script: (Error | GenResult)[], ctx: TaskContext) {
-    super(cfg, ctx);
+  constructor(private readonly script: (Error | GenResult)[], ctx: TaskContext, conf: AppConfig = cfg) {
+    super(conf, ctx);
     this.sleep = () => Promise.resolve(); // 测试里不真等退避
   }
   waited: number[] = [];
@@ -26,10 +26,14 @@ class StubLlm extends LlmService {
 }
 const ok: GenResult = { object: { ok: true }, usage: { inputTokens: 100, outputTokens: 20 } };
 function httpErr(status: number) { return Object.assign(new Error(`HTTP ${status}`), { statusCode: status }); }
-function stub(script: (Error | GenResult)[]) {
+function stub(script: (Error | GenResult)[], conf: AppConfig = cfg) {
   const ctx = new TaskContext();
-  return { ctx, llm: new StubLlm(script, ctx) };
+  return { ctx, llm: new StubLlm(script, ctx, conf) };
 }
+/** 两家都配上：中转在前、ZenMux 兜底。 */
+const both = { ...cfg, MEDO_RADAR_OPENAI_API_KEY: 'ok', MEDO_RADAR_OPENAI_ENDPOINT: 'https://relay.example/v1', MEDO_RADAR_OPENAI_MODEL: 'relay-model' } as AppConfig;
+/** 每次尝试打到的是哪家的哪个模型：provider 形如 openai.chat / deepseek.chat。 */
+const hits = (llm: StubLlm) => llm.seen.map((a) => { const m = a.model as { provider: string; modelId: string }; return `${m.provider.split('.')[0]}:${m.modelId}`; });
 /** 在任务上下文里跑，才能拿到流水。 */
 function inRun<T>(ctx: TaskContext, fn: () => Promise<T>) {
   const state = newRunState('r1', 'label');
@@ -135,7 +139,11 @@ test('错误分类：429 / 5xx / 超时 / 其他', () => {
   expect(classifyErr(httpErr(429))).toBe('rate_limit');
   expect(classifyErr(httpErr(503))).toBe('server');
   expect(classifyErr(Object.assign(new Error('x'), { name: 'AbortError' }))).toBe('timeout');
-  expect(classifyErr(new Error('connect ECONNREFUSED'))).toBe('other');
+  expect(classifyErr(httpErr(401))).toBe('auth');
+  expect(classifyErr(new Error('connect ECONNREFUSED'))).toBe('network');
+  expect(classifyErr(new Error('Cannot connect to API: other side closed'))).toBe('network');
+  expect(classifyErr(new Error('Headers Timeout Error'))).toBe('timeout');
+  expect(classifyErr(new Error('boom'))).toBe('other');
 });
 
 test('warnLine 把 SDK warning 压成一行', () => {
@@ -147,4 +155,105 @@ test('warnLine 把 SDK warning 压成一行', () => {
 test('extractJson 能救回被截断的 items 列表', () => {
   expect(extractJson('{"items":[{"a":1},{"a":2},{"a"')).toEqual({ items: [{ a: 1 }, { a: 2 }] });
   expect(extractJson('乱说一句 {"items":[{"a":1}]} 收尾')).toEqual({ items: [{ a: 1 }] });
+});
+
+describe('两家服务商：中转在前、ZenMux 兜底', () => {
+  test('只配 ZenMux 时尝试顺序和接入中转之前一样', async () => {
+    const { llm } = stub([httpErr(500), httpErr(500), ok]);
+    await llm.object(Schema, 's', 'u');
+    expect(hits(llm)).toEqual(['deepseek:main-model', 'deepseek:main-model', 'deepseek:backup-model']);
+  });
+
+  test('中转成功就不碰 ZenMux，费用记 0；不思考发 none，要思考一律 medium', async () => {
+    const { ctx, llm } = stub([ok, ok, ok], both);
+    const r = await inRun(ctx, async () => [
+      await llm.object(Schema, 's', 'u', { thinking: 'off', temperature: 0.4 }),
+      await llm.object(Schema, 's', 'u', { thinking: EFFORT_MID }),
+      await llm.object(Schema, 's', 'u', { thinking: 'max' }),
+    ]);
+    expect(hits(llm)).toEqual(['openai:relay-model', 'openai:relay-model', 'openai:relay-model']);
+    expect(llm.seen.map((a) => a.providerOptions)).toEqual([{ openai: { reasoningEffort: 'none' } }, { openai: { reasoningEffort: 'medium' } }, { openai: { reasoningEffort: 'medium' } }]);
+    expect(llm.seen[0].temperature).toBe(0.4);
+    expect(llm.seen[1].temperature).toBeUndefined();
+    expect(r.state.calls.map((c) => [c.effort, c.cost_usd])).toEqual([['off', 0], ['medium', 0], ['medium', 0]]);
+    expect(r.state.cost_usd).toBe(0);
+  });
+
+  test('中转超时或连不上：不重试中转，直接换 ZenMux，ZenMux 照常计费', async () => {
+    const timeout = Object.assign(new Error('operation was aborted'), { name: 'TimeoutError' });
+    const { ctx, llm } = stub([timeout, ok], both);
+    const r = await inRun(ctx, () => llm.object(Schema, 's', 'u', { thinking: EFFORT_MID }));
+    expect(hits(llm)).toEqual(['openai:relay-model', 'deepseek:main-model']);
+    // 换到 ZenMux 时档位按它自己的规矩发
+    expect(llm.seen[1].providerOptions).toEqual({ deepseek: { thinking: { type: 'enabled' }, reasoningEffort: 'high' } });
+    expect(r.state.calls.map((c) => [c.model, c.outcome, c.effort])).toEqual([['relay-model', 'error', 'medium'], ['main-model', 'ok', 'high']]);
+    expect(r.state.calls[1].cost_usd).toBeGreaterThan(0);
+    const net = stub([new Error('Cannot connect to API: fetch failed'), ok], both);
+    await net.llm.object(Schema, 's', 'u');
+    expect(hits(net.llm)).toEqual(['openai:relay-model', 'deepseek:main-model']);
+  });
+
+  test('中转 5xx 退避后再试一次中转，仍失败才换 ZenMux', async () => {
+    const { llm } = stub([httpErr(502), httpErr(502), ok], both);
+    await llm.object(Schema, 's', 'u');
+    expect(hits(llm)).toEqual(['openai:relay-model', 'openai:relay-model', 'deepseek:main-model']);
+  });
+
+  test('输出不合 schema 先在中转上再试一次，不算服务挂了', async () => {
+    const bad = new NoObjectGeneratedError({ message: 'no object', text: '{"nope":1}', response: { id: '1', timestamp: new Date(), modelId: 'm' }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2, inputTokenDetails: { noCacheTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, outputTokenDetails: { textTokens: 1, reasoningTokens: 0 } }, finishReason: 'stop' });
+    const { llm } = stub([...Array(BREAKER_FAILS + 1).fill([bad, bad, ok]).flat(), ok], both);
+    await llm.object(Schema, 's', 'u');
+    expect(hits(llm)).toEqual(['openai:relay-model', 'openai:relay-model', 'deepseek:main-model']);
+    // 再连着几次都是 schema 问题，也不会熔断：下一次仍先打中转
+    for (let i = 0; i < BREAKER_FAILS; i++) await llm.object(Schema, 's', 'u');
+    await llm.object(Schema, 's', 'u');
+    expect(hits(llm).at(-1)).toBe('openai:relay-model');
+  });
+
+  test('鉴权失败：跳过中转剩下的尝试并立刻熔断，熔断期内直接走 ZenMux', async () => {
+    const { llm } = stub([httpErr(401), ok, ok], both);
+    await llm.object(Schema, 's', 'u');
+    await llm.object(Schema, 's', 'u');
+    expect(hits(llm)).toEqual(['openai:relay-model', 'deepseek:main-model', 'deepseek:main-model']);
+  });
+
+  test(`连续 ${BREAKER_FAILS} 次调用在中转失败就熔断；到点放一次，成了恢复，失败再熔断`, async () => {
+    const down = new Error('Cannot connect to API: other side closed');
+    let t = 1_000_000;
+    // 前三次：中转连不上 → ZenMux；第四次熔断中直接 ZenMux；到点后半开放一次（再失败）→ 续熔断；再到点放一次成功 → 恢复成两次机会
+    const { llm } = stub([down, ok, down, ok, down, ok, ok, down, ok, ok, ok, httpErr(500), httpErr(500), ok], both);
+    llm.now = () => t;
+    for (let i = 0; i < BREAKER_FAILS; i++) await llm.object(Schema, 's', 'u');
+    expect(hits(llm).filter((h) => h.startsWith('openai'))).toHaveLength(BREAKER_FAILS);
+    await llm.object(Schema, 's', 'u');
+    expect(hits(llm).at(-1)).toBe('deepseek:main-model');
+    t += BREAKER_MS;
+    await llm.object(Schema, 's', 'u'); // 半开：只试一次中转，失败后走 ZenMux
+    expect(hits(llm).slice(-2)).toEqual(['openai:relay-model', 'deepseek:main-model']);
+    await llm.object(Schema, 's', 'u'); // 又熔断了
+    expect(hits(llm).at(-1)).toBe('deepseek:main-model');
+    t += BREAKER_MS;
+    await llm.object(Schema, 's', 'u'); // 半开放一次，成功 → 恢复
+    expect(hits(llm).at(-1)).toBe('openai:relay-model');
+    await llm.object(Schema, 's', 'u'); // 恢复后中转又有两次机会
+    expect(hits(llm).slice(-3)).toEqual(['openai:relay-model', 'openai:relay-model', 'deepseek:main-model']);
+  });
+
+  test('评测钉死一家：不跨家兜底，target 写出实际用的服务商与模型', async () => {
+    const { llm } = stub([httpErr(500), httpErr(500), httpErr(500)], both);
+    await expect(llm.object(Schema, 's', 'u', { provider: 'openai' })).rejects.toThrow('HTTP 500');
+    expect(hits(llm)).toEqual(['openai:relay-model', 'openai:relay-model', 'openai:relay-model']);
+    expect(llm.target({})).toBe('openai/relay-model');
+    expect(llm.target({ provider: 'zenmux' })).toBe('zenmux/main-model');
+    expect(llm.target({ provider: 'zenmux', model: 'x' })).toBe('zenmux/x');
+  });
+
+  test('中转把 schema 写进 system、只发 json_object（它会忽略 json_schema）', async () => {
+    const { schemaInSystem } = await import('../src/llm/providers');
+    const params = { prompt: [{ role: 'system', content: 'sys' }, { role: 'user', content: [{ type: 'text', text: 'u' }] }], responseFormat: { type: 'json', schema: { type: 'object' } } };
+    const out = await schemaInSystem.transformParams!({ type: 'generate', params, model: {} } as never);
+    expect(out.responseFormat).toEqual({ type: 'json' });
+    expect(out.prompt[0]).toEqual({ role: 'system', content: 'Return JSON that conforms to the following schema: {"type":"object"}' });
+    expect(out.prompt.slice(1)).toEqual(params.prompt);
+  });
 });

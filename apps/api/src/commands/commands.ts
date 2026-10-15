@@ -1,6 +1,6 @@
 // 命令行：本地开发与排障用。线上由进程内定时任务驱动，同一套 PipelineService。
 import { Command, CommandRunner, Option } from 'nest-commander';
-import type { LlmEffort } from '../llm/llm.service';
+import type { LlmEffort, ProviderName } from '../llm/llm.service';
 import { ClickHouseService } from '../clickhouse/clickhouse.service';
 import { EvalService } from '../evals/eval.service';
 import { XService } from '../collectors/x.service';
@@ -39,14 +39,15 @@ export class CountsCommand extends CommandRunner {
   async run() { out(await this.x.counts()); }
 }
 
-@Command({ name: 'eval', arguments: '<what> [file]', description: '提示词评测：labels <enrich 文件名> / pairs <consolidate 文件名> / frag（线上碎片化）。选项 --model --effort --batch --limit' })
+@Command({ name: 'eval', arguments: '<what> [file]', description: '提示词评测：labels <enrich 文件名> / pairs <consolidate 文件名> / frag（线上碎片化）。选项 --provider --model --effort --batch --limit' })
 export class EvalCommand extends CommandRunner {
   constructor(private readonly ev: EvalService) { super(); }
+  @Option({ flags: '--provider <openai|zenmux>', description: '钉死一家服务商，不跨家兜底；默认链上第一家' }) provider(v: string) { return v; }
   @Option({ flags: '--model <id>', description: '覆盖模型（标注 / 裁判用更强的模型）' }) model(v: string) { return v; }
   @Option({ flags: '--effort <off|low|high|max>', description: '思考档位，默认 off' }) effort(v: string) { return v; }
   @Option({ flags: '--batch <n>', description: '每次送几条，默认 40（与线上一致）' }) batch(v: string) { return Number(v); }
   @Option({ flags: '--limit <n>', description: '只跑前 n 条' }) limit(v: string) { return Number(v); }
-  async run([what, file]: string[], o: { model?: string; effort?: LlmEffort; batch?: number; limit?: number } = {}) {
+  async run([what, file]: string[], o: { model?: string; provider?: ProviderName; effort?: LlmEffort; batch?: number; limit?: number } = {}) {
     if (what === 'frag') return out(await this.ev.fragmentation());
     if (!file) throw new Error('要给提示词文件名，例如 eval labels enrich_v3');
     if (what === 'labels') return out(await this.ev.labels(file, o));

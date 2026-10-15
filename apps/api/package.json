@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@ai-sdk/deepseek": "^3.0.47",
+    "@ai-sdk/openai-compatible": "3.0.51",
     "@clickhouse/client": "^1.12.0",
     "@medo-radar/shared": "workspace:*",
     "@nestjs/common": "^11.0.0",
