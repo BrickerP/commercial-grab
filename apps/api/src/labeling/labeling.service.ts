@@ -8,6 +8,7 @@ import type { Row } from '../clickhouse/clickhouse.service';
 import { LlmService } from '../llm/llm.service';
 import { StoreService } from '../mentions/store.service';
 import { label, type Label } from '../mentions/types';
+import { isReleaseNoise } from '../collectors/free-sources.service';
 import { AMBIGUOUS_NAMES, DOMAIN_TERMS } from '../strategy/defaults';
 import { StrategyService } from '../strategy/strategy.service';
 
@@ -32,10 +33,18 @@ export function termHit(row: Row, terms: readonly string[]): boolean {
   return terms.some((t) => termIn(blob, t));
 }
 
-/** 拆成 [送模型的行, 直接写规则标签的 Label]。X / 更新日志 / HN 一律送模型（本身就是按词抓的）。 */
+/** 预发布构建、子包版本这类发布噪音的规则标签（采集时已经跳过，这里兜住采集改动之前入库、换提示词版本后又被翻出来重判的存量）。 */
+export const RULE_RELEASE_NOISE_MODEL = 'rule/release-noise';
+const RELEASE_PLATFORMS = new Set(['changelog', 'feed']);
+
+/** 拆成 [送模型的行, 直接写规则标签的 Label]。X / 更新日志 / HN 一律送模型（本身就是按词抓的），发布噪音除外。 */
 export function rulePrefilter(rows: Row[], terms: readonly string[] = DOMAIN_TERMS, version = PROMPT_VERSION): [Row[], Label[]] {
   const keep: Row[] = [], rules: Label[] = [];
   for (const r of rows) {
+    if (RELEASE_PLATFORMS.has(String(r.platform)) && isReleaseNoise(String(r.title ?? ''))) {
+      rules.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: true, useful: false, brand: String(r.brand_hint ?? '') || 'other', summary_zh: '规则：预发布或子包版本，不进情报', model: RULE_RELEASE_NOISE_MODEL, prompt_version: version }));
+      continue;
+    }
     // 源本身挂了产品的（某产品的社区、Google News 关键词订阅）不预筛：它就是冲着这个产品抓的，产品名是日常词时正文里未必有别的命中词
     if (PREFILTER_PLATFORMS.has(String(r.platform)) && !String(r.brand_hint ?? '') && !termHit(r, terms)) {
       rules.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, brand: 'other', summary_zh: '规则：正文不含任何产品或领域词', model: RULE_MODEL, prompt_version: version }));

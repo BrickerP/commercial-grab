@@ -5,6 +5,7 @@
 ```sh
 pnpm --filter api cli eval labels enrich_v3     # 打标：相关 / 有用的 P·R·F1、信号准确率、原话填充率
 pnpm --filter api cli eval pairs consolidate_v3 --effort high # 去重（线上用 high 档）：每对话题单独送，看会不会并
+pnpm --filter api cli eval merge                # 去重复核（merge_check）：两个已成形的泛称话题该不该合
 pnpm --filter api cli eval frag                 # 线上碎片化：单条话题占比
 ```
 
@@ -16,6 +17,7 @@ pnpm --filter api cli eval frag                 # 线上碎片化：单条话题
 
 - `labels.jsonl`（130 条）：2026-09-20 从线上按信号类型分层抽 166 条，逐条读原文标注；判成哪样都说得过去的 36 条整条排除。
   `signal_type` 只对 `useful=true` 的计分 —— 无用内容的信号类型不进任何下游。
+- `merge-checks.jsonl`（8 对）：两个都已成形、都跨产品、标题都没点产品名的话题 —— 去重提出这种合并时，代码交给 merge_check 看原文复核。2026-10-19 从线上逐对读原文标注；「外部服务宕机影响任务 / 外部服务宕机影响 Agent 任务」标题几乎一样，读了原文才发现前者是 Codex 自己挂了、后者是外部依赖挂了，标成不该合。merge_check_v1 在中转（gpt-6.1-sol）上连跑三遍、ZenMux 上跑一遍，8 对全对；加「先对主语」那一条之前，中转三遍里有一遍把这对判成了该合。
 - `topic-pairs.jsonl`（20 对）：只收判断明确的「该合 / 不该合」。前 6 对正例的说法有一部分进了 consolidate_v2 的例子，评它时以最后 2 对留出正例和 12 对反例为准。
 
 **已知偏差**：标注时与线上 v2 输出一致的沿用了它的标签，所以 v2 的信号准确率会偏高，比较时以相关与有用的 P·R·F1 为主。

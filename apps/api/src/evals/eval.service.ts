@@ -13,7 +13,7 @@ import { SIGNAL_TYPES } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc } from '../common/util';
 import { APP_CONFIG, type AppConfig } from '../config/config';
-import { ConsolidateSchema } from '../topics/topics.service';
+import { ConsolidateSchema, TopicsService } from '../topics/topics.service';
 import { LabelBatchSchema, packItems } from '../labeling/labeling.service';
 import { LlmService, type LlmEffort, type ProviderName } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
@@ -40,6 +40,7 @@ export class EvalService {
     private readonly db: ClickHouseService,
     private readonly llm: LlmService,
     private readonly strategy: StrategyService,
+    private readonly topics: TopicsService,
   ) {}
 
   private get dir(): string { return this.cfg.MEDO_RADAR_EVAL_DIR || join(__dirname, '..', '..', 'evals'); }
@@ -141,6 +142,25 @@ export class EvalService {
     const summary = { prompt: file, model: this.llm.target(opts), effort: opts.effort ?? 'off', n: results.length, pair: m, cost_usd: Math.round(cost * 1e5) / 1e5 };
     const path = this.write(`pairs-${file}-${Date.now()}.json`, JSON.stringify({ summary, results: results.filter((r) => r.same !== r.merged) }, null, 2));
     return { ...summary, detail: path };
+  }
+
+  /**
+   * 跑去重复核评测：merge-checks.jsonl 里每一对是去重会提上来、代码交给模型复核的两个已成形话题。
+   * 只有 same 且不 broader 才算「放行」；拿 same 字段与黄金集比。
+   */
+  async mergeChecks(opts: { model?: string; provider?: ProviderName; limit?: number } = {}) {
+    const gold = this.read<GoldPair & { title?: string }>('merge-checks.jsonl').slice(0, opts.limit ?? 10_000);
+    const results: { a: string; b: string; same: boolean; allowed: boolean; reason: string }[] = [];
+    for (const g of gold) {
+      const a = await this.topics.get(g.a), b = await this.topics.get(g.b);
+      if (!a || !b) continue;
+      const v = await this.topics.mergeCheck(b, a, g.title || a.title_override || a.title);
+      results.push({ a: a.title_override || a.title, b: b.title_override || b.title, same: g.same, allowed: v.same && !v.broader, reason: v.reason });
+    }
+    const m = prf(results.map((r) => [r.same, r.allowed] as [boolean, boolean]));
+    const summary = { model: this.llm.target(opts), n: results.length, missing: gold.length - results.length, pair: m };
+    const path = this.write(`merge-checks-${Date.now()}.json`, JSON.stringify({ summary, results }, null, 2));
+    return { ...summary, wrong: results.filter((r) => r.same !== r.allowed), detail: path };
   }
 
   /** 线上话题的碎片化程度：单条话题占比是聚类质量最直接的指标。 */

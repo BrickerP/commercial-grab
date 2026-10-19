@@ -39,7 +39,7 @@ export class CountsCommand extends CommandRunner {
   async run() { out(await this.x.counts()); }
 }
 
-@Command({ name: 'eval', arguments: '<what> [file]', description: '提示词评测：labels <enrich 文件名> / pairs <consolidate 文件名> / frag（线上碎片化）。选项 --provider --model --effort --batch --limit' })
+@Command({ name: 'eval', arguments: '<what> [file]', description: '提示词评测：labels <enrich 文件名> / pairs <consolidate 文件名> / merge（去重复核）/ frag（线上碎片化）。选项 --provider --model --effort --batch --limit' })
 export class EvalCommand extends CommandRunner {
   constructor(private readonly ev: EvalService) { super(); }
   @Option({ flags: '--provider <openai|zenmux>', description: '钉死一家服务商，不跨家兜底；默认链上第一家' }) provider(v: string) { return v; }
@@ -49,10 +49,11 @@ export class EvalCommand extends CommandRunner {
   @Option({ flags: '--limit <n>', description: '只跑前 n 条' }) limit(v: string) { return Number(v); }
   async run([what, file]: string[], o: { model?: string; provider?: ProviderName; effort?: LlmEffort; batch?: number; limit?: number } = {}) {
     if (what === 'frag') return out(await this.ev.fragmentation());
+    if (what === 'merge') return out(await this.ev.mergeChecks(o));
     if (!file) throw new Error('要给提示词文件名，例如 eval labels enrich_v3');
     if (what === 'labels') return out(await this.ev.labels(file, o));
     if (what === 'pairs') return out(await this.ev.pairs(file, o));
-    throw new Error(`未知评测 ${what}，可选 labels / pairs / frag`);
+    throw new Error(`未知评测 ${what}，可选 labels / pairs / merge / frag`);
   }
 }
 

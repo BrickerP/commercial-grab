@@ -4,6 +4,9 @@ import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { StoreService } from '../src/mentions/store.service';
 import { FreeSourcesService } from '../src/collectors/free-sources.service';
 import { TopicsService } from '../src/topics/topics.service';
+import { TasksService } from '../src/tasks/tasks.service';
+import { TaskContext } from '../src/tasks/task-context';
+import { StrategyService } from '../src/strategy/strategy.service';
 import { label, mention, mentionRow } from '../src/mentions/types';
 import { fromBdRedditComment, fromBdRedditPost, fromHn, fromXTweet } from '../src/mentions/normalize';
 
@@ -75,6 +78,18 @@ test('pages: first crawl skips undated entries, later crawls pick up new ones', 
   expect(titles.map((r) => r.title)).toEqual(['Brand new agent mode']);
 });
 
+test('pages: 相对链接入库前补全，预发布条目不入库也不占每轮上限', async () => {
+  const free = mod.get(FreeSourcesService);
+  const items = ['v2.0.0-canary.1', 'v2.0.0-canary.2', 'v2.0.0-canary.3', 'v1.9.0'].map((t, i) => `<entry><id>r${i}</id><title>${t}</title><link href="/releases/${i}"/><updated>${new Date(Date.now() - 3600_000).toISOString()}</updated></entry>`).join('');
+  const atom = `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">${items}</feed>`;
+  const fetcher = async () => ({ ok: true, status: 200, text: async () => atom, json: async () => ({}) });
+  const src = { id: 'feed-rel', type: 'feed' as const, name: 'rel', enabled: true, product: 'lovable', params: { url: 'https://github.com/acme/app/releases.atom' }, cap: 1, schedule: 'daily' as const, note: '', added_by: '', added_at: '' };
+  await free.runPages([src], fetcher);
+  const rows = await db.query<{ title: string; url: string }>(`SELECT title, url FROM ${db.database}.mentions WHERE source_id = 'feed-rel'`);
+  // 上限 1：三个 canary 先被剔掉，正式版拿到这个名额
+  expect(rows).toEqual([{ title: 'v1.9.0', url: 'https://github.com/releases/3' }]);
+});
+
 test('topics: a topic whose mentions are all gone is zeroed and hidden', async () => {
   const topics = mod.get(TopicsService);
   const now = new Date();
@@ -84,4 +99,27 @@ test('topics: a topic whose mentions are all gone is zeroed and hidden', async (
   await topics.refresh();
   expect((await topics.list({ kind: '需求' })).map((t) => t.topic_id)).not.toContain('orphan1');
   expect(await topics.get('orphan1')).toMatchObject({ mention_count: 0, new_7d: 0 });
+});
+
+test('usage 的模型费用按每次调用记的费用汇总：不收费的服务商记 0，不按 token 重算', async () => {
+  const tasks = mod.get(TasksService), ctx = mod.get(TaskContext);
+  const call = (model: string, cost_usd: number) => ({ model, tokens_in: 100000, cached_in: 0, tokens_out: 50000, reasoning_out: 0, cost_usd, ms: 1, task: 't', effort: 'off', attempt: 1, outcome: 'ok' as const, prompt_sha: 'x', warnings: '', error: '' });
+  const r = await tasks.run('label', 'test', {}, async () => { ctx.addCall(call('gpt-6.1-sol', 0)); ctx.addCall(call('deepseek', 0.012)); return {}; });
+  const row = await db.queryOne<{ c: number; n: number; ti: number }>(`SELECT sum(cost_usd) AS c, sum(records) AS n, sum(tokens_in) AS ti FROM ${db.database}.usage WHERE provider = 'llm' AND run_id = '${r.run_id}'`);
+  expect(Number(row.c)).toBeCloseTo(0.012, 6);
+  expect(Number(row.n)).toBe(2);
+  expect(Number(row.ti)).toBe(200000);
+});
+
+test('待处理超过 14 天的提案自动驳回，新提案与已裁决的不动', async () => {
+  const strategy = mod.get(StrategyService);
+  const old = new Date(Date.now() - 15 * 86400_000), fresh = new Date();
+  const row = (id: string, status: string, at: Date) => ({ proposal_id: id, created_by: 'agent:review', status, title: id, reason: '', evidence: '', changes: '[]', decided_by: '', decision_note: '', applied_version: 0, created_at: at, updated_at: at });
+  await db.insert('proposals', [row('p-old', 'pending', old), row('p-new', 'pending', fresh), row('p-done', 'approved', old)]);
+  expect(await strategy.expireProposals(14)).toBe(1);
+  const by = new Map((await strategy.proposals()).map((p) => [p.proposal_id, p]));
+  expect(by.get('p-old')).toMatchObject({ status: 'rejected', decided_by: 'system:expire' });
+  expect(by.get('p-old')!.decision_note).toContain('过期');
+  expect(by.get('p-new')!.status).toBe('pending');
+  expect(by.get('p-done')!.status).toBe('approved');
 });

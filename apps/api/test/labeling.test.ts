@@ -7,10 +7,10 @@ import { cleanHighlights, periodOf } from '../src/digest/digest.service';
 import { sourceErrors, stepErrors } from '../src/analytics/analytics.service';
 import { RateLimiter } from '../src/common/rate-limit';
 import { stripTags } from '../src/common/util';
-import { decodeEntities } from '@medo-radar/shared';
+import { decodeEntities, type Topic } from '@medo-radar/shared';
 import { SessionService } from '../src/http/session.service';
 import { FIRST_RUN_HOURS, SEARCH_WINDOW_HOURS, XClient, XService, isOwnThread, staleSinceId, xQuery, type XApi } from '../src/collectors/x.service';
-import { capImpact, isOfficialSource, LabelBatchSchema, LabelingService, RULE_MODEL, rulePrefilter, termIn, toLabel } from '../src/labeling/labeling.service';
+import { capImpact, isOfficialSource, LabelBatchSchema, LabelingService, RULE_MODEL, RULE_RELEASE_NOISE_MODEL, rulePrefilter, termIn, toLabel } from '../src/labeling/labeling.service';
 import { isPublicHttpsUrl, AUTO_ADD_MAX_SPEND_RATIO, AUTO_APPLY_MAX, AUTO_DISABLE_MIN_LABELED, AUTO_NARROW_MIN_LABELED, HOT_MIN_REACH, TRACKS, TRACK_SLOTS, VALUE_MIN, trackOf, type Track, autoApplyRule, narrowsQuery, queryClauses, queryFilters, rawClauses, reachScore, valueScore, type AutoApplyCtx } from '@medo-radar/shared';
 import { spread } from '../src/digest/digest.service';
 import { DEFAULT_PRODUCTS, DEFAULT_SOURCES, TRACK_SEED, V4_SOURCES } from '../src/strategy/defaults';
@@ -19,7 +19,7 @@ import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
 import { StrategyService } from '../src/strategy/strategy.service';
 import { TasksService } from '../src/tasks/tasks.service';
-import { bigrams, recallCandidates, similarity, TopicsService } from '../src/topics/topics.service';
+import { bigrams, mergeGate, namedProducts, recallCandidates, similarity, TopicsService } from '../src/topics/topics.service';
 
 test('归因：官方来源由抓取方式决定，推广帖不算情报，没人看的个人帖影响力封顶', () => {
   expect(isOfficialSource({ platform: 'x', source_id: 'x_account-003' })).toBe(true);
@@ -153,6 +153,18 @@ test('rulePrefilter only drops noisy platforms without terms', () => {
   const [keep, rules] = rulePrefilter(rows, ['app builder', 'lovable']);
   expect(keep.map((r) => r.external_id)).toEqual(['b', 'd', 'e', 'f']);
   expect(new Set(rules.map((r) => r.external_id))).toEqual(new Set(['a', 'c'])); expect(rules.every((r) => r.model === RULE_MODEL && !r.relevant)).toBe(true);
+});
+
+test('更新页与订阅源里的预发布 / 子包版本直接记规则标签（相关但无用），正式版本照常送模型', () => {
+  const rows = [
+    { platform: 'changelog', external_id: 'n1', title: 'desktop-nightly-20261016020842', text: '', community: '', brand_hint: 'cline' },
+    { platform: 'feed', external_id: 'n2', title: '@ai-sdk/xai@5.0.23', text: '', community: '', brand_hint: '' },
+    { platform: 'changelog', external_id: 'ok', title: 'v1.24.3', text: '', community: '', brand_hint: 'zed' },
+    { platform: 'x', external_id: 'x1', title: '', text: 'v2.0.0-beta.1 is out', community: '', brand_hint: '' },
+  ];
+  const [keep, rules] = rulePrefilter(rows, ['agent']);
+  expect(keep.map((r) => r.external_id)).toEqual(['ok', 'x1']);
+  expect(rules.map((r) => [r.external_id, r.model, r.relevant, r.useful, r.brand])).toEqual([['n1', RULE_RELEASE_NOISE_MODEL, true, false, 'cline'], ['n2', RULE_RELEASE_NOISE_MODEL, true, false, 'other']]);
 });
 
 test('xQuery adds retweet / reply filters', () => {
@@ -629,6 +641,45 @@ describe('db-backed', () => {
     expect(left.map((t) => [t.title, t.mention_count])).toEqual([['AI 工具额度消耗过快', 8], ['Cursor 额度异常消耗', 3]]);
   });
 
+  test('两个已成形的跨产品泛称话题：模型看原文复核，说是同一件事且标题不更宽才并', async () => {
+    const store = mod.get(StoreService), topics = mod.get(TopicsService);
+    const now = new Date();
+    const titleOf = new Map<string, string>();
+    const seed = async (prefix: string, title: string, brands: string[]) => {
+      const ids = brands.map((_, i) => `${prefix}${i}`);
+      await store.upsertMentions(ids.map((id, i) => mention({ platform: 'x', external_id: id, text: `${brands[i]} ${title}`, published_at: now })));
+      await store.upsertLabels(ids.map((id, i) => label({ platform: 'x', external_id: id, relevant: true, useful: true, brand: brands[i], signal_type: '可学做法', topic: title, impact: 3, summary_zh: `${title} 原文 ${i}`, model: 'm', prompt_version: 'enrich_v2' })));
+      for (const id of ids) titleOf.set(id, title);
+    };
+    await seed('sa', '先写规格再让 AI 写码', ['lovable', 'cursor', 'lovable', 'cursor']);
+    await seed('sb', '先出规划再写代码', ['bolt', 'replit', 'bolt']);
+    await seed('sc', '给 Agent 设权限边界', ['lovable', 'bolt', 'bolt']);
+    await seed('sd', '用测试验证 Agent 产出', ['cursor', 'replit', 'cursor']);
+    const asked: { a: string; b: string }[] = [];
+    llm.handler = (system, user) => {
+      if (system.includes('复核一次话题合并')) {
+        const q = JSON.parse(user) as { a: { title: string; samples: string[] }; b: { title: string; samples: string[] } };
+        asked.push({ a: q.a.title, b: q.b.title });
+        expect(q.a.samples.length + q.b.samples.length).toBeGreaterThan(0);   // 复核看得到原文
+        return { same: q.b.title.includes('规划'), broader: false, reason: 'r' };
+      }
+      if (system.includes('去重')) {
+        const items = JSON.parse(user) as { id: string; title: string; count: number }[];
+        const by = (w: string) => items.find((t) => t.title.includes(w))!.id;
+        return { groups: [{ title: '先出规格再让 AI 写码', target: by('规格'), members: [by('规划')] }, { title: 'Agent 治理', target: by('权限'), members: [by('测试')] }] };
+      }
+      const ids = [...user.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]);
+      return { items: ids.map((id) => ({ id, topic_id: 'new', title: titleOf.get(id.slice(2))!, description: '' })) };
+    };
+    await topics.clusterPending();
+    const r = await topics.consolidate('agent:consolidate', 250, ['可学做法']) as { merged: number; kept_established: number; checked: { same: boolean }[] };
+    expect(asked).toHaveLength(2);
+    expect(r).toMatchObject({ merged: 1, kept_established: 1 });
+    expect(r.checked.map((c) => c.same).sort()).toEqual([false, true]);
+    const left = (await topics.list({ kind: '可学做法', order: 'count' })).map((t) => [t.title, t.mention_count]);
+    expect(left).toEqual(expect.arrayContaining([['先出规格再让 AI 写码', 7], ['给 Agent 设权限边界', 3], ['用测试验证 Agent 产出', 3]]));
+  });
+
   test('重新清洗：没被人动过的话题放掉归属重新归并，人动过的原样保留', async () => {
     const topics = mod.get(TopicsService), db = mod.get(ClickHouseService);
     const before = await topics.list({ limit: 500 });
@@ -675,7 +726,8 @@ describe('db-backed', () => {
     expect(efforts).toEqual(expect.arrayContaining([['label', 'off'], ['cluster', 'high']]));
     const rows = await db.query<{ kind: string; task: string; effort: string; outcome: string; seq: string; prompt_sha: string; ms: string }>(
       `SELECT kind, task, effort, outcome, seq, prompt_sha, ms FROM ${db.database}.llm_calls ORDER BY kind, seq`);
-    expect(rows.map((r) => [r.kind, r.task, r.effort, r.outcome])).toEqual([['cluster', 'cluster', 'high', 'ok'], ['label', 'label', 'off', 'ok']]);
+    // 前面用例留下的内容会让打标 / 归并多跑几批，这里只看每类调用的档位与结果
+    expect([...new Set(rows.map((r) => [r.kind, r.task, r.effort, r.outcome].join('|')))]).toEqual(['cluster|cluster|high|ok', 'label|label|off|ok']);
     expect(rows[0].prompt_sha).toBe('faketest');
     expect(Number(rows[0].seq)).toBe(1);
   });
@@ -783,4 +835,30 @@ test('源本身挂了产品的内容不预筛：产品名是日常词时正文�
   const [keep, rules] = rulePrefilter(rows, ['agent']);
   expect(keep.map((r) => r.external_id)).toEqual(['a']);
   expect(rules.map((r) => r.external_id)).toEqual(['b']);
+});
+
+describe('去重的方向护栏：专属话题不并进泛称，两个泛称交给模型复核', () => {
+  const t = (title: string, products: string[], mention_count = 20) => ({ topic_id: title, kind: '卡点', title, title_override: '', description: '', status: '待评估', status_reason: '', merged_into: '', mention_count, author_count: mention_count,
+    products, platforms: [], first_seen: '', last_seen: '', sample_ids: [], daily: [], new_7d: 0, prev_7d: 0, updated_by: 'agent:cluster', updated_at: '' }) as unknown as Topic;
+  const names = [{ name: 'codex', terms: ['codex', 'openai codex'] }, { name: 'claude', terms: ['claude'] }, { name: 'claude-code', terms: ['claude code'] }, { name: 'mcp', terms: ['mcp'] }];
+  const named = (x: Topic) => namedProducts(x.title, names);
+  const generic = t('额度消耗过快', ['lovable', 'cursor', 'claude', 'codex']);
+
+  test('标题点到的产品', () => {
+    expect([...namedProducts('Codex 额度消耗过快', names)]).toEqual(['codex']);
+    expect([...namedProducts('Claude Code 额度与重置规则', names)].sort()).toEqual(['claude', 'claude-code']);
+    expect(namedProducts('AI 工具额度消耗过快', names).size).toBe(0);
+    expect(namedProducts('Codexify 不是 Codex 吗', names).has('codex')).toBe(true);
+    expect(namedProducts('mcpx 工具', names).size).toBe(0);
+  });
+
+  test('小话题与产品相同的直接放行；专属话题保持独立；两个泛称交给复核', () => {
+    expect(mergeGate(t('Codex 额度用完', ['codex'], 2), generic, named)).toBe('allow');
+    expect(mergeGate(t('额度用得太快', ['lovable', 'cursor', 'claude', 'codex']), generic, named)).toBe('allow');
+    expect(mergeGate(t('Lovable 积分烧太快', ['lovable']), generic, named)).toBe('keep');
+    // 标题点了产品、但提及里混着别家：仍是专属话题（线上「Codex 额度消耗过快」的 products 有 4 个）
+    expect(mergeGate(t('Codex 额度消耗过快', ['codex', 'chatgpt', 'openai', 'industry']), generic, named)).toBe('keep');
+    expect(mergeGate(generic, t('Codex 额度消耗过快', ['codex', 'chatgpt', 'openai', 'industry'], 90), named)).toBe('keep');
+    expect(mergeGate(t('AI 工具额度消耗过快', ['replit', 'cursor', 'codex']), generic, named)).toBe('check');
+  });
 });

@@ -28,6 +28,9 @@ function toMetrics(v: unknown): Record<string, number> {
 }
 const AuditSchema = z.object({ items: z.array(z.object({ id: z.string(), ok: z.boolean().catch(true), problem: z.string().catch(''), fix: z.string().catch('') })).catch([]) });
 
+/** 待处理超过这么多天的提案在复盘开始时自动驳回。 */
+export const PROPOSAL_EXPIRE_DAYS = 14;
+
 @Injectable()
 export class ReviewService {
   constructor(private readonly analytics: AnalyticsService, private readonly strategy: StrategyService, private readonly llm: LlmService, private readonly store: StoreService, private readonly feedback: FeedbackService, private readonly sourceState: SourceStateService) {}
@@ -62,6 +65,8 @@ export class ReviewService {
   }
 
   async run(by = 'agent:review', days = 7): Promise<Record<string, unknown>> {
+    // 先清掉过期的：复盘看得到「最近提过什么」，过期提案留着会让它以为已经提过、不再按新数据提
+    const expired = await this.strategy.expireProposals(PROPOSAL_EXPIRE_DAYS);
     const cooldown = await this.strategy.autoTouchedSources(AUTO_COOLDOWN_DAYS);
     const input = await this.input(days, cooldown);
     const template = await this.strategy.prompt('review');
@@ -75,7 +80,7 @@ export class ReviewService {
     }
     const auto = await this.autoApply(created, days, by, cooldown);
     await this.store.setState('review', 'last', { at: new Date().toISOString(), assessment: r.value.assessment, created, rejected, applied: auto.applied, auto_failed: auto.failed });
-    return { assessment: r.value.assessment, proposals_created: created.length, proposals_invalid: rejected, proposals_applied: auto.applied, auto_apply_failed: auto.failed, usage: r.usage };
+    return { assessment: r.value.assessment, proposals_expired: expired, proposals_created: created.length, proposals_invalid: rejected, proposals_applied: auto.applied, auto_apply_failed: auto.failed, usage: r.usage };
   }
 
   /** 把本轮提案里判据认下的（都可回滚、最坏结果有上界）自动批准掉，其余留在收件箱。判据在 autoApplyRule，这里只负责取上下文和记账。 */

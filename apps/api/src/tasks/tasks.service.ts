@@ -4,7 +4,6 @@ import { Injectable } from '@nestjs/common';
 import type { Task } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { chDate, esc, newRunId } from '../common/util';
-import { LlmService } from '../llm/llm.service';
 import { StoreService } from '../mentions/store.service';
 import { TaskContext, newRunState, type RunState } from './task-context';
 
@@ -23,7 +22,7 @@ export function withWarnings(output: unknown, s: RunState): unknown {
 @Injectable()
 export class TasksService {
   private readonly running = new Set<string>();
-  constructor(private readonly db: ClickHouseService, private readonly store: StoreService, private readonly ctx: TaskContext, private readonly llm: LlmService) {}
+  constructor(private readonly db: ClickHouseService, private readonly store: StoreService, private readonly ctx: TaskContext) {}
   private get d() { return this.db.database; }
 
   isRunning(kind: string): boolean { return this.running.has(kind); }
@@ -41,13 +40,13 @@ export class TasksService {
     const body = async () => {
       try {
         const output = await this.ctx.run(state, () => fn(state));
-        if (state.llm_calls) await this.store.recordUsage('llm', kind, '', state.llm_calls, 0, state.runId, this.llmCost(state), '', [state.tokens_in, state.tokens_out]);
+        if (state.llm_calls) await this.store.recordUsage('llm', kind, '', state.llm_calls, 0, state.runId, state.llm_cost_usd, '', [state.tokens_in, state.tokens_out]);
         await this.writeCalls(state);
         await this.write(state, 'done', trigger, input, withWarnings(output, state), '', started, new Date());
         return { run_id: state.runId, output, cost_usd: state.cost_usd, ms: Date.now() - started.getTime() };
       } catch (e) {
         const msg = `${(e as Error).name}: ${String((e as Error).message).slice(0, 1000)}`;
-        if (state.llm_calls) await this.store.recordUsage('llm', kind, '', state.llm_calls, 0, state.runId, this.llmCost(state), '', [state.tokens_in, state.tokens_out]).catch(() => undefined);
+        if (state.llm_calls) await this.store.recordUsage('llm', kind, '', state.llm_calls, 0, state.runId, state.llm_cost_usd, '', [state.tokens_in, state.tokens_out]).catch(() => undefined);
         await this.writeCalls(state).catch(() => undefined);
         await this.write(state, 'failed', trigger, input, null, msg, started, new Date()).catch(() => undefined);
         throw e;
@@ -71,8 +70,6 @@ export class TasksService {
     return rows.length;
   }
 
-  /** LLM 费用按当前预算里的单价算（state.cost_usd 还含采集费用，不能直接用）；缓存命中的输入按缓存价。 */
-  private llmCost(s: RunState): number { return this.llm.cost(s.tokens_in, s.tokens_out, s.cached_in); }
 
   /** 单次调用流水落 llm_calls。失败的调用也写（它同样花了 token），任务级汇总里只算成功的。 */
   private writeCalls(s: RunState) {

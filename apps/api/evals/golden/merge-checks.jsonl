@@ -1,0 +1,10 @@
+// 去重复核黄金集：两个都已成形（≥3 条）、都跨产品、标题都没点产品名的话题 —— 代码把这类合并交给 merge_check 看原文判。
+// 只存话题 id、提议的合并标题与「该不该合」，标题与原文运行时从 ClickHouse 取。2026-10-19 从线上逐对读原文标注。
+{"a":"938b927d5bf8e8e1","b":"7861551fc569e25d","same":true,"title":"AI 工具额度消耗过快","note":"AI 工具额度消耗过快 / 额度消耗过快：两边原文都在说用量很快用完"}
+{"a":"938b927d5bf8e8e1","b":"345c8bd2d599ddad","same":true,"title":"AI 工具额度消耗过快","note":"额度消耗过快 / AI 编程工具额度消耗快、成本高"}
+{"a":"e15879a40337116a","b":"bd8c73ce5c80d0e2","same":true,"title":"AI 工具响应和执行速度慢","note":"响应和执行速度慢 / Agent 响应和执行速度缓慢"}
+{"a":"8b64b0dd0ccfbedd","b":"6f9acb7a8a1be008","same":false,"title":"外部服务宕机影响 Agent 任务","note":"标题几乎一样但原文不同：a 是 Codex 自己宕机（401、全面中断），b 是 Agent 依赖的外部服务（GitHub、微软）宕机"}
+{"a":"7861551fc569e25d","b":"b8ebe2ff051799b7","same":false,"title":"额度问题","note":"用得太快 vs 有额度却用不了（过期、余额不显示）"}
+{"a":"7861551fc569e25d","b":"6eb4baa1bfd58046","same":false,"title":"额度消耗过快","note":"用得太快 vs 计费不透明、失败也扣费"}
+{"a":"532b7eae0d0a01be","b":"e15879a40337116a","same":false,"title":"AI 工具服务故障与速度慢","note":"服务故障用不了 vs 能用但慢"}
+{"a":"5ea0f2d5a19d96ed","b":"532b7eae0d0a01be","same":false,"title":"AI 工具无法使用","note":"订阅后用不了预期的模型 vs 服务故障"}

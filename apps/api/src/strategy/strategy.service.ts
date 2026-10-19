@@ -316,6 +316,19 @@ export class StrategyService {
     }
     return [...out];
   }
+  /**
+   * 待处理超过 days 天的提案自动驳回，备注写明是过期：复盘每天都会按最新数据重新提，留着旧的只会让收件箱越积越多、
+   * 也会被复盘 Agent 当成「已经提过」而不再提。只动 pending，已批准 / 已驳回的不碰。
+   */
+  async expireProposals(days: number, by = 'system:expire'): Promise<number> {
+    const rows = await this.db.query<Row>(`SELECT proposal_id FROM ${this.d}.proposals GROUP BY proposal_id
+      HAVING argMax(status, updated_at) = 'pending' AND min(created_at) < now() - INTERVAL ${Math.trunc(days)} DAY`);
+    let n = 0;
+    for (const r of rows) {
+      try { await this.decide(String(r.proposal_id), 'reject', by, `过期：${days} 天无人处理，自动驳回`); n++; } catch { /* 刚被人处理掉了 */ }
+    }
+    return n;
+  }
   async proposal(id: string): Promise<Proposal | undefined> { return (await this.proposals('', 1000)).find((p) => p.proposal_id === id); }
   /** precheck 在锁内、拿到当前策略之后跑：自动采纳要在这里再确认一次判据，否则「算的时候合格、落地时已被别人改过」 */
   decide(id: string, decision: 'approve' | 'reject', by: string, note = '', precheck?: (p: Proposal, cur: Strategy) => string | null): Promise<{ status: string; version?: number }> {

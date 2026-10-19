@@ -7,6 +7,7 @@ import { AnalyticsService, type Range } from '../analytics/analytics.service';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc, sha1 } from '../common/util';
 import { EFFORT_MID, LlmService } from '../llm/llm.service';
+import { AMBIGUOUS_NAMES } from '../strategy/defaults';
 import { StrategyService } from '../strategy/strategy.service';
 
 const ClusterSchema = z.object({ items: z.array(z.object({ id: z.string(), topic_id: z.string().catch('new'), title: z.string().catch(''), description: z.string().catch('') })) });
@@ -56,6 +57,31 @@ const humanTouched = (t: Topic) => Boolean(t.title_override) || t.status !== '�
 /** 提及达到这个数的话题算「已成形」：自动去重时只能与涉及产品完全相同的话题合并，不会被并进跨产品的泛称话题。 */
 export const ESTABLISHED_MIN = 3;
 const sameProducts = (a: Topic, b: Topic) => a.products.length === b.products.length && a.products.every((p) => b.products.includes(p));
+/** 一轮去重最多复核几对：每对一次模型调用。候选通常每天只有几对，上限只防模型某天把一大批都提上来。 */
+export const MERGE_CHECK_MAX = 20;
+export const MergeCheckSchema = z.object({ same: z.boolean().catch(false), broader: z.boolean().catch(true), reason: z.string().catch('') });
+export type MergeGate = 'allow' | 'keep' | 'check';
+/**
+ * 已成形的话题能不能并进 target，代码只守方向，内容交给模型复核：
+ * - 小话题（不到 ESTABLISHED_MIN 条）、或两边产品完全相同：直接放行（同一产品的同一件事）；
+ * - 有一边是某个产品的专属话题：保持独立 —— 「Codex 额度消耗过快」并进「额度消耗过快」就是 9 月出过的事故，专属话题按产品看的信号比泛称有用。
+ *   专属看两处：只涉及一个产品，或者标题点了产品名而另一边没点（「Codex 额度消耗过快」的提及里混着 ChatGPT、OpenAI，products 有 4 个）；
+ * - 两边都是跨产品的泛称话题：交给 merge_check 看原文判（「AI 工具额度消耗过快」与「额度消耗过快」这种）。
+ * named：标题里点到的名单产品，由调用方按名单算。
+ */
+export function mergeGate(member: Topic, target: Topic, named: (t: Topic) => Set<string> = () => new Set()): MergeGate {
+  if (member.mention_count < ESTABLISHED_MIN || sameProducts(member, target)) return 'allow';
+  if (member.products.length < 2 || target.products.length < 2) return 'keep';
+  const nm = named(member), nt = named(target);
+  if (nm.size !== nt.size || [...nm].some((p) => !nt.has(p))) return 'keep';
+  return 'check';
+}
+/** 标题里点到了名单上哪些产品：产品显示名与别名都认；日常词当名字的（Amp、Factory）与两个字母以内的名字不认，免得误命中。 */
+export function namedProducts(title: string, names: { name: string; terms: string[] }[]): Set<string> {
+  const t = title.toLowerCase();
+  const hit = (term: string) => (/^[a-z0-9.\- ]+$/.test(term) ? new RegExp(`(?<![a-z0-9])${term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`).test(t) : t.includes(term));
+  return new Set(names.filter((p) => p.terms.some((x) => x.length >= 3 && hit(x))).map((p) => p.name));
+}
 const TOPIC_COLS = ['kind', 'title', 'title_override', 'description', 'status', 'status_reason', 'merged_into', 'mention_count', 'author_count', 'products', 'platforms', 'first_seen', 'last_seen', 'sample_ids', 'daily', 'new_7d', 'prev_7d', 'updated_by'] as const;
 
 export function normTitle(s: string): string {
@@ -241,7 +267,10 @@ export class TopicsService {
   }
   private async consolidateOnce(by: string, perKind: number, kinds: readonly string[]): Promise<Record<string, unknown>> {
     const template = await this.strategy.prompt('consolidate');
-    const stats = { kinds: 0, groups: 0, merged: 0, skipped_human: 0, kept_established: 0, errors: [] as string[] };
+    const stats = { kinds: 0, groups: 0, merged: 0, skipped_human: 0, kept_established: 0, checked: [] as { a: string; b: string; same: boolean; broader: boolean; reason: string }[], errors: [] as string[] };
+    let checks = 0;
+    const names = (await this.strategy.products(false)).map((p) => ({ name: p.name, terms: [...new Set([p.label, ...p.aliases].map((x) => x.toLowerCase().trim()))].filter((x) => !AMBIGUOUS_NAMES.has(x)) }));
+    const named = (t: Topic) => namedProducts(t.title_override || t.title, names);
     // 各类型互不影响，并发去重
     await allDone(kinds.map(async (kind) => {
       // 覆盖全量而不是只看最近的 perKind 个：话题多于一窗时按标题排序切窗（同一产品、同一件事的标题会挨在一起），相邻两窗重叠 50 个
@@ -265,9 +294,21 @@ export class TopicsService {
           if (!g.title.trim()) continue; // 写不出共同标题的组，按提示词约定视为不是重复
           const ids = [g.target, ...g.members].filter((id, i, a) => byId.has(id) && !used.has(id) && a.indexOf(id) === i);
           if (ids.length < 2) continue;
-          // 目标取提及最多的；已成形的话题只有涉及产品与目标完全相同才并（同一产品的同一件事），否则保持独立
+          // 目标取提及最多的；已成形的话题按 mergeGate：专属话题保持独立，两个跨产品的已成形话题看原文复核后才并
           const target = [...ids].sort((a, b) => byId.get(b)!.mention_count - byId.get(a)!.mention_count)[0];
-          const members = ids.filter((id) => id !== target && (byId.get(id)!.mention_count < ESTABLISHED_MIN || sameProducts(byId.get(id)!, byId.get(target)!) || (stats.kept_established++, false))).slice(0, MAX_MEMBERS);
+          const members: string[] = [];
+          for (const id of ids) {
+            if (id === target || members.length >= MAX_MEMBERS) continue;
+            const gate = mergeGate(byId.get(id)!, byId.get(target)!, named);
+            if (gate === 'allow') { members.push(id); continue; }
+            if (gate === 'check' && checks < MERGE_CHECK_MAX) {
+              checks++;
+              const v = await this.mergeCheck(byId.get(id)!, byId.get(target)!, g.title.trim());
+              stats.checked.push({ a: byId.get(target)!.title_override || byId.get(target)!.title, b: byId.get(id)!.title_override || byId.get(id)!.title, ...v });
+              if (v.same && !v.broader) { members.push(id); continue; }
+            }
+            stats.kept_established++;
+          }
           if (!members.length) continue;
           [target, ...members].forEach((id) => used.add(id));
           // 目标标题换成组的共同标题（跨产品合并后原标题往往只说了一个产品）；人改过的标题不动
@@ -278,6 +319,21 @@ export class TopicsService {
      }
     }));
     return stats;
+  }
+
+  /** 复核两个已成形的跨产品话题是不是同一件事：给模型两边的标题、描述和几条原文摘要。出错按「不合」处理。 */
+  async mergeCheck(a: Topic, b: Topic, proposedTitle: string): Promise<z.infer<typeof MergeCheckSchema>> {
+    const keys = [...a.sample_ids.slice(0, 4), ...b.sample_ids.slice(0, 4)].map((k) => { const i = k.indexOf(':'); return [k.slice(0, i), k.slice(i + 1)]; }).filter(([p, e]) => p && e);
+    const rows = keys.length ? await this.db.query<Row>(`SELECT concat(platform, ':', external_id) AS k, if(quote_zh != '', quote_zh, summary_zh) AS s
+      FROM ${this.d}.labels FINAL WHERE (platform, external_id) IN (${keys.map(([p, e]) => `('${esc(p)}', '${esc(e)}')`).join(',')})`) : [];
+    const text = new Map(rows.map((r) => [String(r.k), String(r.s).slice(0, 200)]));
+    const view = (t: Topic) => ({ title: t.title_override || t.title, description: t.description.slice(0, 200), count: t.mention_count, products: t.products.slice(0, 8),
+      samples: t.sample_ids.slice(0, 4).map((k) => text.get(k)).filter(Boolean) });
+    try {
+      const r = await this.llm.object(MergeCheckSchema, await this.strategy.prompt('merge_check'), JSON.stringify({ a: view(b), b: view(a), proposed_title: proposedTitle }),
+        { maxOutputTokens: 16000, task: 'merge_check', thinking: EFFORT_MID });
+      return { ...r.value, reason: r.value.reason.slice(0, 200) };
+    } catch (e) { return { same: false, broader: true, reason: `复核失败：${String((e as Error).message).slice(0, 120)}` }; }
   }
 
   /** 批量合并：一次搬归属、一次写被并话题、一次重算目标。 */

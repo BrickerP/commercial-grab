@@ -194,7 +194,7 @@ function PromptsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
   const mut = useSave('prompts');
   const p = s.prompts.find((x) => x.name === cur)!;
   const dirty = s.prompts.some((x) => texts[x.name] !== x.text);
-  const LABEL: Record<string, string> = { enrich: '打标', cluster: '归并话题', consolidate: '话题去重', digest: '写简报', review: '策略复盘' };
+  const LABEL: Record<string, string> = { enrich: '打标', cluster: '归并话题', consolidate: '话题去重', merge_check: '去重复核', digest: '写简报', review: '策略复盘', audit: '热点质检' };
   return (
     <div>
       <Tabs value={cur} onChange={setCur} items={s.prompts.map((x) => ({ value: x.name, label: `${LABEL[x.name] ?? x.name}${x.customized ? ' ·已改' : ''}` }))} />

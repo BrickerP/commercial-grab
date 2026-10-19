@@ -69,6 +69,29 @@ export function extractMarkdownEntries(url: string, md: string): FeedEntry[] {
   return out.slice(0, 80);
 }
 
+/**
+ * 页面里的链接按所在页面补成绝对地址：`/path`、`#锚点`、`./xx`、`../xx` 都认。
+ * 以前只补了 `/` 开头的，`#锚点` 原样入库，简报里的「原文」点了打不开。解析不了的退回页面地址本身。
+ */
+export function absUrl(link: string, base: string): string {
+  if (!link) return base;
+  try { return new URL(link, base).href; } catch { return /^https?:\/\//.test(base) ? base : link; }
+}
+
+/**
+ * 发布流里没有情报价值的两类条目，采集时直接跳过：
+ * 1) 预发布构建：canary、nightly、alpha、beta、rc、preview、dev、insiders（Hermes 每天一个 canary，Cline 每天一个 nightly）；
+ * 2) 大仓库里的子包版本：`@ai-sdk/xai@5.0.23`、`stagehand-python@4.2.0` 这种，一次发版能冒出几十条。子包的大版本（x.0.0）照收。
+ * 只看标题的第一个词，且要带数字：「Preview: 新编辑器」这类正经公告不受影响；正式版本号（`v1.24.3`、`2.1.302`）照收。
+ */
+export function isReleaseNoise(title: string): boolean {
+  const head = title.trim().split(/[\s:：]+/)[0] ?? '';
+  if (!/\d/.test(head)) return false;
+  if (/(^|[^a-z])(canary|nightly|alpha|beta|rc|preview|dev|insiders?)([^a-z]|$)/i.test(head)) return true;
+  const pkg = /^(@[\w.-]+\/)?[\w.-]+@v?(\d+)\.(\d+)\.(\d+)/i.exec(head);
+  return Boolean(pkg && !(pkg[3] === '0' && pkg[4] === '0'));
+}
+
 /** 更新页 HTML → 条目列表。Atom / RSS 直接解析；Markdown 按标题；否则取带标题的块（h1/h2/h3 + 后续文本），按标题去重。 */
 export async function extractEntries(url: string, body: string): Promise<FeedEntry[]> {
   const head = body.slice(0, 2000);
@@ -126,7 +149,6 @@ function extractHeadingEntries(url: string, body: string): FeedEntry[] {
   $('script, style, nav, footer, header, svg').remove();
   const out: FeedEntry[] = [];
   const seen = new Set<string>();
-  const origin = /https?:\/\/[^/]+/.exec(url)?.[0] ?? '';
   $('h1, h2, h3').each((_, h) => {
     const title = $(h).text().replace(/\s+/g, ' ').trim().slice(0, 300);
     if (title.length < 6 || seen.has(title)) return;
@@ -139,8 +161,7 @@ function extractHeadingEntries(url: string, body: string): FeedEntry[] {
     }
     const a = $(h).find('a[href]').first();
     const parentA = a.length ? a : $(h).closest('a[href]');
-    let link = parentA.length ? String(parentA.attr('href')) : url;
-    if (link.startsWith('/')) link = origin + link;
+    const link = absUrl(parentA.length ? String(parentA.attr('href')) : url, url);
     out.push({ id: sha1(url + '|' + title).slice(0, 20), title, summary: parts.join(' ').replace(/\s+/g, ' ').slice(0, 3000), link, published: null });
   });
   return out.slice(0, 80);
@@ -212,7 +233,9 @@ export class FreeSourcesService {
     const platform = s.type === 'feed' ? 'feed' : 'changelog';
     const kind = s.type === 'feed' ? 'longform' : 'changelog';
     const community = s.params.url.replace(/^https?:\/\//, '').slice(0, 80);
-    return entries.map((e) => ({ ...fromFeedEntry(e, platform, s.product, s.params.url, kind, run, community), source_id: s.id }));
+    // 所有解析方式出来的链接都在这里补成绝对地址（订阅源、Markdown 也可能给相对链接）；没有链接的保持空，不拿订阅源地址顶替
+    return entries.filter((e) => !isReleaseNoise(String(e.title ?? '')))
+      .map((e) => ({ ...fromFeedEntry({ ...e, link: e.link ? absUrl(e.link, s.params.url) : e.link }, platform, s.product, s.params.url, kind, run, community), source_id: s.id }));
   }
 
   /** 网页更新页 / 博客 / RSS：和上次条目 id 集合比对，新条目入库。首次只入最新 cap 条；之后每轮最多收 cap（没设则 PAGE_NEW_PER_RUN）条，多出来的只记为已见。 */
@@ -235,7 +258,9 @@ export class FreeSourcesService {
         // 首次抓取只收自带日期的条目（RSS / Atom）；HTML / Markdown 更新页的条目没有日期，
         // 若按抓取时间入库会把几个月前的旧更新当成「今天发布」，所以首次只记为已见，之后新出现的才收（那时抓取时间≈发布时间）
         const tooOld = (e: FeedEntry) => { const t = Date.parse(String(e.published || e.updated || '')); return Number.isFinite(t) && t < Date.now() - PAGE_MAX_AGE_DAYS * 86400_000; };
-        const fresh = prev ? entries.filter((e) => !prevIds.has(String(e.id)) && !tooOld(e)).slice(0, s.cap || PAGE_NEW_PER_RUN) : entries.filter((e) => (e.published || e.updated) && !tooOld(e)).slice(0, s.cap || 10);
+        // 预发布与子包版本先剔掉再按上限截：否则一天几十条 canary 会把上限占满，真正的正式版反而被记成「已见」漏掉
+        const usable = entries.filter((e) => !isReleaseNoise(String(e.title ?? '')));
+        const fresh = prev ? usable.filter((e) => !prevIds.has(String(e.id)) && !tooOld(e)).slice(0, s.cap || PAGE_NEW_PER_RUN) : usable.filter((e) => (e.published || e.updated) && !tooOld(e)).slice(0, s.cap || 10);
         const [got, nw] = await this.store.upsertMentions(this.toMentions(s, fresh, run));
         await this.store.recordUsage('free', s.type, s.product, got, nw, `${run}:${s.id}`, 0, s.id);
         await this.store.setState('page_seen', s.params.url, { ids: [...new Set([...ids, ...prevIds])].sort().slice(-3000), etag: page.etag, modified: page.modified });

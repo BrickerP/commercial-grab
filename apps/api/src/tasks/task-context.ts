@@ -4,11 +4,12 @@ import { Injectable } from '@nestjs/common';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { LlmCall } from '../llm/llm.service';
 
-export type RunState = { runId: string; kind: string; tokens_in: number; cached_in: number; tokens_out: number; cost_usd: number; llm_calls: number; calls: LlmCall[] };
+/** cost_usd 是任务总花费（模型 + 采集）；llm_cost_usd 只算模型，按每次调用自己记的费用累加（不收费的服务商记 0），usage 表的 llm 行用它。 */
+export type RunState = { runId: string; kind: string; tokens_in: number; cached_in: number; tokens_out: number; cost_usd: number; llm_cost_usd: number; llm_calls: number; calls: LlmCall[] };
 
 /** 任务级汇总的初始值，tasks.service 与测试共用，避免漏字段。 */
 export function newRunState(runId: string, kind: string): RunState {
-  return { runId, kind, tokens_in: 0, cached_in: 0, tokens_out: 0, cost_usd: 0, llm_calls: 0, calls: [] };
+  return { runId, kind, tokens_in: 0, cached_in: 0, tokens_out: 0, cost_usd: 0, llm_cost_usd: 0, llm_calls: 0, calls: [] };
 }
 
 @Injectable()
@@ -25,7 +26,7 @@ export class TaskContext {
     if (!s) return;
     s.calls.push(call);
     if (call.outcome === 'error') return;
-    s.tokens_in += call.tokens_in; s.cached_in += call.cached_in; s.tokens_out += call.tokens_out; s.cost_usd += call.cost_usd; s.llm_calls++;
+    s.tokens_in += call.tokens_in; s.cached_in += call.cached_in; s.tokens_out += call.tokens_out; s.cost_usd += call.cost_usd; s.llm_cost_usd += call.cost_usd; s.llm_calls++;
   }
   addCost(usd: number): void { const s = this.als.getStore(); if (s) s.cost_usd += usd; }
 }

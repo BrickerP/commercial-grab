@@ -173,11 +173,12 @@ export class BrightDataService {
   /** 阶段二：收集已 ready 的快照。 */
   private collecting?: Promise<Record<string, any>>;
   /** 收快照：daily 的 waitAndCollect 与 hourly 的 collect 可能撞在一起，同一时刻只跑一份，后来的直接复用结果，避免同一快照双写双记账。 */
-  collect(client: BdApi = this.client(), maxAgeHours = 48): Promise<Record<string, any>> {
-    if (!this.collecting) this.collecting = this.collectOnce(client, maxAgeHours).finally(() => { this.collecting = undefined; });
+  /** now 只给测试用：快照按触发时间算过没过期，测试里的触发时间是写死的日期，不能拿真实时钟比。 */
+  collect(client: BdApi = this.client(), maxAgeHours = 48, now = new Date()): Promise<Record<string, any>> {
+    if (!this.collecting) this.collecting = this.collectOnce(client, maxAgeHours, now).finally(() => { this.collecting = undefined; });
     return this.collecting;
   }
-  private async collectOnce(client: BdApi, maxAgeHours: number): Promise<Record<string, any>> {
+  private async collectOnce(client: BdApi, maxAgeHours: number, now: Date): Promise<Record<string, any>> {
     const b = await this.strategy.budget();
     const pending = await this.store.db.query<{ key: string; value: string }>(`SELECT key, argMax(value, updated_at) AS value FROM ${this.store.d}.state WHERE scope = 'bd_job' GROUP BY key HAVING JSONExtractString(value, 'status') = 'running'`);
     const out: Record<string, any> = { collected: 0, still_running: 0, failed: 0, expired: 0, new: 0 };
@@ -186,7 +187,7 @@ export class BrightDataService {
     for (const p of pending) {
       const job = JSON.parse(p.value) as Job;
       if (job.status !== 'running') continue;
-      if (Date.now() / 1000 - Number(job.triggered_at ?? 0) > maxAgeHours * 3600) { job.status = 'expired'; await this.store.setState('bd_job', job.snapshot_id, job); out.expired++; fail(job, 'Bright Data 快照超时未就绪'); continue; }
+      if (now.getTime() / 1000 - Number(job.triggered_at ?? 0) > maxAgeHours * 3600) { job.status = 'expired'; await this.store.setState('bd_job', job.snapshot_id, job); out.expired++; fail(job, 'Bright Data 快照超时未就绪'); continue; }
       const st = await client.progress(job.snapshot_id);
       if (st === 'running') { out.still_running++; continue; }
       if (st !== 'ready') { job.status = 'failed:' + st; await this.store.setState('bd_job', job.snapshot_id, job); out.failed++; fail(job, `Bright Data 快照 ${st}`); continue; }
