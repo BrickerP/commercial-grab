@@ -76,6 +76,13 @@ export function mergeGate(member: Topic, target: Topic, named: (t: Topic) => Set
   if (nm.size !== nt.size || [...nm].some((p) => !nt.has(p))) return 'keep';
   return 'check';
 }
+/**
+ * 每个产品拿来认标题的词：name、显示名、别名。name 不能少 —— Codex 的显示名是「OpenAI Codex」、别名都带前后缀，
+ * 只认它们的话「Codex 额度消耗过快」会被当成泛称，2026-10-19 线上一轮去重就把它并进了「AI 工具额度消耗过快」。
+ */
+export function productTerms(products: { name: string; label: string; aliases: string[] }[]): { name: string; terms: string[] }[] {
+  return products.map((p) => ({ name: p.name, terms: [...new Set([p.name, p.label, ...p.aliases].map((x) => x.toLowerCase().trim()))].filter((x) => !AMBIGUOUS_NAMES.has(x)) }));
+}
 /** 标题里点到了名单上哪些产品：产品显示名与别名都认；日常词当名字的（Amp、Factory）与两个字母以内的名字不认，免得误命中。 */
 export function namedProducts(title: string, names: { name: string; terms: string[] }[]): Set<string> {
   const t = title.toLowerCase();
@@ -269,7 +276,7 @@ export class TopicsService {
     const template = await this.strategy.prompt('consolidate');
     const stats = { kinds: 0, groups: 0, merged: 0, skipped_human: 0, kept_established: 0, checked: [] as { a: string; b: string; same: boolean; broader: boolean; reason: string }[], errors: [] as string[] };
     let checks = 0;
-    const names = (await this.strategy.products(false)).map((p) => ({ name: p.name, terms: [...new Set([p.label, ...p.aliases].map((x) => x.toLowerCase().trim()))].filter((x) => !AMBIGUOUS_NAMES.has(x)) }));
+    const names = productTerms(await this.strategy.products(false));
     const named = (t: Topic) => namedProducts(t.title_override || t.title, names);
     // 各类型互不影响，并发去重
     await allDone(kinds.map(async (kind) => {

@@ -19,7 +19,7 @@ import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
 import { StrategyService } from '../src/strategy/strategy.service';
 import { TasksService } from '../src/tasks/tasks.service';
-import { bigrams, mergeGate, namedProducts, recallCandidates, similarity, TopicsService } from '../src/topics/topics.service';
+import { bigrams, mergeGate, namedProducts, productTerms, recallCandidates, similarity, TopicsService } from '../src/topics/topics.service';
 
 test('归因：官方来源由抓取方式决定，推广帖不算情报，没人看的个人帖影响力封顶', () => {
   expect(isOfficialSource({ platform: 'x', source_id: 'x_account-003' })).toBe(true);
@@ -655,6 +655,9 @@ describe('db-backed', () => {
     await seed('sb', '先出规划再写代码', ['bolt', 'replit', 'bolt']);
     await seed('sc', '给 Agent 设权限边界', ['lovable', 'bolt', 'bolt']);
     await seed('sd', '用测试验证 Agent 产出', ['cursor', 'replit', 'cursor']);
+    // 标题点了产品名的跨产品话题仍是专属话题，代码直接留下
+    await seed('se', 'Lovable 额度烧得快', ['lovable', 'bolt', 'lovable']);
+    await seed('sf', '额度烧得快', ['cursor', 'replit', 'bolt']);
     const asked: { a: string; b: string }[] = [];
     llm.handler = (system, user) => {
       if (system.includes('复核一次话题合并')) {
@@ -666,15 +669,15 @@ describe('db-backed', () => {
       if (system.includes('去重')) {
         const items = JSON.parse(user) as { id: string; title: string; count: number }[];
         const by = (w: string) => items.find((t) => t.title.includes(w))!.id;
-        return { groups: [{ title: '先出规格再让 AI 写码', target: by('规格'), members: [by('规划')] }, { title: 'Agent 治理', target: by('权限'), members: [by('测试')] }] };
+        return { groups: [{ title: '先出规格再让 AI 写码', target: by('规格'), members: [by('规划')] }, { title: 'Agent 治理', target: by('权限'), members: [by('测试')] }, { title: '额度烧得快', target: by('额度烧得快'), members: [by('Lovable')] }] };
       }
       const ids = [...user.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]);
       return { items: ids.map((id) => ({ id, topic_id: 'new', title: titleOf.get(id.slice(2))!, description: '' })) };
     };
     await topics.clusterPending();
     const r = await topics.consolidate('agent:consolidate', 250, ['可学做法']) as { merged: number; kept_established: number; checked: { same: boolean }[] };
-    expect(asked).toHaveLength(2);
-    expect(r).toMatchObject({ merged: 1, kept_established: 1 });
+    expect(asked).toHaveLength(2);   // 「Lovable 额度烧得快」标题点了产品，代码直接留下，不问模型
+    expect(r).toMatchObject({ merged: 1, kept_established: 2 });
     expect(r.checked.map((c) => c.same).sort()).toEqual([false, true]);
     const left = (await topics.list({ kind: '可学做法', order: 'count' })).map((t) => [t.title, t.mention_count]);
     expect(left).toEqual(expect.arrayContaining([['先出规格再让 AI 写码', 7], ['给 Agent 设权限边界', 3], ['用测试验证 Agent 产出', 3]]));
@@ -843,6 +846,13 @@ describe('去重的方向护栏：专属话题不并进泛称，两个泛称交�
   const names = [{ name: 'codex', terms: ['codex', 'openai codex'] }, { name: 'claude', terms: ['claude'] }, { name: 'claude-code', terms: ['claude code'] }, { name: 'mcp', terms: ['mcp'] }];
   const named = (x: Topic) => namedProducts(x.title, names);
   const generic = t('额度消耗过快', ['lovable', 'cursor', 'claude', 'codex']);
+
+  test('认标题的词包含产品 name：显示名与别名都带前后缀的产品（OpenAI Codex）也认得出裸名', () => {
+    const terms = productTerms([{ name: 'codex', label: 'OpenAI Codex', aliases: ['openai codex', 'codex cli', 'gpt-5-codex'] }, { name: 'amp', label: 'Amp', aliases: ['ampcode'] }]);
+    expect([...namedProducts('Codex 额度消耗过快', terms)]).toEqual(['codex']);
+    expect([...namedProducts('Codex 安全策略过度拒绝合法请求', terms)]).toEqual(['codex']);
+    expect(namedProducts('amp 一下额度', terms).size).toBe(0);   // 日常词当名字的不认
+  });
 
   test('标题点到的产品', () => {
     expect([...namedProducts('Codex 额度消耗过快', names)]).toEqual(['codex']);
