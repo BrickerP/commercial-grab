@@ -83,11 +83,12 @@ export function absUrl(link: string, base: string): string {
  * 发布流里没有情报价值的两类条目，采集时直接跳过：
  * 1) 预发布构建：canary、nightly、alpha、beta、rc、preview、dev、insiders（Hermes 每天一个 canary，Cline 每天一个 nightly）；
  * 2) 大仓库里的子包版本：`@ai-sdk/xai@5.0.23`、`stagehand-python@4.2.0` 这种，一次发版能冒出几十条。子包的大版本（x.0.0）照收。
- * 只看标题的第一个词，且要带数字：「Preview: 新编辑器」这类正经公告不受影响；正式版本号（`v1.24.3`、`2.1.302`）照收。
+ * 只看前三个词里第一个带数字的词（版本号前常有「Release」或产品名：`Release v0.65.0-nightly.…`、`openclaw 2026.10.5-beta.1`）：
+ * 「Preview: 新编辑器」「Gemini 4 Pro preview is here」这类正经公告不受影响；正式版本号（`v1.24.3`、`2.1.302`）照收。
  */
 export function isReleaseNoise(title: string): boolean {
-  const head = title.trim().split(/[\s:：]+/)[0] ?? '';
-  if (!/\d/.test(head)) return false;
+  const head = title.trim().split(/[\s:：]+/).slice(0, 3).find((w) => /\d/.test(w)) ?? '';
+  if (!head) return false;
   if (/(^|[^a-z])(canary|nightly|alpha|beta|rc|preview|dev|insiders?)([^a-z]|$)/i.test(head)) return true;
   const pkg = /^(@[\w.-]+\/)?[\w.-]+@v?(\d+)\.(\d+)\.(\d+)/i.exec(head);
   return Boolean(pkg && !(pkg[3] === '0' && pkg[4] === '0'));

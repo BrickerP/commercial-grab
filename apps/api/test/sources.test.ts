@@ -31,9 +31,10 @@ describe('更新页条目：链接补全与发布噪音', () => {
 
   test('预发布构建与子包补丁版本是噪音，正式版本与正经公告不是', () => {
     for (const t of ['v0.22.2+canary.20261016T065950Z', 'canary/v2026.1012.0-canary.5: perf(daytona)', 'desktop-nightly-20261016020842', 'v2026.10.10-beta.2', '0.162.0-alpha.4',
-      'jetbrains/v7.1.10-rc.1: fix', 'rc.4-v0.21.7', 'langgraph-cli==0.4.32.dev0', '@ai-sdk/xai@5.0.23', '@mastra/voice-openai-realtime@0.14.5', 'stagehand-python@4.2.0: fixes']) expect([t, isReleaseNoise(t)]).toEqual([t, true]);
+      'jetbrains/v7.1.10-rc.1: fix', 'rc.4-v0.21.7', 'langgraph-cli==0.4.32.dev0', '@ai-sdk/xai@5.0.23', '@mastra/voice-openai-realtime@0.14.5', 'stagehand-python@4.2.0: fixes',
+      'Release v0.65.0-nightly.20261014.g42c518220', 'Release v0.65.0-preview.0', 'openclaw 2026.10.5-beta.1', 'Cua Spaces v0.8.1-beta.2']) expect([t, isReleaseNoise(t)]).toEqual([t, true]);
     for (const t of ['v1.24.3', '2.1.302', 'v0.2.168', 'OpenCode 2.0', 'Preview: 全新的编辑器', 'Beta 测试计划开放申请', 'Introducing Replit Agent 5', '@ai-sdk/openai@4.0.0',
-      'Gemini 4 Pro preview is here', 'Work across projects from a chat']) expect([t, isReleaseNoise(t)]).toEqual([t, false]);
+      'Gemini 4 Pro preview is here', 'Work across projects from a chat', 'Release v0.65.0', 'openclaw 2026.10.4', 'Gemini 4 beta 开放申请']) expect([t, isReleaseNoise(t)]).toEqual([t, false]);
   });
 });
 
