@@ -17,7 +17,8 @@ const HN = 'https://hn.algolia.com/api/v1/search_by_date';
 const PH_FEED = 'https://www.producthunt.com/feed';
 const parser = new Parser({ customFields: { item: [['summary', 'summary'], ['content', 'content_text'], ['id', 'id'], ['updated', 'updated'], ['author', 'author']] } });
 
-export type Fetcher = (url: string, headers?: Record<string, string>) => Promise<{ ok: boolean; status: number; text: () => Promise<string>; json: () => Promise<any>; headers?: { get(name: string): string | null } }>;
+/** url 是跟完重定向后的最终地址：相对链接要按它补全（framer.com/updates/ 会 308 到 /updates，`./firewall` 按配置的地址补就多出一层 updates/）。 */
+export type Fetcher = (url: string, headers?: Record<string, string>) => Promise<{ ok: boolean; status: number; url?: string; text: () => Promise<string>; json: () => Promise<any>; headers?: { get(name: string): string | null } }>;
 /** 一个页面 / 订阅源一轮最多收几条新条目（源自己设了上限的按源的）：高产的源不该一天塞进来几十条去花打标的钱 */
 export const PAGE_NEW_PER_RUN = 15;
 /** 带日期的条目比这个还老就不收：订阅源重排、补发旧文时会冒出一批「新」条目 */
@@ -93,12 +94,12 @@ export function isReleaseNoise(title: string): boolean {
 }
 
 /** 更新页 HTML → 条目列表。Atom / RSS 直接解析；Markdown 按标题；否则取带标题的块（h1/h2/h3 + 后续文本），按标题去重。 */
-export async function extractEntries(url: string, body: string): Promise<FeedEntry[]> {
+export async function extractEntries(url: string, body: string, base = url): Promise<FeedEntry[]> {
   const head = body.slice(0, 2000);
   if (head.includes('<feed') || head.includes('<rss')) return parseFeed(body);
   if (/\.md(\?|$)/.test(url) || (!head.includes('<') && /^#{1,3}\s/m.test(head))) return extractMarkdownEntries(url, body);
   if (head.trimStart().startsWith('{')) return extractJsonReleases(url, body);
-  const byHeading = extractHeadingEntries(url, body);
+  const byHeading = extractHeadingEntries(url, body, base);
   // 标题一条都拿不到（客户端渲染的页面）时才退回 JSON-LD；已能按标题解析的页面不换算法，条目 id 保持不变
   return byHeading.length ? byHeading : extractJsonLdPosts(url, body);
 }
@@ -144,7 +145,8 @@ export function extractJsonLdPosts(url: string, body: string): FeedEntry[] {
 }
 const unescapeJson = (s: string) => { try { return JSON.parse(`"${s}"`) as string; } catch { return s; } };
 
-function extractHeadingEntries(url: string, body: string): FeedEntry[] {
+/** base 是补全相对链接用的地址（重定向后的最终地址）；条目 id 仍按 url 算。 */
+function extractHeadingEntries(url: string, body: string, base = url): FeedEntry[] {
   const $ = cheerio.load(body);
   $('script, style, nav, footer, header, svg').remove();
   const out: FeedEntry[] = [];
@@ -161,7 +163,7 @@ function extractHeadingEntries(url: string, body: string): FeedEntry[] {
     }
     const a = $(h).find('a[href]').first();
     const parentA = a.length ? a : $(h).closest('a[href]');
-    const link = absUrl(parentA.length ? String(parentA.attr('href')) : url, url);
+    const link = absUrl(parentA.length ? String(parentA.attr('href')) : url, base);
     out.push({ id: sha1(url + '|' + title).slice(0, 20), title, summary: parts.join(' ').replace(/\s+/g, ' ').slice(0, 3000), link, published: null });
   });
   return out.slice(0, 80);
@@ -226,7 +228,10 @@ export class FreeSourcesService {
     const r = await f(url, { 'User-Agent': s.type === 'feed' ? UA : BROWSER_UA, Accept: s.type === 'feed' ? 'application/atom+xml, application/rss+xml, application/xml, text/xml, */*' : 'text/html,*/*', ...cond });
     if (r.status === 304) return null;
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    return { entries: await extractEntries(url, await r.text()), etag: r.headers?.get('etag') ?? undefined, modified: r.headers?.get('last-modified') ?? undefined };
+    // 条目 id 仍按配置的地址算（换了算法就会把整页当成新条目重收）；链接按最终地址补全
+    const base = r.url || url;
+    const entries = (await extractEntries(url, await r.text(), base)).map((e) => ({ ...e, link: e.link ? absUrl(e.link, base) : e.link }));
+    return { entries, etag: r.headers?.get('etag') ?? undefined, modified: r.headers?.get('last-modified') ?? undefined };
   }
   private async fetchEntries(s: Source, f: Fetcher): Promise<FeedEntry[]> { return (await this.fetchPage(s, f))!.entries; }
   private toMentions(s: Source, entries: FeedEntry[], run: string): Mention[] {

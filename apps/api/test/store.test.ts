@@ -90,6 +90,16 @@ test('pages: 相对链接入库前补全，预发布条目不入库也不占每�
   expect(rows).toEqual([{ title: 'v1.9.0', url: 'https://github.com/releases/3' }]);
 });
 
+test('pages: 页面重定向过时，相对链接按最终地址补全，条目 id 仍按配置的地址算', async () => {
+  const free = mod.get(FreeSourcesService);
+  const html = '<html><body><h2><a href="./updates/firewall">Firewall rules</a></h2><p>x</p><h2><a href="#ai-search">AI search ranking</a></h2><p>y</p></body></html>';
+  const fetcher = async () => ({ ok: true, status: 200, url: 'https://www.framer.com/updates', text: async () => html, json: async () => ({}) });
+  const src = { id: 'changelog-redir', type: 'changelog' as const, name: 'r', enabled: true, product: 'framer', params: { url: 'https://www.framer.com/updates/' }, cap: 10, schedule: 'daily' as const, note: '', added_by: '', added_at: '' };
+  const got = await free.sample(src, 10, fetcher);
+  // 线上 framer 的真实写法：页面 /updates/ 308 到 /updates，条目链接写成 ./updates/xxx
+  expect(got.map((m) => m.url)).toEqual(['https://www.framer.com/updates/firewall', 'https://www.framer.com/updates#ai-search']);
+});
+
 test('topics: a topic whose mentions are all gone is zeroed and hidden', async () => {
   const topics = mod.get(TopicsService);
   const now = new Date();
