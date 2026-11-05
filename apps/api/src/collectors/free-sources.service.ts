@@ -87,8 +87,16 @@ export function absUrl(link: string, base: string): string {
  * 「Preview: 新编辑器」「Gemini 4 Pro preview is here」这类正经公告不受影响；正式版本号（`v1.24.3`、`2.1.302`）照收。
  */
 export function isReleaseNoise(title: string): boolean {
-  const head = title.trim().split(/[\s:：]+/).slice(0, 3).find((w) => /\d/.test(w)) ?? '';
+  // 渠道名写在括号里（「Visual Studio Code 1.146 (Insiders)」）
+  if (/\((insiders?|nightly|canary)\)/i.test(title)) return true;
+  const words = title.trim().split(/[\s:：]+/).slice(0, 3);
+  // nightly / canary / insiders 只用于构建渠道，前三个词里出现就算，不要求带版本号（「Cua Spaces Nightly」「desktop-nightly-…」）；
+  // beta / preview 在新闻标题里常是正常说法，仍只看带数字的那个词
+  if (words.some((w) => /(^|[^a-z])(canary|nightly|insiders?)([^a-z]|$)/i.test(w))) return true;
+  const head = words.find((w) => /\d/.test(w)) ?? '';
   if (!head) return false;
+  // 按提交自动出的构建号（llama.cpp 的「b12111」）
+  if (/^b\d{3,}$/i.test(head) && head === words[0]) return true;
   if (/(^|[^a-z])(canary|nightly|alpha|beta|rc|preview|dev|insiders?)([^a-z]|$)/i.test(head)) return true;
   const pkg = /^(@[\w.-]+\/)?[\w.-]+@v?(\d+)\.(\d+)\.(\d+)/i.exec(head);
   return Boolean(pkg && !(pkg[3] === '0' && pkg[4] === '0'));

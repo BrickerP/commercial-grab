@@ -668,7 +668,7 @@ describe('db-backed', () => {
       }
       if (system.includes('去重')) {
         const items = JSON.parse(user) as { id: string; title: string; count: number }[];
-        const by = (w: string) => items.find((t) => t.title.includes(w))!.id;
+        const by = (w: string) => items.find((t) => t.title.includes(w))?.id ?? '';   // 第二轮时被并掉的话题已经不在了
         return { groups: [{ title: '先出规格再让 AI 写码', target: by('规格'), members: [by('规划')] }, { title: 'Agent 治理', target: by('权限'), members: [by('测试')] }, { title: '额度烧得快', target: by('额度烧得快'), members: [by('Lovable')] }] };
       }
       const ids = [...user.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]);
@@ -681,6 +681,11 @@ describe('db-backed', () => {
     expect(r.checked.map((c) => c.same).sort()).toEqual([false, true]);
     const left = (await topics.list({ kind: '可学做法', order: 'count' })).map((t) => [t.title, t.mention_count]);
     expect(left).toEqual(expect.arrayContaining([['先出规格再让 AI 写码', 7], ['给 Agent 设权限边界', 3], ['用测试验证 Agent 产出', 3]]));
+    // 判过「不合」的那一对 7 天内不再问模型
+    asked.length = 0;
+    const again = await topics.consolidate('agent:consolidate', 250, ['可学做法']) as { check_cached: number; checked: unknown[] };
+    expect(asked).toHaveLength(0);
+    expect(again).toMatchObject({ check_cached: 1, checked: [] });
   });
 
   test('重新清洗：没被人动过的话题放掉归属重新归并，人动过的原样保留', async () => {

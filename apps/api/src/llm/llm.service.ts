@@ -40,7 +40,8 @@ export type LlmPrice = { in_per_1m: number; out_per_1m: number; cache_in_per_1m:
  * thinking：默认 off（打标这类抽取任务开了只会把输出额度让给思考）；归并 / 简报用 high，复盘用 max。
  * provider / model 由评测按调用覆盖：钉死一家（不跨家兜底），model 不给就用那家的主模型。业务链路都不传。
  */
-export type LlmOpts = { maxOutputTokens?: number; temperature?: number; task?: string; thinking?: LlmEffort; model?: string; provider?: ProviderName };
+/** timeoutMs：单次请求的超时；不传时不思考 300 秒、开思考 600 秒。 */
+export type LlmOpts = { maxOutputTokens?: number; temperature?: number; task?: string; thinking?: LlmEffort; model?: string; provider?: ProviderName; timeoutMs?: number };
 /** 一次调用的流水，落 llm_calls 表。effort 是实际发出去的档位（各家叫法不同，比如中转上是 medium）。 */
 export type LlmCall = LlmUsage & { task: string; effort: string; attempt: number; outcome: 'ok' | 'ok_loose' | 'error'; prompt_sha: string; warnings: string; error: string };
 
@@ -173,7 +174,7 @@ export class LlmService implements LlmApi {
             // 开思考时不传 temperature：SDK 会直接丢弃它并报 warning，传了只是让人误以为生效了
             ...(effort === 'off' ? { temperature: opts.temperature ?? 0.1 } : {}),
             // 思考 token 也按输出速度生成，开思考的调用给更长的超时
-            maxOutputTokens: opts.maxOutputTokens ?? 8000, maxRetries: 0, abortSignal: AbortSignal.timeout(effort === 'off' ? 300_000 : 600_000),
+            maxOutputTokens: opts.maxOutputTokens ?? 8000, maxRetries: 0, abortSignal: AbortSignal.timeout(opts.timeoutMs ?? (effort === 'off' ? 300_000 : 600_000)),
             providerOptions: th.providerOptions,
           });
           fate.set(a.p.name, { ok: true, auth: false });

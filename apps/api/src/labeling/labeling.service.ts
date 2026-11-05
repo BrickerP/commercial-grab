@@ -35,6 +35,11 @@ export function termHit(row: Row, terms: readonly string[]): boolean {
 
 /** 预发布构建、子包版本这类发布噪音的规则标签（采集时已经跳过，这里兜住采集改动之前入库、换提示词版本后又被翻出来重判的存量）。 */
 export const RULE_RELEASE_NOISE_MODEL = 'rule/release-noise';
+/**
+ * 打标单次请求的超时。中转在约 125 秒时会自己断开连接（2026-10-26 ～ 11-02 实测 110 次都停在这里），
+ * 一批 10 条正常 40～60 秒，150 秒还没回来就当这家不行，换下一家，不再白等 5 分钟。
+ */
+export const LABEL_TIMEOUT_MS = 150_000;
 const RELEASE_PLATFORMS = new Set(['changelog', 'feed']);
 
 /** 拆成 [送模型的行, 直接写规则标签的 Label]。X / 更新日志 / HN 一律送模型（本身就是按词抓的），发布噪音除外。 */
@@ -155,6 +160,8 @@ export function toLabel(it: LabelItem, row: { platform: string; external_id: str
 @Injectable()
 export class LabelingService {
   constructor(private readonly store: StoreService, private readonly llm: LlmService, private readonly strategy: StrategyService) {}
+  /** 批间等待，测试里替换成不等。 */
+  sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
   async terms(): Promise<string[]> {
     const out = new Set(DOMAIN_TERMS);
@@ -207,7 +214,7 @@ export class LabelingService {
     const aliases = await this.strategy.aliasMap();
     const tracks = await this.strategy.trackMap();
     const system = await this.systemPrompt();
-    const r = await this.llm.object(LabelBatchSchema, system, packItems(rows), { maxOutputTokens: Math.min(16000, 320 * rows.length + 800), task: 'label', thinking: 'off' });
+    const r = await this.llm.object(LabelBatchSchema, system, packItems(rows), { maxOutputTokens: Math.min(16000, 320 * rows.length + 800), task: 'label', thinking: 'off', timeoutMs: LABEL_TIMEOUT_MS });
     const byId = new Map(rows.map((x) => [`${x.platform}:${x.external_id}`, x as { platform: string; external_id: string }]));
     const labels: Label[] = [];
     for (const it of r.value.items) { const row = byId.get(it.id); if (row) labels.push(toLabel(it, row, aliases, r.usage.model, PROMPT_VERSION, tracks)); }
@@ -256,14 +263,19 @@ export class LabelingService {
     return stats;
   }
 
-  /** 把积压的全部打完：每轮取 label_batch × label_concurrency 条，切成几批并行调模型，最多 maxBatches 批。 */
+  /**
+   * 把积压的全部打完：每轮取 label_batch × label_concurrency 条，切成几批同时调模型，最多 maxBatches 批；轮与轮之间停 label_gap_ms。
+   * 默认一次一批：中转在并发高时变慢，越过它约 125 秒的断开线（每日采集后积压最多的那轮失败率曾到一半）。
+   */
   async labelPending(maxBatches?: number): Promise<Record<string, unknown>> {
     const b = await this.strategy.budget();
-    const batch = Number(b.label_batch || 20), max = maxBatches ?? Number(b.label_max_batches_per_run || 80), conc = Math.max(1, Math.min(8, Number(b.label_concurrency || 4)));
+    const batch = Number(b.label_batch || 10), max = maxBatches ?? Number(b.label_max_batches_per_run || 160), conc = Math.max(1, Math.min(8, Number(b.label_concurrency || 1)));
+    const gap = Math.max(0, Number(b.label_gap_ms ?? 2000));
     const stats = { batches: 0, labeled: 0, relevant: 0, useful: 0, tokens_in: 0, tokens_out: 0, cost_usd: 0, retried: 0, missed: 0, errors: [] as string[] };
     const cap = Number(b.monthly_cap_usd || 0);
     if (cap > 0 && (await this.store.monthSpend()) >= cap) return { ...stats, skipped: 'budget', remaining: await this.store.unlabeledCount(PROMPT_VERSION) };
     while (stats.batches < max && stats.errors.length < 3) {
+      if (stats.batches > 0 && gap) await this.sleep(gap);
       const want = Math.min(conc, max - stats.batches);
       const rows = await this.unlabeledForModel(batch * want);
       if (!rows.length) break;

@@ -52,6 +52,11 @@ export type PaidSource = {
    * 所以额度不能比它小 —— 小了就是付 10 条的钱只留 3 条。Bright Data 按最小一档算。
    */
   minBatch: number;
+  /**
+   * 按实际返回的条数计费（Bright Data）：额度只是上限，发帖少的官号给 10 条额度也只付它真发的那一两条。
+   * 估算当日花费时按「近 7 天日均 × 1.3 + 2」算，不按额度算 —— 按额度算时约 50 个官号的估算是实际的 9 倍，全被缩到 5 条。
+   */
+  perItemBilling?: boolean;
   /** 近 7 天日均新入库条数；undefined = 还没跑过 */
   itemsPerDay?: number;
   labeled: number; useful: number; cost: number;
@@ -91,7 +96,8 @@ export function allocate(sources: PaidSource[], dailyBudget: Record<string, numb
       want = Math.max(want, min);
       rest.push({ s, want, a: { quota: want, cadence_days: slow ? SLOW_CADENCE_DAYS : 1, slow_since: slowSince, note: slow ? `每条有用内容的成本高于同类 ${SLOW_FACTOR} 倍，改为每 ${SLOW_CADENCE_DAYS} 天抓一次` : s.labeled < COST_MIN_LABELED ? '样本不足，先按探索额度抓' : '按近 7 天真实新增量' } });
     }
-    const total = rest.reduce((sum, x) => sum + (x.want * x.s.unitPrice) / x.a.cadence_days, 0);
+    const expected = (x: { s: PaidSource; want: number }) => (x.s.perItemBilling && x.s.itemsPerDay !== undefined ? Math.min(x.want, Math.ceil(x.s.itemsPerDay * 1.3) + 2) : x.want);
+    const total = rest.reduce((sum, x) => sum + (expected(x) * x.s.unitPrice) / x.a.cadence_days, 0);
     const ratio = total > 0 ? Math.min(1, budget / total) : 1;
     for (const { s, want, a } of rest) {
       if (ratio >= 1) { out[s.id] = a; continue; }

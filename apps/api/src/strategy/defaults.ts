@@ -249,9 +249,10 @@ DEFAULT_SOURCES.push(...V4_SOURCES);
  * x_accounts_via_bd：1 = X 官号走 Bright Data，0 = 全部回到 X 官方接口（Bright Data 出问题时不用发版就能切回去）。
  */
 export const DEFAULT_BUDGET: Budget = {
-  monthly_cap_usd: 45, competitor_stop_usd: 40, x_daily_usd: 0.3, bd_daily_usd: 0.4, x_accounts_via_bd: 1,
+  monthly_cap_usd: 45, competitor_stop_usd: 40, x_daily_usd: 0.45, bd_daily_usd: 0.4, x_accounts_via_bd: 1,
   x_price_per_post: 0.005, bd_price_per_1k: 1.5, llm_in_per_1m: 0.15, llm_out_per_1m: 0.6, llm_cache_in_per_1m: 0.003,
-  reddit_comment_posts_per_day: 20, label_batch: 20, label_max_batches_per_run: 80, label_concurrency: 4,   // 一批 20 条：不思考模式单次输出在部分服务商封顶 8192 token，40 条会被截断
+  // 打标一次一批、每批 10 条、批与批之间停 2 秒：中转并发高时会越过它约 125 秒的断开线；10 条也在兜底服务商不思考模式 8192 token 的输出上限以内
+  reddit_comment_posts_per_day: 20, label_batch: 10, label_max_batches_per_run: 160, label_concurrency: 1, label_gap_ms: 2000,
 };
 
 /** 领域词：规则预筛用，正文 / 标题 / 社区里一个都不含的 Reddit / YouTube / 订阅源内容不送模型。产品别名会在运行时并进来。 */

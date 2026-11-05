@@ -212,7 +212,7 @@ function PromptsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
 }
 
 // ---------- 预算 ----------
-const BUDGET_LABEL: Record<string, string> = { monthly_cap_usd: '每月总预算（美元）', competitor_stop_usd: '停止非自家采集的线（美元）', x_daily_usd: 'X 官方接口每日预算（美元，不含自家产品）', bd_daily_usd: 'Bright Data 每日预算（美元）', x_accounts_via_bd: 'X 官号走 Bright Data（1 是 / 0 回到 X 官方接口）', x_price_per_post: 'X 每条价格', bd_price_per_1k: 'Bright Data 每千条价格', llm_in_per_1m: '模型输入价 / 百万 token', llm_out_per_1m: '模型输出价 / 百万 token', reddit_comment_posts_per_day: '每天抓评论的帖子数', label_batch: '每批打标条数', label_max_batches_per_run: '每轮最多批数', label_concurrency: '打标并发批数' };
+const BUDGET_LABEL: Record<string, string> = { monthly_cap_usd: '每月总预算（美元）', competitor_stop_usd: '停止非自家采集的线（美元）', x_daily_usd: 'X 官方接口每日预算（美元，不含自家产品）', bd_daily_usd: 'Bright Data 每日预算（美元）', x_accounts_via_bd: 'X 官号走 Bright Data（1 是 / 0 回到 X 官方接口）', x_price_per_post: 'X 每条价格', bd_price_per_1k: 'Bright Data 每千条价格', llm_in_per_1m: '模型输入价 / 百万 token', llm_out_per_1m: '模型输出价 / 百万 token', reddit_comment_posts_per_day: '每天抓评论的帖子数', label_batch: '每批打标条数', label_max_batches_per_run: '每轮最多批数', label_concurrency: '打标并发批数', label_gap_ms: '打标批间隔（毫秒）' };
 function BudgetTab({ s, admin }: { s: StrategyView; admin: boolean }) {
   const [b, setB] = useState(s.budget);
   const mut = useSave('budget');

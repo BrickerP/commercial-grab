@@ -7,6 +7,7 @@ import { AnalyticsService, type Range } from '../analytics/analytics.service';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc, sha1 } from '../common/util';
 import { EFFORT_MID, LlmService } from '../llm/llm.service';
+import { StoreService } from '../mentions/store.service';
 import { AMBIGUOUS_NAMES } from '../strategy/defaults';
 import { StrategyService } from '../strategy/strategy.service';
 
@@ -59,6 +60,11 @@ export const ESTABLISHED_MIN = 3;
 const sameProducts = (a: Topic, b: Topic) => a.products.length === b.products.length && a.products.every((p) => b.products.includes(p));
 /** 一轮去重最多复核几对：每对一次模型调用。候选通常每天只有几对，上限只防模型某天把一大批都提上来。 */
 export const MERGE_CHECK_MAX = 20;
+/** 判过「不合」的话题对，7 天内不再复核；记在 state 表。 */
+export const MERGE_CHECK_SCOPE = 'merge_check';
+export const MERGE_CHECK_TTL_MS = 7 * 86400_000;
+/** 跨产品泛称话题单独拼的那一窗最多放多少个。 */
+export const GENERIC_WINDOW = 150;
 export const MergeCheckSchema = z.object({ same: z.boolean().catch(false), broader: z.boolean().catch(true), reason: z.string().catch('') });
 export type MergeGate = 'allow' | 'keep' | 'check';
 /**
@@ -99,7 +105,7 @@ type ListOpts = { kind?: string; status?: string; q?: string; product?: string; 
 
 @Injectable()
 export class TopicsService {
-  constructor(private readonly db: ClickHouseService, private readonly analytics: AnalyticsService, private readonly llm: LlmService, private readonly strategy: StrategyService) {}
+  constructor(private readonly db: ClickHouseService, private readonly analytics: AnalyticsService, private readonly llm: LlmService, private readonly strategy: StrategyService, private readonly store: StoreService) {}
   private get d() { return this.db.database; }
 
   private latestSql(where = ''): string {
@@ -274,7 +280,7 @@ export class TopicsService {
   }
   private async consolidateOnce(by: string, perKind: number, kinds: readonly string[]): Promise<Record<string, unknown>> {
     const template = await this.strategy.prompt('consolidate');
-    const stats = { kinds: 0, groups: 0, merged: 0, skipped_human: 0, kept_established: 0, checked: [] as { a: string; b: string; same: boolean; broader: boolean; reason: string }[], errors: [] as string[] };
+    const stats = { kinds: 0, groups: 0, merged: 0, skipped_human: 0, kept_established: 0, checked: [] as { a: string; b: string; same: boolean; broader: boolean; reason: string }[], check_cached: 0, errors: [] as string[] };
     let checks = 0;
     const names = productTerms(await this.strategy.products(false));
     const named = (t: Topic) => namedProducts(t.title_override || t.title, names);
@@ -284,10 +290,16 @@ export class TopicsService {
       const everything = (await this.list({ kind, limit: 2000, order: 'new' })).sort((a, b) => (a.title_override || a.title).localeCompare(b.title_override || b.title, 'zh'));
       const windows: (typeof everything)[] = [];
       if (everything.length <= perKind) windows.push(everything);
-      else for (let i = 0; i < everything.length; i += perKind - 50) { windows.push(everything.slice(i, i + perKind)); if (i + perKind >= everything.length) break; }
+      else {
+        for (let i = 0; i < everything.length; i += perKind - 50) { windows.push(everything.slice(i, i + perKind)); if (i + perKind >= everything.length) break; }
+        // 泛称话题的标题开头各不相同（「AI 工具额度不足…」「额度消耗过快」），按标题切窗会落在不同窗里、永远碰不到一起。
+        // 跨产品的已成形话题再单独拼一窗，按条数取前 GENERIC_WINDOW 个
+        windows.push(everything.filter((t) => t.products.length >= 2 && t.mention_count >= ESTABLISHED_MIN).sort((a, b) => b.mention_count - a.mention_count).slice(0, GENERIC_WINDOW));
+      }
+      const gone = new Set<string>();   // 前面的窗里已经并走的话题，后面的窗不再出现
      for (const all of windows) {
       // 人动过的话题不参与自动去重：既不被并走，也不当目标。当目标时它的标题不能改，只讲一个产品的人工标题会把泛称话题吸进来
-      const topics = all.filter((t) => !humanTouched(t));
+      const topics = all.filter((t) => !humanTouched(t) && !gone.has(t.topic_id));
       stats.skipped_human += all.length - topics.length;
       if (topics.length < 2) continue;
       const byId = new Map(topics.map((t) => [t.topic_id, t]));
@@ -308,16 +320,24 @@ export class TopicsService {
             if (id === target || members.length >= MAX_MEMBERS) continue;
             const gate = mergeGate(byId.get(id)!, byId.get(target)!, named);
             if (gate === 'allow') { members.push(id); continue; }
-            if (gate === 'check' && checks < MERGE_CHECK_MAX) {
-              checks++;
-              const v = await this.mergeCheck(byId.get(id)!, byId.get(target)!, g.title.trim());
-              stats.checked.push({ a: byId.get(target)!.title_override || byId.get(target)!.title, b: byId.get(id)!.title_override || byId.get(id)!.title, ...v });
-              if (v.same && !v.broader) { members.push(id); continue; }
+            if (gate === 'check') {
+              // 7 天内判过「不合」的同一对不再问：同一对话题曾被连着复核 17 天，结论每次都一样
+              const pair = [id, target].sort().join('|');
+              const seen = await this.store.getState<{ at?: string }>(MERGE_CHECK_SCOPE, pair, {});
+              if (seen.at && Date.now() - Date.parse(seen.at) < MERGE_CHECK_TTL_MS) { stats.kept_established++; stats.check_cached++; continue; }
+              if (checks < MERGE_CHECK_MAX) {
+                checks++;
+                const v = await this.mergeCheck(byId.get(id)!, byId.get(target)!, g.title.trim());
+                stats.checked.push({ a: byId.get(target)!.title_override || byId.get(target)!.title, b: byId.get(id)!.title_override || byId.get(id)!.title, ...v });
+                if (v.same && !v.broader) { members.push(id); continue; }
+                if (!v.reason.startsWith('复核失败')) await this.store.setState(MERGE_CHECK_SCOPE, pair, { at: new Date().toISOString(), same: v.same, broader: v.broader });
+              }
             }
             stats.kept_established++;
           }
           if (!members.length) continue;
           [target, ...members].forEach((id) => used.add(id));
+          members.forEach((id) => gone.add(id));
           // 目标标题换成组的共同标题（跨产品合并后原标题往往只说了一个产品）；人改过的标题不动
           plan.push({ target, members, title: g.title.trim().slice(0, 60) });
         }
