@@ -231,7 +231,10 @@ def ku_ensure(cfg, parent, title, placeholder):
                "--create-mode", "content", "--content", placeholder, "--username", cfg["KU_USERNAME"])
     except RuntimeError:
         r = {}
-    # 接口偶尔返回解析失败但其实建成了：重查一次，不重复建
+    if r.get("docGuid"):
+        return r["docGuid"], r.get("url") or ku_url(cfg, r["docGuid"])
+    # 接口偶尔返回解析失败但其实建成了：重查一次，不重复建（目录接口有几秒延迟，等一下再查）
+    time.sleep(5)
     found = ku_children(cfg, parent).get(title)
     if found:
         return found["docGuid"], found["url"]
@@ -250,6 +253,7 @@ def ku_url(cfg, doc_id):
 
 def archive_dirs(cfg, st):
     """日报归档 / 周报归档两个目录：dist.env 里配了就用，没配按标题在首页下面找或建，记进状态。"""
+    st.setdefault("dirs", {})
     for key, title, text in (("KU_ARCHIVE_DAILY", "日报归档", "MeDo 雷达每天的日报，按月分目录。"),
                              ("KU_ARCHIVE_WEEKLY", "周报归档", "MeDo 雷达每周的周报，统计范围是周一到周日。")):
         if not cfg.get(key):
