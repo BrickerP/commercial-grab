@@ -1,0 +1,23 @@
+# 开发机上的两个工具
+
+雷达跑在 AWS 上，访问不到 KU 与如流；下面两个工具装在开发机 `medo-dev` 上，用只读账号 `medo_radar_reader` 读 ClickHouse，不调模型、不改雷达的数据。账号只授权了 `mentions`、`labels`、`topics`（不含改动人列）、`topic_assignments` 和去掉花费的视图 `reports_public`。凭据在开发机 `~/.config/medo-radar/reader.env`（600）。
+
+## 简报分发 `radar-dist/radar_dist.py`
+
+每天把雷达生成好的日报写进 KU、推一条要点到如流群 12912940；周一另发上周一到周日的周报（用周一那份近 7 天简报）。
+
+- systemd 用户定时器 `medo-radar-dist.timer`：北京时间 08:50 ～ 10:00 每 10 分钟跑一次。缺什么补什么，做过的跳过（状态在 `~/.local/state/medo-radar-dist/state.json`）。KU 写完后 09:00 起才推群；10:00 还没等到简报、或者出错时私聊通知 `ADMIN`，群里不发半成品。
+- KU：「MeDo 雷达 · 最新日报 / 最新周报」每次整篇覆盖，另在「日报归档 / YYYY-MM」「周报归档」下各建一篇。文档 id 写在脚本的 `DEFAULTS` 里，可用 `~/.config/medo-radar/dist.env` 覆盖。
+- 如流：用电子林师傅这个应用的身份发 Markdown 消息，凭据读 `~/.infoflow-agent-bridge/config.yaml`。
+- 话题要点在 KU 和群里链到该话题最有代表性的一条原文（雷达网页要登录，团队外的人打不开）。
+
+```sh
+python3 tools/radar-dist/radar_dist.py preview --day 2026-11-10   # 只打印，不写不发
+python3 tools/radar-dist/radar_dist.py run --day 2026-11-10 --force   # 重写 KU（不会重复推群）
+```
+
+安装：`cp tools/radar-dist/systemd/* ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now medo-radar-dist.timer`。
+
+## 问雷达 `radar-ask/`
+
+电子林师傅的技能：群里 @ 它问 Agent 领域的需求、卡点、产品动态，它用 `radar-ask` 查库回答。安装是把目录拷到 `~/.claude/skills/medo-radar-ask/`。用法见 `radar-ask/SKILL.md`。

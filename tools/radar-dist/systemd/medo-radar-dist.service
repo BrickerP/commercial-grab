@@ -1,0 +1,8 @@
+[Unit]
+Description=MeDo 雷达简报分发（KU + 如流群）
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/code/medo/medo-radar/tools/radar-dist/radar_dist.py run
+TimeoutStartSec=900

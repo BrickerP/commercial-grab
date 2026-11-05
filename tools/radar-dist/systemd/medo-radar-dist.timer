@@ -1,0 +1,9 @@
+[Unit]
+Description=MeDo 雷达简报分发：北京时间 08:50 起每 10 分钟一次，到 10:00
+
+[Timer]
+OnCalendar=*-*-* 08:50,09:00,09:10,09:20,09:30,09:40,09:50,10:00:00 Asia/Shanghai
+Persistent=true
+
+[Install]
+WantedBy=timers.target
