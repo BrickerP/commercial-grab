@@ -36,7 +36,8 @@ describe('更新页条目：链接补全与发布噪音', () => {
       'b12111', 'b11965: llama : remove simple batch splitting for DSV4 (#31300)', 'Visual Studio Code 1.146 (Insiders)', 'Cua Spaces Nightly', 'nightly: agent_servers: Preserve initial ACP session updates (#65339)']) expect([t, isReleaseNoise(t)]).toEqual([t, true]);
     for (const t of ['v1.24.3', '2.1.302', 'v0.2.168', 'OpenCode 2.0', 'Preview: 全新的编辑器', 'Beta 测试计划开放申请', 'Introducing Replit Agent 5', '@ai-sdk/openai@4.0.0',
       'Gemini 4 Pro preview is here', 'Work across projects from a chat', 'Release v0.65.0', 'openclaw 2026.10.4', 'Gemini 4 beta 开放申请',
-      'Visual Studio Code 1.146', 'build 2026: what we shipped', 'Build v2 of agents with b2b data']) expect([t, isReleaseNoise(t)]).toEqual([t, false]);
+      'Visual Studio Code 1.146', 'build 2026: what we shipped', 'Build v2 of agents with b2b data',
+      'An Nvidia insider-turned-VC on why robotics hasn’t hit its ChatGPT moment', 'Canary in the coal mine: AI agents and jobs']) expect([t, isReleaseNoise(t)]).toEqual([t, false]);
   });
 });
 
