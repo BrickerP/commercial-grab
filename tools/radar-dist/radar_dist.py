@@ -32,10 +32,11 @@ BRIDGE_CONFIG = HOME / ".infoflow-agent-bridge/config.yaml"
 INFOFLOW = "https://api.im.baidu.com"
 CST = dt.timezone(dt.timedelta(hours=8))
 
-# KU 目录（MeDo 雷达）。文档 id 不是秘密，写在这里；要换位置时改 dist.env
+# KU 目录（MeDo 雷达，2026-11-12 起在组织知识库 d_kyvU8t2G）。文档 id 不是秘密，写在这里；要换位置时改 dist.env
 DEFAULTS = {
     "KU_USERNAME": "zhangbaolin",
-    "KU_REPO": "_RXA6ctbhp",
+    "KU_GROUP": "v-C2neowkw",
+    "KU_REPO": "d_kyvU8t2G",
     "KU_HOME": "LIPeh4v3LRZbr8",
     "KU_LATEST_DAILY": "98ZhEg3m9c2QHF",
     "KU_LATEST_WEEKLY": "MbhdA4I0sqJtDd",
@@ -248,7 +249,7 @@ def ku_cover(cfg, doc_id, markdown):
 
 
 def ku_url(cfg, doc_id):
-    return f"https://ku.baidu-int.com/knowledge/HFVrC7hq1Q/pKzJfZczuc/{cfg['KU_REPO']}/{doc_id}"
+    return f"https://ku.baidu-int.com/knowledge/HFVrC7hq1Q/{cfg['KU_GROUP']}/{cfg['KU_REPO']}/{doc_id}"
 
 
 def archive_dirs(cfg, st):
