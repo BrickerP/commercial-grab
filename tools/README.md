@@ -1,6 +1,6 @@
-# 开发机上的两个工具
+# 开发机上的简报分发
 
-雷达跑在 AWS 上，访问不到 KU 与如流；下面两个工具装在开发机 `medo-dev` 上，用只读账号 `medo_radar_reader` 读 ClickHouse，不调模型、不改雷达的数据。账号只授权了 `mentions`、`labels`、`topics`（不含改动人列）、`topic_assignments` 和去掉花费的视图 `reports_public`。凭据在开发机 `~/.config/medo-radar/reader.env`（600）。
+雷达跑在 AWS 上，访问不到 KU 与如流；简报分发装在开发机 `medo-dev` 上，用只读账号 `medo_radar_reader` 读 ClickHouse，不调模型、不改雷达的数据。账号只授权了 `mentions`、`labels`、`topics`（不含改动人列）、`topic_assignments` 和去掉花费的视图 `reports_public`。凭据在开发机 `~/.config/medo-radar/reader.env`（600）。
 
 ## 简报分发 `radar-dist/radar_dist.py`
 
@@ -18,6 +18,6 @@ python3 tools/radar-dist/radar_dist.py run --day 2026-11-10 --force   # 重写 K
 
 安装：`cp tools/radar-dist/systemd/* ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now medo-radar-dist.timer`。
 
-## 问雷达 `radar-ask/`
+## 问雷达
 
-电子林师傅的技能：群里 @ 它问 Agent 领域的需求、卡点、产品动态，它用 `radar-ask` 查库回答。安装是把目录拷到 `~/.claude/skills/medo-radar-ask/`。用法见 `radar-ask/SKILL.md`。
+只读查询雷达库的技能 `medo-radar-ask` 在团队仓库 `baidu/miaoda/miaoda-dev-skills` 的 `skills/medo-radar-ask/` 维护，用 `teamai pull` 安装，团队成员本机和电子林师傅共用同一个只读账号。库表结构变化时（改列名、改信号类型或赛道取值、调整只读账号授权），同步更新该技能的 `bin/radar-ask` 与 `references/schema.md`。
