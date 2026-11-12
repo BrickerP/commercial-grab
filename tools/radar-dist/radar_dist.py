@@ -3,7 +3,7 @@
 MeDo 雷达简报分发：把雷达已经生成好的日报 / 近 7 天简报写进 KU，再往如流群推一条要点。
 
 在开发机上跑：雷达所在的 AWS 集群访问不到 KU，雷达网页又挂了登录，所以这里直接用只读账号读 ClickHouse 里的简报，
-不调模型、不改雷达的数据。KU 用 ku-doc-manage 的 CLI，如流用电子林师傅这个应用的身份发消息。
+不调模型、不改雷达的数据。KU 用 ku-doc-manage 的 CLI，如流用电子小 MeDo（原名电子林师傅）这个如流应用的身份发消息。
 
   radar_dist.py run [--day YYYY-MM-DD] [--force]   定时任务入口：缺什么补什么，已经做过的跳过
   radar_dist.py preview [--day YYYY-MM-DD]          只打印 KU 正文与群消息，不写不发
@@ -283,7 +283,7 @@ def publish_ku(cfg, st, kind, r):
 
 # ---------- 如流 ----------
 def bridge_app(cfg):
-    """电子林师傅的应用凭据在桥接配置里，只读进内存。"""
+    """电子小 MeDo 的如流应用凭据在桥接配置里，只读进内存。"""
     vals = {}
     for line in BRIDGE_CONFIG.read_text().splitlines():
         m = re.match(r"^\s*(appId|appSecret)\s*:\s*['\"]?([^'\"#\s]+)", line)

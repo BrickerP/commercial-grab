@@ -8,7 +8,7 @@
 
 - systemd 用户定时器 `medo-radar-dist.timer`：北京时间 08:50 ～ 10:00 每 10 分钟跑一次。缺什么补什么，做过的跳过（状态在 `~/.local/state/medo-radar-dist/state.json`）。KU 写完后 09:00 起才推群；10:00 还没等到简报、或者出错时私聊通知 `ADMIN`，群里不发半成品。
 - KU：「MeDo 雷达 · 最新日报 / 最新周报」每次整篇覆盖，另在「日报归档 / YYYY-MM」「周报归档」下各建一篇。文档 id 写在脚本的 `DEFAULTS` 里，可用 `~/.config/medo-radar/dist.env` 覆盖。
-- 如流：用电子林师傅这个应用的身份发 Markdown 消息，凭据读 `~/.infoflow-agent-bridge/config.yaml`。
+- 如流：用电子小 MeDo（原名电子林师傅）这个如流应用的身份发 Markdown 消息，凭据读 `~/.infoflow-agent-bridge/config.yaml`。
 - 话题要点在 KU 和群里链到该话题最有代表性的一条原文（雷达网页要登录，团队外的人打不开）。
 
 ```sh
@@ -20,4 +20,4 @@ python3 tools/radar-dist/radar_dist.py run --day 2026-11-10 --force   # 重写 K
 
 ## 问雷达
 
-只读查询雷达库的技能 `medo-radar-ask` 在团队仓库 `baidu/miaoda/miaoda-dev-skills` 的 `skills/medo-radar-ask/` 维护，用 `teamai pull` 安装，团队成员本机和电子林师傅共用同一个只读账号。库表结构变化时（改列名、改信号类型或赛道取值、调整只读账号授权），同步更新该技能的 `bin/radar-ask` 与 `references/schema.md`。
+只读查询雷达库的技能 `medo-radar-ask` 在团队仓库 `baidu/miaoda/miaoda-dev-skills` 的 `skills/medo-radar-ask/` 维护，用 `teamai pull` 安装，团队成员本机和电子小 MeDo 共用同一个只读账号。库表结构变化时（改列名、改信号类型或赛道取值、调整只读账号授权），同步更新该技能的 `bin/radar-ask` 与 `references/schema.md`。
