@@ -2,7 +2,7 @@
 // 关键词要精确：裸 lovable 是英文常用词，一周 8800 条几乎全是噪音；用域名和带产品限定的词组。
 // Reddit 主要按社区发现：按关键词发现的帖子只有约 30% 正文含品牌词，按社区拉最新帖 10/10 相关（2026-09-17 实测）。
 // 官号 handle 以 X counts 接口实测为准（2026-09-17）。信息源在 2026-09-17 逐个探测过可达性，403 / 404 的没收。
-import type { Budget, Product, Source, SourceType, Track } from '@medo-radar/shared';
+import { BLOGGER_ID_PREFIX, type Budget, type Product, type Source, type SourceType, type Track } from '@medo-radar/shared';
 
 const P = (name: string, label: string, aliases: string[], website: string, extra: Partial<Product> = {}): Product =>
   ({ name, label, is_own: false, enabled: true, track: TRACK_SEED[name] ?? 'app_builder', aliases, website, note: '', ...extra });
@@ -187,6 +187,37 @@ const yt = (channel: string, name: string) => N('feed', `yt-${channel}`, `YouTub
 /** 出厂名单的批次号：每个环境对每个批次只自动补一次（见 PipelineService.seedOnce），之后人删掉的不会再被加回来。 */
 export const SEED_BATCH = '2026-10';
 
+/** 行业博主名单的批次号：同 SEED_BATCH，每个环境只自动补一次，之后人删掉的不会再被加回来。 */
+export const BLOGGER_SEED_BATCH = '2026-11-bloggers';
+
+/**
+ * 行业博主（2026-11-18）：个人账号，发的是评测、实测、观点和对产品的评价，不是产品官方动态。
+ * 名单取自内部「大佬说」关注名单，再挑出在 Agent 产品、应用生成与 AI 编程上持续有产出的人；公司掌门与评论员（马斯克、Marcus 等）内容多与产品无关，不放。
+ * 周报的「博主观点」就是这批人。每人每天几条，Bright Data 约 $0.0015 / 条，一个月几美元。
+ */
+export const BLOGGERS: { handle: string; name: string; group: '中文博主' | '英文实践派'; about: string }[] = [
+  { handle: 'dotey', name: '宝玉', group: '中文博主', about: '翻译与解读海外 AI 动态，Prompt 与 Agent 实践' },
+  { handle: 'vista8', name: '向阳乔木', group: '中文博主', about: 'AI 产品体验与小工具实践' },
+  { handle: 'op7418', name: '歸藏', group: '中文博主', about: 'AI 产品评测与新模型 / 新产品速递' },
+  { handle: 'shao__meng', name: 'meng shao', group: '中文博主', about: 'Agent 与大模型应用的技术解读' },
+  { handle: 'oran_ge', name: '橘子（Orange AI）', group: '中文博主', about: 'AI 产品与工具实测' },
+  { handle: 'xiaohu', name: '小互', group: '中文博主', about: 'AI 新闻与产品动态' },
+  { handle: 'Gorden_Sun', name: 'Gorden Sun', group: '中文博主', about: 'AI 工具与开源项目推荐' },
+  { handle: 'simonw', name: 'Simon Willison', group: '英文实践派', about: 'LLM 与 Agent 的第一手实测，Claude Code / MCP 用法' },
+  { handle: 'swyx', name: 'swyx', group: '英文实践派', about: 'AI 工程师社区，Agent 与 Coding Agent 观察' },
+  { handle: 'rauchg', name: 'Guillermo Rauch', group: '英文实践派', about: 'Vercel CEO，v0 与 AI SDK' },
+  { handle: 'amasad', name: 'Amjad Masad', group: '英文实践派', about: 'Replit CEO，应用生成与 Agent' },
+  { handle: 'levelsio', name: 'Pieter Levels', group: '英文实践派', about: '独立开发者，用 AI 做产品的真实用法' },
+  { handle: 'mckaywrigley', name: 'Mckay Wrigley', group: '英文实践派', about: 'AI 编程与 Agent 工作流实测' },
+  { handle: 'hwchase17', name: 'Harrison Chase', group: '英文实践派', about: 'LangChain，Agent 框架与最佳实践' },
+  { handle: 'garrytan', name: 'Garry Tan', group: '英文实践派', about: 'YC 总裁，AI 创业与应用生成趋势' },
+];
+/** id 以 x_blogger- 开头：打标按 id 前缀认官方来源（x_account-），博主不能落进去。 */
+export const BLOGGER_SOURCES: Source[] = BLOGGERS.map((b) => ({
+  id: `${BLOGGER_ID_PREFIX}${slug(b.handle)}`, type: 'x_account', name: `X 博主 @${b.handle}（${b.name}）`, enabled: true,
+  params: { handle: b.handle, kind: 'blogger', display: b.name, group: b.group }, product: '', cap: 15, schedule: 'daily', note: b.about, added_by: 'system', added_at: '2026-11-18',
+}));
+
 export const V4_SOURCES: Source[] = [
   // X 官号（走 Bright Data，按账号 + 时间游标）
   ...([['magicpatterns', 'magicpatterns'], ['genspark_ai', 'genspark'], ['OpenAI', 'chatgpt'], ['claudeai', 'claude'], ['AnthropicAI', 'claude'], ['perplexity_ai', 'perplexity'], ['MSFTCopilot', 'ms-copilot'],
@@ -242,6 +273,12 @@ export const V4_SOURCES: Source[] = [
   news('"OpenClaw"', 'openclaw'), news('"Hermes Agent"', 'hermes-agent'), news('"Genspark"', 'genspark'), news('"Claude Cowork"', 'claude'), news('"ChatGPT agent"', 'chatgpt'),
 ];
 DEFAULT_SOURCES.push(...V4_SOURCES);
+
+/** 出厂名单的全部批次，按顺序各补一次。2026-10 是 Agent 全赛道的产品与信息源；2026-11-bloggers 只补行业博主。 */
+export const SEED_BATCHES: { id: string; sources: Source[]; products: boolean }[] = [
+  { id: SEED_BATCH, sources: V4_SOURCES, products: true },
+  { id: BLOGGER_SEED_BATCH, sources: BLOGGER_SOURCES, products: false },
+];
 
 /**
  * 预算。月度：monthly_cap_usd 是总闸，到了就只留自家产品的采集、停掉打标；competitor_stop_usd 到了先停竞品与领域的付费采集。

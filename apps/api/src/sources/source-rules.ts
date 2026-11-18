@@ -62,6 +62,8 @@ export type PaidSource = {
   labeled: number; useful: number; cost: number;
   /** 人手工设的硬上限，0 = 不设 */
   manualCap: number; failed: boolean; slowSince?: string;
+  /** 人挑定的源（行业博主）：成本高于同类也不降频、不停抓，只在预算里按真实发帖量给额度 */
+  pinned?: boolean;
 };
 export type Allocation = { quota: number; cadence_days: number; slow_since: string; note: string };
 
@@ -79,7 +81,7 @@ export function allocate(sources: PaidSource[], dailyBudget: Record<string, numb
   for (const provider of providers) {
     const list = sources.filter((s) => s.provider === provider);
     const cpu = (s: PaidSource): number | undefined => (s.labeled >= COST_MIN_LABELED ? (s.useful > 0 ? s.cost / s.useful : Infinity) : undefined);
-    const known = list.filter((s) => !s.own).map(cpu).filter((x): x is number => x !== undefined && Number.isFinite(x));
+    const known = list.filter((s) => !s.own && !s.pinned).map(cpu).filter((x): x is number => x !== undefined && Number.isFinite(x));
     const mid = median(known);
     const budget = Math.max(0, Number(dailyBudget[provider] ?? 0));
     const rest: { s: PaidSource; a: Allocation; want: number }[] = [];
@@ -87,7 +89,7 @@ export function allocate(sources: PaidSource[], dailyBudget: Record<string, numb
       if (s.own) { out[s.id] = { quota: -1, cadence_days: 1, slow_since: '', note: '自家产品不限量' }; continue; }
       if (s.failed) { out[s.id] = { quota: 0, cadence_days: 1, slow_since: '', note: '源已失效，每周一试抓' }; continue; }
       const c = cpu(s);
-      const slow = c !== undefined && mid > 0 && c > SLOW_FACTOR * mid;
+      const slow = !s.pinned && c !== undefined && mid > 0 && c > SLOW_FACTOR * mid;
       const slowSince = slow ? (s.slowSince || today) : '';
       if (slow && daysBetween(slowSince, today) >= SLOW_STOP_DAYS) { out[s.id] = { quota: 0, cadence_days: 1, slow_since: slowSince, note: `每条有用内容的成本连续 ${SLOW_STOP_DAYS} 天高于同类 ${SLOW_FACTOR} 倍，已停抓` }; continue; }
       const min = Math.max(1, s.minBatch);

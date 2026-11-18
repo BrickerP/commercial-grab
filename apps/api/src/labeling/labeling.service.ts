@@ -2,7 +2,7 @@
 // 规则预筛：正文和标题都不含任何产品别名 / 领域词的 Reddit / YouTube / 订阅源记录不送模型，直接记一条 relevant=0 的规则标签，省钱。
 // 重复折叠：订阅源之间同一篇文章（同链接或同标题）只让模型判一次，其余记规则标签。
 import { Injectable } from '@nestjs/common';
-import { MODULES, PROMPT_VERSION, SENTIMENTS, SIGNAL_TYPES, SOURCE_ROLES, TOPIC_KINDS, TRACKS, reachScore, trackOf, type Track } from '@medo-radar/shared';
+import { BLOGGER_ID_PREFIX, MODULES, PROMPT_VERSION, SENTIMENTS, SIGNAL_TYPES, SOURCE_ROLES, TOPIC_KINDS, TRACKS, reachScore, trackOf, type Track } from '@medo-radar/shared';
 import { z } from 'zod';
 import type { Row } from '../clickhouse/clickhouse.service';
 import { LlmService } from '../llm/llm.service';
@@ -109,7 +109,7 @@ export function packItems(rows: Row[], maxChars = 1200): string {
     const metrics = metricsOf(r);
     return {
       id: `${r.platform}:${r.external_id}`, platform: r.platform, kind: r.kind ?? '', hint_product: r.brand_hint ?? '', community: r.community ?? '', author: String(r.author ?? '').slice(0, 40),
-      source: isOfficialSource(r) ? 'official' : '',
+      source: isOfficialSource(r) ? 'official' : String(r.source_id ?? '').startsWith(BLOGGER_ID_PREFIX) ? 'blogger' : '',
       engagement: Object.fromEntries(Object.entries(metrics).filter(([, v]) => v)), title: String(r.title ?? '').slice(0, 200), text: String(r.text ?? '').slice(0, maxChars),
     };
   }));

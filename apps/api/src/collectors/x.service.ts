@@ -4,7 +4,7 @@
 // 当日花费到 x_daily_usd、或月度累计到 competitor_stop_usd / monthly_cap_usd 后只跑自家产品的源。每条读取按 x_price_per_post 记账。
 // 不设上限的源首次跑（还没有游标）只取最近 24 小时，避免把 7 天存量按条全买一遍。
 import { Inject, Injectable } from '@nestjs/common';
-import type { Source } from '@medo-radar/shared';
+import { isBloggerSource, type Source } from '@medo-radar/shared';
 import { newRunId } from '../common/util';
 import { APP_CONFIG, type AppConfig } from '../config/config';
 import { fromXTweet } from '../mentions/normalize';
@@ -154,7 +154,7 @@ export class XService {
       const cursor = await this.store.getState<{ since_id?: string }>(scope, s.id, {});
       const cap = isOwn && s.type === 'x_search' ? 0 : Math.max(X_MIN_RESULTS, Number(quota[s.id] || s.cap || DEFAULT_CAP));
       try {
-        const [ms, newest, got] = await this.pull(client, xQuery(s, isOwn), s, s.type === 'x_account' ? 'official' : 'mention', cap, cursor.since_id, run);
+        const [ms, newest, got] = await this.pull(client, xQuery(s, isOwn), s, s.type === 'x_account' && !isBloggerSource(s) ? 'official' : 'mention', cap, cursor.since_id, run);
         const [, nw] = await this.store.upsertMentions(ms);
         await this.store.recordUsage('x_api', s.type, s.product, got, nw, `${run}:${s.id}`, got * Number(b.x_price_per_post), s.id);
         if (!isOwn) daySpent += got * Number(b.x_price_per_post);
@@ -167,7 +167,7 @@ export class XService {
 
   /** 试抓：不写库、不动游标，最多显示 cap 条。返回 [记录, 接口实际返回并计费的条数]。 */
   async sample(s: Source, cap = 10, client: XApi = this.client()): Promise<[Mention[], number]> {
-    const [ms, , fetched] = await this.pull(client, xQuery(s, false), s, s.type === 'x_account' ? 'official' : 'mention', Math.min(100, cap), undefined, 'sample');
+    const [ms, , fetched] = await this.pull(client, xQuery(s, false), s, s.type === 'x_account' && !isBloggerSource(s) ? 'official' : 'mention', Math.min(100, cap), undefined, 'sample');
     return [ms.slice(0, cap), fetched];
   }
 

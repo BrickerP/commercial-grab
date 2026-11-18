@@ -15,7 +15,7 @@ import { DigestService } from '../digest/digest.service';
 import { LabelingService } from '../labeling/labeling.service';
 import { LlmService } from '../llm/llm.service';
 import { StoreService } from '../mentions/store.service';
-import { SEED_BATCH } from '../strategy/defaults';
+import { SEED_BATCHES } from '../strategy/defaults';
 import type { Mention } from '../mentions/types';
 import { ReviewService } from '../review/review.service';
 import { SourceStateService } from '../sources/source-state.service';
@@ -84,9 +84,13 @@ export class PipelineService {
    * 之后人删掉的不会被加回来；需要重补时手动运行 seed_defaults。
    */
   async seedOnce(): Promise<Record<string, unknown>> {
-    if ((await this.store.getState<{ at?: string }>('seed', SEED_BATCH, {})).at) return { skipped: 'already seeded' };
-    const out = await this.step('seed_defaults', 'boot', { batch: SEED_BATCH }, () => this.strategy.seedDefaults('system'));
-    if (!('error' in out)) await this.store.setState('seed', SEED_BATCH, { at: new Date().toISOString() });
+    const out: Record<string, unknown> = {};
+    for (const b of SEED_BATCHES) {
+      if ((await this.store.getState<{ at?: string }>('seed', b.id, {})).at) { out[b.id] = { skipped: 'already seeded' }; continue; }
+      const r = await this.step('seed_defaults', 'boot', { batch: b.id }, () => this.strategy.seedDefaults('system', b.sources, b.products));
+      if (!('error' in r)) await this.store.setState('seed', b.id, { at: new Date().toISOString() });
+      out[b.id] = r;
+    }
     return out;
   }
 
@@ -173,7 +177,7 @@ export class PipelineService {
         return out;
       });
       case 'source_state': return run(() => this.sourceState.refresh());
-      case 'seed_defaults': return run(() => this.strategy.seedDefaults(by));
+      case 'seed_defaults': return run(() => this.strategy.seedDefaults(by, SEED_BATCHES.flatMap((b) => b.sources)));
       case 'audit': return run(() => this.review.audit(params.days ? Number(params.days) : 2, params.sample ? Math.min(60, Number(params.sample)) : 20));
       case 'pipeline': return run(async () => ({ label: await this.labeling.labelPending(), cluster: await this.topics.clusterPending() }));
       default: throw new Error(`未知任务 ${kind}`);

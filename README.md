@@ -45,6 +45,7 @@ AWS（EKS ns `metabase`，与 Metabase 同集群）跑一个 API 进程：它同
 信息源（策略里配置，按类型分组）
   X 搜索 ── X API（付费，按读取计费 $0.005/条；只有它能按关键词搜）
   X 账号 ── Bright Data（付费，约 $0.0015/条；按账号 + 起始时间抓，游标精确到秒）；触发失败时这一轮回退到 X API；自家产品的官号走 X API（每小时抓）
+  X 行业博主 ── 同样按账号走 Bright Data（信息源 id 以 `x_blogger-` 开头，参数 kind = blogger）：个人账号的评测与观点，不算官方来源；第一次抓回看 7 天、取满一档，预算分配器不对他们降频停抓；名单是出厂批次 `2026-11-bloggers`（`strategy/defaults.ts` 的 BLOGGERS），周报的「博主观点」读的就是这批人
   Reddit 社区 / 关键词 ── Reddit RSS（免费，每分钟 1 次请求；帖子 + 已判有用帖子的评论）；RSS 连续 24 小时不可用时由 Bright Data 兜底（付费）
   HN / Product Hunt / 页面（changelog、博客）/ RSS ── 免费
         │ mentions（原文、作者、互动数、source_id）

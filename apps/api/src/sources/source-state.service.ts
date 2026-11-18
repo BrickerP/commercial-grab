@@ -2,7 +2,7 @@
 // 采集时读它决定「这一轮抓不抓、付费源抓多少条」。定义在策略里，这里不改策略 —— 唯一的例外是
 // 把长期没有产出的免费源停掉（一次策略改动，可回滚），省下打标的钱。
 import { Injectable, Logger } from '@nestjs/common';
-import { SOURCE_PROVIDER, type Change, type Source, type SourceHealth, type SourceState } from '@medo-radar/shared';
+import { SOURCE_PROVIDER, isBloggerSource, type Change, type Source, type SourceHealth, type SourceState } from '@medo-radar/shared';
 import { AnalyticsService, sourceOutcomes } from '../analytics/analytics.service';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { StoreService } from '../mentions/store.service';
@@ -112,7 +112,7 @@ export class SourceStateService {
 
     const paid: PaidSource[] = base.filter((b) => b.src.enabled && SOURCE_PROVIDER[b.src.type] !== 'free').map((b) => ({
       id: b.src.id, provider: providerOf(b.src), own: Boolean(b.src.product) && own.has(b.src.product), unitPrice: price[providerOf(b.src)] || 0, minBatch: MIN_BATCH[providerOf(b.src)] ?? 1, perItemBilling: providerOf(b.src) === 'brightdata',
-      itemsPerDay: b.itemsPerDay, labeled: b.st?.labeled ?? 0, useful: b.st?.useful ?? 0, cost: b.st?.cost ?? 0, manualCap: b.src.cap, failed: b.health === 'failed', slowSince: prev[b.src.id]?.slow_since || undefined,
+      itemsPerDay: b.itemsPerDay, labeled: b.st?.labeled ?? 0, useful: b.st?.useful ?? 0, cost: b.st?.cost ?? 0, manualCap: b.src.cap, failed: b.health === 'failed', pinned: isBloggerSource(b.src), slowSince: prev[b.src.id]?.slow_since || undefined,
     }));
     const alloc = allocate(paid, { x_api: Number(s.budget.x_daily_usd ?? 0), brightdata: Number(s.budget.bd_daily_usd ?? 0) }, now.toISOString().slice(0, 10));
 

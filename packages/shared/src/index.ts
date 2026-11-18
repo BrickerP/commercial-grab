@@ -47,6 +47,12 @@ export const TOPIC_STATUS = ['待评估', '已确认', '已排期', '已上线',
 export const LABEL_OVERRIDE_FIELDS = ['relevant', 'useful', 'brand', 'sentiment', 'signal_type', 'module', 'topic', 'source_role'] as const;
 export const SOURCE_TYPES = ['x_search', 'x_account', 'reddit_subreddit', 'reddit_keyword', 'hn_query', 'feed', 'changelog', 'producthunt'] as const;
 export type SourceType = (typeof SOURCE_TYPES)[number];
+/**
+ * 行业博主：个人账号，不是产品官号。类型仍是 x_account（抓取方式一样），但 id 以 x_blogger- 开头：
+ * 打标认「官方来源」看的是 id 前缀 x_account，博主不能被当成官方；参数里 kind = blogger，group 是名册分组。
+ */
+export const BLOGGER_ID_PREFIX = 'x_blogger-';
+export const isBloggerSource = (s: { id?: string; params?: Record<string, string> }): boolean => String(s.id ?? '').startsWith(BLOGGER_ID_PREFIX) || s.params?.kind === 'blogger';
 export const STRATEGY_KEYS = ['products', 'sources', 'budget', 'prompts'] as const;
 export type StrategyKey = (typeof STRATEGY_KEYS)[number];
 export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'review', 'audit'] as const;
@@ -279,6 +285,7 @@ export function autoApplyRule(changes: Change[], ctx: AutoApplyCtx): { rule: str
   const s = ctx.sources[c.id];
   if (!s) return null;
   if (s.product && ctx.ownProducts.includes(s.product)) return null;   // 自家产品的源不自动动
+  if (isBloggerSource(s)) return null;                                  // 博主是人挑的，停不停由人定
   if (ctx.cooldownSources?.includes(c.id)) return null;                // 冷却期内不再自动动同一个源
   const st = ctx.stats[c.id] ?? { labeled: 0, useful: 0 };
   // 改动可以写成 field + value，也可以写成一个补丁对象，统一成补丁再看

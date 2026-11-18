@@ -8,7 +8,7 @@
 // discover_by=keyword 时 date / sort_by 必填，date 只接受 Today / Past week 等固定值（Past day 会 400）；
 // discover_by=subreddit_url 用 sort_by=New + sort_by_time=Today；假 URL 返回 error 行要过滤；每千条 1.5 美元按 records 记账。
 import { Inject, Injectable } from '@nestjs/common';
-import type { Source } from '@medo-radar/shared';
+import { isBloggerSource, type Source } from '@medo-radar/shared';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { esc, newRunId } from '../common/util';
 import { APP_CONFIG, type AppConfig } from '../config/config';
@@ -25,6 +25,8 @@ export const DATASET_X_POSTS = 'gd_lwxkxvnf1cynvib9co';
 export const X_ACCOUNT_LIMITS = [5, 10, 20] as const;
 /** 官号没有游标时（首次）回看几天 */
 export const X_ACCOUNT_FIRST_DAYS = 2;
+/** 行业博主第一次抓回看几天：周报的「博主观点」要有上一整周的帖子 */
+export const X_ACCOUNT_FIRST_DAYS_BLOGGER = 7;
 export const handleOf = (url: unknown) => String(url ?? '').replace(/^https?:\/\/(www\.)?(x|twitter)\.com\//i, '').replace(/[/?#].*$/, '').toLowerCase();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -99,8 +101,13 @@ export class BrightDataService {
     const run = newRunId('bdx');
     const res: Record<string, any> = { run, jobs: 0, triggered: {}, sources: {}, failed_ids: [] as string[] };
     const groups = new Map<number, Source[]>();
+    const since = new Map<string, string>();
     for (const s of accounts) {
-      const want = Number(quota[s.id] || s.cap || 10);
+      const cur = await this.store.getState<{ since?: string }>('bd_x_cursor', s.id, {});
+      if (cur.since) since.set(s.id, cur.since);
+      // 行业博主第一次抓回看一周、取满一档：周报要用到他们上一周的帖子；官号只回看 2 天
+      const firstBlogger = isBloggerSource(s) && !cur.since;
+      const want = firstBlogger ? X_ACCOUNT_LIMITS[X_ACCOUNT_LIMITS.length - 1] : Number(quota[s.id] || s.cap || 10);
       const limit = X_ACCOUNT_LIMITS.find((x) => want <= x) ?? X_ACCOUNT_LIMITS[X_ACCOUNT_LIMITS.length - 1];
       groups.set(limit, [...(groups.get(limit) ?? []), s]);
     }
@@ -109,8 +116,8 @@ export class BrightDataService {
       try {
         const inputs = [];
         for (const s of list) {
-          const cur = await this.store.getState<{ since?: string }>('bd_x_cursor', s.id, {});
-          inputs.push({ url: `https://x.com/${s.params.handle.replace(/^@/, '')}`, start_date: cur.since || new Date(now.getTime() - X_ACCOUNT_FIRST_DAYS * 86400_000).toISOString(), end_date: end });
+          const firstDays = isBloggerSource(s) ? X_ACCOUNT_FIRST_DAYS_BLOGGER : X_ACCOUNT_FIRST_DAYS;
+          inputs.push({ url: `https://x.com/${s.params.handle.replace(/^@/, '')}`, start_date: since.get(s.id) || new Date(now.getTime() - firstDays * 86400_000).toISOString(), end_date: end });
         }
         const sid = await client.trigger(DATASET_X_POSTS, inputs, { type: 'discover_new', discover_by: 'profile_url', limit_per_input: limit });
         const job: Job = { snapshot_id: sid, dataset: 'x_posts', brand: '', keyword: '', source_id: '', run, status: 'running', triggered_at: now.getTime() / 1000,
@@ -203,7 +210,7 @@ export class BrightDataService {
         let total = 0;
         for (const [handle, a] of Object.entries(job.accounts ?? {})) {
           const mine = rows.filter((r) => handleOf(r.discovery_input?.url) === handle);
-          const [, n] = await this.store.upsertMentions(mine.map((r) => fromBdXPost(r, a.product, `@${a.handle}`, job.run)).filter((m): m is Mention => !!m).map((m) => ({ ...m, source_id: a.id })));
+          const [, n] = await this.store.upsertMentions(mine.map((r) => fromBdXPost(r, a.product, `@${a.handle}`, job.run)).filter((m): m is Mention => !!m).map((m) => ({ ...m, kind: isBloggerSource({ id: a.id }) ? 'mention' : m.kind, source_id: a.id })));
           await this.store.recordUsage('brightdata', 'x_posts', a.product, mine.length, n, `${job.run}:${job.snapshot_id}:${a.id}`, (mine.length * Number(b.bd_price_per_1k)) / 1000, a.id);
           // 游标 = 这次收到的最新一条的时间 + 1 秒；没收到就不动，下次还从原来的起点抓（没有返回就不计费）。
           // 只往前不往后：同一个账号的两个快照可能乱序收到，回退了下次就要为同一批帖子再付一次钱

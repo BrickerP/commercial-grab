@@ -215,12 +215,12 @@ export class StrategyService {
    * 只补这一批新增的：更早的出厂项线上没有，就是人删掉的，不加回来。
    * 产品按 slug 对齐；信息源按「类型 + 规范化后的关键参数」对齐（见 sourceKey），线上已经有的（哪怕 id 不同、被人停用了）不会重复加，也不会被重新启用。
    */
-  async seedDefaults(by: string): Promise<{ version: number | null; products: string[]; sources: string[] }> {
+  async seedDefaults(by: string, list: Source[] = V4_SOURCES, withProducts = true): Promise<{ version: number | null; products: string[]; sources: string[] }> {
     const cur = await this.get();
     const haveP = new Set(cur.products.map((p) => p.name));
     const haveS = new Set(cur.sources.map(sourceKey)), haveId = new Set(cur.sources.map((s) => s.id));
-    const products = DEFAULT_PRODUCTS.filter((p) => !LEGACY_PRODUCTS.has(p.name) && !haveP.has(p.name));
-    const sources = V4_SOURCES.filter((s) => !haveS.has(sourceKey(s)) && !haveId.has(s.id));
+    const products = withProducts ? DEFAULT_PRODUCTS.filter((p) => !LEGACY_PRODUCTS.has(p.name) && !haveP.has(p.name)) : [];
+    const sources = list.filter((s) => !haveS.has(sourceKey(s)) && !haveId.has(s.id));
     const added = { products: products.map((p) => p.name), sources: sources.map((s) => s.id) };
     if (!products.length && !sources.length) return { version: null, ...added };
     const version = await this.setMany({ products: [...cur.products, ...products], sources: [...cur.sources, ...sources] }, by, `补齐出厂名单：新增 ${products.length} 个产品、${sources.length} 个信息源`);
