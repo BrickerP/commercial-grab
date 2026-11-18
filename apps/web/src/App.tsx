@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Activity, AlertTriangle, Lightbulb, MessageSquarePlus, Moon, Newspaper, Rss, SlidersHorizontal, Sun, SunMoon, type LucideIcon } from 'lucide-react';
+import { Activity, AlertTriangle, FileText, Lightbulb, MessageSquarePlus, Moon, Newspaper, Rss, SlidersHorizontal, Sun, SunMoon, type LucideIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { AdminMenu } from './components/AdminMenu';
@@ -10,6 +10,7 @@ import { useAuth } from './lib/auth';
 
 const NAV: { to: string; label: string; short: string; icon: LucideIcon }[] = [
   { to: '/', label: '简报', short: '简报', icon: Newspaper },
+  { to: '/weekly', label: '周报', short: '周报', icon: FileText },
   { to: '/topics', label: '需求与话题', short: '需求', icon: Lightbulb },
   { to: '/blockers', label: '卡点', short: '卡点', icon: AlertTriangle },
   { to: '/timeline', label: '产品动态', short: '动态', icon: Activity },
@@ -88,7 +89,7 @@ export default function App() {
       </main>
 
       {/* 手机：底部标签栏 */}
-      <nav aria-label="主导航" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-6 border-t border-border-l1 bg-surface-base/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden">
+      <nav aria-label="主导航" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-7 border-t border-border-l1 bg-surface-base/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden">
         {NAV.map((n) => (
           <NavLink key={n.to} to={n.to} end={n.to === '/'} className={({ isActive }) => `flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${isActive ? 'text-fg-primary' : 'text-fg-tertiary'}`}>
             {({ isActive }) => <><n.icon size={20} strokeWidth={isActive ? 2.2 : 1.8} aria-hidden="true" />{n.short}</>}

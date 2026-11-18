@@ -6,7 +6,7 @@ import { chDateTime, esc } from '../common/util';
 
 export type Range = { start: Date; end: Date };
 export type MentionFilter = {
-  brand?: string; platform?: string; signal_type?: string; source_id?: string; topic_id?: string; kind?: string; q?: string; product?: string; module?: string;
+  brand?: string; platform?: string; signal_type?: string; source_id?: string; source_prefix?: string; topic_id?: string; kind?: string; q?: string; product?: string; module?: string;
   relevant_only?: boolean; useful_only?: boolean; limit?: number; offset?: number; order?: string;
 };
 
@@ -65,6 +65,7 @@ export class AnalyticsService {
     if (o.product) where.push(`(v.brand = '${esc(o.product)}' OR has(v.products, '${esc(o.product)}'))`);
     if (o.platform) where.push(`m.platform = '${esc(o.platform)}'`);
     if (o.source_id) where.push(`m.source_id = '${esc(o.source_id)}'`);
+    if (o.source_prefix) where.push(`startsWith(m.source_id, '${esc(o.source_prefix)}')`);
     if (o.signal_type) where.push(`v.signal_type = '${esc(o.signal_type)}'`);
     if (o.module) where.push(`v.module = '${esc(o.module)}'`);
     if (o.topic_id) where.push(`ta.topic_id = '${esc(o.topic_id)}'`);

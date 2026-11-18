@@ -1,13 +1,13 @@
 # 开发机上的简报分发
 
-雷达跑在 AWS 上，访问不到 KU 与如流；简报分发装在开发机 `medo-dev` 上，用只读账号 `medo_radar_reader` 读 ClickHouse，不调模型、不改雷达的数据。账号只授权了 `mentions`、`labels`、`topics`（不含改动人列）、`topic_assignments` 和去掉花费的视图 `reports_public`。凭据在开发机 `~/.config/medo-radar/reader.env`（600）。
+雷达跑在 AWS 上，访问不到 KU 与如流；简报分发装在开发机 `medo-dev` 上，用只读账号 `medo_radar_reader` 读 ClickHouse，不调模型、不改雷达的数据。账号只授权了 `mentions`、`labels`、`topics`（不含改动人列）、`topic_assignments`、`weekly_reports`（周报推送只读标题与一句话）和去掉花费的视图 `reports_public`。凭据在开发机 `~/.config/medo-radar/reader.env`（600）。
 
 ## 简报分发 `radar-dist/radar_dist.py`
 
-每天把雷达生成好的日报写进 KU、推一条要点到如流群 12912940；周一另发上周一到周日的周报（用周一那份近 7 天简报）。
+每天把雷达生成好的日报写进 KU、推一条要点到如流群 12912940。每周三另推一条周报（统计上周三到本周二）：标题、一句话、雷达「周报」页链接和 HTML 下载链接。周报正文是雷达里模型写的 HTML，只存在雷达库，不写 KU；原来周一发的近 7 天 KU 周报已停。电子小 MeDo 的群消息接口不能发文件，所以给下载链接，不发附件。
 
 - systemd 用户定时器 `medo-radar-dist.timer`：北京时间 08:50 ～ 10:00 每 10 分钟跑一次。缺什么补什么，做过的跳过（状态在 `~/.local/state/medo-radar-dist/state.json`）。KU 写完后 09:00 起才推群；10:00 还没等到简报、或者出错时私聊通知 `ADMIN`，群里不发半成品。
-- KU：「MeDo 雷达 · 最新日报 / 最新周报」每次整篇覆盖，另在「日报归档 / YYYY-MM」「周报归档」下各建一篇。文档 id 写在脚本的 `DEFAULTS` 里，可用 `~/.config/medo-radar/dist.env` 覆盖。
+- KU：「MeDo 雷达 · 最新日报」每次整篇覆盖，另在「日报归档 / YYYY-MM」下建一篇（KU 里旧的「最新周报」「周报归档」不再更新）。文档 id 写在脚本的 `DEFAULTS` 里，可用 `~/.config/medo-radar/dist.env` 覆盖。
 - 如流：用电子小 MeDo（原名电子林师傅）这个如流应用的身份发 Markdown 消息，凭据读 `~/.infoflow-agent-bridge/config.yaml`。
 - 话题要点在 KU 和群里链到该话题最有代表性的一条原文（雷达网页要登录，团队外的人打不开）。
 

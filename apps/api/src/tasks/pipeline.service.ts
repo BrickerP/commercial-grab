@@ -21,13 +21,14 @@ import { ReviewService } from '../review/review.service';
 import { SourceStateService } from '../sources/source-state.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { TopicsService } from '../topics/topics.service';
+import { WeeklyService } from '../weekly/weekly.service';
 import { TasksService } from './tasks.service';
 
 @Injectable()
 export class PipelineService {
   private readonly log = new Logger('pipeline');
   constructor(private readonly tasks: TasksService, private readonly strategy: StrategyService, private readonly x: XService, private readonly bd: BrightDataService, private readonly free: FreeSourcesService, private readonly reddit: RedditRssService,
-    private readonly labeling: LabelingService, private readonly topics: TopicsService, private readonly digest: DigestService, private readonly review: ReviewService, private readonly llm: LlmService, private readonly store: StoreService, private readonly sourceState: SourceStateService) {}
+    private readonly labeling: LabelingService, private readonly topics: TopicsService, private readonly digest: DigestService, private readonly review: ReviewService, private readonly llm: LlmService, private readonly store: StoreService, private readonly sourceState: SourceStateService, private readonly weekly: WeeklyService) {}
 
   private async step<T>(kind: string, trigger: string, input: unknown, fn: () => Promise<T>): Promise<T | { error: string }> {
     try { return (await this.tasks.run(kind, trigger, input, fn)).output; } catch (e) { this.log.warn(`${kind} 失败: ${(e as Error).message}`); return { error: String((e as Error).message).slice(0, 300) }; }
@@ -137,6 +138,8 @@ export class PipelineService {
     out.consolidate = await this.step('consolidate', trigger, {}, () => this.topics.consolidate()); // 写简报前先把重复话题并掉，简报里的计数才有意义
     out.digest = await this.step('digest', trigger, {}, () => this.digest.build('daily'));
     out.weekly = await this.step('weekly_digest', trigger, {}, () => this.digest.build('weekly')); // 近 7 天简报每天滚动更新
+    // 周三（UTC 与北京同一天）写上一周三到本周二的周报；放在复盘之前，赶在早上推送之前写完
+    if (new Date().getUTCDay() === 3) out.weekly_report = await this.step('weekly_report', trigger, {}, () => this.weekly.build({ by: 'system' }));
     out.review = await this.step('review', trigger, {}, () => this.review.run());
     out.audit = await this.step('audit', trigger, {}, () => this.review.audit()); // 每天抽检热点的标题与原文是否相符
     out.source_state = await this.step('source_state', trigger, {}, () => this.sourceState.refresh()); // 最后重算：用上这一轮刚打完的标签，算出今天各付费源的额度
@@ -175,6 +178,11 @@ export class PipelineService {
         for (let i = 0; i < 6; i++) { const r = await this.topics.clusterPending('agent:cluster', 40); rounds.push(r); if (Number(r.pending) < 800 || !Number(r.assigned)) break; } // 一轮最多 800 条；不足 800 说明已经清空，没有进展也停
         out.cluster = rounds; out.consolidate = await this.topics.consolidate();
         return out;
+      });
+      case 'weekly_report': return run(() => {
+        if (params.backfill) return this.weekly.backfill({ from: String(params.from || '2026-09-16'), by, force: Boolean(params.force) });
+        if (params.summary) return this.weekly.buildSummary({ by, force: Boolean(params.force) });
+        return this.weekly.build({ weekStart: params.week_start ? String(params.week_start) : undefined, force: Boolean(params.force), by });
       });
       case 'source_state': return run(() => this.sourceState.refresh());
       case 'seed_defaults': return run(() => this.strategy.seedDefaults(by, SEED_BATCHES.flatMap((b) => b.sources)));

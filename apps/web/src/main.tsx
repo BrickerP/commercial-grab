@@ -23,6 +23,8 @@ const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000, ret
 const router = createBrowserRouter([
   { path: '/', element: <App />, errorElement: <RouteError />, children: [
     { index: true, element: <Brief /> },
+    { path: 'weekly', lazy: () => import('./pages/Weekly').then((m) => ({ Component: m.Weekly })) },
+    { path: 'weekly/:docId', lazy: () => import('./pages/Weekly').then((m) => ({ Component: m.Weekly })) },
     { path: 'topics', lazy: () => import('./pages/Topics').then((m) => ({ Component: () => <m.Topics /> })) },
     { path: 'blockers', lazy: () => import('./pages/Topics').then((m) => ({ Component: () => <m.Topics blockers /> })) },
     { path: 'topics/:id', lazy: () => import('./pages/TopicDetail').then((m) => ({ Component: m.TopicDetail })) },

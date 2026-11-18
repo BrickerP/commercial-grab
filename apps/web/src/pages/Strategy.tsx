@@ -194,11 +194,11 @@ function PromptsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
   const mut = useSave('prompts');
   const p = s.prompts.find((x) => x.name === cur)!;
   const dirty = s.prompts.some((x) => texts[x.name] !== x.text);
-  const LABEL: Record<string, string> = { enrich: '打标', cluster: '归并话题', consolidate: '话题去重', merge_check: '去重复核', digest: '写简报', review: '策略复盘', audit: '热点质检' };
+  const LABEL: Record<string, string> = { enrich: '打标', cluster: '归并话题', consolidate: '话题去重', merge_check: '去重复核', digest: '写简报', weekly: '写周报', review: '策略复盘', audit: '热点质检' };
   return (
     <div>
       <Tabs value={cur} onChange={setCur} items={s.prompts.map((x) => ({ value: x.name, label: `${LABEL[x.name] ?? x.name}${x.customized ? ' ·已改' : ''}` }))} />
-      <p className="mt-3 text-sm text-fg-secondary">{cur === 'enrich' ? '判断每条内容相关不相关、有没有用、属于哪类信号。必须保留 {{PRODUCTS}} 占位符，运行时替换成产品名单。' : cur === 'cluster' ? '把新内容归进已有话题或新建话题。{{KIND}} 会替换成话题类型。' : cur === 'consolidate' ? '每天早上把说同一件事的话题并到一起。{{KIND}} 会替换成话题类型。' : cur === 'digest' ? '写简报的要点与正文。{{PERIOD_LABEL}} 会替换成「今日」或「近 7 天」。' : '复盘 Agent 看每个源的效果和访客建议，提改法。输出必须是 JSON，改的时候保留格式说明。'}</p>
+      <p className="mt-3 text-sm text-fg-secondary">{cur === 'enrich' ? '判断每条内容相关不相关、有没有用、属于哪类信号。必须保留 {{PRODUCTS}} 占位符，运行时替换成产品名单。' : cur === 'cluster' ? '把新内容归进已有话题或新建话题。{{KIND}} 会替换成话题类型。' : cur === 'consolidate' ? '每天早上把说同一件事的话题并到一起。{{KIND}} 会替换成话题类型。' : cur === 'digest' ? '写简报的要点与正文。{{PERIOD_LABEL}} 会替换成「今日」或「近 7 天」。' : cur === 'weekly' ? '每周三写上一周三到本周二的周报（HTML 正文）。改的时候保留输出格式（title / headline / body_html）和可用的标签与类名说明。' : '复盘 Agent 看每个源的效果和访客建议，提改法。输出必须是 JSON，改的时候保留格式说明。'}</p>
       <textarea className="textarea mt-3 min-h-[28rem]" value={texts[cur] ?? ''} disabled={!admin} onChange={(e) => setTexts({ ...texts, [cur]: e.target.value })} aria-label={`${cur} 提示词`} />
       {admin && (
         <div className="flex flex-wrap items-center gap-2">

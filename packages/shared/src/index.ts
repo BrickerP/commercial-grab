@@ -55,12 +55,12 @@ export const BLOGGER_ID_PREFIX = 'x_blogger-';
 export const isBloggerSource = (s: { id?: string; params?: Record<string, string> }): boolean => String(s.id ?? '').startsWith(BLOGGER_ID_PREFIX) || s.params?.kind === 'blogger';
 export const STRATEGY_KEYS = ['products', 'sources', 'budget', 'prompts'] as const;
 export type StrategyKey = (typeof STRATEGY_KEYS)[number];
-export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'review', 'audit'] as const;
-export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'review', 'audit', 'source_state', 'seed_defaults', 'recluster', 'source_test', 'pipeline'] as const;
+export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'weekly', 'review', 'audit'] as const;
+export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'weekly_report', 'review', 'audit', 'source_state', 'seed_defaults', 'recluster', 'source_test', 'pipeline'] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
-  enrich: 'enrich_v5', cluster: 'cluster_v4', consolidate: 'consolidate_v3', merge_check: 'merge_check_v1', digest: 'digest_v6', review: 'review_v9', audit: 'audit_v1',
+  enrich: 'enrich_v5', cluster: 'cluster_v4', consolidate: 'consolidate_v3', merge_check: 'merge_check_v1', digest: 'digest_v6', weekly: 'weekly_v1', review: 'review_v9', audit: 'audit_v1',
 };
 /** 打标标签上记的版本，同时充当重洗游标：换 enrich 文件即触发全量重新打标。 */
 export const PROMPT_VERSION = PROMPT_FILES.enrich;
@@ -441,3 +441,4 @@ export const TopicUpdateSchema = z.object({
 export const ProposalDecisionSchema = z.object({ proposal_id: z.string().min(1), decision: z.enum(['approve', 'reject']), note: z.string().max(500).default('') });
 export const RunTaskSchema = z.object({ kind: z.enum(TASK_KINDS), params: z.record(z.string(), z.unknown()).default({}) });
 export const SourceTestSchema = z.object({ source: z.object({ type: z.enum(SOURCE_TYPES), params: z.record(z.string(), z.string()), cap: z.number().int().min(1).max(50).default(10) }) });
+export * from './weekly';

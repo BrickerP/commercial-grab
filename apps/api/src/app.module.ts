@@ -15,6 +15,7 @@ import { AdminSessionGuard } from './http/guards';
 import { PublicController } from './http/public.controller';
 import { SessionService } from './http/session.service';
 import { SpaController } from './http/spa.controller';
+import { WeeklyAdminController, WeeklyController } from './http/weekly.controller';
 import { LabelingService } from './labeling/labeling.service';
 import { LlmService } from './llm/llm.service';
 import { StoreService } from './mentions/store.service';
@@ -26,16 +27,17 @@ import { SchedulerService } from './tasks/scheduler.service';
 import { TaskContext } from './tasks/task-context';
 import { TasksService } from './tasks/tasks.service';
 import { TopicsService } from './topics/topics.service';
+import { WeeklyService } from './weekly/weekly.service';
 
 export const CORE_PROVIDERS = [TaskContext, StrategyService, StoreService, AnalyticsService, LlmService, LabelingService, TopicsService, DigestService, ReviewService,
-  XService, BrightDataService, FreeSourcesService, RedditRssService, SourceStateService, TasksService, PipelineService, SessionService, AdminSessionGuard, FeedbackService, EvalService];
+  XService, BrightDataService, FreeSourcesService, RedditRssService, SourceStateService, TasksService, PipelineService, SessionService, AdminSessionGuard, FeedbackService, EvalService, WeeklyService];
 
 const scheduler = loadConfig().MEDO_RADAR_SCHEDULER && process.env.NODE_ENV !== 'test';
 
 /** HTTP 应用：控制器顺序决定路由优先级，SPA 兜底放最后。定时任务只在这里注册。 */
 @Module({
   imports: [AppConfigModule, ClickHouseModule],
-  controllers: [PublicController, AdminController, SpaController],
+  controllers: [PublicController, AdminController, WeeklyController, WeeklyAdminController, SpaController],
   providers: [...CORE_PROVIDERS, ...(scheduler ? [SchedulerService] : [])],
 })
 export class AppModule {}

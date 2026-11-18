@@ -96,7 +96,11 @@ export class DigestService {
 
   /** 只算结构化部分（不调模型），首页在没有报告时也能显示。 */
   async brief(type: 'daily' | 'weekly', day = new Date()): Promise<{ brief: Brief; period: ReturnType<typeof periodOf> }> {
-    const period = periodOf(type, day);
+    return this.briefFor(periodOf(type, day));
+  }
+
+  /** 按给定的统计范围算结构化部分：日报 / 近 7 天简报走 periodOf，周报（上周三到本周二）自己给范围。events：动态最多放几条。 */
+  async briefFor(period: ReturnType<typeof periodOf>, opts: { events?: number } = {}): Promise<{ brief: Brief; period: ReturnType<typeof periodOf> }> {
     const { range, prev } = period;
     const ov = await this.analytics.overview(range);
     const cost = await this.db.queryOne<{ c: number | string }>(`SELECT sum(cost_usd) AS c FROM ${this.d}.usage WHERE ran_at >= '${chDateTime(range.start)}' AND ran_at < '${chDateTime(range.end)}'`);
@@ -143,7 +147,7 @@ export class DigestService {
       const k = String(r.cluster || r.topic || r.summary), p = String(r.product);
       if (seenEv.has(k) || (p !== 'other' && p !== 'industry' && (perProduct.get(p) ?? 0) >= 2)) return false;
       seenEv.add(k); perProduct.set(p, (perProduct.get(p) ?? 0) + 1); return true;
-    }), (x) => x.track, TRACK_SLOTS.events, 18)
+    }), (x) => x.track, opts.events ? { min: 4, max: Math.ceil(opts.events / 3) } : TRACK_SLOTS.events, opts.events ?? 18)
       .map(({ r, role, value, track }) => ({ title: String(r.topic || r.summary), product: String(r.product), dt: String(r.dt).slice(0, 10), url: String(r.url), summary: String(r.summary), source_role: role, value, track, signal: String(r.signal ?? '') }));
     const seenLearn = new Set<string>();
     const learnables = spread(ranked(await mentionsIn(`v.useful = 1 AND v.signal_type = '可学做法'`, 80))

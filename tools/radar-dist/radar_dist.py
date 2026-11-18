@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-MeDo 雷达简报分发：把雷达已经生成好的日报 / 近 7 天简报写进 KU，再往如流群推一条要点。
+MeDo 雷达简报分发：把雷达已经生成好的日报写进 KU，再往如流群推一条要点；每周三另推一条周报（网页链接 + HTML 下载链接）。
 
 在开发机上跑：雷达所在的 AWS 集群访问不到 KU，雷达网页又挂了登录，所以这里直接用只读账号读 ClickHouse 里的简报，
 不调模型、不改雷达的数据。KU 用 ku-doc-manage 的 CLI，如流用电子小 MeDo（原名电子林师傅）这个如流应用的身份发消息。
@@ -8,7 +8,7 @@ MeDo 雷达简报分发：把雷达已经生成好的日报 / 近 7 天简报写
   radar_dist.py run [--day YYYY-MM-DD] [--force]   定时任务入口：缺什么补什么，已经做过的跳过
   radar_dist.py preview [--day YYYY-MM-DD]          只打印 KU 正文与群消息，不写不发
 
---day 是北京时间的「今天」：日报统计的是前一天，周一另发上周一到周日的周报。
+--day 是北京时间的「今天」：日报统计的是前一天；周三另推上周三到本周二的周报（雷达网页「周报」页，正文是模型写的 HTML，只在雷达里存，不写 KU）。
 """
 import argparse
 import base64
@@ -39,9 +39,8 @@ DEFAULTS = {
     "KU_REPO": "d_kyvU8t2G",
     "KU_HOME": "LIPeh4v3LRZbr8",
     "KU_LATEST_DAILY": "98ZhEg3m9c2QHF",
-    "KU_LATEST_WEEKLY": "MbhdA4I0sqJtDd",
     "KU_ARCHIVE_DAILY": "Itn2b41sZ_qrRd",
-    "KU_ARCHIVE_WEEKLY": "VWaOozTRzDi6k_",
+    "RADAR_URL": "https://radar.dev.medo.dev",
     "GROUP_ID": "12912940",
     "ADMIN": "zhangbaolin",
     "PUSH_AFTER": "09:00",
@@ -103,21 +102,22 @@ def report(cfg, kind, period_start):
 
 
 def periods(day):
-    """北京时间的某一天 → 要发的日报（前一天）与周报（周一才发，上周一到周日）的 period_start。"""
+    """北京时间的某一天 → 要发的日报（前一天）与周报（周三才发，统计上周三到本周二，id 用上周三的日期）。"""
     daily = (day - dt.timedelta(days=1)).isoformat()
-    weekly = (day - dt.timedelta(days=7)).isoformat() if day.weekday() == 0 else None
+    weekly = (day - dt.timedelta(days=7)).isoformat() if day.weekday() == 2 else None
     return daily, weekly
+
+
+def weekly_report(cfg, week_start):
+    """雷达周报的最新版（只读账号读 weekly_reports；不取正文，推送只要标题、一句话和统计范围）。"""
+    rows = ch(cfg, f"""SELECT doc_id, title, headline, period_start, period_end, version FROM weekly_reports
+        WHERE doc_id = 'w-{week_start}' ORDER BY version DESC LIMIT 1""")
+    return rows[0] if rows and rows[0]["headline"].strip() else None
 
 
 def cn_date(s):
     d = dt.date.fromisoformat(s[:10])
     return f"{d.month} 月 {d.day} 日"
-
-
-def week_label(start):
-    d = dt.date.fromisoformat(start)
-    y, w, _ = d.isocalendar()
-    return f"{y}-W{w:02d}"
 
 
 # ---------- 渲染 ----------
@@ -178,21 +178,17 @@ def ku_body(cfg, r, kind, links):
     body = re.sub(r"^## ", "### ", r["summary_md"].strip(), flags=re.M)
     lines += ["## 完整简报", "", body, "", "---", ""]
     nav = [f"往期：{md('日报归档', links['archive_daily'])}"] if links.get("archive_daily") else []
-    if links.get("archive_weekly"):
-        nav.append(md("周报归档", links["archive_weekly"]))
     if links.get("home"):
         nav.append(md("关于 MeDo 雷达", links["home"]))
     lines.append("　".join(nav))
     return "\n".join(lines).strip() + "\n"
 
 
-def group_message(cfg, daily, daily_url, weekly=None, weekly_url=None):
+def group_message(cfg, daily, daily_url):
     """如流 Markdown 消息：标题 + 要点 + KU 全文链接，控制在 2000 字以内。"""
     md = lambda label, url: f"[{label}]({url})"
     head = f"**MeDo 雷达日报 · {period_text(daily)}**\n{daily['stats'].get('headline', '').strip()}"
     tail = [f"全文：{md('KU 最新日报', daily_url)}"]
-    if weekly:
-        tail.append(f"上周周报（{period_text(weekly)}）：{md('KU 最新周报', weekly_url)}")
     items = highlight_lines(cfg, daily["stats"], md)
     while items:
         msg = "\n".join([head, "", *items, "", *tail])
@@ -200,6 +196,18 @@ def group_message(cfg, daily, daily_url, weekly=None, weekly_url=None):
             return msg
         items = items[:-1]
     return "\n".join([head, "", *tail])[:MSG_LIMIT]
+
+
+def weekly_urls(cfg, w):
+    base = cfg["RADAR_URL"].rstrip("/")
+    return f"{base}/weekly/{w['doc_id']}", f"{base}/api/weekly/{w['doc_id']}/download"
+
+
+def weekly_message(cfg, w):
+    """周三推给群的周报：标题、一句话、网页（带一键长截图）和 HTML 下载。机器人不能发文件，所以给下载链接。"""
+    page, download = weekly_urls(cfg, w)
+    return "\n".join([f"**MeDo 雷达周报 · {period_text(w)}**", w["headline"].strip(), "",
+                      f"在线阅读（页面右上角可一键长截图）：{page}", f"下载 HTML 文件：{download}"])[:MSG_LIMIT]
 
 
 # ---------- KU ----------
@@ -253,32 +261,25 @@ def ku_url(cfg, doc_id):
 
 
 def archive_dirs(cfg, st):
-    """日报归档 / 周报归档两个目录：dist.env 里配了就用，没配按标题在首页下面找或建，记进状态。"""
+    """日报归档目录：dist.env 里配了就用，没配按标题在首页下面找或建，记进状态。"""
     st.setdefault("dirs", {})
-    for key, title, text in (("KU_ARCHIVE_DAILY", "日报归档", "MeDo 雷达每天的日报，按月分目录。"),
-                             ("KU_ARCHIVE_WEEKLY", "周报归档", "MeDo 雷达每周的周报，统计范围是周一到周日。")):
-        if not cfg.get(key):
-            cfg[key] = st.setdefault("dirs", {}).get(key) or ku_ensure(cfg, cfg["KU_HOME"], title, text)[0]
-            st["dirs"][key] = cfg[key]
+    if not cfg.get("KU_ARCHIVE_DAILY"):
+        cfg["KU_ARCHIVE_DAILY"] = st["dirs"].get("KU_ARCHIVE_DAILY") or ku_ensure(cfg, cfg["KU_HOME"], "日报归档", "MeDo 雷达每天的日报，按月分目录。")[0]
+        st["dirs"]["KU_ARCHIVE_DAILY"] = cfg["KU_ARCHIVE_DAILY"]
 
 
-def publish_ku(cfg, st, kind, r):
-    """写一篇归档、再整篇覆盖「最新日报 / 最新周报」。返回最新那篇的链接。"""
+def publish_ku(cfg, st, r):
+    """写一篇日报归档、再整篇覆盖「最新日报」。返回最新那篇与归档那篇的链接。"""
     archive_dirs(cfg, st)
     start = str(r["period_start"])[:10]
-    links = {"archive_daily": ku_url(cfg, cfg["KU_ARCHIVE_DAILY"]), "archive_weekly": ku_url(cfg, cfg["KU_ARCHIVE_WEEKLY"]), "home": ku_url(cfg, cfg["KU_HOME"])}
-    body = ku_body(cfg, r, kind, links)
-    if kind == "daily":
-        month_dir = st["dirs"].get("m:" + start[:7]) or ku_ensure(cfg, cfg["KU_ARCHIVE_DAILY"], start[:7], f"{start[:7]} 的日报。")[0]
-        st["dirs"]["m:" + start[:7]] = month_dir
-        doc, _ = ku_ensure(cfg, month_dir, f"MeDo 雷达日报 · {start}", "生成中")
-        latest = cfg["KU_LATEST_DAILY"]
-    else:
-        doc, _ = ku_ensure(cfg, cfg["KU_ARCHIVE_WEEKLY"], f"MeDo 雷达周报 · {week_label(start)}（{start[5:]} ～ {str(r['period_end'])[5:10]}）", "生成中")
-        latest = cfg["KU_LATEST_WEEKLY"]
+    links = {"archive_daily": ku_url(cfg, cfg["KU_ARCHIVE_DAILY"]), "home": ku_url(cfg, cfg["KU_HOME"])}
+    body = ku_body(cfg, r, "daily", links)
+    month_dir = st["dirs"].get("m:" + start[:7]) or ku_ensure(cfg, cfg["KU_ARCHIVE_DAILY"], start[:7], f"{start[:7]} 的日报。")[0]
+    st["dirs"]["m:" + start[:7]] = month_dir
+    doc, _ = ku_ensure(cfg, month_dir, f"MeDo 雷达日报 · {start}", "生成中")
     ku_cover(cfg, doc, body)
-    ku_cover(cfg, latest, body)
-    return ku_url(cfg, latest), ku_url(cfg, doc)
+    ku_cover(cfg, cfg["KU_LATEST_DAILY"], body)
+    return ku_url(cfg, cfg["KU_LATEST_DAILY"]), ku_url(cfg, doc)
 
 
 # ---------- 如流 ----------
@@ -353,35 +354,44 @@ def run(cfg, day, now, force=False):
     st = load_state()
     done = st.setdefault("done", {})
     daily_ps, weekly_ps = periods(day)
-    wanted = [("daily", daily_ps)] + ([("weekly", weekly_ps)] if weekly_ps else [])
-    got, missing = {}, []
-    for kind, ps in wanted:
-        key = f"{kind}:{ps}"
-        r = report(cfg, kind, ps)
-        if not r:
-            missing.append(f"{'日报' if kind == 'daily' else '周报'}（{ps}）")
-            continue
-        got[kind] = r
-        if key in done and not force:
-            continue
-        latest, archive = publish_ku(cfg, st, kind, r)
-        done[key] = {"latest": latest, "archive": archive, "at": now.isoformat(timespec="seconds")}
-        save_state(st)
-        print(f"KU 已更新 {key}：{archive}")
     minute = now.hour * 60 + now.minute
-    push_key = f"push:{day.isoformat()}"
-    if not missing and push_key not in done and minute >= hhmm(cfg["PUSH_AFTER"]):
-        d = got["daily"]
-        w = got.get("weekly")
-        msg = group_message(cfg, d, done[f"daily:{daily_ps}"]["latest"], w, done[f"weekly:{weekly_ps}"]["latest"] if w else None)
-        send_group(cfg, msg)
-        done[push_key] = {"at": now.isoformat(timespec="seconds"), "chars": len(msg)}
-        save_state(st)
-        print(f"已推送到群 {cfg['GROUP_ID']}（{len(msg)} 字）")
+    missing = []
+
+    d = report(cfg, "daily", daily_ps)
+    if not d:
+        missing.append(f"日报（{daily_ps}）")
+    else:
+        key = f"daily:{daily_ps}"
+        if key not in done or force:
+            latest, archive = publish_ku(cfg, st, d)
+            done[key] = {"latest": latest, "archive": archive, "at": now.isoformat(timespec="seconds")}
+            save_state(st)
+            print(f"KU 已更新 {key}：{archive}")
+        push_key = f"push:{day.isoformat()}"
+        if push_key not in done and minute >= hhmm(cfg["PUSH_AFTER"]):
+            msg = group_message(cfg, d, done[key]["latest"])
+            send_group(cfg, msg)
+            done[push_key] = {"at": now.isoformat(timespec="seconds"), "chars": len(msg)}
+            save_state(st)
+            print(f"已推送到群 {cfg['GROUP_ID']}（{len(msg)} 字）")
+
+    # 周三：周报由雷达的 morning 流水线在日报之后生成；生成好了单独推一条，日报先到的话不等它
+    if weekly_ps:
+        w = weekly_report(cfg, weekly_ps)
+        wkey = f"weekly-push:{weekly_ps}"
+        if not w:
+            missing.append(f"周报（{weekly_ps}）")
+        elif wkey not in done and minute >= hhmm(cfg["PUSH_AFTER"]):
+            msg = weekly_message(cfg, w)
+            send_group(cfg, msg)
+            done[wkey] = {"at": now.isoformat(timespec="seconds"), "version": w["version"]}
+            save_state(st)
+            print(f"周报已推送到群 {cfg['GROUP_ID']}：{w['doc_id']}")
+
     if missing:
         late_key = f"late:{day.isoformat()}"
         if minute >= hhmm(cfg["GIVE_UP_AFTER"]) and late_key not in done:
-            notify_admin(cfg, f"MeDo 雷达分发：{day.isoformat()} 到 {cfg['GIVE_UP_AFTER']} 还没等到{'、'.join(missing)}，今天的 KU 与群消息没有发。查一下雷达 morning 流水线的 digest / weekly_digest 任务。")
+            notify_admin(cfg, f"MeDo 雷达分发：{day.isoformat()} 到 {cfg['GIVE_UP_AFTER']} 还没等到{'、'.join(missing)}，对应的群消息没有发。查一下雷达 morning 流水线的 digest / weekly_report 任务。")
             done[late_key] = {"at": now.isoformat(timespec="seconds")}
             save_state(st)
         raise Retry("还没生成：" + "、".join(missing))
@@ -389,27 +399,27 @@ def run(cfg, day, now, force=False):
 
 def preview(cfg, day):
     daily_ps, weekly_ps = periods(day)
-    links = {"archive_daily": ku_url(cfg, cfg.get("KU_ARCHIVE_DAILY") or "日报归档"), "archive_weekly": ku_url(cfg, cfg.get("KU_ARCHIVE_WEEKLY") or "周报归档"), "home": ku_url(cfg, cfg["KU_HOME"])}
+    links = {"archive_daily": ku_url(cfg, cfg.get("KU_ARCHIVE_DAILY") or "日报归档"), "home": ku_url(cfg, cfg["KU_HOME"])}
     d = report(cfg, "daily", daily_ps)
-    w = report(cfg, "weekly", weekly_ps) if weekly_ps else None
-    if not d:
+    if d:
+        print("=" * 20, "KU 日报", "=" * 20)
+        print(ku_body(cfg, d, "daily", links))
+        msg = group_message(cfg, d, ku_url(cfg, cfg["KU_LATEST_DAILY"]))
+        print("=" * 20, f"群消息（{len(msg)} 字）", "=" * 20)
+        print(msg)
+    else:
         print(f"日报 {daily_ps} 还没生成")
-        return
-    print("=" * 20, "KU 日报", "=" * 20)
-    print(ku_body(cfg, d, "daily", links))
-    if w:
-        print("=" * 20, "KU 周报", "=" * 20)
-        print(ku_body(cfg, w, "weekly", links))
-    msg = group_message(cfg, d, ku_url(cfg, cfg["KU_LATEST_DAILY"]), w, ku_url(cfg, cfg["KU_LATEST_WEEKLY"]) if w else None)
-    print("=" * 20, f"群消息（{len(msg)} 字）", "=" * 20)
-    print(msg)
+    if weekly_ps:
+        w = weekly_report(cfg, weekly_ps)
+        print("=" * 20, "周报群消息", "=" * 20)
+        print(weekly_message(cfg, w) if w else f"周报 w-{weekly_ps} 还没生成")
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", choices=["run", "preview"])
     ap.add_argument("--day", help="北京时间的日期，默认今天")
-    ap.add_argument("--force", action="store_true", help="已经写过的 KU 也重写一遍（不会重复推群）")
+    ap.add_argument("--force", action="store_true", help="已经写过的 KU 日报也重写一遍（不会重复推群）")
     a = ap.parse_args()
     cfg = settings()
     now = dt.datetime.now(CST)

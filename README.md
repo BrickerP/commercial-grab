@@ -14,6 +14,7 @@ apps/api/                NestJS 11（TypeScript，CommonJS 构建）：采集、
   src/labeling/          规则预筛 + 模型两级判断（相关 → 有用），信号类型、产品、话题短句、原文引用
   src/topics/            话题归并（模型选「归入哪个 / 新建」）、每天去重合并、统计重算、人工改名 / 状态 / 合并
   src/digest/            日报 / 近 7 天简报：结构化部分 SQL 算，正文模型写，存 reports
+  src/weekly/            周报：每周三（morning 流水线里，UTC 周三）统计上周三到本周二，模型写成 HTML 片段，入库前按白名单清理并核对链接与原话，存 weekly_reports（每次改稿多一个版本）；网页「周报」页列历史、一键长截图、下载单文件 HTML；汇总一份历史用任务 weekly_report {backfill:true}
   src/review/            复盘 Agent：读信息源效果 + 名单外冒头的产品 / 社区 + 访客建议 → 评估 + 提案（低风险的几类自动落地，其余进收件箱等人批）
   src/feedback/          访客建议：匿名提交（限流 + 机器人陷阱），管理员采纳 / 忽略
   src/strategy/          策略（信息源 / 产品名单 / 提示词 / 预算）：默认值、版本快照、回滚、提案预览与应用
@@ -98,7 +99,7 @@ pnpm test                                      # Jest，需要本地 ClickHouse�
 pnpm lint && pnpm typecheck && pnpm build      # shared → web → api
 ```
 
-`cli run <kind> [json]` 的 kind：`hourly` / `daily` / `morning`（整条流水线）；`collect_hourly` / `collect_daily` / `collect_reddit` / `label` / `cluster` / `consolidate` / `digest` / `weekly_digest` / `review`（单步）。
+`cli run <kind> [json]` 的 kind：`hourly` / `daily` / `morning`（整条流水线）；`collect_hourly` / `collect_daily` / `collect_reddit` / `label` / `cluster` / `consolidate` / `digest` / `weekly_digest` / `weekly_report`（参数 `{week_start, force}`、`{backfill:true, from, force}` 或 `{summary:true}`）/ `review`（单步）。
 `cli topics-refresh` 全量重算话题统计；`cli counts` 只查 X 计数不计费。
 
 `ai` 与 `@ai-sdk/deepseek` 是纯 ESM 包：生产构建是 CommonJS，靠 Node 22+ 的 `require(esm)` 加载（已在 Node 22.18 验证）；

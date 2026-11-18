@@ -1,6 +1,6 @@
 // MeDo 雷达 前端数据层：所有请求走同源 /api，写接口带 cookie。类型与枚举来自 @medo-radar/shared。
-import type { AuditReport, Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Product, Proposal, QualityDrift, Report, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Task, Topic, Track } from '@medo-radar/shared';
-export type { Track, SourceHealth, SourceState, Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Product, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic };
+import type { AuditReport, Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Product, Proposal, QualityDrift, Report, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Task, Topic, Track, WeeklyDoc, WeeklyMeta } from '@medo-radar/shared';
+export type { Track, SourceHealth, SourceState, Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Product, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic, WeeklyDoc, WeeklyMeta };
 
 export class ApiError extends Error { status: number; constructor(status: number, msg: string) { super(msg); this.status = status; } }
 
@@ -37,6 +37,8 @@ export const api = {
   meta: () => call<MetaView>('/api/meta'),
   topic: (id: string) => call<{ topic: Topic; mentions: Mention[] }>(`/api/topics/${encodeURIComponent(id)}`),
   brief: (type: 'daily' | 'weekly' = 'daily') => call<BriefView>(`/api/brief?type=${type}`),
+  weekly: () => call<{ items: WeeklyMeta[] }>('/api/weekly'),
+  weeklyDoc: (docId: string) => call<WeeklyDoc>(`/api/weekly/${encodeURIComponent(docId)}`),
   reports: (report_type = '') => call<{ items: Report[] }>(`/api/reports?${qs({ report_type })}`),
   usage: () => call<UsageView>('/api/admin/usage'),
   strategy: () => call<StrategyView>('/api/strategy'),
