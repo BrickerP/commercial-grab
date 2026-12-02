@@ -89,12 +89,12 @@ SETTINGS index_granularity = 8192;
 CREATE TABLE IF NOT EXISTS medo_radar.usage
 (
     `dt`              Date,
-    `provider`        LowCardinality(String) COMMENT 'x_api / brightdata / free',
+    `provider`        LowCardinality(String) COMMENT 'glasser / free / llm（更早的记录可能是已下线的采集通道）',
     `source`          LowCardinality(String) COMMENT 'x_mentions / x_official / reddit_posts / reddit_comments / hn / producthunt / changelog',
     `brand`           LowCardinality(String),
     `records`         UInt32                 COMMENT '本次拿到的原始记录数（计费口径）',
     `new_records`     UInt32                 COMMENT '去重后新入库数',
-    `cost_usd`        Float32                COMMENT '按单价估算：X 0.005/条，Bright Data 1.5/千条',
+    `cost_usd`        Float32                COMMENT '采集服务商的实际扣费或按单价估算',
     `run_id`          String,
     `ran_at`          DateTime('UTC') DEFAULT now()
 )
@@ -102,7 +102,7 @@ ENGINE = {{ENGINE}}(ran_at)
 ORDER BY (dt, provider, source, brand, run_id)
 SETTINGS index_granularity = 8192;
 
--- 8. 采集游标与运行状态：X since_id、Bright Data 未完成的 snapshot、changelog 上次内容哈希等。
+-- 8. 采集游标与运行状态：X 最新一条的 id、Reddit 已抓评论的帖子、changelog 上次内容哈希等。
 CREATE TABLE IF NOT EXISTS medo_radar.state
 (
     `scope`           LowCardinality(String) COMMENT 'x_cursor / bd_job / changelog_hash / run',

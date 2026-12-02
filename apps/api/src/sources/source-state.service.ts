@@ -18,8 +18,8 @@ export const MUTE_USEFUL_RATE = 0.05;
 export const MUTE_MAX_PER_DAY = 5;
 /** 被自动停过的源多少天内不再自动停：人把它重新启用（或回滚）就是明确的裁决，不能第二天又停掉 */
 export const MUTE_COOLDOWN_DAYS = 30;
-/** 一次请求最少按几条计费：X 官方接口一页最少 10 条；Bright Data 按最小一档 */
-const MIN_BATCH: Record<string, number> = { x_api: 10, brightdata: 5 };
+/** 一次请求最少拿回几条：Glasser 按页计费，一页约 20 条，额度小于一页也是付一页的钱 */
+const MIN_BATCH = 20;
 export const STATS_WINDOW_DAYS = 14;
 
 const asDate = (v: unknown): Date | undefined => {
@@ -92,9 +92,7 @@ export class SourceStateService {
       .map((r) => [String(r.source_id), asDate(r.t)]));
     const runs = await this.runLog(STATS_WINDOW_DAYS + FAILED_LOOKBACK_EXTRA);
     const own = new Set(s.products.filter((p) => p.is_own).map((p) => p.name));
-    const price: Record<string, number> = { x_api: Number(s.budget.x_price_per_post), brightdata: Number(s.budget.bd_price_per_1k) / 1000 };
-    // 官号平时走 Bright Data；开关关掉后全部走 X 官方接口，额度就要按那边的单价和预算算
-    const providerOf = (src: Source) => (src.type === 'x_account' && !(Number(s.budget.x_accounts_via_bd ?? 1) > 0) ? 'x_api' : SOURCE_PROVIDER[src.type]);
+    const unitPrice = Number(s.budget.glasser_price_per_item) || 0;
 
     const base = s.sources.map((src) => {
       const st = stats[src.id];
@@ -111,10 +109,10 @@ export class SourceStateService {
     });
 
     const paid: PaidSource[] = base.filter((b) => b.src.enabled && SOURCE_PROVIDER[b.src.type] !== 'free').map((b) => ({
-      id: b.src.id, provider: providerOf(b.src), own: Boolean(b.src.product) && own.has(b.src.product), unitPrice: price[providerOf(b.src)] || 0, minBatch: MIN_BATCH[providerOf(b.src)] ?? 1, perItemBilling: providerOf(b.src) === 'brightdata',
+      id: b.src.id, provider: SOURCE_PROVIDER[b.src.type], own: Boolean(b.src.product) && own.has(b.src.product), unitPrice, minBatch: MIN_BATCH,
       itemsPerDay: b.itemsPerDay, labeled: b.st?.labeled ?? 0, useful: b.st?.useful ?? 0, cost: b.st?.cost ?? 0, manualCap: b.src.cap, failed: b.health === 'failed', pinned: isBloggerSource(b.src), slowSince: prev[b.src.id]?.slow_since || undefined,
     }));
-    const alloc = allocate(paid, { x_api: Number(s.budget.x_daily_usd ?? 0), brightdata: Number(s.budget.bd_daily_usd ?? 0) }, now.toISOString().slice(0, 10));
+    const alloc = allocate(paid, { glasser: Number(s.budget.glasser_daily_usd ?? 0) }, now.toISOString().slice(0, 10));
 
     const rows = base.map((b) => {
       const a = alloc[b.src.id];

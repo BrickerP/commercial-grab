@@ -3,9 +3,13 @@ export class RateLimiter {
   private readonly hits = new Map<string, number[]>();
   constructor(private readonly limit: number, private readonly windowMs: number) {}
 
-  /** 这个 key 在窗口内是否已到上限（不计数）。 */
-  blocked(key: string, now = Date.now()): boolean {
-    return this.recent(key, now).length >= this.limit;
+  /** 这个 key 在窗口内是否已到上限（不计数）。limit 不传用构造时的上限（按调用方各自限额时传）。 */
+  blocked(key: string, now = Date.now(), limit = this.limit): boolean {
+    return this.recent(key, now).length >= limit;
+  }
+  /** 窗口内还剩几次。 */
+  remaining(key: string, now = Date.now(), limit = this.limit): number {
+    return Math.max(0, limit - this.recent(key, now).length);
   }
   /** 记一次。 */
   hit(key: string, now = Date.now()): void {

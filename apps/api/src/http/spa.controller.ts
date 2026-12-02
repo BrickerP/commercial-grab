@@ -13,6 +13,8 @@ export class SpaController {
   @Get('*path')
   serve(@Req() req: Request, @Res() res: Response) {
     if (req.path.startsWith('/api/')) throw new NotFoundException();
+    // /v1 是对外 API：未知路径按 API 的错误格式回 404，不回退成网页
+    if (req.path === '/v1' || req.path.startsWith('/v1/')) return res.status(404).type('application/problem+json').json({ type: '/v1/docs#errors', title: 'Not Found', status: 404, code: 'not_found', detail: '没有这个接口，见 /v1/docs' });
     const dist = WEB_DIST();
     if (!dist) throw new NotFoundException('web dist not built');
     const rel = normalize(req.path).replace(/^(\.\.[/\\])+/, '');

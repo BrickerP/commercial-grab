@@ -1,9 +1,9 @@
 import { Module } from '@nestjs/common';
 import { AnalyticsService } from './analytics/analytics.service';
 import { ClickHouseModule } from './clickhouse/clickhouse.module';
-import { BrightDataService } from './collectors/brightdata.service';
+import { GlasserService } from './collectors/glasser';
 import { FreeSourcesService } from './collectors/free-sources.service';
-import { RedditRssService } from './collectors/reddit-rss.service';
+import { RedditService } from './collectors/reddit.service';
 import { XService } from './collectors/x.service';
 import { AppConfigModule } from './config/config.module';
 import { loadConfig } from './config/config';
@@ -16,6 +16,13 @@ import { PublicController } from './http/public.controller';
 import { SessionService } from './http/session.service';
 import { SpaController } from './http/spa.controller';
 import { WeeklyAdminController, WeeklyController } from './http/weekly.controller';
+import { AdminApiKeysController } from './open-api/admin-keys.controller';
+import { ApiAuthGuard } from './open-api/auth.guard';
+import { ApiKeysService } from './open-api/keys.service';
+import { RequestLogService } from './open-api/request-log.service';
+import { SqlService } from './open-api/sql.service';
+import { V1Controller } from './open-api/v1.controller';
+import { V1Service } from './open-api/v1.service';
 import { LabelingService } from './labeling/labeling.service';
 import { LlmService } from './llm/llm.service';
 import { StoreService } from './mentions/store.service';
@@ -30,15 +37,16 @@ import { TopicsService } from './topics/topics.service';
 import { WeeklyService } from './weekly/weekly.service';
 
 export const CORE_PROVIDERS = [TaskContext, StrategyService, StoreService, AnalyticsService, LlmService, LabelingService, TopicsService, DigestService, ReviewService,
-  XService, BrightDataService, FreeSourcesService, RedditRssService, SourceStateService, TasksService, PipelineService, SessionService, AdminSessionGuard, FeedbackService, EvalService, WeeklyService];
+  GlasserService, XService, FreeSourcesService, RedditService, SourceStateService, TasksService, PipelineService, SessionService, AdminSessionGuard, FeedbackService, EvalService, WeeklyService,
+  ApiKeysService, RequestLogService, V1Service, SqlService];
 
 const scheduler = loadConfig().MEDO_RADAR_SCHEDULER && process.env.NODE_ENV !== 'test';
 
 /** HTTP 应用：控制器顺序决定路由优先级，SPA 兜底放最后。定时任务只在这里注册。 */
 @Module({
   imports: [AppConfigModule, ClickHouseModule],
-  controllers: [PublicController, AdminController, WeeklyController, WeeklyAdminController, SpaController],
-  providers: [...CORE_PROVIDERS, ...(scheduler ? [SchedulerService] : [])],
+  controllers: [V1Controller, PublicController, AdminController, AdminApiKeysController, WeeklyController, WeeklyAdminController, SpaController],
+  providers: [...CORE_PROVIDERS, ApiAuthGuard, ...(scheduler ? [SchedulerService] : [])],
 })
 export class AppModule {}
 

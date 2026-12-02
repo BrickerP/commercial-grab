@@ -1,6 +1,6 @@
 # 开发机上的简报分发
 
-雷达跑在 AWS 上，访问不到 KU 与如流；简报分发装在开发机 `medo-dev` 上，用只读账号 `medo_radar_reader` 读 ClickHouse，不调模型、不改雷达的数据。账号只授权了 `mentions`、`labels`、`topics`（不含改动人列）、`topic_assignments`、`weekly_reports`（周报推送只读标题与一句话）和去掉花费的视图 `reports_public`。凭据在开发机 `~/.config/medo-radar/reader.env`（600）。
+雷达跑在 AWS 上，访问不到 KU 与如流；简报分发装在开发机 `medo-dev` 上，经雷达的只读数据 API（公网入口 `https://radar-api.dev.medo.dev/v1`）读已经生成好的日报、周报和话题，不调模型、不改雷达的数据。用一把只有 `read` 权限的 API Key（调用方名 `radar-dist`），放在开发机 `~/.config/medo-radar/api.env`（`MEDO_RADAR_API_KEY=…`，600）。
 
 ## 简报分发 `radar-dist/radar_dist.py`
 
@@ -20,4 +20,4 @@ python3 tools/radar-dist/radar_dist.py run --day 2026-11-10 --force   # 重写 K
 
 ## 问雷达
 
-只读查询雷达库的技能 `medo-radar-ask` 在团队仓库 `baidu/miaoda/miaoda-dev-skills` 的 `skills/medo-radar-ask/` 维护，用 `teamai pull` 安装，团队成员本机和电子小 MeDo 共用同一个只读账号。库表结构变化时（改列名、改信号类型或赛道取值、调整只读账号授权），同步更新该技能的 `bin/radar-ask` 与 `references/schema.md`。
+只读查询雷达的技能 `medo-radar-ask` 在团队仓库 `baidu/miaoda/miaoda-dev-skills` 的 `skills/medo-radar-ask/` 维护，用 `teamai pull` 安装。它调用 `/v1` 接口：办公网内读接口不需要 Key，`sql` / `schema` 要带有 sql 权限的 Key。`/v1` 的参数或返回字段变化、`{items}` / `{topics}` 的列变化、只读账号授权调整时，同步更新该技能的 `bin/radar-ask` 与 `references/schema.md`。

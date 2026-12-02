@@ -34,7 +34,7 @@ beforeAll(async () => {
     label({ platform: 'x', external_id: '10', relevant: true, useful: false, brand: 'medo', sentiment: 'positive', signal_type: '口碑', impact: 4, module: '部署与域名', summary_zh: '用户夸 MeDo 上线了自定义域名', model: 'm', prompt_version: PROMPT_VERSION }),
     label({ platform: 'reddit', external_id: 'r1', relevant: true, useful: true, why_useful: '具体故障', brand: 'lovable', products: ['lovable'], sentiment: 'negative', signal_type: '卡点', topic: '部署后页面白屏', impact: 6, module: '部署与域名', summary_zh: 'Lovable 部署后白屏', quote: 'deploy fails with white screen', quote_zh: '部署失败白屏', model: 'm', prompt_version: PROMPT_VERSION }),
   ]);
-  await store.recordUsage('brightdata', 'reddit_posts', 'lovable', 100, 90, 'run', 0.15, 'reddit_subreddit-023');
+  await store.recordUsage('glasser', 'reddit_posts', 'lovable', 100, 90, 'run', 0.15, 'reddit_subreddit-023');
 });
 afterAll(async () => { await app.get(ClickHouseService).command(`DROP DATABASE IF EXISTS ${DB}`); await app.close(); });
 const srv = () => app.getHttpServer();
@@ -86,15 +86,15 @@ test('visitors never see money: strategy, brief, tasks and usage are gated', asy
   expect(pub.source_stats['reddit_subreddit-023'].records).toBe(100); // 抓取量照常公开
   // 信源状态：访客只看健康与质量，报错原文、花费、额度及其说明（带预算信息）都不给
   const db0 = app.get(ClickHouseService);
-  await db0.insert('source_stats', [{ source_id: 'x_search-003', health: 'degraded', consecutive_failures: 3, failing_since: '', last_error: 'X API 401: token', last_ok_at: '', last_item_at: '', items_per_day: 2, labeled: 30, useful: 3, cost_usd: 1.5, quality: 0.4, quota: 12, cadence_days: 3, slow_since: '2026-10-01', note: '当日预算不够，按比例缩到 12 条', updated_at: new Date() }]);
+  await db0.insert('source_stats', [{ source_id: 'x_search-003', health: 'degraded', consecutive_failures: 3, failing_since: '', last_error: 'Glasser 401: token', last_ok_at: '', last_item_at: '', items_per_day: 2, labeled: 30, useful: 3, cost_usd: 1.5, quality: 0.4, quota: 12, cadence_days: 3, slow_since: '2026-10-01', note: '当日预算不够，按比例缩到 12 条', updated_at: new Date() }]);
   await new Promise((r) => setTimeout(r, 0));
   (app.get(SourceStateService) as any).cache = undefined;
   const pub2 = (await request(srv()).get('/api/strategy')).body;
   expect(pub2.day_spend).toBe(null);
   expect(pub2.source_states['x_search-003']).toMatchObject({ health: 'degraded', quality: 0.4, cost_usd: 0, last_error: '', quota: -1, cadence_days: 1, slow_since: '', note: '' });
   const adm = (await request(srv()).get('/api/strategy').set('Cookie', cookie)).body;
-  expect(adm.source_states['x_search-003']).toMatchObject({ cost_usd: 1.5, last_error: 'X API 401: token', quota: 12, note: '当日预算不够，按比例缩到 12 条' });
-  expect(adm.day_spend).toEqual({ x_api: expect.any(Number), brightdata: expect.any(Number) });
+  expect(adm.source_states['x_search-003']).toMatchObject({ cost_usd: 1.5, last_error: 'Glasser 401: token', quota: 12, note: '当日预算不够，按比例缩到 12 条' });
+  expect(adm.day_spend).toEqual({ glasser: expect.any(Number) });
   expect(adm.budget.monthly_cap_usd).toBe(45); expect(adm.source_stats['reddit_subreddit-023'].cost).toBeCloseTo(0.15, 3);
   expect((await request(srv()).get('/api/brief')).body.live.counts.cost_usd).toBe(0);
   expect((await request(srv()).get('/api/brief')).body.unlabeled).toBe(0); expect((await request(srv()).get('/api/brief').set('Cookie', cookie)).body.unlabeled).toBe(1);
@@ -477,10 +477,10 @@ test('digest retries without thinking when the body is truncated, and never over
 
 test('source stats surface sources that are failing right now', async () => {
   const db = app.get(ClickHouseService);
-  await db.insert('tasks', [{ run_id: 'collecthourly-err', kind: 'collect_hourly', status: 'done', trigger: 'schedule', input: '{}', output: JSON.stringify({ x: { sources: { 'x_search-001': { error: 'X API 400: bad query' } } } }),
+  await db.insert('tasks', [{ run_id: 'collecthourly-err', kind: 'collect_hourly', status: 'done', trigger: 'schedule', input: '{}', output: JSON.stringify({ x: { sources: { 'x_search-001': { error: 'Glasser 400: bad query' } } } }),
     error: '', cost_usd: 0, tokens_in: 0, tokens_out: 0, started_at: new Date(), finished_at: new Date(), updated_at: new Date() }]);
   const st = (await app.get(AnalyticsService).sourceStats(7))['x_search-001'];
-  expect(st).toMatchObject({ failed_runs: 1, last_error: 'X API 400: bad query' });
+  expect(st).toMatchObject({ failed_runs: 1, last_error: 'Glasser 400: bad query' });
   expect(st.last_error_at! > st.last_run).toBe(true);
 });
 
@@ -538,10 +538,10 @@ test('a collect step that failed in the daily run stops alerting once the hourly
   const db = app.get(ClickHouseService), analytics = app.get(AnalyticsService);
   const at = (minAgo: number) => new Date(Date.now() - minAgo * 60_000);
   const run = (run_id: string, kind: string, output: unknown, t: Date) => ({ run_id, kind, status: 'done', trigger: 'schedule', input: '{}', output: JSON.stringify(output), error: '', cost_usd: 0, tokens_in: 0, tokens_out: 0, started_at: t, finished_at: t, updated_at: t });
-  await db.insert('tasks', [run('collectdaily-neg', 'collect_daily', { reddit_collect: { error: 'Unsigned type must not contain -' } }, at(30))]);
-  expect((await analytics.pipelineErrors(7)).find((e) => e.step === 'bd_collect')).toMatchObject({ failed_runs: 1, failing_now: true });
-  await db.insert('tasks', [run('collecthourly-ok', 'collect_hourly', { x: { sources: {} }, bd_collect: { collected: 7 } }, at(10))]);
-  expect((await analytics.pipelineErrors(7)).find((e) => e.step === 'bd_collect')).toMatchObject({ failed_runs: 1, failing_now: false });
+  await db.insert('tasks', [run('collectdaily-neg', 'collect_daily', { probe_step: { error: 'Unsigned type must not contain -' } }, at(30))]);
+  expect((await analytics.pipelineErrors(7)).find((e) => e.step === 'probe_step')).toMatchObject({ failed_runs: 1, failing_now: true });
+  await db.insert('tasks', [run('collecthourly-ok', 'collect_hourly', { probe_step: { sources: {} } }, at(10))]);
+  expect((await analytics.pipelineErrors(7)).find((e) => e.step === 'probe_step')).toMatchObject({ failed_runs: 1, failing_now: false });
 });
 
 test('提示词里的产品清单带上赛道', async () => {

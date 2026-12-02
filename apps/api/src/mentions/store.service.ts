@@ -44,7 +44,7 @@ export class StoreService {
     return [ms.length, rows.length];
   }
 
-  /** 采集记账：provider 是计费方（x_api / brightdata / free / llm），source 是动作名，source_id 指向策略里的信息源。 */
+  /** 采集记账：provider 是计费方（glasser / free / llm），source 是动作名，source_id 指向策略里的信息源。 */
   /** usage 表排序键是 (dt, provider, source, brand, run_id)，同一轮里多个源要各自带唯一 run_id（`${run}:${source_id}`），否则 ReplacingMergeTree 合并后只剩一行、费用静默偏小。 */
   async recordUsage(provider: string, source: string, brand: string, records: number, newRecords: number, runId: string, costUsd: number, sourceId = '', tokens: [number, number] = [0, 0]): Promise<void> {
     await this.db.insert('usage', [{ dt: chDate(new Date()), provider, source, brand, records, new_records: newRecords, cost_usd: Math.round(costUsd * 1e5) / 1e5, run_id: runId, source_id: sourceId, tokens_in: tokens[0], tokens_out: tokens[1] }]);

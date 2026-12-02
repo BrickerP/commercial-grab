@@ -1,86 +1,36 @@
-// X 官方 API v2：按策略里的信息源跑。x_search = search/recent（游标 since_id 只取新帖）；x_account = from:handle 官号动态。
-// 2026-10 起官号（x_account）平时走 Bright Data 按账号抓（brightdata.service），这里只在它不可用时作回退；关键词搜索只有这里能做。
-// 预算规则：自家产品的源不设上限；其它源每次最多取「当日额度」条（预算分配器按真实新增量算，见 sources/source-rules），没有额度数据时用源自己的上限；
-// 当日花费到 x_daily_usd、或月度累计到 competitor_stop_usd / monthly_cap_usd 后只跑自家产品的源。每条读取按 x_price_per_post 记账。
-// 不设上限的源首次跑（还没有游标）只取最近 24 小时，避免把 7 天存量按条全买一遍。
-import { Inject, Injectable } from '@nestjs/common';
+// X：经 Glasser 抓。x_search = 关键词搜索（AnyAPI twitter.search，按最新排序）；x_account = 官号 / 博主时间线（AnyAPI twitter.user_posts，ScrapeCreators 备用）。
+// 两类都按页计费（一页约 20 条，单价约 $0.0005），没有 since_id 参数，所以游标是「已入库的最新帖子 id」：从最新一页往回翻，翻到不比游标新的帖子就停。
+// 预算规则：自家产品的源不限量（最多翻 OWN_MAX_PAGES 页）；其它源每轮最多翻「当日额度 / 每页条数」页（额度由预算分配器按真实新增量算，见 sources/source-rules）。
+// 当日 Glasser 花费到 glasser_daily_usd、或月度累计到 competitor_stop_usd / monthly_cap_usd 后只跑自家产品的源。费用按 Run 实收记账。
+import { Injectable } from '@nestjs/common';
 import { isBloggerSource, type Source } from '@medo-radar/shared';
-import { newRunId } from '../common/util';
-import { APP_CONFIG, type AppConfig } from '../config/config';
-import { fromXTweet } from '../mentions/normalize';
+import { esc, newRunId } from '../common/util';
+import { fromXPost, xPostsFromAnyApi, xPostsFromScrapeCreators, type XPost } from '../mentions/normalize';
 import { StoreService } from '../mentions/store.service';
 import type { Mention } from '../mentions/types';
 import { StrategyService } from '../strategy/strategy.service';
+import { ChainError, GlasserService, runChain, unwrap, type GlasserApi, type Step } from './glasser';
 
-const BASE = 'https://api.x.com/2';
-const FIELDS = { 'tweet.fields': 'created_at,public_metrics,lang,author_id,referenced_tweets,conversation_id,in_reply_to_user_id', expansions: 'author_id', 'user.fields': 'username,public_metrics' };
-/** X 的 search/recent 只覆盖 7 天：比这个再老的 since_id 会被接口按 400 拒掉 */
-export const SEARCH_WINDOW_HOURS = 7 * 24;
-/**
- * 推文 id 是 snowflake，高位就是毫秒时间戳。源安静超过 7 天后，存下来的 since_id 会掉出检索窗口，
- * X 直接返回 400（`'since_id' must be a tweet id created after ...`），这个源就再也抓不到东西
- * （2026-09-28 实测 @ManusAI 官号源连错 5 轮）。留 2 小时余量，过期就当没有游标。
- */
-export function staleSinceId(id: string, now = Date.now()): boolean {
-  if (!/^\d+$/.test(id)) return true;
-  const ms = Number(BigInt(id) >> 22n) + 1288834974657;
-  return !Number.isFinite(ms) || ms < now - (SEARCH_WINDOW_HOURS - 2) * 3600_000;
-}
-/** 既没有当日额度、源自己也没设上限时，一轮取这么多条 */
-export const DEFAULT_CAP = 10;
-/** search/recent 的 max_results 下限：要得再少也按这么多条返回并计费 */
-export const X_MIN_RESULTS = 10;
-/** 不设上限的源首跑回看多久 */
+/** 一页大约多少条：AnyAPI 两个端点默认都是 20 */
+export const X_PAGE = 20;
+/** 竞品与领域的源一轮最多翻几页 */
+export const MAX_PAGES = 5;
+/** 自家产品的源每小时跑，不限量，但也封个顶 */
+export const OWN_MAX_PAGES = 10;
+/** 没有游标时回看多久：关键词搜索 24 小时，官号 2 天，行业博主 7 天（周报的「博主观点」要有上一整周） */
 export const FIRST_RUN_HOURS = 24;
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export const ACCOUNT_FIRST_DAYS = 2;
+export const BLOGGER_FIRST_DAYS = 7;
 
-export interface XApi {
-  search(query: string, maxResults: number, sinceId?: string, nextToken?: string, startTime?: string): Promise<any>;
-  count(query: string): Promise<number>;
-}
-
-export class XClient implements XApi {
-  constructor(private readonly bearer: string) {
-    if (!bearer) throw new Error('缺 MEDO_X_BEARER');
-  }
-  private async get(path: string, params: Record<string, string>) {
-    const u = new URL(BASE + path);
-    for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
-    return fetch(u, { headers: { Authorization: `Bearer ${this.bearer}` }, signal: AbortSignal.timeout(30_000) });
-  }
-  async search(query: string, maxResults = 100, sinceId?: string, nextToken?: string, startTime?: string): Promise<any> {
-    const params: Record<string, string> = { query, max_results: String(Math.max(10, Math.min(100, maxResults))), ...FIELDS };
-    if (sinceId) params.since_id = sinceId;
-    if (nextToken) params.next_token = nextToken;
-    if (startTime && !sinceId) params.start_time = startTime;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const r = await this.get('/tweets/search/recent', params);
-      if (r.status === 429) { await sleep(15_000 * (attempt + 1)); continue; }
-      if (!r.ok) {
-        const body = (await r.text()).slice(0, 400);
-        // 兜底：游标掉出检索窗口时去掉它重试一次，否则这个源会一直卡在 400
-        if (r.status === 400 && params.since_id && body.includes('since_id')) { delete params.since_id; continue; }
-        throw new Error(`X API ${r.status}: ${body.slice(0, 200)}`);
-      }
-      return r.json();
-    }
-    throw new Error('X API 限流，重试 3 次仍失败');
-  }
-  async count(query: string): Promise<number> {
-    const r = await this.get('/tweets/counts/recent', { query, granularity: 'day' });
-    if (!r.ok) throw new Error(`X API ${r.status}`);
-    return Number((((await r.json()) as any).meta ?? {}).total_tweet_count ?? 0);
-  }
-}
+/** 帖子 id 是 snowflake，按数值比新旧 */
+export const newer = (a: string, b: string | undefined) => !b || (/^\d+$/.test(a) && /^\d+$/.test(b) && BigInt(a) > BigInt(b));
 
 /**
- * 官号源不再用 `-is:reply` 过滤：官方公告经常是一串线程，第二条起都算 reply，整串会被丢掉
- * （2026-09-21 实测 @ManusAI 7 天内唯一一条动态就是这样丢的）。改为取回来之后用 isOwnThread 只留自己的线程。
+ * 源自己的查询整体裹一层括号：不裹的话追加的过滤器只绑最后一个 OR 分支（`a OR b -is:retweet` ≡ `a OR (b AND 非转推)`）。
+ * 竞品与领域的搜索不要回复（大多是互动和客服答疑）；自家产品要全量。
  */
 export function xQuery(s: Source, own: boolean): string {
   const base = s.params.query ? s.params.query.trim() : `from:${s.params.handle} -is:retweet`;
-  // 源自己的查询整体裹一层括号：不裹的话追加的过滤器只绑最后一个 OR 分支
-  // （`a OR b -is:retweet` ≡ `a OR (b AND 非转推)`，含 a 的转推照样进来）
   let q = `(${base})`;
   if (!base.includes('-is:retweet')) q += ' -is:retweet';
   if (!own && s.type === 'x_search' && !base.includes('-is:reply')) q += ' -is:reply';
@@ -88,92 +38,131 @@ export function xQuery(s: Source, own: boolean): string {
 }
 
 /**
- * 官号源保留：原创帖，以及回复自己的线程续帖；回复别人的（客服答疑、互动）不要。
- * 判据是 in_reply_to_user_id == author_id。不用展开父帖来比作者：官方线程的父帖常常取不回来
- * （2026-09-20 实测 @ManusAI 的续帖父帖返回 resource-not-found），那样续帖会被误判成回复别人。
+ * 官号与博主只留原创帖和自己的线程续帖；转推（别人的内容）与回复别人的（客服答疑、互动）不要。
+ * 有 inReplyToUserId 时直接和作者比；AnyAPI 的时间线不给它，就看续帖所在的会话是不是这个账号自己发起的（ownIds 里有会话根帖）。
  */
-export function isOwnThread(t: { author_id?: string; in_reply_to_user_id?: string; referenced_tweets?: { type: string; id: string }[] }): boolean {
-  const replied = (t.referenced_tweets ?? []).find((r) => r.type === 'replied_to');
-  if (!replied) return true;
-  return Boolean(t.author_id && t.in_reply_to_user_id === t.author_id);
+export function keepAccountPost(p: XPost, ownIds: Set<string>): boolean {
+  if (p.isRetweet) return false;
+  if (!p.isReply) return true;
+  if (p.inReplyToUserId) return p.inReplyToUserId === p.authorId;
+  return Boolean(p.conversationId) && p.conversationId !== p.id && ownIds.has(p.conversationId);
 }
+
+export function accountSteps(handle: string, cursor?: string): Step[] {
+  const h = handle.replace(/^@/, '');
+  const steps: Step[] = [{ provider: 'anyapi', endpoint: '/twitter.user_posts', input: { handle: h, ...(cursor ? { cursor } : {}) } }];
+  // ScrapeCreators 只有第一页（不分页）：AnyAPI 整页失败时至少把最新的那批拿回来
+  if (!cursor) steps.push({ provider: 'scrapecreators', endpoint: '/v1/twitter/user-tweets', input: { handle: h, trim: true } });
+  return steps;
+}
+export function searchSteps(query: string, cursor?: string): Step[] {
+  return [{ provider: 'anyapi', endpoint: '/twitter.search', input: { query, queryType: 'Latest', limit: X_PAGE, ...(cursor ? { cursor } : {}) } }];
+}
+
+type Page = { posts: XPost[]; next?: string; charge: number; via: string };
 
 @Injectable()
 export class XService {
-  constructor(@Inject(APP_CONFIG) private readonly cfg: AppConfig, private readonly store: StoreService, private readonly strategy: StrategyService) {}
-  client(): XApi { return new XClient(this.cfg.MEDO_X_BEARER); }
+  constructor(private readonly store: StoreService, private readonly strategy: StrategyService, private readonly glasser: GlasserService) {}
 
-  /**
-   * 按 cap 拉取；cap=0 表示不限（仍受 since_id 限制）。返回 [入库用的记录, 最新帖 id, 接口实际返回的条数]。
-   * 计费按接口返回的条数：X 一页最少返回 10 条（max_results 下限），所以拿回来的全部留下、全部记账，不再截到 cap ——
-   * 截掉等于付了钱又把内容扔了，游标还越过了它们。
-   */
-  private async pull(client: XApi, query: string, s: Source, kind: string, cap: number, sinceId: string | undefined, run: string): Promise<[Mention[], string | undefined, number]> {
-    const out: Mention[] = [];
-    let fetched = 0;
-    let token: string | undefined;
-    let newest: string | undefined;
-    const since = sinceId && !staleSinceId(sinceId) ? sinceId : undefined;
-    // 游标过期时按首跑处理：不限量的源回看 FIRST_RUN_HOURS，限量的源直接取最新 cap 条（重复的靠去重挡住）
-    const startTime = !since && cap === 0 ? new Date(Date.now() - FIRST_RUN_HOURS * 3600_000).toISOString() : undefined;
-    for (;;) {
-      const want = cap === 0 ? 100 : Math.min(100, cap - fetched);
-      if (want <= 0) break;
-      const data = await client.search(query, want, since, token, startTime);
-      const users: Record<string, any> = Object.fromEntries(((data.includes ?? {}).users ?? []).map((u: any) => [u.id, u]));
-      fetched += (data.data ?? []).length;
-      for (const t of data.data ?? []) {
-        if (s.type === 'x_account' && !isOwnThread(t)) continue;   // 回复别人的不算官方动态
-        out.push({ ...fromXTweet(t, users, s.product, query, kind, run), source_id: s.id });
-      }
-      const meta = data.meta ?? {};
-      newest = newest ?? meta.newest_id;
-      token = meta.next_token;
-      if (!token || (cap && fetched >= cap) || !(data.data ?? []).length) break;
-    }
-    return [out, newest, fetched];
+  private async page(api: GlasserApi, s: Source, query: string, cursor?: string): Promise<Page> {
+    const handle = String(s.params.handle ?? '').replace(/^@/, '');
+    const r = await runChain(api, s.type === 'x_account' ? accountSteps(handle, cursor) : searchSteps(query, cursor));
+    if (r.step.provider === 'scrapecreators') return { posts: xPostsFromScrapeCreators((r.run.output ?? {}) as Record<string, any>, handle), charge: r.charge, via: r.step.provider };
+    const data = unwrap(r.run.output);
+    return { posts: xPostsFromAnyApi(data, handle), next: data.nextCursor ? String(data.nextCursor) : undefined, charge: r.charge, via: r.step.provider };
   }
 
-  /** quota：源 id → 这一轮最多取几条（预算分配器给的当日额度）；没给的用源自己的上限。 */
-  async runSources(sources: Source[], client: XApi = this.client(), quota: Record<string, number> = {}): Promise<Record<string, unknown>> {
+  /**
+   * 从最新一页往回翻：翻到不比游标新（或早于首跑回看起点）的帖子、没有下一页、或页数用完就停。置顶帖不参与判断（它常常是很久以前的）。
+   * 返回 [新帖子, 实际拿回的条数, 总费用, 用到的服务商]。部分页失败时，已经拿到的照常返回，费用一并带上。
+   */
+  async pull(api: GlasserApi, s: Source, query: string, maxPages: number, cursorId: string | undefined, since: Date | undefined): Promise<{ posts: XPost[]; fetched: number; charge: number; via: string[]; error?: string }> {
+    const posts: XPost[] = [];
+    let charge = 0, fetched = 0, cursor: string | undefined;
+    const via = new Set<string>();
+    for (let i = 0; i < maxPages; i++) {
+      let pg: Page;
+      try { pg = await this.page(api, s, query, cursor); } catch (e) {
+        charge += e instanceof ChainError ? e.charge : 0;
+        if (!posts.length) throw Object.assign(e as Error, { charge });
+        return { posts, fetched, charge, via: [...via], error: (e as Error).message.slice(0, 200) };
+      }
+      charge += pg.charge; fetched += pg.posts.length; via.add(pg.via);
+      let reachedOld = false;
+      for (const p of pg.posts) {
+        const fresh = newer(p.id, cursorId) && (!since || !p.createdAt || p.createdAt >= since);
+        if (fresh) posts.push(p);
+        else if (!p.isPinned) reachedOld = true;
+      }
+      if (reachedOld || !pg.next || !pg.posts.length) break;
+      cursor = pg.next;
+    }
+    return { posts, fetched, charge, via: [...via] };
+  }
+
+  /** 会话根帖是不是这个账号自己发的：本批里有，或者库里有这个账号的这条帖子。 */
+  private async ownConversationIds(handle: string, posts: XPost[]): Promise<Set<string>> {
+    const ids = new Set(posts.filter((p) => !p.isReply).map((p) => p.id));
+    const ask = [...new Set(posts.filter((p) => p.isReply && p.conversationId && !ids.has(p.conversationId)).map((p) => p.conversationId))];
+    if (ask.length) {
+      const rows = await this.store.db.query<{ external_id: string }>(`SELECT DISTINCT external_id FROM ${this.store.d}.mentions
+        WHERE platform = 'x' AND lower(author) = '${esc(handle.toLowerCase())}' AND external_id IN (${ask.map((x) => `'${esc(x)}'`).join(',')})`);
+      for (const r of rows) ids.add(r.external_id);
+    }
+    return ids;
+  }
+
+  /** quota：源 id → 这一轮最多取几条（预算分配器给的当日额度），按页数折算；没给的用源自己的上限，再没有就一页。 */
+  async runSources(sources: Source[], api: GlasserApi = this.glasser.client(), quota: Record<string, number> = {}, now = new Date()): Promise<Record<string, unknown>> {
     const b = await this.strategy.budget();
     const own = (await this.strategy.ownProduct())?.name ?? '';
     const run = newRunId('x');
     const spent = await this.store.monthSpend();
     const cap = Number(b.monthly_cap_usd || 0);
-    // 到 competitor_stop_usd 只留自家产品的源；到月度总预算（cap>0 时）同样只留自家
     const stop = spent >= Number(b.competitor_stop_usd) || (cap > 0 && spent >= cap);
-    const dayCap = Number(b.x_daily_usd || 0);
-    let daySpent = dayCap > 0 ? await this.store.daySpend('x_api', own) : 0;
+    const dayCap = Number(b.glasser_daily_usd || 0);
+    let daySpent = dayCap > 0 ? await this.store.daySpend('glasser', own) : 0;
     const result: Record<string, any> = { run, sources: {}, month_spend_before: Math.round(spent * 1000) / 1000, competitors_stopped: stop };
     for (const s of sources.filter((x) => x.type === 'x_search' || x.type === 'x_account')) {
       const isOwn = Boolean(own) && s.product === own;
       if (stop && !isOwn) { result.sources[s.id] = 'skipped: budget'; continue; }
       if (!isOwn && dayCap > 0 && daySpent >= dayCap) { result.sources[s.id] = 'skipped: daily budget'; continue; }
-      const scope = s.type === 'x_account' ? 'x_official_cursor' : 'x_cursor';
-      const cursor = await this.store.getState<{ since_id?: string }>(scope, s.id, {});
-      const cap = isOwn && s.type === 'x_search' ? 0 : Math.max(X_MIN_RESULTS, Number(quota[s.id] || s.cap || DEFAULT_CAP));
+      const cursor = await this.store.getState<{ newest_id?: string }>('x_cursor', s.id, {});
+      const want = Number(quota[s.id] || s.cap || X_PAGE);
+      const pages = isOwn ? OWN_MAX_PAGES : Math.min(MAX_PAGES, Math.max(1, Math.ceil(want / X_PAGE)));
+      const firstHours = s.type === 'x_search' ? FIRST_RUN_HOURS : 24 * (isBloggerSource(s) ? BLOGGER_FIRST_DAYS : ACCOUNT_FIRST_DAYS);
+      const since = cursor.newest_id ? undefined : new Date(now.getTime() - firstHours * 3600_000);
       try {
-        const [ms, newest, got] = await this.pull(client, xQuery(s, isOwn), s, s.type === 'x_account' && !isBloggerSource(s) ? 'official' : 'mention', cap, cursor.since_id, run);
+        const got = await this.pull(api, s, xQuery(s, isOwn), pages, cursor.newest_id, since);
+        const handle = String(s.params.handle ?? '').replace(/^@/, '');
+        let keep = got.posts;
+        if (s.type === 'x_account') { const mine = await this.ownConversationIds(handle, keep); keep = keep.filter((p) => keepAccountPost(p, mine)); }
+        else keep = keep.filter((p) => !p.isRetweet && (isOwn || !p.isReply));
+        const kind = s.type === 'x_account' && !isBloggerSource(s) ? 'official' : 'mention';
+        const ms: Mention[] = keep.map((p) => ({ ...fromXPost(p, s.product, s.type === 'x_account' ? `@${handle}` : s.params.query, kind, run), source_id: s.id }));
         const [, nw] = await this.store.upsertMentions(ms);
-        await this.store.recordUsage('x_api', s.type, s.product, got, nw, `${run}:${s.id}`, got * Number(b.x_price_per_post), s.id);
-        if (!isOwn) daySpent += got * Number(b.x_price_per_post);
-        if (newest) await this.store.setState(scope, s.id, { since_id: newest });
-        result.sources[s.id] = { got, new: nw };
-      } catch (e) { result.sources[s.id] = { error: (e as Error).message.slice(0, 200) }; result.failed = (result.failed ?? 0) + 1; }
+        await this.store.recordUsage('glasser', s.type, s.product, got.fetched, nw, `${run}:${s.id}`, got.charge, s.id);
+        if (!isOwn) daySpent += got.charge;
+        // 游标只往前：已经过滤掉的转推、回复也算看过了。中途有页失败时不动游标：已拿到的这页和旧游标之间可能还有没翻到的帖子，下一轮重翻（按 id 去重，不会重复入库）
+        const newest = got.posts.reduce<string | undefined>((m, p) => (newer(p.id, m) ? p.id : m), cursor.newest_id);
+        if (!got.error && newest && newest !== cursor.newest_id) await this.store.setState('x_cursor', s.id, { newest_id: newest });
+        result.sources[s.id] = { got: got.fetched, new: nw, via: got.via.join(','), ...(got.error ? { partial: got.error } : {}) };
+      } catch (e) {
+        const charge = Number((e as { charge?: number }).charge ?? 0);
+        if (charge > 0) { await this.store.recordUsage('glasser', s.type, s.product, 0, 0, `${run}:${s.id}`, charge, s.id); if (!isOwn) daySpent += charge; }
+        result.sources[s.id] = { error: (e as Error).message.slice(0, 200) }; result.failed = (result.failed ?? 0) + 1;
+      }
     }
     return result;
   }
 
-  /** 试抓：不写库、不动游标，最多显示 cap 条。返回 [记录, 接口实际返回并计费的条数]。 */
-  async sample(s: Source, cap = 10, client: XApi = this.client()): Promise<[Mention[], number]> {
-    const [ms, , fetched] = await this.pull(client, xQuery(s, false), s, s.type === 'x_account' && !isBloggerSource(s) ? 'official' : 'mention', Math.min(100, cap), undefined, 'sample');
-    return [ms.slice(0, cap), fetched];
-  }
-
-  async counts(client: XApi = this.client()): Promise<Record<string, number>> {
-    const out: Record<string, number> = {};
-    for (const s of await this.strategy.sources()) if (s.type === 'x_search') out[s.id] = await client.count(xQuery(s, false));
-    return out;
+  /** 试抓：不写库、不动游标，只翻一页。返回 [记录, 费用]。 */
+  async sample(s: Source, cap = 10, api: GlasserApi = this.glasser.client()): Promise<[Mention[], number]> {
+    const got = await this.pull(api, s, xQuery(s, false), 1, undefined, undefined);
+    const handle = String(s.params.handle ?? '').replace(/^@/, '');
+    const keep = s.type === 'x_account' ? got.posts.filter((p) => keepAccountPost(p, new Set(got.posts.filter((x) => !x.isReply).map((x) => x.id)))) : got.posts.filter((p) => !p.isRetweet && !p.isReply);
+    const kind = s.type === 'x_account' && !isBloggerSource(s) ? 'official' : 'mention';
+    return [keep.slice(0, cap).map((p) => fromXPost(p, s.product, s.type === 'x_account' ? `@${handle}` : s.params.query, kind, 'sample')), got.charge];
   }
 }

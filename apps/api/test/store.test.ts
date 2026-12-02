@@ -8,7 +8,7 @@ import { TasksService } from '../src/tasks/tasks.service';
 import { TaskContext } from '../src/tasks/task-context';
 import { StrategyService } from '../src/strategy/strategy.service';
 import { label, mention, mentionRow } from '../src/mentions/types';
-import { fromBdRedditComment, fromBdRedditPost, fromHn, fromXTweet } from '../src/mentions/normalize';
+import { fromHn, fromRedditComment, fromRedditPost, fromXPost, redditCommentsFrom, redditPostsFrom, xPostsFromAnyApi } from '../src/mentions/normalize';
 
 let mod: TestingModule;
 let store: StoreService;
@@ -38,10 +38,10 @@ test('upsert dedup, unlabeled, state, usage', async () => {
   await store.setState('x_cursor', 'medo', { since_id: '9' });
   expect(await store.getState<{ since_id: string }>('x_cursor', 'medo', { since_id: '' })).toEqual({ since_id: '9' });
 
-  await store.recordUsage('x_api', 'x_mentions', 'medo', 10, 8, 'run1', 0.05);
-  await store.recordUsage('brightdata', 'reddit_posts', 'lovable', 100, 90, 'run2', 0.15);
+  await store.recordUsage('glasser', 'x_search', 'medo', 10, 8, 'run1', 0.05);
+  await store.recordUsage('glasser', 'reddit_posts', 'lovable', 100, 90, 'run2', 0.15);
   expect(await store.monthSpend()).toBeCloseTo(0.2, 6);
-  expect(await store.monthSpend('x_api')).toBeCloseTo(0.05, 6);
+  expect(await store.monthSpend('glasser')).toBeCloseTo(0.2, 6);
   // usage 排序键是 (dt, provider, source, brand, run_id)：同一轮多个源必须各带唯一 run_id，否则合并后只剩一行
   await store.recordUsage('free', 'hn_query', '', 5, 5, 'runX:hn_query-001', 0.01, 'hn_query-001');
   await store.recordUsage('free', 'hn_query', '', 7, 7, 'runX:hn_query-002', 0.02, 'hn_query-002');
@@ -50,13 +50,15 @@ test('upsert dedup, unlabeled, state, usage', async () => {
 });
 
 test('normalize sources', () => {
-  const t = { id: '123', author_id: 'u1', text: 'hi', lang: 'en', created_at: '2026-09-10T12:00:00.000Z', public_metrics: { like_count: 2, reply_count: 1, retweet_count: 0, quote_count: 1, impression_count: 50 } };
-  const m = fromXTweet(t, { u1: { username: 'bob', public_metrics: { followers_count: 10 } } }, 'medo', 'medo.dev');
-  expect(m.url).toBe('https://x.com/bob/status/123'); expect(m.metrics.reposts).toBe(1); expect(m.published_at.getUTCHours()).toBe(12);
-  const r = fromBdRedditPost({ url: 'https://www.reddit.com/r/lovable/comments/1abcd2/x/', title: 't', description: 'd', num_upvotes: '5', date_posted: '2026-09-09T15:02:15.747Z' }, 'lovable', 'lovable.dev')!;
-  expect(r.external_id).toBe('1abcd2'); expect(r.metrics.upvotes).toBe(5);
-  const c = fromBdRedditComment({ url: 'https://www.reddit.com/r/mpv/comments/1wcmq75/i_made/p8zwfu2/', comment: 'c', post_url: 'https://www.reddit.com/r/mpv/comments/1wcmq75/i_made/', date_posted: '2026-09-10T17:59:22.000Z' }, '', '')!;
-  expect(c.external_id).toBe('p8zwfu2'); expect(c.parent_id).toBe('1wcmq75');
+  const [t] = xPostsFromAnyApi({ items: [{ id: '123', authorUsername: 'bob', authorId: 'u1', text: 'hi', lang: 'en', createdUtc: Date.UTC(2026, 8, 10, 12) / 1000, likeCount: 2, replyCount: 1, retweetCount: 0, quoteCount: 1, viewCount: 50, authorFollowers: 10 }] });
+  const m = fromXPost(t, 'medo', 'medo.dev');
+  expect(m.url).toBe('https://x.com/bob/status/123'); expect(m.metrics.reposts).toBe(1); expect(m.metrics.followers).toBe(10); expect(m.published_at.getUTCHours()).toBe(12);
+  const [p] = redditPostsFrom({ posts: [{ id: '1abcd2', url: 'https://example.com/out', permalink: '/r/lovable/comments/1abcd2/x/', title: 't', selftext: 'd', score: 5, numComments: 3, subreddit: 'lovable', createdUtc: Date.UTC(2026, 8, 9) / 1000 }] });
+  const r = fromRedditPost(p, 'lovable', 'lovable.dev');
+  expect(r.external_id).toBe('t3_1abcd2'); expect(r.metrics).toEqual({ upvotes: 5, comments: 3 }); expect(r.url).toBe('https://www.reddit.com/r/lovable/comments/1abcd2/x/');   // 链接帖用帖子地址，外链放进 raw
+  const [c] = redditCommentsFrom({ comments: [{ id: 'p8zwfu2', body: 'c', author: 'a', score: 2, createdUtc: Date.UTC(2026, 8, 10) / 1000 }] }, 't3_1wcmq75');
+  const cm = fromRedditComment(c, 'mpv', '');
+  expect(cm.external_id).toBe('p8zwfu2'); expect(cm.parent_id).toBe('1wcmq75'); expect(cm.url).toBe('https://www.reddit.com/r/mpv/comments/1wcmq75/comment/p8zwfu2/');
   const h = fromHn({ objectID: '9', title: 'Show HN', author: 'a', points: 3, created_at: '2026-09-01T00:00:00Z', _tags: ['story'] }, 'bolt', 'bolt.new');
   expect(h.url.endsWith('item?id=9')).toBe(true);
 });

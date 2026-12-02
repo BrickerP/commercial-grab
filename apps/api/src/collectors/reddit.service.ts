@@ -1,0 +1,140 @@
+// Reddit：经 Glasser 抓社区最新帖、关键词搜索与已判有用帖子的评论。AnyAPI 为主，ScrapeCreators 备用（同名端点）。
+// 2026-11-17 起 Reddit 的公开 RSS 全部 404，帖子与评论都只能走数据服务商。按次计费（一次约 25 条，约 $0.0004；ScrapeCreators 约 $0.0019），
+// 带赞数与评论数，所以评论可以按互动挑帖子。
+import { Injectable } from '@nestjs/common';
+import type { Source } from '@medo-radar/shared';
+import { esc, newRunId } from '../common/util';
+import { AnalyticsService } from '../analytics/analytics.service';
+import { fromRedditComment, fromRedditPost, redditCommentsFrom, redditPostsFrom } from '../mentions/normalize';
+import { StoreService } from '../mentions/store.service';
+import type { Mention } from '../mentions/types';
+import { StrategyService } from '../strategy/strategy.service';
+import { ChainError, GlasserService, runChain, unwrap, type GlasserApi, type Step } from './glasser';
+
+/** 只收最近几天发的帖子：冷清的社区「最新」能翻回去十几天，不设这条第一次跑会把一批旧帖当新内容灌进来 */
+export const POST_MAX_AGE_DAYS = 3;
+/** 一个 Reddit 源一轮最多收几条新帖（源自己设了上限的按源的）：每条都要花打标费 */
+export const POSTS_NEW_PER_RUN = 30;
+/** 帖子至少有这么多评论才去抓评论 */
+export const COMMENTS_MIN = 3;
+
+const sub = (s: string) => s.replace(/^\/?r\//, '').replace(/\/$/, '');
+
+export function postSteps(s: Source): Step[] {
+  if (s.type === 'reddit_subreddit') {
+    const subreddit = sub(s.params.subreddit);
+    return [
+      { provider: 'anyapi', endpoint: '/reddit.subreddit_posts', input: { subreddit, sort: 'new', limit: 50 } },
+      { provider: 'scrapecreators', endpoint: '/v1/reddit/subreddit', input: { subreddit, sort: 'new', trim: true } },
+    ];
+  }
+  const query = `"${String(s.params.keyword).replace(/"/g, '')}"`;
+  return [
+    { provider: 'anyapi', endpoint: '/reddit.search', input: { query, sort: 'new', timeframe: 'week' } },
+    { provider: 'scrapecreators', endpoint: '/v1/reddit/search', input: { query, sort: 'new', timeframe: 'week', trim: true } },
+  ];
+}
+export function commentSteps(url: string): Step[] {
+  return [
+    { provider: 'anyapi', endpoint: '/reddit.post_comments', input: { url } },
+    { provider: 'scrapecreators', endpoint: '/v1/reddit/post/comments', input: { url, trim: true } },
+  ];
+}
+
+@Injectable()
+export class RedditService {
+  constructor(private readonly store: StoreService, private readonly strategy: StrategyService, private readonly analytics: AnalyticsService, private readonly glasser: GlasserService) {}
+
+  private async budgetStop(): Promise<{ stop: boolean; dayCap: number; daySpent: number; own: string }> {
+    const b = await this.strategy.budget();
+    const own = (await this.strategy.ownProduct())?.name ?? '';
+    const spent = await this.store.monthSpend();
+    const cap = Number(b.monthly_cap_usd || 0);
+    const dayCap = Number(b.glasser_daily_usd || 0);
+    return { stop: spent >= Number(b.competitor_stop_usd) || (cap > 0 && spent >= cap), dayCap, daySpent: dayCap > 0 ? await this.store.daySpend('glasser', own) : 0, own };
+  }
+
+  /** 社区最新帖与关键词搜索：每个源一次请求，只收近 POST_MAX_AGE_DAYS 天、库里还没有的，最多 cap 条。 */
+  async runPosts(sources: Source[], api: GlasserApi = this.glasser.client(), now = new Date()): Promise<Record<string, unknown>> {
+    const run = newRunId('rdr');
+    const res: Record<string, any> = { run, sources: {} };
+    const g = await this.budgetStop();
+    for (const s of sources.filter((x) => x.type === 'reddit_subreddit' || x.type === 'reddit_keyword')) {
+      const isOwn = Boolean(g.own) && s.product === g.own;
+      if (g.stop && !isOwn) { res.sources[s.id] = 'skipped: budget'; continue; }
+      if (!isOwn && g.dayCap > 0 && g.daySpent >= g.dayCap) { res.sources[s.id] = 'skipped: daily budget'; continue; }
+      const keyword = s.type === 'reddit_subreddit' ? `r/${sub(s.params.subreddit)}` : s.params.keyword;
+      try {
+        const r = await runChain(api, postSteps(s));
+        const posts = redditPostsFrom(r.step.provider === 'anyapi' ? unwrap(r.run.output) : ((r.run.output ?? {}) as Record<string, any>));
+        const cutoff = now.getTime() - POST_MAX_AGE_DAYS * 86400_000;
+        const recent = posts.filter((p) => !p.createdAt || p.createdAt.getTime() >= cutoff).map((p) => fromRedditPost(p, s.product, keyword, run, s.id));
+        const have = await this.store.existingKeys('reddit', recent.map((m) => m.external_id));
+        const fresh = recent.filter((m) => !have.has(m.external_id)).sort((a, b) => b.published_at.getTime() - a.published_at.getTime()).slice(0, s.cap || POSTS_NEW_PER_RUN);
+        const [, nw] = await this.store.upsertMentions(fresh);
+        await this.store.recordUsage('glasser', 'reddit_posts', s.product, posts.length, nw, `${run}:${s.id}`, r.charge, s.id);
+        if (!isOwn) g.daySpent += r.charge;
+        res.sources[s.id] = { got: posts.length, new: nw, via: r.step.provider };
+      } catch (e) {
+        const charge = e instanceof ChainError ? e.charge : 0;
+        if (charge > 0) { await this.store.recordUsage('glasser', 'reddit_posts', s.product, 0, 0, `${run}:${s.id}`, charge, s.id); g.daySpent += charge; }
+        res.sources[s.id] = { error: (e as Error).message.slice(0, 200) }; res.failed = (res.failed ?? 0) + 1;
+      }
+    }
+    return res;
+  }
+
+  /**
+   * 评论：近 3 天已判有用、发布满 6 小时（评论攒起来了）、评论数不少于 COMMENTS_MIN、还没抓过评论的帖子，按评论数从多到少取前 N 个，每帖一次请求。
+   * 未打标的产品社区帖子也算（产品社区里的帖子大概率相关，等打标完再抓会错过时机）。
+   */
+  async runComments(maxPosts?: number, api: GlasserApi = this.glasser.client()): Promise<Record<string, unknown>> {
+    const b = await this.strategy.budget();
+    const max = Math.trunc(maxPosts ?? Number(b.reddit_comment_posts_per_day));
+    if (max <= 0) return { posts: 0 };
+    const g = await this.budgetStop();
+    if (g.stop) return { posts: 0, skipped: 'budget' };
+    const d = this.store.d;
+    const subs = new Set<string>();
+    for (const s of await this.strategy.sources()) if (s.type === 'reddit_subreddit' && s.product) subs.add(sub(s.params.subreddit).toLowerCase());
+    const subsSql = [...subs].sort().map((x) => `'${esc(x)}'`).join(',') || "''";
+    const rows = await this.store.db.query<{ external_id: string; url: string; community: string; brand_hint: string; source_id: string }>(`
+      SELECT m.external_id AS external_id, m.url AS url, m.community AS community, m.brand_hint AS brand_hint, m.source_id AS source_id, m.metrics['comments'] AS c
+      FROM ${d}.mentions AS m
+      LEFT JOIN ${this.analytics.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
+      LEFT JOIN (SELECT DISTINCT key FROM ${d}.state WHERE scope = 'reddit_comments_done') AS s ON s.key = m.external_id
+      WHERE m.platform = 'reddit' AND m.published_at >= now() - INTERVAL 3 DAY AND m.published_at < now() - INTERVAL 6 HOUR
+        AND m.metrics['comments'] >= ${COMMENTS_MIN} AND s.key = '' AND m.url != ''
+        AND (v.useful = 1 OR (v.external_id = '' AND lower(m.community) IN (${subsSql})))
+      ORDER BY c DESC LIMIT ${max}`);
+    if (!rows.length) return { posts: 0 };
+    const run = newRunId('rdc');
+    const res: Record<string, any> = { run, posts: 0, got: 0, new: 0, cost: 0 };
+    for (const r of rows) {
+      if (g.dayCap > 0 && g.daySpent >= g.dayCap) { res.skipped = 'daily budget'; break; }
+      try {
+        const out = await runChain(api, commentSteps(r.url));
+        const data = out.step.provider === 'anyapi' ? unwrap(out.run.output) : ((out.run.output ?? {}) as Record<string, any>);
+        const ms: Mention[] = redditCommentsFrom(data, r.external_id).map((c) => fromRedditComment(c, r.community, r.brand_hint, run, r.source_id));
+        const [got, nw] = await this.store.upsertMentions(ms);
+        await this.store.recordUsage('glasser', 'reddit_comments', r.brand_hint, got, nw, `${run}:${r.external_id}`, out.charge, r.source_id);
+        await this.store.setState('reddit_comments_done', r.external_id, { via: out.step.provider, comments: got });
+        g.daySpent += out.charge; res.cost += out.charge;
+        res.posts++; res.got += got; res.new += nw;
+      } catch (e) {
+        const charge = e instanceof ChainError ? e.charge : 0;
+        if (charge > 0) { await this.store.recordUsage('glasser', 'reddit_comments', r.brand_hint, 0, 0, `${run}:${r.external_id}`, charge, r.source_id); g.daySpent += charge; }
+        res.failed = (res.failed ?? 0) + 1; res.last_error = (e as Error).message.slice(0, 200);
+      }
+    }
+    res.cost = Math.round(res.cost * 1e5) / 1e5;
+    return res;
+  }
+
+  /** 试抓：不写库。返回 [记录, 费用]。 */
+  async sample(s: Source, cap = 10, api: GlasserApi = this.glasser.client()): Promise<[Mention[], number]> {
+    const r = await runChain(api, postSteps(s));
+    const posts = redditPostsFrom(r.step.provider === 'anyapi' ? unwrap(r.run.output) : ((r.run.output ?? {}) as Record<string, any>));
+    return [posts.slice(0, cap).map((p) => fromRedditPost(p, s.product, s.name, 'sample', s.id)), r.charge];
+  }
+}

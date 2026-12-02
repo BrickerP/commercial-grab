@@ -145,7 +145,7 @@ export const DEFAULT_SOURCES: Source[] = [
   // X 官号
   ...[['Medo_CodeFree', 'medo'], ['Lovable', 'lovable'], ['boltdotnew', 'bolt'], ['v0', 'v0'], ['Replit', 'replit'], ['base44', 'base44'], ['ManusAI', 'manus'], ['EmergentLabs', 'emergent'], ['cursor_ai', 'cursor'], ['windsurf', 'windsurf'], ['kirodotdev', 'kiro']]
     .map(([h, p]) => S('x_account', `X 官号 @${h}`, { handle: h }, p, 20)),
-  // Reddit 社区（Bright Data，每天最新 N 帖）：产品社区 + 领域社区
+  // Reddit 社区（经 Glasser，每天两轮最新帖）：产品社区 + 领域社区
   ...[['lovable', 'lovable'], ['boltnewbuilders', 'bolt'], ['replit', 'replit'], ['Base44', 'base44'], ['ManusOfficial', 'manus'], ['cursor', 'cursor'], ['ClaudeAI', 'claude-code'], ['webflow', 'webflow'], ['framer', 'framer'], ['Bubble', 'bubble'],
     ['vibecoding', ''], ['nocode', ''], ['ChatGPTCoding', ''], ['AI_Agents', ''], ['SaaS', ''], ['indiehackers', ''], ['SideProject', ''], ['nocodesaas', '']]
     .map(([sub, p]) => S('reddit_subreddit', `r/${sub}`, { subreddit: sub }, p, 25)),
@@ -193,7 +193,7 @@ export const BLOGGER_SEED_BATCH = '2026-11-bloggers';
 /**
  * 行业博主（2026-11-18）：个人账号，发的是评测、实测、观点和对产品的评价，不是产品官方动态。
  * 名单取自内部「大佬说」关注名单，再挑出在 Agent 产品、应用生成与 AI 编程上持续有产出的人；公司掌门与评论员（马斯克、Marcus 等）内容多与产品无关，不放。
- * 周报的「博主观点」就是这批人。每人每天几条，Bright Data 约 $0.0015 / 条，一个月几美元。
+ * 周报的「博主观点」就是这批人。每人每天几条，经 Glasser 按页计费，一个月不到一美元。
  */
 export const BLOGGERS: { handle: string; name: string; group: '中文博主' | '英文实践派'; about: string }[] = [
   { handle: 'dotey', name: '宝玉', group: '中文博主', about: '翻译与解读海外 AI 动态，Prompt 与 Agent 实践' },
@@ -219,14 +219,14 @@ export const BLOGGER_SOURCES: Source[] = BLOGGERS.map((b) => ({
 }));
 
 export const V4_SOURCES: Source[] = [
-  // X 官号（走 Bright Data，按账号 + 时间游标）
+  // X 官号（经 Glasser 按账号抓时间线，游标是已入库的最新帖子 id）
   ...([['magicpatterns', 'magicpatterns'], ['genspark_ai', 'genspark'], ['OpenAI', 'chatgpt'], ['claudeai', 'claude'], ['AnthropicAI', 'claude'], ['perplexity_ai', 'perplexity'], ['MSFTCopilot', 'ms-copilot'],
     ['GeminiApp', 'gemini'], ['GoogleLabs', 'gemini'], ['OpenAIDevs', 'codex'], ['cognition', 'devin'], ['ampcode', 'amp'], ['opencode', 'opencode'], ['cline', 'cline'], ['OpenHandsDev', 'openhands'],
     ['FactoryAI', 'factory'], ['augmentcode', 'augment'], ['zeddotdev', 'zed'], ['warpdotdev', 'warp'], ['code', 'copilot'], ['xai', 'grok-bot'], ['AIatMeta', 'meta-muse'], ['interaction', 'poke'],
     ['openclaw', 'openclaw'], ['NousResearch', 'hermes-agent'], ['SimularAI', 'simular'], ['llama_index', 'llamaindex'], ['mem0ai', 'mem0'], ['Letta_AI', 'letta'], ['browser_use', 'browser-use'],
     ['trycua', 'cua'], ['e2b', 'e2b'], ['composio', 'composio'], ['aisdk', 'ai-sdk'], ['dify_ai', 'dify'], ['n8n_io', 'n8n'], ['GoogleDeepMind', ''], ['MistralAI', ''], ['ollama', '']] as const)
     .map(([h, p]) => N('x_account', h, `X 官号 @${h}`, { handle: h }, p)),
-  // Reddit 社区（免费 RSS）
+  // Reddit 社区（经 Glasser）
   ...([['mcp', 'mcp'], ['LocalLLaMA', ''], ['openclaw', 'openclaw'], ['OpenAI', 'chatgpt'], ['ClaudeCode', 'claude-code'], ['GeminiAI', 'gemini'], ['perplexity_ai', 'perplexity'], ['AgentsOfAI', ''], ['codex', 'codex']] as const)
     .map(([sub, p]) => ({ ...N('reddit_subreddit', sub, `r/${sub}`, { subreddit: sub }, p), cap: 25 })),
   // Hacker News 关键词
@@ -282,12 +282,13 @@ export const SEED_BATCHES: { id: string; sources: Source[]; products: boolean }[
 
 /**
  * 预算。月度：monthly_cap_usd 是总闸，到了就只留自家产品的采集、停掉打标；competitor_stop_usd 到了先停竞品与领域的付费采集。
- * 当日：x_daily_usd / bd_daily_usd 是竞品与领域每天能花在 X 官方接口 / Bright Data 上的钱，预算分配器按它给各付费源分当日额度，采集时再封一次顶。
- * x_accounts_via_bd：1 = X 官号走 Bright Data，0 = 全部回到 X 官方接口（Bright Data 出问题时不用发版就能切回去）。
+ * 当日：glasser_daily_usd 是竞品与领域每天能花在 Glasser 上的钱，预算分配器按它给各付费源分当日额度，采集时再封一次顶。
+ * glasser_price_per_item：估算额度时每条内容的单价（一页约 20 条、约 $0.0005），实际费用按每次 Run 实收记账。
+ * glasser_low_balance_usd：Glasser 余额低于它时，管理员页面标红提醒充值。
  */
 export const DEFAULT_BUDGET: Budget = {
-  monthly_cap_usd: 45, competitor_stop_usd: 40, x_daily_usd: 0.45, bd_daily_usd: 0.4, x_accounts_via_bd: 1,
-  x_price_per_post: 0.005, bd_price_per_1k: 1.5, llm_in_per_1m: 0.15, llm_out_per_1m: 0.6, llm_cache_in_per_1m: 0.003,
+  monthly_cap_usd: 45, competitor_stop_usd: 40, glasser_daily_usd: 1, glasser_price_per_item: 0.00003, glasser_low_balance_usd: 20,
+  llm_in_per_1m: 0.15, llm_out_per_1m: 0.6, llm_cache_in_per_1m: 0.003,
   // 打标一次一批、每批 10 条、批与批之间停 2 秒：中转并发高时会越过它约 125 秒的断开线；10 条也在兜底服务商不思考模式 8192 token 的输出上限以内
   reddit_comment_posts_per_day: 20, label_batch: 10, label_max_batches_per_run: 160, label_concurrency: 1, label_gap_ms: 2000,
 };

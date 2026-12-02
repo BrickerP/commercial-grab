@@ -32,6 +32,7 @@ const router = createBrowserRouter([
     { path: 'stream', lazy: () => import('./pages/Stream').then((m) => ({ Component: m.Stream })) },
     { path: 'strategy', lazy: () => import('./pages/Strategy').then((m) => ({ Component: m.Strategy })) },
     { path: 'strategy/:tab', lazy: () => import('./pages/Strategy').then((m) => ({ Component: m.Strategy })) },
+    { path: 'api-keys', lazy: () => import('./pages/ApiKeys').then((m) => ({ Component: m.ApiKeys })) },
     { path: 'tasks', lazy: () => import('./pages/Tasks').then((m) => ({ Component: m.Tasks })) },
   ] },
 ]);

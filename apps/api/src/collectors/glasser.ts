@@ -1,0 +1,161 @@
+// Glasser 数据 API：雷达所有付费采集（X、Reddit）都经它走，一把 Key、一个余额、按 Run 实收记账。
+// 一个 Run = 调一次某家服务商的某个端点。同步端点在超时内直接返回结果；异步端点返回 202，再按 Run id 轮询。
+// 实测边界（2026-12-02）：
+// - 不带 User-Agent（或带 Python / curl 默认 UA）会被 Cloudflare 按 1010 拦截，必须显式设 UA。
+// - 每次请求都要带 Idempotency-Key：同一个 key 重发只会拿回原来的 Run，不会再扣一次钱。
+// - status 是 COMPLETED 不代表成功：服务商返回非 2xx 时也是 COMPLETED，错误体在 provider_response.error 里；FAILED 的 Run 也可能有费用。
+// - 费用以 charge_usd 为准（字符串）；ScrapeCreators 空结果照收，AnyAPI 多数空结果不收。
+import { randomUUID } from 'node:crypto';
+import { Inject, Injectable } from '@nestjs/common';
+import { APP_CONFIG, type AppConfig } from '../config/config';
+
+const BASE = 'https://api.glasser.ai';
+const UA = 'medo-radar/1.0 (+https://medo.dev; internal product research)';
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export type GlasserRun = {
+  id: string; provider: string; endpoint: string; status: string;
+  /** 服务商的 2xx 响应体，形状随端点而定；失败时为 null */
+  output: unknown;
+  /** 服务商的 HTTP 状态码；Run 没走到服务商时为 0 */
+  http: number;
+  /** 本次实收（美元） */
+  charge: number;
+  error: string;
+};
+
+export interface GlasserApi {
+  run(provider: string, endpoint: string, input: Record<string, unknown>): Promise<GlasserRun>;
+}
+
+/** uncertain：请求发出去了但没等到结果（超时），这次可能已经扣了钱，不能换下一家再付一次。 */
+export class GlasserError extends Error {
+  constructor(message: string, readonly uncertain = false) { super(message); }
+}
+
+function toRun(d: Record<string, any>): GlasserRun {
+  const pr = d.provider_response ?? {};
+  const http = Number(pr.http_status ?? 0) || 0;
+  const failure = d.failure ? JSON.stringify(d.failure).slice(0, 200) : '';
+  const providerError = pr.error ? JSON.stringify(pr.error).slice(0, 200) : '';
+  return {
+    id: String(d.id ?? ''), provider: String(d.provider ?? ''), endpoint: String(d.endpoint ?? ''), status: String(d.status ?? ''),
+    output: d.output ?? null, http, charge: Number(d.charge_usd ?? 0) || 0, error: failure || providerError,
+  };
+}
+
+export class GlasserClient implements GlasserApi {
+  constructor(private readonly key: string, private readonly fetcher: typeof fetch = fetch) {
+    if (!key) throw new GlasserError('缺 MEDO_GLASSER_API_KEY');
+  }
+  private headers(extra: Record<string, string> = {}) {
+    return { Authorization: `Bearer ${this.key}`, 'Content-Type': 'application/json', 'User-Agent': UA, Accept: 'application/json', ...extra };
+  }
+  async run(provider: string, endpoint: string, input: Record<string, unknown>): Promise<GlasserRun> {
+    const body = JSON.stringify({ provider, endpoint, input });
+    let r: Response;
+    let text: string;
+    try {
+      r = await this.fetcher(`${BASE}/v1/runs`, { method: 'POST', headers: this.headers({ 'Idempotency-Key': randomUUID() }), body, signal: AbortSignal.timeout(150_000) });
+      text = await r.text();
+    } catch (e) {
+      const name = (e as Error).name;
+      if (name === 'TimeoutError' || name === 'AbortError') throw new GlasserError('Glasser 150 秒没返回结果', true);
+      throw new GlasserError(`连不上 Glasser：${(e as Error).message}`.slice(0, 200));
+    }
+    let d: Record<string, any> = {};
+    try { d = JSON.parse(text); } catch { /* 下面按状态码报错 */ }
+    if (r.status === 200) return toRun(d);
+    if (r.status === 202) return this.poll(String(d.id ?? ''));
+    // 拒绝（余额不足、Key 没有这个端点的权限、参数不合法）不产生 Run、不扣钱
+    throw new GlasserError(`Glasser ${r.status}: ${String(d.message ?? d.error ?? text).slice(0, 200)}`);
+  }
+  private async poll(id: string): Promise<GlasserRun> {
+    if (!id) throw new GlasserError('Glasser 202 没有返回 Run id');
+    const t0 = Date.now();
+    for (;;) {
+      await sleep(5_000);
+      // Run 已经建好、可能已扣费：查询出错一律算「不确定」，不换下一家
+      let run: GlasserRun;
+      try {
+        const r = await this.fetcher(`${BASE}/v1/runs/${encodeURIComponent(id)}`, { headers: this.headers(), signal: AbortSignal.timeout(30_000) });
+        if (!r.ok) throw new GlasserError(`Glasser 查询 Run ${r.status}`, true);
+        run = toRun((await r.json()) as Record<string, any>);
+      } catch (e) {
+        throw e instanceof GlasserError ? e : new GlasserError(`Glasser 查询 Run ${id} 失败：${(e as Error).message}`.slice(0, 200), true);
+      }
+      if (!['QUEUED', 'RUNNING'].includes(run.status)) return run;
+      if (Date.now() - t0 > 300_000) throw new GlasserError(`Glasser Run ${id} 5 分钟未完成`, true);
+    }
+  }
+}
+
+export const runOk = (r: GlasserRun) => r.status === 'COMPLETED' && r.http >= 200 && r.http < 300 && r.output !== null;
+
+/** 一次调用的候选：同一件事按顺序换服务商。 */
+export type Step = { provider: string; endpoint: string; input: Record<string, unknown> };
+export type ChainResult = { run: GlasserRun; step: Step; charge: number; tried: string[] };
+
+/**
+ * 按顺序试，前一家失败（抛错、非 2xx、没有输出、或 accept 判为不可用）就换下一家。
+ * charge 是这一串尝试的总费用：失败的那几次也可能扣了钱，必须一起记账。全部失败时抛错，错误里带总费用。
+ */
+export async function runChain(api: GlasserApi, steps: Step[], accept: (output: unknown) => boolean = () => true): Promise<ChainResult> {
+  const tried: string[] = [];
+  let charge = 0;
+  for (const step of steps) {
+    try {
+      const run = await api.run(step.provider, step.endpoint, step.input);
+      charge += run.charge;
+      if (runOk(run) && accept(run.output)) return { run, step, charge, tried };
+      tried.push(`${step.provider}${step.endpoint}: ${run.status} ${run.http} ${run.error}`.trim());
+    } catch (e) {
+      tried.push(`${step.provider}${step.endpoint}: ${(e as Error).message}`);
+      // 超时的那次可能已经扣了钱，换下一家等于再付一次：这一轮到此为止
+      if (e instanceof GlasserError && e.uncertain) break;
+    }
+  }
+  const err = new ChainError(`Glasser 全部失败：${tried.join(' | ')}`.slice(0, 400), charge);
+  throw err;
+}
+
+export class ChainError extends GlasserError {
+  constructor(message: string, readonly charge: number) { super(message); }
+}
+
+/** AnyAPI 把结果包了两层：{ output: { data: {...}, found } }；ScrapeCreators 直接是服务商原样。统一取到 data 这一层。 */
+export function unwrap(output: unknown): Record<string, any> {
+  const o = (output ?? {}) as Record<string, any>;
+  if (o.output && typeof o.output === 'object' && o.output.data && typeof o.output.data === 'object') return o.output.data;
+  if (o.data && typeof o.data === 'object' && !Array.isArray(o.data)) return o.data;
+  return o;
+}
+
+// ---------- Nest 注入 ----------
+
+@Injectable()
+export class GlasserService {
+  /** 测试里替换成假实现 */
+  override?: GlasserApi;
+  constructor(@Inject(APP_CONFIG) private readonly cfg: AppConfig) {}
+  client(): GlasserApi { return this.override ?? new GlasserClient(this.cfg.MEDO_GLASSER_API_KEY); }
+  /** 账户可用余额（美元）；没配 Key 或查询失败返回 null。 */
+  private balanceCache?: { at: number; v: number | null };
+  /** 可用余额（美元），缓存 5 分钟：/v1/status 会频繁调用。查不到返回 null。 */
+  async balance(): Promise<number | null> {
+    if (!this.cfg.MEDO_GLASSER_API_KEY) return null;
+    if (this.balanceCache && Date.now() - this.balanceCache.at < 300_000) return this.balanceCache.v;
+    const v = await this.fetchBalance();
+    this.balanceCache = { at: Date.now(), v };
+    return v;
+  }
+  private async fetchBalance(): Promise<number | null> {
+    try {
+      const r = await fetch(`${BASE}/v1/balance`, { headers: { Authorization: `Bearer ${this.cfg.MEDO_GLASSER_API_KEY}`, 'User-Agent': UA, Accept: 'application/json' }, signal: AbortSignal.timeout(15_000) });
+      if (!r.ok) return null;
+      const d = (await r.json()) as Record<string, unknown>;
+      const v = Number(d.available_usd ?? d.balance_usd);
+      return Number.isFinite(v) ? v : null;
+    } catch { return null; }
+  }
+}

@@ -1,7 +1,6 @@
 import type { TestingModule } from '@nestjs/testing';
 import { coreModule, FakeLlm } from './helpers';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
-import { BrightDataService, redditTriggerArgs, type BdApi } from '../src/collectors/brightdata.service';
 import { extractEntries, extractJsonReleases, extractMarkdownEntries } from '../src/collectors/free-sources.service';
 import { cleanHighlights, periodOf } from '../src/digest/digest.service';
 import { sourceErrors, stepErrors } from '../src/analytics/analytics.service';
@@ -9,7 +8,7 @@ import { RateLimiter } from '../src/common/rate-limit';
 import { stripTags } from '../src/common/util';
 import { decodeEntities, type Topic } from '@medo-radar/shared';
 import { SessionService } from '../src/http/session.service';
-import { FIRST_RUN_HOURS, SEARCH_WINDOW_HOURS, XClient, XService, isOwnThread, staleSinceId, xQuery, type XApi } from '../src/collectors/x.service';
+import { xQuery } from '../src/collectors/x.service';
 import { capImpact, isOfficialSource, LabelBatchSchema, LabelingService, RULE_MODEL, RULE_RELEASE_NOISE_MODEL, rulePrefilter, termIn, toLabel } from '../src/labeling/labeling.service';
 import { isPublicHttpsUrl, AUTO_ADD_MAX_SPEND_RATIO, AUTO_APPLY_MAX, AUTO_DISABLE_MIN_LABELED, AUTO_NARROW_MIN_LABELED, HOT_MIN_REACH, TRACKS, TRACK_SLOTS, VALUE_MIN, trackOf, type Track, autoApplyRule, narrowsQuery, queryClauses, queryFilters, rawClauses, reachScore, valueScore, type AutoApplyCtx } from '@medo-radar/shared';
 import { spread } from '../src/digest/digest.service';
@@ -173,28 +172,8 @@ test('xQuery adds retweet / reply filters', () => {
   expect(xQuery(s, true)).toBe('((bolt.new OR @boltdotnew)) -is:retweet');
   // 源查询整体裹括号：不裹的话追加的过滤器只绑最后一个 OR 分支
   expect(xQuery({ ...s, params: { query: 'a OR b' } }, false)).toBe('(a OR b) -is:retweet -is:reply');
-  // 官号不过滤 reply：官方公告常是线程，第二条起都算 reply，取回来之后再按 isOwnThread 筛
+  // 官号不过滤 reply：官方公告常是线程，第二条起都算 reply，取回来之后再按 keepAccountPost 筛
   expect(xQuery({ ...s, type: 'x_account', params: { handle: 'v0' } }, false)).toBe('(from:v0 -is:retweet)');
-});
-
-test('官号只留原创帖与自己的线程续帖，回复别人的不算官方动态', () => {
-  expect(isOwnThread({ author_id: 'A' })).toBe(true);                                                                              // 原创
-  expect(isOwnThread({ author_id: 'A', in_reply_to_user_id: 'A', referenced_tweets: [{ type: 'replied_to', id: 'x' }] })).toBe(true);   // 自己的线程续帖
-  expect(isOwnThread({ author_id: 'A', in_reply_to_user_id: 'B', referenced_tweets: [{ type: 'replied_to', id: 'x' }] })).toBe(false);  // 回复别人
-  expect(isOwnThread({ author_id: 'A', referenced_tweets: [{ type: 'replied_to', id: 'x' }] })).toBe(false);                            // 缺字段按回复别人处理
-  expect(isOwnThread({ author_id: 'A', referenced_tweets: [{ type: 'quoted', id: 'x' }] })).toBe(true);                                 // 引用别人的帖子仍是官方动态
-});
-
-test('搜索请求带上 in_reply_to_user_id，否则判不出线程续帖', async () => {
-  const seen: string[] = [];
-  const real = globalThis.fetch;
-  (globalThis as any).fetch = async (u: URL) => { seen.push(String(u)); return { ok: true, status: 200, json: async () => ({ data: [] }) } as any; };
-  try {
-    await new XClient('token').search('from:v0 -is:retweet', 10);
-  } finally {
-    (globalThis as any).fetch = real;
-  }
-  expect((new URL(seen[0]).searchParams.get('tweet.fields') ?? '').split(',')).toContain('in_reply_to_user_id');
 });
 
 test('查询按 OR 子句拆开，过滤器不算子句', () => {
@@ -284,15 +263,15 @@ describe('低风险提案自动落地的判据', () => {
     expect(rule([{ key: 'sources', op: 'update', id: 'good', value: { cap: 50 } }])).toBe(null);
   });
 
-  test('加产品、加免费源、加 X 官号能自动落地；加 X 搜索与自家产品的源留给人', () => {
+  test('加产品、加免费源、加 X 官号与 Reddit 源能自动落地；加 X 搜索与自家产品的源留给人', () => {
     expect(rule([{ key: 'products', op: 'add', id: 'newco', value: { name: 'newco', label: 'NewCo', aliases: ['newco.ai'] } }])).toBe('加产品');
     expect(rule([{ key: 'products', op: 'add', id: 'evil', value: { name: 'evil', label: 'Evil', is_own: true } }])).toBe(null);   // 不许自动换掉「我们自己」
     expect(rule([{ key: 'products', op: 'add', value: { label: '没有 slug' } }])).toBe(null);
     expect(rule([{ key: 'sources', op: 'add', value: { type: 'feed', name: 'Some blog', params: { url: 'https://example.com/feed' } } }])).toBe('加免费源');
     expect(rule([{ key: 'sources', op: 'add', value: { type: 'hn_query', name: 'x', params: { query: 'a' } } }])).toBe('加免费源');
-    expect(rule([{ key: 'sources', op: 'add', value: { type: 'reddit_subreddit', name: 'r/x', params: { subreddit: 'x' } } }])).toBe('加免费源');
+    expect(rule([{ key: 'sources', op: 'add', value: { type: 'reddit_subreddit', name: 'r/x', params: { subreddit: 'x' } } }])).toBe('加 Reddit 源');
     expect(rule([{ key: 'sources', op: 'add', value: { type: 'x_account', name: '@newco', params: { handle: 'newco' }, product: 'newco' } }])).toBe('加 X 官号');
-    expect(rule([{ key: 'sources', op: 'add', value: { type: 'x_search', name: 'x', params: { query: '(a)' } } }])).toBe(null);          // 关键词搜索按条计费最贵
+    expect(rule([{ key: 'sources', op: 'add', value: { type: 'x_search', name: 'x', params: { query: '(a)' } } }])).toBe(null);          // 关键词搜索的量没有上界
     expect(rule([{ key: 'sources', op: 'add', value: { type: 'feed', name: 'own', params: { url: 'https://example.com/feed' }, product: 'medo' } }])).toBe(null);
     expect(rule([{ key: 'sources', op: 'add', value: { type: 'feed', name: 'off', params: { url: 'https://example.com/feed' }, enabled: false } }])).toBe(null);
     expect(rule([{ key: 'sources', op: 'add', value: { type: '不存在的类型', name: 'x', params: {} } }])).toBe(null);
@@ -366,37 +345,6 @@ describe('低风险提案自动落地的判据', () => {
   });
 });
 
-test('掉出 7 天检索窗口的 since_id 当过期处理', () => {
-  const at = (ms: number) => String((BigInt(Math.round(ms - 1288834974657)) << 22n) | 1n);
-  const now = Date.UTC(2026, 8, 28, 12, 0, 0);
-  expect(staleSinceId(at(now - 3600_000), now)).toBe(false);                                   // 1 小时前
-  expect(staleSinceId(at(now - (SEARCH_WINDOW_HOURS - 3) * 3600_000), now)).toBe(false);        // 窗口内，还留着余量
-  expect(staleSinceId(at(now - (SEARCH_WINDOW_HOURS - 1) * 3600_000), now)).toBe(true);         // 只剩 1 小时，按过期处理
-  expect(staleSinceId(at(now - 30 * 24 * 3600_000), now)).toBe(true);                           // 30 天前
-  expect(staleSinceId('not-a-number', now)).toBe(true);
-  expect(staleSinceId('', now)).toBe(true);
-});
-
-test('游标过期时不再把它发给 X，接口报 400 也会去掉游标重试', async () => {
-  const seen: string[] = [];
-  const real = globalThis.fetch;
-  let n = 0;
-  (globalThis as any).fetch = async (u: URL) => {
-    seen.push(String(u));
-    n += 1;
-    // 第一次带着游标，模拟 X 的 400；去掉游标后成功
-    if (n === 1) return { ok: false, status: 400, text: async () => '{"errors":[{"message":"\'since_id\' must be a tweet id created after ..."}]}' } as any;
-    return { ok: true, status: 200, json: async () => ({ data: [] }) } as any;
-  };
-  try {
-    await new XClient('token').search('from:v0 -is:retweet', 10, '1234567890');
-  } finally {
-    (globalThis as any).fetch = real;
-  }
-  expect(new URL(seen[0]).searchParams.get('since_id')).toBe('1234567890');
-  expect(new URL(seen[1]).searchParams.get('since_id')).toBe(null);   // 重试时去掉了游标
-});
-
 test('extractEntries parses HTML headings, Atom feeds and Markdown changelogs', async () => {
   const html = '<html><body><nav>skip</nav><h2><a href="/changelog/a">Custom domains launched</a></h2><p>Now you can bind domains.</p><p>More.</p><h2>Short</h2><h3>Second entry here</h3><div>details</div></body></html>';
   const es = await extractEntries('https://example.com/changelog', html);
@@ -417,13 +365,6 @@ test('extractEntries parses HTML headings, Atom feeds and Markdown changelogs', 
   const ms = extractMarkdownEntries('https://raw.githubusercontent.com/x/CHANGELOG.md', md);
   expect(ms.map((e) => e.title)).toEqual(['2.1.0', '2.0.9']); expect(ms[0].summary).toBe('Added hooks Fixed crash');
   expect((await extractEntries('https://x/CHANGELOG.md', md)).length).toBe(2);
-});
-
-test('redditTriggerArgs', () => {
-  const [i, p] = redditTriggerArgs({ id: 'a', type: 'reddit_subreddit', name: '', enabled: true, params: { subreddit: 'lovable' }, product: 'lovable', cap: 25, schedule: 'daily', note: '', added_by: '', added_at: '' });
-  expect(i[0]).toEqual({ url: 'https://www.reddit.com/r/lovable/', sort_by: 'New', sort_by_time: 'Today' }); expect(p).toMatchObject({ discover_by: 'subreddit_url', limit_per_input: 25 });
-  const [i2, p2] = redditTriggerArgs({ id: 'b', type: 'reddit_keyword', name: '', enabled: true, params: { keyword: 'medo.dev' }, product: 'medo', cap: 0, schedule: 'daily', note: '', added_by: '', added_at: '' });
-  expect(i2[0]).toEqual({ keyword: 'medo.dev', date: 'Today', sort_by: 'New' }); expect(p2.limit_per_input).toBe(10);
 });
 
 describe('db-backed', () => {
@@ -464,63 +405,16 @@ describe('db-backed', () => {
     expect(await st.prompt('review')).toContain('并发');
   });
 
-  test('uncapped own X source: first run only looks back 24h, later runs use since_id', async () => {
-    const calls: { since?: string; start?: string }[] = [];
-    // 游标要用真实形状的 snowflake id：小数字解码出来是 2010 年，会被当成掉出检索窗口而丢掉
-    const fresh = String((BigInt(Date.now() - 1288834974657) << 22n) | 1n);
-    const fake: XApi = {
-      search: async (_q, _n, sinceId, _t, startTime) => { calls.push({ since: sinceId, start: startTime }); return { data: [], meta: { newest_id: fresh } }; },
-      count: async () => 0,
-    };
-    const st = mod.get(StrategyService);
-    const own = (await st.ownProduct())!.name;
-    const src = (await st.sources()).find((s) => s.type === 'x_search' && s.product === own)!;
-    const other = (await st.sources()).find((s) => s.type === 'x_search' && s.product !== own)!;
-    const x = mod.get(XService);
-    await x.runSources([src, other], fake);
-    const ageH = (Date.now() - new Date(calls[0].start!).getTime()) / 3600_000;
-    expect(ageH).toBeGreaterThan(FIRST_RUN_HOURS - 0.1);
-    expect(ageH).toBeLessThan(FIRST_RUN_HOURS + 0.1);
-    expect(calls[1].start).toBeUndefined(); // 有上限的源首跑不限时间窗，靠 cap 控量
-    calls.length = 0;
-    await x.runSources([src], fake);
-    expect(calls[0]).toEqual({ since: fresh, start: undefined });
-    // 游标老过检索窗口时按首跑处理，不再把它发给 X
-    await mod.get(StoreService).setState('x_cursor', src.id, { since_id: '900' });
-    calls.length = 0;
-    await x.runSources([src], fake);
-    expect(calls[0].since).toBeUndefined();
-    expect(calls[0].start).toBeDefined();
-  });
-
-  test('reddit trigger from sources', async () => {
-    const calls: [Record<string, unknown>, Record<string, unknown>][] = [];
-    const fake: BdApi = { trigger: async (_ds, inputs, params = {}) => { calls.push([inputs[0], params]); return `sd${calls.length}`; }, progress: async () => 'ready', download: async () => [] };
-    const sources = (await mod.get(StrategyService).sources()).filter((s) => ['r/lovable', 'r/vibecoding', 'Reddit 关键词 medo.dev'].includes(s.name));
-    const out = await mod.get(BrightDataService).triggerRedditPosts(sources, fake);
-    expect(out.jobs).toBe(3);
-    expect(calls.filter((c) => c[1].discover_by === 'subreddit_url').map((c) => c[0].url)).toEqual(['https://www.reddit.com/r/lovable/', 'https://www.reddit.com/r/vibecoding/']);
-    expect(calls.filter((c) => c[1].discover_by === 'keyword').map((c) => c[0].keyword)).toEqual(['medo.dev']);
-  });
-
-  test('reddit comments only for useful or product-subreddit posts', async () => {
-    const store = mod.get(StoreService);
-    const t = new Date(Date.now() - 5 * 3600_000);
-    const mk = (i: string, comm: string) => mention({ platform: 'reddit', external_id: i, title: i, community: comm, url: `https://www.reddit.com/r/${comm}/comments/${i}/t/`, published_at: t, metrics: { comments: 10 } });
-    await store.upsertMentions([mk('rel', 'SaaS'), mk('noise', 'cats'), mk('brand', 'lovable')]);
-    await store.upsertMentions([{ ...mk('few', 'lovable'), metrics: { comments: 1 } }]);
-    await store.upsertLabels([label({ platform: 'reddit', external_id: 'rel', relevant: true, useful: true, brand: 'industry', model: 't', prompt_version: 'v' }),
-                              label({ platform: 'reddit', external_id: 'noise', relevant: false, brand: 'other', model: 't', prompt_version: 'v' })]);
-    const calls: Record<string, unknown>[][] = [];
-    const fake: BdApi = { trigger: async (_ds, inputs) => { calls.push(inputs); return 'sd_c'; }, progress: async () => 'ready', download: async () => [] };
-    const bd = mod.get(BrightDataService);
-    const out = await bd.triggerRedditComments(fake, 10);
-    expect(out.posts).toBe(2);
-    expect(calls[0].map((i) => i.url).sort()).toEqual(['https://www.reddit.com/r/SaaS/comments/rel/t/', 'https://www.reddit.com/r/lovable/comments/brand/t/']);
-    expect(await bd.triggerRedditComments(fake, 10)).toEqual({ jobs: 0 });
-  });
-
   test('labelPending writes labels, fills missing, then clusters into topics', async () => {
+    // 社区帖子（原评论用例留下的数据，后面几条用例的计数依赖它们）
+    {
+      const store0 = mod.get(StoreService);
+      const t0 = new Date(Date.now() - 5 * 3600_000);
+      const mk0 = (i: string, comm: string, comments = 10) => mention({ platform: 'reddit', external_id: i, title: i, community: comm, url: `https://www.reddit.com/r/${comm}/comments/${i}/t/`, published_at: t0, metrics: { comments } });
+      await store0.upsertMentions([mk0('rel', 'SaaS'), mk0('noise', 'cats'), mk0('brand', 'lovable'), mk0('few', 'lovable', 1)]);
+      await store0.upsertLabels([label({ platform: 'reddit', external_id: 'rel', relevant: true, useful: true, brand: 'industry', model: 't', prompt_version: 'v' }),
+        label({ platform: 'reddit', external_id: 'noise', relevant: false, brand: 'other', model: 't', prompt_version: 'v' })]);
+    }
     const store = mod.get(StoreService);
     const now = new Date();
     await store.upsertMentions([
@@ -822,8 +716,8 @@ test('changelog fallbacks: JSON releases and JSON-LD posts inside a Next.js payl
 });
 
 test('sourceErrors finds per-source errors at any depth of a collect task output', () => {
-  const out = { collect: { x: { run: 'x1', sources: { 'x_search-001': { error: 'X API 400: Invalid language specifier' }, 'x_search-002': { got: 3, new: 1 } } }, pages: { sources: { 'changelog-1': { error: 'HTTP 403' } } }, bd_collect: { collected: 1 } } };
-  expect(sourceErrors(out).sort()).toEqual([['changelog-1', 'HTTP 403'], ['x_search-001', 'X API 400: Invalid language specifier']]);
+  const out = { collect: { x: { run: 'x1', sources: { 'x_search-001': { error: 'Glasser 400: Invalid language specifier' }, 'x_search-002': { got: 3, new: 1 } } }, pages: { sources: { 'changelog-1': { error: 'HTTP 403' } } }, bd_collect: { collected: 1 } } };
+  expect(sourceErrors(out).sort()).toEqual([['changelog-1', 'HTTP 403'], ['x_search-001', 'Glasser 400: Invalid language specifier']]);
   expect(sourceErrors(null)).toEqual([]);
   // 步骤级报错：不属于任何源，也要被看见
   expect(stepErrors(out)).toEqual([]);

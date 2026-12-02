@@ -78,13 +78,12 @@ export const SENTIMENT_LABEL: Record<string, string> = { positive: '正面', neg
 export const SOURCE_TYPE_LABEL: Record<SourceType, string> = {
   x_search: 'X 搜索', x_account: 'X 账号', reddit_subreddit: 'Reddit 社区', reddit_keyword: 'Reddit 关键词', hn_query: 'Hacker News 搜索', feed: 'RSS / Atom', changelog: '更新日志页', producthunt: 'Product Hunt',
 };
-/**
- * 平时走哪个计费方。X 官号按账号走 Bright Data（单条成本约为 X 官方接口的三分之一），它不可用时回退到 X 官方接口；
- * Reddit 平时走免费 RSS，被拒时才由 Bright Data 兜底。回退与兜底的花费按实际计费方记账。
- */
-export const SOURCE_PROVIDER: Record<SourceType, 'x_api' | 'brightdata' | 'free'> = {
-  x_search: 'x_api', x_account: 'brightdata', reddit_subreddit: 'free', reddit_keyword: 'free', hn_query: 'free', feed: 'free', changelog: 'free', producthunt: 'free',
+/** 计费方：X 与 Reddit 都经 Glasser（按次实收），其余是免费直连。 */
+export const SOURCE_PROVIDER: Record<SourceType, 'glasser' | 'free'> = {
+  x_search: 'glasser', x_account: 'glasser', reddit_subreddit: 'glasser', reddit_keyword: 'glasser', hn_query: 'free', feed: 'free', changelog: 'free', producthunt: 'free',
 };
+/** 自动采纳时可以直接加的付费源：按账号 / 社区抓，单次几分之一美分、量有上界。X 关键词搜索的量没有上界，留给人。 */
+export const AUTO_ADD_PAID_TYPES: readonly SourceType[] = ['x_account', 'reddit_subreddit', 'reddit_keyword'];
 
 // ---------- 策略（白盒配置） ----------
 /**
@@ -248,7 +247,7 @@ export type AutoApplyCtx = {
  * 低风险提案自动落地的判据。只认可一键回滚、且最坏结果有上界的改动：
  *   - 加产品（不是自家产品）：只影响归类，不直接花钱
  *   - 加免费源：不花采集费；打标费被「每源每天新条目上限」和「有用率长期过低自动停用」两头封住
- *   - 加 X 官号：走 Bright Data 按账号抓，单条成本低；月预算过了 AUTO_ADD_MAX_SPEND_RATIO 就不再自动加
+ *   - 加 X 官号、Reddit 社区或关键词：经 Glasser 按次计费，单次成本低；月预算过了 AUTO_ADD_MAX_SPEND_RATIO 就不再自动加
  *   - 停抓已证明零产出的源、只删 OR 子句地收窄查询
  * 付费源抓多少条不在这里：每天由预算分配器按真实新增量和单条有用内容成本算（见 api 的 source-rules），所以没有「调上限」这类提案。
  * 冷却名单由调用方维护，必须把本轮已经落地的源也算进去，否则一轮里连改三次就把冷却期绕过去了。
@@ -276,10 +275,10 @@ export function autoApplyRule(changes: Change[], ctx: AutoApplyCtx): { rule: str
     // 页面与订阅源的地址只认公网 https 域名：这类提案的线索可能来自匿名访客建议
     if ((type === 'feed' || type === 'changelog') && !isPublicHttpsUrl(String((v.params as Record<string, unknown> | undefined)?.url ?? ''))) return null;
     if (SOURCE_PROVIDER[type] === 'free') return { rule: '加免费源', why: `新增 ${SOURCE_TYPE_LABEL[type]}「${name}」` };
-    if (type !== 'x_account') return null;                                            // X 关键词搜索按条计费最贵，留给人
+    if (!AUTO_ADD_PAID_TYPES.includes(type)) return null;                             // X 关键词搜索的量没有上界，留给人
     const b = ctx.budget;
     if (!b || !(b.monthlyCapUsd > 0) || !Number.isFinite(b.monthSpendUsd) || b.monthSpendUsd >= b.monthlyCapUsd * AUTO_ADD_MAX_SPEND_RATIO) return null;
-    return { rule: '加 X 官号', why: `新增官号「${name}」，本月已花 $${b.monthSpendUsd.toFixed(2)} / $${b.monthlyCapUsd}` };
+    return { rule: type === 'x_account' ? '加 X 官号' : '加 Reddit 源', why: `新增${SOURCE_TYPE_LABEL[type]}「${name}」，本月已花 $${b.monthSpendUsd.toFixed(2)} / $${b.monthlyCapUsd}` };
   }
   if (c.key !== 'sources' || c.op !== 'update' || !c.id) return null;
   const s = ctx.sources[c.id];
@@ -442,3 +441,4 @@ export const ProposalDecisionSchema = z.object({ proposal_id: z.string().min(1),
 export const RunTaskSchema = z.object({ kind: z.enum(TASK_KINDS), params: z.record(z.string(), z.unknown()).default({}) });
 export const SourceTestSchema = z.object({ source: z.object({ type: z.enum(SOURCE_TYPES), params: z.record(z.string(), z.string()), cap: z.number().int().min(1).max(50).default(10) }) });
 export * from './weekly';
+export * from './open-api';

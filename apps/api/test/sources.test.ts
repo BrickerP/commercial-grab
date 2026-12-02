@@ -1,11 +1,9 @@
 import type { TestingModule } from '@nestjs/testing';
 import type { Row } from '../src/clickhouse/clickhouse.service';
 import { assertPublicUrl, isPrivateAddress } from '../src/common/safe-fetch';
-import { BrightDataService, DATASET_X_POSTS, handleOf, type BdApi } from '../src/collectors/brightdata.service';
 import { FreeSourcesService, PAGE_NEW_PER_RUN, absUrl, isReleaseNoise, type Fetcher } from '../src/collectors/free-sources.service';
-import { XService, type XApi } from '../src/collectors/x.service';
+import { XService } from '../src/collectors/x.service';
 import { dupKeys, foldDuplicates, RULE_DUP_MODEL } from '../src/labeling/labeling.service';
-import { fromBdXPost } from '../src/mentions/normalize';
 import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
 import { COST_MIN_LABELED, DEGRADED_AFTER_FAILURES, EXPLORE_QUOTA, FAILED_AFTER_DAYS, MAX_CADENCE_DAYS, SLOW_STOP_DAYS, allocate, dueToday, healthOf, qualityOf, type PaidSource } from '../src/sources/source-rules';
@@ -77,11 +75,11 @@ describe('信源健康与质量', () => {
 });
 
 describe('预算分配器', () => {
-  const src = (id: string, o: Partial<PaidSource> = {}): PaidSource => ({ id, provider: 'x_api', own: false, unitPrice: 0.005, minBatch: 10, itemsPerDay: 10, labeled: 100, useful: 30, cost: 0.5, manualCap: 0, failed: false, ...o });
+  const src = (id: string, o: Partial<PaidSource> = {}): PaidSource => ({ id, provider: 'glasser', own: false, unitPrice: 0.005, minBatch: 10, itemsPerDay: 10, labeled: 100, useful: 30, cost: 0.5, manualCap: 0, failed: false, ...o });
   const today = '2026-10-12';
 
   test('额度跟着真实新增量走，能涨也能落；不低于一次请求的最小计费量', () => {
-    const a = allocate([src('busy', { itemsPerDay: 20 }), src('quiet', { itemsPerDay: 1 }), src('bd', { provider: 'brightdata', unitPrice: 0.0015, minBatch: 5, itemsPerDay: 1 })], { x_api: 10, brightdata: 10 }, today);
+    const a = allocate([src('busy', { itemsPerDay: 20 }), src('quiet', { itemsPerDay: 1 }), src('bd', { provider: 'other', unitPrice: 0.0015, minBatch: 5, itemsPerDay: 1 })], { glasser: 10, other: 10 }, today);
     expect(a.busy.quota).toBe(28);    // 20 × 1.3 + 2
     expect(a.quiet.quota).toBe(10);   // 想要 4 条，但 X 一页最少按 10 条计费
     expect(a.bd.quota).toBe(5);
@@ -89,7 +87,7 @@ describe('预算分配器', () => {
   });
 
   test('自家产品不限量、不占预算；失效的源不给额度', () => {
-    const a = allocate([src('own', { own: true, itemsPerDay: 500 }), src('dead', { failed: true }), src('s')], { x_api: 0.1 }, today);
+    const a = allocate([src('own', { own: true, itemsPerDay: 500 }), src('dead', { failed: true }), src('s')], { glasser: 0.1 }, today);
     expect(a.own.quota).toBe(-1);
     expect(a.dead.quota).toBe(0);
     expect(a.s.quota).toBe(15);       // 预算 0.1 没被自家产品占掉
@@ -98,25 +96,25 @@ describe('预算分配器', () => {
   test('预算不够时所有源按同一比例缩，不让一个源把预算拿光；缩到不足一次最小请求的改成隔几天抓', () => {
     // 4 个源各想要 60 条 = 每个 $0.3，预算只有 $0.3：每个缩到 15 条
     const big = ['a', 'b', 'c', 'd'].map((id) => src(id, { itemsPerDay: 45 }));
-    const even = allocate(big, { x_api: 0.3 }, today);
+    const even = allocate(big, { glasser: 0.3 }, today);
     for (const id of ['a', 'b', 'c', 'd']) { expect(even[id].quota).toBe(15); expect(even[id].cadence_days).toBe(1); expect(even[id].note).toContain('按比例缩到 15 条'); }
     const spend = (al: ReturnType<typeof allocate>, list: PaidSource[]) => list.reduce((s, x) => s + (Math.max(0, al[x.id].quota) * x.unitPrice) / al[x.id].cadence_days, 0);
     expect(spend(even, big)).toBeLessThanOrEqual(0.3 + 1e-9);
     // 10 个源各想要 15 条 = 共 $0.75，预算 $0.3：缩完是 6 条，不够一页 → 每 2 天抓 10 条，日均花费仍在预算内
     const many = Array.from({ length: 10 }, (_, i) => src(`s${i}`));
-    const stretched = allocate(many, { x_api: 0.3 }, today);
+    const stretched = allocate(many, { glasser: 0.3 }, today);
     for (const s of many) { expect(stretched[s.id].quota).toBe(10); expect(stretched[s.id].cadence_days).toBe(2); }
     expect(spend(stretched, many)).toBeLessThanOrEqual(0.3 + 1e-9);
     // 预算小到要隔一周以上才轮得到：给 0 并写明原因，而不是悄悄不抓
-    const starved = allocate(many, { x_api: 0.3 / (MAX_CADENCE_DAYS + 1) }, today);
+    const starved = allocate(many, { glasser: 0.3 / (MAX_CADENCE_DAYS + 1) }, today);
     expect(starved.s0.quota).toBe(0);
     expect(starved.s0.note).toContain('预算不够');
-    expect(allocate(many, { x_api: 0 }, today).s0.quota).toBe(0);
+    expect(allocate(many, { glasser: 0 }, today).s0.quota).toBe(0);
     expect(allocate(many, {}, today).s0.quota).toBe(0);   // 没配预算等于 0
   });
 
   test('新源和样本不足的源先给探索额度；人设的上限是封顶', () => {
-    const a = allocate([src('new', { itemsPerDay: undefined, labeled: 0, useful: 0, cost: 0 }), src('few', { itemsPerDay: 1, labeled: COST_MIN_LABELED - 1 }), src('capped', { itemsPerDay: 50, manualCap: 20 }), src('tinycap', { itemsPerDay: 50, manualCap: 3 })], { x_api: 10 }, today);
+    const a = allocate([src('new', { itemsPerDay: undefined, labeled: 0, useful: 0, cost: 0 }), src('few', { itemsPerDay: 1, labeled: COST_MIN_LABELED - 1 }), src('capped', { itemsPerDay: 50, manualCap: 20 }), src('tinycap', { itemsPerDay: 50, manualCap: 3 })], { glasser: 10 }, today);
     expect(a.new.quota).toBe(EXPLORE_QUOTA);
     expect(a.few.quota).toBe(EXPLORE_QUOTA);
     expect(a.capped.quota).toBe(20);
@@ -126,39 +124,39 @@ describe('预算分配器', () => {
   test('单条成本长期高于同类 3 倍：先降到每 3 天一次，14 天不改善就停抓；改善了就恢复', () => {
     const peers = [src('a', { cost: 0.3, useful: 30 }), src('b', { cost: 0.3, useful: 30 }), src('c', { cost: 0.3, useful: 30 })];
     const bad = src('bad', { cost: 1, useful: 2 });           // 0.5 / 条，同类中位数 0.01
-    const d1 = allocate([...peers, bad], { x_api: 10 }, today);
+    const d1 = allocate([...peers, bad], { glasser: 10 }, today);
     expect(d1.bad.cadence_days).toBe(3);
     expect(d1.bad.slow_since).toBe(today);
     expect(d1.bad.quota).toBeGreaterThan(0);
     const later = (days: number) => new Date(Date.parse(today) + days * DAY).toISOString().slice(0, 10);
-    const d13 = allocate([...peers, { ...bad, slowSince: today }], { x_api: 10 }, later(SLOW_STOP_DAYS - 1));
+    const d13 = allocate([...peers, { ...bad, slowSince: today }], { glasser: 10 }, later(SLOW_STOP_DAYS - 1));
     expect(d13.bad.quota).toBeGreaterThan(0);
     expect(d13.bad.slow_since).toBe(today);                   // 起点不随每天重算漂移
-    const d14 = allocate([...peers, { ...bad, slowSince: today }], { x_api: 10 }, later(SLOW_STOP_DAYS));
+    const d14 = allocate([...peers, { ...bad, slowSince: today }], { glasser: 10 }, later(SLOW_STOP_DAYS));
     expect(d14.bad.quota).toBe(0);
-    const recovered = allocate([...peers, { ...bad, useful: 60, slowSince: today }], { x_api: 10 }, later(5));
+    const recovered = allocate([...peers, { ...bad, useful: 60, slowSince: today }], { glasser: 10 }, later(5));
     expect(recovered.bad.cadence_days).toBe(1);
     expect(recovered.bad.slow_since).toBe('');
     // 判过很多条一条有用都没有：成本算无穷大，同样先降频
-    expect(allocate([...peers, src('zero', { useful: 0 })], { x_api: 10 }, today).zero.cadence_days).toBe(3);
+    expect(allocate([...peers, src('zero', { useful: 0 })], { glasser: 10 }, today).zero.cadence_days).toBe(3);
     // 样本不足时不判
-    expect(allocate([...peers, src('thin', { labeled: COST_MIN_LABELED - 1, useful: 0, cost: 1 })], { x_api: 10 }, today).thin.cadence_days).toBe(1);
+    expect(allocate([...peers, src('thin', { labeled: COST_MIN_LABELED - 1, useful: 0, cost: 1 })], { glasser: 10 }, today).thin.cadence_days).toBe(1);
   });
 
   test('两个计费方各用各的预算', () => {
-    const a = allocate([src('x1'), src('bd1', { provider: 'brightdata', unitPrice: 0.0015, minBatch: 5 })], { x_api: 0, brightdata: 1 }, today);
+    const a = allocate([src('x1'), src('bd1', { provider: 'other', unitPrice: 0.0015, minBatch: 5 })], { glasser: 0, other: 1 }, today);
     expect(a.x1.quota).toBe(0);
     expect(a.bd1.quota).toBe(15);
   });
 
   test('按条计费的官号按真实发帖量估花费：发帖少的不会因为探索额度把预算占满', () => {
     // 50 个官号每天只发 1 条、样本不足（额度 10）：按额度估要 50 × 10 × 0.0015 = 0.75，超出 0.4 会全被缩；按发帖量估只要 0.3
-    const bd = (i: number, o: Partial<PaidSource> = {}) => src(`bd${i}`, { provider: 'brightdata', unitPrice: 0.0015, minBatch: 5, itemsPerDay: 1, labeled: 5, perItemBilling: true, ...o });
-    const a = allocate(Array.from({ length: 50 }, (_, i) => bd(i)), { brightdata: 0.4 }, today);
+    const bd = (i: number, o: Partial<PaidSource> = {}) => src(`bd${i}`, { provider: 'other', unitPrice: 0.0015, minBatch: 5, itemsPerDay: 1, labeled: 5, perItemBilling: true, ...o });
+    const a = allocate(Array.from({ length: 50 }, (_, i) => bd(i)), { other: 0.4 }, today);
     expect(a.bd0.quota).toBe(EXPLORE_QUOTA);
     expect(a.bd0.cadence_days).toBe(1);
     // 不按条计费时照旧按额度估，同样的源会被缩
-    const b = allocate(Array.from({ length: 50 }, (_, i) => bd(i, { perItemBilling: false })), { brightdata: 0.4 }, today);
+    const b = allocate(Array.from({ length: 50 }, (_, i) => bd(i, { perItemBilling: false })), { other: 0.4 }, today);
     expect(b.bd0.quota).toBeLessThan(EXPLORE_QUOTA);
   });
 });
@@ -202,21 +200,6 @@ describe('抓外部地址的防护', () => {
   });
 });
 
-describe('Bright Data 的 X 帖子', () => {
-  const r = (o: Record<string, unknown> = {}) => ({ id: '2107897245282799864', user_posted: 'cursor_ai', user_id: '100', description: 'Claude Haiku is now available', date_posted: '2026-10-07T18:14:00.000Z', url: 'https://x.com/cursor_ai/status/2107897245282799864',
-    likes: 10, replies: 2, reposts: 3, quotes: 1, views: 500, followers: 1000, is_repost: false, parent_post_details: { post_id: '2107897245282799864', profile_id: '100', profile_name: 'Cursor' }, discovery_input: { url: 'https://x.com/cursor_ai' }, ...o });
-  test('原创与自己线程的续帖保留，转推与回复别人的不要', () => {
-    const m = fromBdXPost(r(), 'cursor', '@cursor_ai', 'run')!;
-    expect(m).toMatchObject({ platform: 'x', external_id: '2107897245282799864', kind: 'official', author: 'cursor_ai', brand_hint: 'cursor', parent_id: '' });
-    expect(m.metrics).toMatchObject({ likes: 10, replies: 2, reposts: 4, views: 500, followers: 1000 });
-    expect(fromBdXPost(r({ is_repost: true }), 'cursor', '', '')).toBe(null);
-    expect(fromBdXPost(r({ parent_post_details: { post_id: '999', profile_id: '777', profile_name: 'someone' } }), 'cursor', '', '')).toBe(null);
-    expect(fromBdXPost(r({ parent_post_details: { post_id: '999', profile_id: '100', profile_name: 'cursor_ai' } }), 'cursor', '', '')?.parent_id).toBe('999');
-    expect(fromBdXPost(r({ id: 'not-a-number' }), 'cursor', '', '')).toBe(null);
-    expect(handleOf('https://x.com/Cursor_AI/')).toBe('cursor_ai');
-  });
-});
-
 describe('db-backed', () => {
   let mod: TestingModule;
   let store: StoreService, strategy: StrategyService, state: SourceStateService, tasks: TasksService;
@@ -226,91 +209,6 @@ describe('db-backed', () => {
   });
   afterAll(async () => { await mod.close(); });
   const byName = async (name: string) => (await strategy.sources(false)).find((s) => s.name === name)!;
-
-  test('X 官号走 Bright Data：按额度分档触发、时间游标、按账号记账；转推计费但不入库', async () => {
-    const bd = mod.get(BrightDataService);
-    const lovable = await byName('X 官号 @Lovable'), bolt = await byName('X 官号 @boltdotnew'), cursor = await byName('X 官号 @cursor_ai');
-    const triggers: { dataset: string; inputs: Record<string, any>[]; params: Record<string, string | number> }[] = [];
-    const snapshots: Record<string, Record<string, any>[]> = {};
-    const api: BdApi = {
-      trigger: async (dataset, inputs, params = {}) => { const sid = `snap${triggers.length + 1}`; triggers.push({ dataset, inputs: inputs as Record<string, any>[], params }); return sid; },
-      progress: async () => 'ready',
-      download: async (sid) => snapshots[sid] ?? [],
-    };
-    const t0 = new Date('2026-10-09T16:00:00Z');
-    const res = await bd.triggerXAccounts([lovable, bolt, cursor], { [lovable.id]: 4, [bolt.id]: 5, [cursor.id]: 12 }, api, t0);
-    expect(res.jobs).toBe(2);                                         // 4、5 归 5 条一档，12 归 20 条一档
-    expect(Object.keys(res.triggered).sort()).toEqual([lovable.id, bolt.id, cursor.id].sort());
-    expect(res.sources).toEqual({});                                  // 触发成功不算抓成功：成败等收到快照才记
-    expect(triggers.map((t) => t.params.limit_per_input).sort()).toEqual([20, 5]);
-    expect(triggers.every((t) => t.dataset === DATASET_X_POSTS && t.params.discover_by === 'profile_url')).toBe(true);
-    const five = triggers.find((t) => t.params.limit_per_input === 5)!;
-    expect(five.inputs.map((i) => i.url)).toEqual(['https://x.com/Lovable', 'https://x.com/boltdotnew']);
-    expect(five.inputs[0].start_date).toBe('2026-10-07T16:00:00.000Z');   // 首次回看 2 天
-    const post = (id: string, handle: string, at: string, o: Record<string, unknown> = {}) => ({ id, user_posted: handle, user_id: 'u-' + handle.toLowerCase(), description: `post ${id}`, date_posted: at, url: `https://x.com/${handle}/status/${id}`, is_repost: false,
-      parent_post_details: { post_id: id, profile_id: 'u-' + handle.toLowerCase() }, discovery_input: { url: `https://x.com/${handle}` }, ...o });
-    snapshots.snap1 = snapshots.snap2 = [];
-    const sidFive = `snap${triggers.indexOf(five) + 1}`;
-    snapshots[sidFive] = [post('1001', 'Lovable', '2026-10-08T10:00:00.000Z'), post('1002', 'Lovable', '2026-10-09T09:30:00.000Z'), post('1003', 'Lovable', '2026-10-09T11:00:00.000Z', { is_repost: true })];
-    const out = await bd.collect(api, 48, new Date('2026-10-09T18:00:00Z'));
-    expect(out.collected).toBe(2);
-    expect(out.sources[lovable.id]).toEqual({ got: 3, new: 2 });
-    expect(out.sources[bolt.id]).toEqual({ got: 0, new: 0 });
-    const usage = await store.db.query<Row>(`SELECT source_id, records, new_records, cost_usd FROM ${store.d}.usage FINAL WHERE provider = 'brightdata' AND source = 'x_posts' ORDER BY source_id`);
-    expect(usage.find((u) => u.source_id === lovable.id)).toMatchObject({ records: 3, new_records: 2 });
-    expect(Number(usage.find((u) => u.source_id === lovable.id)!.cost_usd)).toBeCloseTo(0.0045, 5);
-    expect(usage).toHaveLength(3);                                    // 没有新帖的账号也记一行 0，信源状态靠它知道跑成功了
-    const stored = await store.db.query<Row>(`SELECT external_id, source_id, kind FROM ${store.d}.mentions WHERE platform = 'x' ORDER BY external_id`);
-    expect(stored).toEqual([{ external_id: '1001', source_id: lovable.id, kind: 'official' }, { external_id: '1002', source_id: lovable.id, kind: 'official' }]);
-    // 下一次从收到的最新一条（含转推）之后 1 秒开始；没收到内容的账号起点不变
-    triggers.length = 0;
-    await bd.triggerXAccounts([lovable, bolt], {}, api, new Date('2026-10-10T16:00:00Z'));
-    expect(triggers[0].inputs.find((i) => i.url.endsWith('/Lovable'))!.start_date).toBe('2026-10-09T11:00:01.000Z');
-    expect(triggers[0].inputs.find((i) => i.url.endsWith('/boltdotnew'))!.start_date).toBe('2026-10-08T16:00:00.000Z');
-    expect(triggers[0].params.limit_per_input).toBe(20);              // 没有额度时用源自己的上限（出厂 20）
-  });
-
-  test('X 官号触发失败时列出失败的源；快照失败记到各账号头上', async () => {
-    const bd = mod.get(BrightDataService);
-    const cursor = await byName('X 官号 @cursor_ai');
-    const failing: BdApi = { trigger: async () => { throw new Error('Bright Data trigger 500: boom'); }, progress: async () => 'failed', download: async () => [] };
-    const res = await bd.triggerXAccounts([cursor], {}, failing);
-    expect(res.failed_ids).toEqual([cursor.id]);
-    expect(res.sources[cursor.id].error).toContain('500');
-    await store.setState('bd_job', 'snapF', { snapshot_id: 'snapF', dataset: 'x_posts', brand: '', keyword: '', source_id: '', run: 'r', status: 'running', triggered_at: Date.now() / 1000, accounts: { cursor_ai: { id: cursor.id, product: 'cursor', handle: 'cursor_ai' } } });
-    const out = await bd.collect(failing);
-    expect(out.failed).toBeGreaterThanOrEqual(1);   // 上一条用例最后那次触发留下的快照也在这里一并失败
-    expect(out.sources[cursor.id].error).toContain('failed');
-  });
-
-  test('X 官方接口：按当日额度取，当日预算用完后只跑自家产品的源', async () => {
-    const x = mod.get(XService);
-    const search = await byName('X · Lovable 提及'), ownSearch = (await strategy.sources()).find((s) => s.type === 'x_search' && s.product === 'medo')!;
-    const asked: Record<string, number> = {};
-    let n = 0;
-    const api: XApi = {
-      search: async (query, max) => { asked[query] = max; const id = String((BigInt(Date.now() - 1288834974657) << 22n) + BigInt(++n)); return { data: [{ id, text: `t ${id}`, author_id: 'a', created_at: new Date().toISOString() }], includes: { users: [{ id: 'a', username: 'u' }] }, meta: { newest_id: id } }; },
-      count: async () => 0,
-    };
-    const r1 = await x.runSources([search], api, { [search.id]: 12 });
-    expect(Object.values(asked)[0]).toBe(12);
-    // 额度比一页还小：X 一页最少按 10 条返回并计费，所以按 10 条要，拿回来的全部留下、全部记账
-    const bolt = await byName('X · Base44 提及');
-    const many: XApi = { search: async (_q, max) => { asked.bolt = max; return { data: Array.from({ length: 10 }, (_, i) => ({ id: String((BigInt(Date.now() - 1288834974657) << 22n) + BigInt(1000 + i)), text: `b ${i}`, author_id: 'a', created_at: new Date().toISOString() })), includes: { users: [{ id: 'a', username: 'u' }] }, meta: {} }; }, count: async () => 0 };
-    const rb = await x.runSources([bolt], many, { [bolt.id]: 3 });
-    expect(asked.bolt).toBe(10);
-    expect((rb.sources as Record<string, any>)[bolt.id]).toEqual({ got: 10, new: 10 });
-    const billed = await store.db.query<Row>(`SELECT records, cost_usd FROM ${store.d}.usage FINAL WHERE source_id = '${bolt.id}' AND provider = 'x_api'`);
-    expect(billed).toHaveLength(1);
-    expect(Number(billed[0].records)).toBe(10);
-    expect(Number(billed[0].cost_usd)).toBeCloseTo(0.05, 5);
-    expect((r1.sources as Record<string, any>)[search.id]).toEqual({ got: 1, new: 1 });
-    // 把今天竞品的 X 花费记到当日预算之上
-    await store.recordUsage('x_api', 'x_search', 'lovable', 100, 100, 'fill-day', 0.5, search.id);
-    const r2 = await x.runSources([search, ownSearch], api);
-    expect((r2.sources as Record<string, any>)[search.id]).toBe('skipped: daily budget');
-    expect((r2.sources as Record<string, any>)[ownSearch.id]).toMatchObject({ got: 1 });
-  });
 
   test('订阅源带条件请求：没变化时 304 不解析；一轮新条目有上限', async () => {
     const free = mod.get(FreeSourcesService);
@@ -348,14 +246,10 @@ describe('db-backed', () => {
     const rs = Array.from({ length: MUTE_MIN_LABELED }, (_, i) => mention({ platform: 'feed', external_id: `rule-${i}`, title: `r ${i}`, text: 'x', source_id: feed2.id, published_at: new Date() }));
     await store.upsertMentions(rs);
     await store.upsertLabels(rs.map((m) => label({ platform: m.platform, external_id: m.external_id, relevant: false, brand: 'other', prompt_version: 'enrich_v4', model: 'rule/no-term' })));
-    // Bright Data 只是触发成功、快照还没收到：不算抓成功
-    const acct2 = await byName('X 官号 @Replit');
-    await tasks.run('collect_daily', 'test', {}, async () => ({ x_accounts: { jobs: 1, triggered: { [acct2.id]: { snapshot: 's1', limit: 5 } }, sources: {}, failed_ids: [] } }));
     const out = await state.refresh();
     expect(out.muted).toEqual([feed.id]);
     expect((await strategy.sources(false)).find((s) => s.id === feed.id)!.enabled).toBe(false);
     expect((await strategy.sources(false)).find((s) => s.id === feed2.id)!.enabled).toBe(true);
-    expect((await state.states())[acct2.id].health).toBe('unknown');
     // 人把它重新启用之后，再重算也不会又停掉
     await strategy.applyChanges([{ key: 'sources', op: 'update', id: feed.id, field: 'enabled', value: true }], 'u', '重新启用');
     expect((await state.refresh()).muted).toEqual([]);
@@ -374,7 +268,7 @@ describe('db-backed', () => {
     expect(st[page.id]).toMatchObject({ health: 'degraded', consecutive_failures: DEGRADED_AFTER_FAILURES, last_error: 'HTTP 503' });
     expect(st[page.id].failing_since).not.toBe('');
     expect(st[search.id].health).toBe('unknown');                    // 被预算跳过不算成功也不算失败
-    expect(st[search.id].quota).toBeGreaterThan(0);                  // 付费源拿到当日额度（默认 x_daily_usd 0.3）
+    expect(st[search.id].quota).toBeGreaterThan(0);                  // 付费源拿到当日额度（glasser_daily_usd）
     expect(st[acct.id].quota).toBeGreaterThan(0);
     const own = (await strategy.sources()).find((s) => s.type === 'x_search' && s.product === 'medo')!;
     expect(st[own.id].quota).toBe(-1);
@@ -402,26 +296,15 @@ describe('db-backed', () => {
     expect((await state.plan([{ ...hn, id: 'brand-new' }], tuesday)).run).toHaveLength(1);
   });
 
-  test('采集管线：跳过的源写进任务输出，自家产品的官号不走 Bright Data；触发失败的官号这一轮回退到 X 官方接口', async () => {
+  test('采集管线：跳过的源写进任务输出，X 的两类源都交给 Glasser 采集', async () => {
     const pipeline = mod.get(PipelineService);
-    const bd = mod.get(BrightDataService), x = mod.get(XService);
-    const called: string[][] = [];
-    let failTrigger = false;
-    (bd as any).triggerXAccounts = async (srcs: { id: string }[]) => { called.push(srcs.map((s) => s.id)); return failTrigger ? { jobs: 0, triggered: {}, sources: Object.fromEntries(srcs.map((s) => [s.id, { error: 'Bright Data trigger 500' }])), failed_ids: srcs.map((s) => s.id) } : { jobs: 0, triggered: {}, sources: {}, failed_ids: [] }; };
+    const x = mod.get(XService);
     const xRan: string[][] = [];
     (x as any).runSources = async (srcs: { id: string }[]) => { xRan.push(srcs.map((s) => s.id)); return { sources: Object.fromEntries(srcs.map((s) => [s.id, { got: 0, new: 0 }])) }; };
     const all = await strategy.sources();
     const ownAcct = all.find((s) => s.type === 'x_account' && s.product === 'medo')!, acct = await byName('X 官号 @v0'), search = await byName('X · Bolt 提及');
     const res = await pipeline.collectSources([ownAcct, acct, search]);
-    expect(called).toEqual([[acct.id]]);
-    expect(xRan).toEqual([[ownAcct.id]]);                             // search 额度 0 被跳过
+    expect(xRan).toEqual([[ownAcct.id, acct.id]]);                    // search 额度 0 被跳过
     expect((res.skipped as Record<string, string>)[search.id]).toBe('当日预算已分完');
-    failTrigger = true; xRan.length = 0;
-    const res2 = await pipeline.collectSources([ownAcct, acct]);
-    expect(xRan).toEqual([[ownAcct.id, acct.id]]);
-    expect(res2.x_accounts_fallback).toEqual([acct.id]);
-    // 同一轮里先失败后成功：健康状态按最后的结果算，不记成失败
-    const { sourceOutcomes } = await import('../src/analytics/analytics.service');
-    expect(sourceOutcomes(res2).filter(([id]) => id === acct.id).map(([, err]) => err)).toEqual(['Bright Data trigger 500', null]);
   });
 });

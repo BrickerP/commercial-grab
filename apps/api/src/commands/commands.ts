@@ -3,7 +3,6 @@ import { Command, CommandRunner, Option } from 'nest-commander';
 import type { LlmEffort, ProviderName } from '../llm/llm.service';
 import { ClickHouseService } from '../clickhouse/clickhouse.service';
 import { EvalService } from '../evals/eval.service';
-import { XService } from '../collectors/x.service';
 import { PipelineService } from '../tasks/pipeline.service';
 import { TopicsService } from '../topics/topics.service';
 
@@ -33,12 +32,6 @@ export class TopicsRefreshCommand extends CommandRunner {
   async run() { out({ refreshed: await this.topics.refresh() }); }
 }
 
-@Command({ name: 'counts', description: 'X 计数（不计费）' })
-export class CountsCommand extends CommandRunner {
-  constructor(private readonly x: XService) { super(); }
-  async run() { out(await this.x.counts()); }
-}
-
 @Command({ name: 'eval', arguments: '<what> [file]', description: '提示词评测：labels <enrich 文件名> / pairs <consolidate 文件名> / merge（去重复核）/ frag（线上碎片化）。选项 --provider --model --effort --batch --limit' })
 export class EvalCommand extends CommandRunner {
   constructor(private readonly ev: EvalService) { super(); }
@@ -57,4 +50,4 @@ export class EvalCommand extends CommandRunner {
   }
 }
 
-export const COMMANDS = [DdlCommand, RunCommand, TopicsRefreshCommand, CountsCommand, EvalCommand];
+export const COMMANDS = [DdlCommand, RunCommand, TopicsRefreshCommand, EvalCommand];

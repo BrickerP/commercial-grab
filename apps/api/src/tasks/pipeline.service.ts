@@ -1,15 +1,14 @@
 // 管线：采集 → 打标 → 归并 → 简报 → 复盘。每一步都是一条 tasks 记录；一个源挂了不影响其它源。
-// hourly：自家产品的 X 源 + 收 Bright Data 快照 + 打标 + 归并。
-// daily：全部每日源（X 搜索走 X 官方接口、X 官号走 Bright Data、HN、PH、更新页与订阅源）+ 打标 + 归并。
+// hourly：自家产品的源（X 提及与官号）+ 打标 + 归并。
+// daily：全部每日源（X 搜索与官号经 Glasser、HN、PH、更新页与订阅源）+ 打标 + 归并。
 // 每轮采集先问信源状态（sources/source-state.service）：失效的源跳过、付费源按当日额度抓。
-// reddit：Reddit 走免费 RSS，每分钟只能请求一次，一轮要跑半小时左右，所以单独成任务，不挡每日采集；入库后由下一轮 hourly 打标。
-// morning：收快照 + 打标 + 归并 + 话题去重 + 日报 + 近 7 天简报 + 复盘 + 重算信源状态与当日额度。
+// reddit：Reddit 经 Glasser 抓帖子（每天两轮），晚上那一轮顺带抓已判有用帖子的评论；单独成任务，入库后由下一轮 hourly 打标。
+// morning：打标 + 归并 + 话题去重 + 日报 + 近 7 天简报 + 复盘 + 重算信源状态与当日额度。
 import { PROMPT_VERSION } from '@medo-radar/shared';
 import { Injectable, Logger } from '@nestjs/common';
 import type { Source } from '@medo-radar/shared';
-import { BrightDataService } from '../collectors/brightdata.service';
 import { FreeSourcesService } from '../collectors/free-sources.service';
-import { RedditRssService, fallbackCap } from '../collectors/reddit-rss.service';
+import { RedditService } from '../collectors/reddit.service';
 import { XService } from '../collectors/x.service';
 import { DigestService } from '../digest/digest.service';
 import { LabelingService } from '../labeling/labeling.service';
@@ -27,7 +26,7 @@ import { TasksService } from './tasks.service';
 @Injectable()
 export class PipelineService {
   private readonly log = new Logger('pipeline');
-  constructor(private readonly tasks: TasksService, private readonly strategy: StrategyService, private readonly x: XService, private readonly bd: BrightDataService, private readonly free: FreeSourcesService, private readonly reddit: RedditRssService,
+  constructor(private readonly tasks: TasksService, private readonly strategy: StrategyService, private readonly x: XService, private readonly free: FreeSourcesService, private readonly reddit: RedditService,
     private readonly labeling: LabelingService, private readonly topics: TopicsService, private readonly digest: DigestService, private readonly review: ReviewService, private readonly llm: LlmService, private readonly store: StoreService, private readonly sourceState: SourceStateService, private readonly weekly: WeeklyService) {}
 
   private async step<T>(kind: string, trigger: string, input: unknown, fn: () => Promise<T>): Promise<T | { error: string }> {
@@ -42,40 +41,21 @@ export class PipelineService {
     const sources = plan.run;
     if (Object.keys(plan.skipped).length) res.skipped = plan.skipped;
     const has = (t: string) => sources.some((s) => s.type === t);
-    // X 官号走 Bright Data（自家产品的官号除外：它每小时抓，用 X 官方接口的帖子 id 游标）；触发失败的账号这一轮回退到 X 官方接口
-    const own = (await this.strategy.ownProduct())?.name ?? '';
-    const viaBd = Number((await this.strategy.budget()).x_accounts_via_bd ?? 1) > 0;
-    const bdAccounts = viaBd ? sources.filter((s) => s.type === 'x_account' && !(own && s.product === own)) : [];
-    let xApi = sources.filter((s) => (s.type === 'x_search' || s.type === 'x_account') && !bdAccounts.includes(s));
-    if (bdAccounts.length) {
-      const t = await safe(() => this.bd.triggerXAccounts(bdAccounts, plan.quota));
-      res.x_accounts = t;
-      const failed = 'error' in t ? bdAccounts : bdAccounts.filter((s) => ((t as Record<string, any>).failed_ids ?? []).includes(s.id));
-      if (failed.length) { xApi = [...xApi, ...failed]; res.x_accounts_fallback = failed.map((s) => s.id); }
-      if (Number((t as Record<string, any>).jobs ?? 0) > 0) res.x_accounts_collect = await safe(() => this.bd.waitAndCollect(undefined, 150, 25_000));   // 实测 20 秒左右就绪；没等到的由下一轮 hourly 收
-    }
-    if (xApi.length) res.x = await safe(() => this.x.runSources(xApi, undefined, plan.quota));
+    if (has('x_search') || has('x_account')) res.x = await safe(() => this.x.runSources(sources, undefined, plan.quota));
     if (has('hn_query')) res.hn = await safe(() => this.free.runHn(sources));
     if (has('producthunt')) res.producthunt = await safe(() => this.free.runProductHunt(sources.find((s) => s.type === 'producthunt')));
     if (has('changelog') || has('feed')) res.pages = await safe(() => this.free.runPages(sources));
     return res;
   }
 
-  /**
-   * Reddit：先走免费 RSS；RSS 已经连续 24 小时拿不到任何内容时，这一轮改由 Bright Data 兜底
-   * （条数上限按各源近 7 天的真实新帖量给，快照由 hourly 的 bd_collect 收）。comments=true 的那一轮顺带抓评论。
-   */
-  async collectReddit(sources: Source[], comments: boolean): Promise<Record<string, unknown>> {
+  /** Reddit：每个源一次请求抓最新帖；comments=true 的那一轮顺带抓评论。按信源状态筛（失效跳过、降频的没轮到跳过）。 */
+  async collectReddit(sources: Source[], comments: boolean, opts: { force?: boolean } = {}): Promise<Record<string, unknown>> {
     const reddit = sources.filter((s) => s.type === 'reddit_subreddit' || s.type === 'reddit_keyword');
     if (!reddit.length) return { skipped: 'no reddit source' };
-    const res: Record<string, unknown> = { rss: await safe(() => this.reddit.runPosts(reddit)) };
-    if (await this.reddit.rssDown()) {
-      const daily = await this.reddit.dailyNew();
-      const caps = Object.fromEntries(reddit.map((s) => [s.id, fallbackCap(daily[s.id], s.cap)]));
-      res.fallback = 'brightdata';
-      res.reddit_trigger = await safe(() => this.bd.triggerRedditPosts(reddit, undefined, caps));
-      if (comments) res.reddit_comments = await safe(() => this.bd.triggerRedditComments());
-    } else if (comments) res.reddit_comments = await safe(() => this.reddit.runComments());
+    const plan = await this.sourceState.plan(reddit, new Date(), opts.force);
+    const res: Record<string, unknown> = { posts: await safe(() => this.reddit.runPosts(plan.run)) };
+    if (Object.keys(plan.skipped).length) res.skipped = plan.skipped;
+    if (comments) res.reddit_comments = await safe(() => this.reddit.runComments());
     return res;
   }
 
@@ -105,9 +85,7 @@ export class PipelineService {
     await this.seedOnce();   // 启动时没补成（库抖了一下）就在这里再试：打标要用上补齐后的名单；补过了只多读一次状态
     out.collect = await this.step('collect_hourly', trigger, {}, async () => {
       const sources = await this.strategy.sources(true, 'hourly');
-      const r = await this.collectSources(sources);
-      r.bd_collect = await safe(() => this.bd.collect());
-      return r;
+      return this.collectSources(sources);
     });
     out.label = await this.step('label', trigger, {}, () => this.labeling.labelPending());
     out.cluster = await this.step('cluster', trigger, {}, () => this.topics.clusterPending());
@@ -131,8 +109,6 @@ export class PipelineService {
     const out: Record<string, unknown> = {};
     await this.syncLlmPrice();
     await this.seedOnce();   // 启动时没补成（库抖了一下）就在这里再试：打标要用上补齐后的名单；补过了只多读一次状态
-    // 早上先把夜里到的快照收掉再写简报
-    out.collect = await this.step('collect_hourly', trigger, { morning: true }, async () => ({ bd_collect: await safe(() => this.bd.collect()) }));
     out.label = await this.step('label', trigger, {}, () => this.labeling.labelPending());
     out.cluster = await this.step('cluster', trigger, {}, () => this.topics.clusterPending());
     out.consolidate = await this.step('consolidate', trigger, {}, () => this.topics.consolidate()); // 写简报前先把重复话题并掉，简报里的计数才有意义
@@ -153,7 +129,7 @@ export class PipelineService {
     await this.seedOnce();   // 启动时没补成（库抖了一下）就在这里再试：打标要用上补齐后的名单；补过了只多读一次状态
     const run = <T>(fn: () => Promise<T>) => this.tasks.run(kind, trigger, params, fn, opts);
     switch (kind) {
-      case 'collect_hourly': return run(async () => { const r = await this.collectSources(await this.strategy.sources(true, 'hourly')); r.bd_collect = await safe(() => this.bd.collect()); return r; });
+      case 'collect_hourly': return run(async () => this.collectSources(await this.strategy.sources(true, 'hourly')));
       case 'collect_daily': return run(async () => {
         const all = await this.strategy.sources(true, 'daily');
         const sources = params.source_id ? all.filter((s) => s.id === params.source_id) : params.type ? all.filter((s) => s.type === params.type) : all;
@@ -161,7 +137,7 @@ export class PipelineService {
       });
       case 'collect_reddit': return run(async () => {
         const all = await this.strategy.sources();
-        return this.collectReddit(params.source_id ? all.filter((s) => s.id === params.source_id) : all, Boolean(params.comments ?? true));
+        return this.collectReddit(params.source_id ? all.filter((s) => s.id === params.source_id) : all, Boolean(params.comments ?? true), { force: Boolean(params.source_id || params.force) });
       });
       case 'label': return run(() => (params.missed ? this.labeling.relabelMissed(params.days ? Number(params.days) : undefined) : this.labeling.labelPending(params.max_batches ? Number(params.max_batches) : undefined)));   // missed：把近几天模型漏判的补判一遍
       case 'cluster': return run(() => this.topics.clusterPending('agent:cluster', params.max_batches ? Number(params.max_batches) : 40));
@@ -201,15 +177,13 @@ export class PipelineService {
     }
   }
 
-  /** 试抓一个信息源（不写库）。X 的两类源试抓都走 X 官方接口，按接口实际返回的条数计费并记到 usage（source 固定 sample）；其余类型试抓不花钱。 */
+  /** 试抓一个信息源（不写库）。X 与 Reddit 经 Glasser，花费记到 usage（source 固定 sample）；其余类型试抓不花钱。 */
   async sampleSource(s: Source, cap = 10): Promise<Mention[]> {
-    if (s.type === 'x_search' || s.type === 'x_account') {
-      const [items, billed] = await this.x.sample(s, cap);
-      const b = await this.strategy.budget();
-      await this.store.recordUsage('x_api', 'sample', s.product, billed, 0, `sample-${Date.now().toString(36)}`, billed * Number(b.x_price_per_post), '');
+    if (s.type === 'x_search' || s.type === 'x_account' || s.type === 'reddit_subreddit' || s.type === 'reddit_keyword') {
+      const [items, charge] = s.type.startsWith('x_') ? await this.x.sample(s, cap) : await this.reddit.sample(s, cap);
+      await this.store.recordUsage('glasser', 'sample', s.product, items.length, 0, `sample-${Date.now().toString(36)}`, charge, '');
       return items;
     }
-    if (s.type === 'reddit_subreddit' || s.type === 'reddit_keyword') return this.reddit.sample(s, cap);
     return this.free.sample(s, cap);
   }
 }

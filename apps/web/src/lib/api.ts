@@ -1,5 +1,5 @@
 // MeDo 雷达 前端数据层：所有请求走同源 /api，写接口带 cookie。类型与枚举来自 @medo-radar/shared。
-import type { AuditReport, Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Product, Proposal, QualityDrift, Report, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Task, Topic, Track, WeeklyDoc, WeeklyMeta } from '@medo-radar/shared';
+import type { ApiKeyView, ApiScope, AuditReport, Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Product, Proposal, QualityDrift, Report, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Task, Topic, Track, WeeklyDoc, WeeklyMeta } from '@medo-radar/shared';
 export type { Track, SourceHealth, SourceState, Brief, Budget, Change, Feedback, FeedbackKind, Highlight, Mention, Product, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic, WeeklyDoc, WeeklyMeta };
 
 export class ApiError extends Error { status: number; constructor(status: number, msg: string) { super(msg); this.status = status; } }
@@ -23,7 +23,9 @@ export type StrategyView = {
   /** 每个源的运行状态（健康、质量分、付费源的当日额度），每天早上重算一次 */
   source_states?: Record<string, SourceState>;
   /** 今天竞品与领域在两个付费方上已经花的钱，只对管理员返回 */
-  day_spend?: { x_api: number; brightdata: number } | null;
+  day_spend?: { glasser: number } | null;
+  /** Glasser 账户可用余额（美元），只给管理员；查不到时为 null */
+  glasser_balance?: number | null;
   /** 采集步骤级的报错（不属于任何单个源），只对管理员返回 */
   pipeline_errors?: { step: string; failed_runs: number; last_error: string; last_error_at: string; failing_now: boolean }[];
 };
@@ -56,6 +58,9 @@ export const api = {
   createProposal: (b: { title: string; reason?: string; evidence?: string; changes: Change[] }) => post<{ ok: boolean; proposal_id: string }>('/api/admin/proposals', b),
   decide: (proposal_id: string, decision: 'approve' | 'reject', note = '') => post<{ ok: boolean; status: string; version?: number }>('/api/admin/proposals/decide', { proposal_id, decision, note }),
   override: (b: { platform: string; external_id: string; field: string; value: string }) => post<{ ok: boolean }>('/api/admin/overrides', b),
+  apiKeys: () => call<{ data: ApiKeyView[] }>('/api/admin/api-keys'),
+  createApiKey: (b: { name: string; owner: string; scopes: ApiScope[]; expires_days: number; note: string }) => post<{ key: string; data: ApiKeyView }>('/api/admin/api-keys', b),
+  revokeApiKey: (keyId: string) => post<{ data: ApiKeyView }>(`/api/admin/api-keys/${encodeURIComponent(keyId)}/revoke`),
   updateTopic: (b: { topic_id: string; title?: string; status?: string; status_reason?: string; description?: string; merge_into?: string }) => post<{ ok: boolean; topic: Topic }>('/api/admin/topics', b),
   runTask: (kind: string, params: Record<string, unknown> = {}) => post<{ run_id: string; output: unknown }>('/api/admin/tasks/run', { kind, params }),
 };

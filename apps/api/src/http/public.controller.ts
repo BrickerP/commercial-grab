@@ -3,6 +3,7 @@ import { BadRequestException, Body, Controller, Get, HttpCode, HttpException, Ht
 import { FeedbackSchema, PROMPT_VERSION, SIGNAL_TYPES, TOPIC_KINDS, type FeedbackKind } from '@medo-radar/shared';
 import type { Request } from 'express';
 import { RateLimiter } from '../common/rate-limit';
+import { GlasserService } from '../collectors/glasser';
 import { FeedbackService } from '../feedback/feedback.service';
 import { AnalyticsService, type Range } from '../analytics/analytics.service';
 import { DigestService } from '../digest/digest.service';
@@ -32,7 +33,7 @@ export class PublicController {
   private readonly perIp = new RateLimiter(5, 3600_000);
   private readonly global = new RateLimiter(300, 86400_000);
   constructor(private readonly analytics: AnalyticsService, private readonly strategy: StrategyService, private readonly store: StoreService, private readonly topics: TopicsService,
-    private readonly digest: DigestService, private readonly tasks: TasksService, private readonly session: SessionService, private readonly feedback: FeedbackService, private readonly sourceState: SourceStateService) {}
+    private readonly digest: DigestService, private readonly tasks: TasksService, private readonly session: SessionService, private readonly feedback: FeedbackService, private readonly sourceState: SourceStateService, private readonly glasser: GlasserService) {}
   private isAdmin(req: Request): boolean { return Boolean(this.session.verify((req as Request & { cookies?: Record<string, string> }).cookies?.radar_session)); }
 
   @Get('health')
@@ -100,7 +101,8 @@ export class PublicController {
     const own = s.products.find((p) => p.is_own)?.name ?? '';
     // 访客只看健康与质量：报错原文、花费、额度和额度说明（里面有预算信息）只给管理员
     return { source_states: admin ? states : Object.fromEntries(Object.entries(states).map(([k, v]) => [k, { ...v, cost_usd: 0, last_error: '', quota: -1, cadence_days: 1, slow_since: '', note: '' }])),
-      day_spend: admin ? { x_api: Math.round((await this.store.daySpend('x_api', own)) * 1000) / 1000, brightdata: Math.round((await this.store.daySpend('brightdata')) * 1000) / 1000 } : null,
+      day_spend: admin ? { glasser: Math.round((await this.store.daySpend('glasser', own)) * 1000) / 1000 } : null,
+      glasser_balance: admin ? await this.glasser.balance() : null,
       products: s.products, sources: s.sources, budget: admin ? s.budget : {}, prompts: await this.strategy.promptsView(), signal_types: SIGNAL_TYPES, prompt_version: PROMPT_VERSION,
       versions: (await this.strategy.versions(30)).map((v) => (admin ? v : { ...v, created_by: maskActor(v.created_by) })), source_stats: admin ? stats : Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, { ...v, cost: 0, cost_per_useful: undefined, last_error: v.last_error ? '（报错原文只对管理员显示）' : '' }])),
       month_spend: admin ? Math.round((await this.store.monthSpend()) * 100) / 100 : 0,

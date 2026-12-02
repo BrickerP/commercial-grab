@@ -47,14 +47,11 @@ export const MAX_CADENCE_DAYS = 6;
 
 export type PaidSource = {
   id: string; provider: string; own: boolean; unitPrice: number;
-  /**
-   * 一次请求最少要付几条的钱：X 官方接口的 max_results 最小是 10，要 3 条也按 10 条计费，
-   * 所以额度不能比它小 —— 小了就是付 10 条的钱只留 3 条。Bright Data 按最小一档算。
-   */
+  /** 一次请求最少要付几条的钱：Glasser 按页计费，额度不能比一页小 —— 小了就是付一页的钱只留几条。 */
   minBatch: number;
   /**
-   * 按实际返回的条数计费（Bright Data）：额度只是上限，发帖少的官号给 10 条额度也只付它真发的那一两条。
-   * 估算当日花费时按「近 7 天日均 × 1.3 + 2」算，不按额度算 —— 按额度算时约 50 个官号的估算是实际的 9 倍，全被缩到 5 条。
+   * 按实际返回的条数计费：额度只是上限，估算当日花费时按「近 7 天日均 × 1.3 + 2」算，不按额度算。
+   * 现在的服务商都按页计费，这个开关留给以后按条计费的数据源。
    */
   perItemBilling?: boolean;
   /** 近 7 天日均新入库条数；undefined = 还没跑过 */

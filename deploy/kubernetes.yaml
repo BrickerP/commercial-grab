@@ -23,7 +23,7 @@ metadata:
   namespace: metabase
   labels: { app.kubernetes.io/name: medo-radar }
   annotations:
-    # 「试抓」Reddit 源要同步等 Bright Data 快照（2～3 分钟），放到 600s；手动任务已改为后台跑不受此限
+    # 「试抓」要同步等采集服务商返回（Glasser 慢的时候一两分钟），放到 600s；手动任务是后台跑的，不受此限
     nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "600"
     nginx.ingress.kubernetes.io/proxy-body-size: "8m"
@@ -34,6 +34,33 @@ spec:
       http:
         paths:
           - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: medo-radar
+                port: { number: 80 }
+---
+# 对外 API 的公网入口：只转发 /v1（网页、管理接口不暴露）。公网调用一律要 API Key，鉴权与限流在应用里做。
+# Route53：radar-api.dev.medo.dev 加一条 A 别名记录，指向 nginx-public 的负载均衡（TLS 在负载均衡上终止）。
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: medo-radar-api-public
+  namespace: metabase
+  labels: { app.kubernetes.io/name: medo-radar }
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "60"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "60"
+    nginx.ingress.kubernetes.io/proxy-body-size: "64k"
+    # 控制器开着 use-forwarded-headers，客户端带的 X-Forwarded-Host 会变成发给后端的 Host；这里钉死，应用才能可靠地认出「从公网入口进来」（匿名只放办公网主机名）
+    nginx.ingress.kubernetes.io/upstream-vhost: radar-api.dev.medo.dev
+spec:
+  ingressClassName: nginx-public
+  rules:
+    - host: radar-api.dev.medo.dev
+      http:
+        paths:
+          - path: /v1
             pathType: Prefix
             backend:
               service:

@@ -11,3 +11,4 @@ dist-cjs/
 build-cache/
 output/
 apps/api/evals/out/
+__pycache__/

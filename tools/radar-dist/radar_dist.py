@@ -2,7 +2,7 @@
 """
 MeDo 雷达简报分发：把雷达已经生成好的日报写进 KU，再往如流群推一条要点；每周三另推一条周报（网页链接 + HTML 下载链接）。
 
-在开发机上跑：雷达所在的 AWS 集群访问不到 KU，雷达网页又挂了登录，所以这里直接用只读账号读 ClickHouse 里的简报，
+在开发机上跑：雷达所在的 AWS 集群访问不到 KU，所以这里经雷达的只读数据 API（公网入口 + API Key）读已经生成好的简报，
 不调模型、不改雷达的数据。KU 用 ku-doc-manage 的 CLI，如流用电子小 MeDo（原名电子林师傅）这个如流应用的身份发消息。
 
   radar_dist.py run [--day YYYY-MM-DD] [--force]   定时任务入口：缺什么补什么，已经做过的跳过
@@ -11,7 +11,6 @@ MeDo 雷达简报分发：把雷达已经生成好的日报写进 KU，再往如
 --day 是北京时间的「今天」：日报统计的是前一天；周三另推上周三到本周二的周报（雷达网页「周报」页，正文是模型写的 HTML，只在雷达里存，不写 KU）。
 """
 import argparse
-import base64
 import datetime as dt
 import hashlib
 import json
@@ -21,6 +20,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -41,6 +41,7 @@ DEFAULTS = {
     "KU_LATEST_DAILY": "98ZhEg3m9c2QHF",
     "KU_ARCHIVE_DAILY": "Itn2b41sZ_qrRd",
     "RADAR_URL": "https://radar.dev.medo.dev",
+    "RADAR_API_URL": "https://radar-api.dev.medo.dev",
     "GROUP_ID": "12912940",
     "ADMIN": "zhangbaolin",
     "PUSH_AFTER": "09:00",
@@ -68,36 +69,45 @@ def load_env(path):
 def settings():
     s = dict(DEFAULTS)
     s.update(load_env(CONFIG / "dist.env"))
-    s.update(load_env(CONFIG / "reader.env"))
+    s.update(load_env(CONFIG / "api.env"))   # MEDO_RADAR_API_KEY=rdr_…（只读 Key，600）
     return s
 
 
-# ---------- ClickHouse（只读账号） ----------
-def ch(cfg, sql):
-    url = f"https://{cfg['MEDO_RADAR_CH_HOST']}:{cfg.get('MEDO_RADAR_CH_PORT', '8443')}/?database={cfg.get('MEDO_RADAR_CH_DB', 'medo_radar')}"
-    auth = base64.b64encode(f"{cfg['MEDO_RADAR_CH_USER']}:{cfg['MEDO_RADAR_CH_PASS']}".encode()).decode()
-    req = urllib.request.Request(url, data=(sql + " FORMAT JSONEachRow").encode(), headers={"Authorization": "Basic " + auth})
+# ---------- 雷达数据 API（只读 Key） ----------
+def api(cfg, path, params=None):
+    """GET /v1/…；404 返回 None。Key 在 ~/.config/medo-radar/api.env，不打印。"""
+    if not cfg.get("MEDO_RADAR_API_KEY"):
+        raise RuntimeError("缺 MEDO_RADAR_API_KEY：向雷达管理员要一把只读 Key，写进 ~/.config/medo-radar/api.env（chmod 600）")
+    url = cfg["RADAR_API_URL"].rstrip("/") + path + ("?" + urllib.parse.urlencode(params) if params else "")
+    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + cfg["MEDO_RADAR_API_KEY"], "Accept": "application/json", "User-Agent": "medo-radar-dist/2"})
     last = None
-    for i in range(3):   # ClickHouse Cloud 偶发 TLS 握手失败，重试即可
+    for i in range(3):
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
-                return [json.loads(x) for x in r.read().decode().splitlines() if x.strip()]
+                return json.loads(r.read().decode())
         except urllib.error.HTTPError as e:
-            raise RuntimeError(f"ClickHouse {e.code}: {e.read().decode()[:300]}") from None
+            if e.code == 404:
+                return None
+            body = e.read().decode(errors="replace")[:300]
+            if e.code in (429, 502, 503, 504) and i < 2:
+                last = f"HTTP {e.code}"
+                time.sleep(3 * (i + 1))
+                continue
+            raise RuntimeError(f"雷达 API {e.code}: {body}") from None
         except OSError as e:
             last = e
             time.sleep(3 * (i + 1))
-    raise RuntimeError(f"ClickHouse 连不上：{last}")
+    raise RuntimeError(f"雷达 API 连不上：{last}")
 
 
 def report(cfg, kind, period_start):
-    rows = ch(cfg, f"""SELECT report_type, period_start, argMax(period_end, built_at) AS period_end, argMax(summary_md, built_at) AS summary_md,
-        argMax(stats, built_at) AS stats, max(built_at) AS built_last FROM reports_public
-        WHERE report_type = '{kind}' AND period_start = '{period_start}' GROUP BY report_type, period_start""")
-    if not rows or not rows[0]["summary_md"].strip():
+    data = api(cfg, "/v1/reports", {"type": kind, "day": period_start, "limit": 1}) or {}
+    rows = data.get("data") or []
+    if not rows or not (rows[0].get("summary_md") or "").strip():
         return None
     r = rows[0]
-    r["stats"] = json.loads(r["stats"]) if isinstance(r["stats"], str) else r["stats"]
+    r["report_type"] = r.get("type", kind)
+    r["stats"] = r["stats"] if isinstance(r.get("stats"), dict) else json.loads(r.get("stats") or "{}")
     return r
 
 
@@ -109,10 +119,10 @@ def periods(day):
 
 
 def weekly_report(cfg, week_start):
-    """雷达周报的最新版（只读账号读 weekly_reports；不取正文，推送只要标题、一句话和统计范围）。"""
-    rows = ch(cfg, f"""SELECT doc_id, title, headline, period_start, period_end, version FROM weekly_reports
-        WHERE doc_id = 'w-{week_start}' ORDER BY version DESC LIMIT 1""")
-    return rows[0] if rows and rows[0]["headline"].strip() else None
+    """雷达周报的最新版（推送只要标题、一句话和统计范围）。"""
+    data = api(cfg, f"/v1/weekly/w-{week_start}")
+    w = (data or {}).get("data")
+    return w if w and (w.get("headline") or "").strip() else None
 
 
 def cn_date(s):
@@ -122,19 +132,15 @@ def cn_date(s):
 
 # ---------- 渲染 ----------
 def topic_links(cfg, ids):
-    """话题要点在雷达网页上要登录才看得到：KU 和群里改成链到这个话题最有代表性的那条原文，并带上条数与人数。"""
-    if not ids:
-        return {}
-    inlist = ",".join("'" + re.sub(r"[^A-Za-z0-9_-]", "", i) + "'" for i in ids)
-    rows = ch(cfg, f"""SELECT t.topic_id AS topic_id, t.title AS title, t.c AS c, t.p AS p, m.url AS url FROM
-        (SELECT topic_id, if(argMax(title_override, updated_at) != '', argMax(title_override, updated_at), argMax(title, updated_at)) AS title,
-                argMax(mention_count, updated_at) AS c, argMax(author_count, updated_at) AS p, arrayElement(argMax(sample_ids, updated_at), 1) AS s
-         FROM topics WHERE topic_id IN ({inlist}) GROUP BY topic_id) AS t
-        LEFT JOIN (SELECT concat(platform, ':', external_id) AS k, any(url) AS url FROM mentions
-                   WHERE (platform, external_id) IN (SELECT splitByChar(':', s)[1], substring(s, position(s, ':') + 1) FROM
-                     (SELECT arrayElement(argMax(sample_ids, updated_at), 1) AS s FROM topics WHERE topic_id IN ({inlist}) GROUP BY topic_id)) GROUP BY k) AS m
-        ON m.k = t.s""")
-    return {r["topic_id"]: r for r in rows}
+    """话题要点在雷达网页上要登录才看得到：KU 和群里改成链到这个话题最有代表性的那条原文，并带上条数与人数（话题全量累计）。"""
+    out = {}
+    for tid in dict.fromkeys(ids):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", tid):
+            continue
+        t = (api(cfg, f"/v1/topics/{tid}", {"limit": 1}) or {}).get("data")
+        if t:
+            out[tid] = {"topic_id": tid, "title": t["title"], "c": t["total"], "p": t["total_people"], "url": t.get("sample_url") or ""}
+    return out
 
 
 def highlight_lines(cfg, stats, md_link):

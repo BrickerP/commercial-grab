@@ -99,7 +99,8 @@ function SourcesTab({ s, admin }: { s: StrategyView; admin: boolean }) {
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <Select label="类型" value={filter} onChange={setFilter} options={[{ value: '', label: `全部类型（${rows.length}）` }, ...SOURCE_TYPES.map((t) => ({ value: t, label: `${SOURCE_TYPE_LABEL[t]}（${rows.filter((r) => r.type === t).length}）` }))]} />
         <Select label="状态" value={health} onChange={setHealth} options={[{ value: '', label: '全部状态' }, ...SOURCE_HEALTH.map((h) => ({ value: h, label: `${SOURCE_HEALTH_LABEL[h]}（${healthCount(h)}）` }))]} />
-        <span className="text-sm text-fg-tertiary">启用 {totals.enabled}{admin && ` · 近 7 天花费 ${fmtUsd(totals.cost)}`}{admin && s.day_spend && ` · 今天 X ${fmtUsd(s.day_spend.x_api)} / ${fmtUsd(Number(s.budget.x_daily_usd ?? 0))}，Bright Data ${fmtUsd(s.day_spend.brightdata)} / ${fmtUsd(Number(s.budget.bd_daily_usd ?? 0))}`}</span>
+        <span className="text-sm text-fg-tertiary">启用 {totals.enabled}{admin && ` · 近 7 天花费 ${fmtUsd(totals.cost)}`}{admin && s.day_spend && ` · 今天 Glasser ${fmtUsd(s.day_spend.glasser)} / ${fmtUsd(Number(s.budget.glasser_daily_usd ?? 0))}`}</span>
+        {admin && s.glasser_balance != null && <span className={`text-sm ${s.glasser_balance < Number(s.budget.glasser_low_balance_usd ?? 0) ? 'font-semibold text-danger' : 'text-fg-tertiary'}`}>Glasser 余额 {fmtUsd(s.glasser_balance)}{s.glasser_balance < Number(s.budget.glasser_low_balance_usd ?? 0) ? '（低于提醒线，请充值）' : ''}</span>}
         {admin && <button type="button" className="btn-secondary btn-sm ml-auto" onClick={() => setEditing({ isNew: true, draft: { id: `src-${Date.now().toString(36)}`, type: 'changelog', name: '', enabled: true, params: {}, product: '', cap: 10, schedule: 'daily', note: '', added_by: '', added_at: new Date().toISOString().slice(0, 10) } })}>+ 新增信息源</button>}
       </div>
       <div className="overflow-x-auto rounded-xl border border-border-l1">
@@ -136,7 +137,7 @@ function SourcesTab({ s, admin }: { s: StrategyView; admin: boolean }) {
       )}
       {test && (
         <Modal title={`试抓：${test.s.name || paramOf(test.s)}`} onClose={() => setTest(null)}>
-          {test.loading ? <p className="text-sm text-fg-secondary">抓取中…Reddit 源要等快照就绪，约 2～3 分钟。</p> : test.error ? <ErrorBox error={test.error} /> : test.items?.length ? (
+          {test.loading ? <p className="text-sm text-fg-secondary">抓取中…付费源经 Glasser 抓取，通常几秒到一分钟。</p> : test.error ? <ErrorBox error={test.error} /> : test.items?.length ? (
             <ul className="space-y-3">{test.items.map((it, i) => <li key={i} className="rounded-lg bg-surface-l1 p-3 text-sm"><a href={it.url} target="_blank" rel="noopener noreferrer" className="font-medium hover:underline">{it.title || (it.text ?? '').slice(0, 80)}</a><p className="mt-1 text-fg-secondary line-clamp-2">{it.text}</p><p className="mt-1 text-xs text-fg-quaternary">{it.author} {it.community && `· ${it.community}`}</p></li>)}</ul>
           ) : <Empty text="没抓到内容，检查参数" />}
         </Modal>
@@ -212,7 +213,7 @@ function PromptsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
 }
 
 // ---------- 预算 ----------
-const BUDGET_LABEL: Record<string, string> = { monthly_cap_usd: '每月总预算（美元）', competitor_stop_usd: '停止非自家采集的线（美元）', x_daily_usd: 'X 官方接口每日预算（美元，不含自家产品）', bd_daily_usd: 'Bright Data 每日预算（美元）', x_accounts_via_bd: 'X 官号走 Bright Data（1 是 / 0 回到 X 官方接口）', x_price_per_post: 'X 每条价格', bd_price_per_1k: 'Bright Data 每千条价格', llm_in_per_1m: '模型输入价 / 百万 token', llm_out_per_1m: '模型输出价 / 百万 token', reddit_comment_posts_per_day: '每天抓评论的帖子数', label_batch: '每批打标条数', label_max_batches_per_run: '每轮最多批数', label_concurrency: '打标并发批数', label_gap_ms: '打标批间隔（毫秒）' };
+const BUDGET_LABEL: Record<string, string> = { monthly_cap_usd: '每月总预算（美元）', competitor_stop_usd: '停止非自家采集的线（美元）', glasser_daily_usd: 'Glasser 每日预算（美元，不含自家产品）', glasser_price_per_item: 'Glasser 估算单价（美元 / 条，只用于分额度）', glasser_low_balance_usd: 'Glasser 余额提醒线（美元）', llm_cache_in_per_1m: '模型缓存输入价 / 百万 token', llm_in_per_1m: '模型输入价 / 百万 token', llm_out_per_1m: '模型输出价 / 百万 token', reddit_comment_posts_per_day: '每天抓评论的帖子数', label_batch: '每批打标条数', label_max_batches_per_run: '每轮最多批数', label_concurrency: '打标并发批数', label_gap_ms: '打标批间隔（毫秒）' };
 function BudgetTab({ s, admin }: { s: StrategyView; admin: boolean }) {
   const [b, setB] = useState(s.budget);
   const mut = useSave('budget');
@@ -222,7 +223,7 @@ function BudgetTab({ s, admin }: { s: StrategyView; admin: boolean }) {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {Object.keys(b).map((k) => <label key={k} className="text-sm text-fg-tertiary">{BUDGET_LABEL[k] ?? k}<input className="input mt-1" type="number" step="any" value={b[k]} disabled={!admin} onChange={(e) => setB({ ...b, [k]: Number(e.target.value) })} /></label>)}
       </div>
-      <p className="mt-3 text-sm text-fg-secondary">本月已花 {fmtUsd(s.month_spend)}。付费源每天抓多少条由系统按两个「每日预算」和各源的真实新增量、单条有用内容成本来分；到「停止线」后只跑自家产品的付费源，到「每月总预算」后连打标也停。</p>
+      <p className="mt-3 text-sm text-fg-secondary">本月已花 {fmtUsd(s.month_spend)}。付费源（X 与 Reddit，经 Glasser）每天抓多少条由系统按「Glasser 每日预算」和各源的真实新增量、单条有用内容成本来分；到「停止线」后只跑自家产品的付费源，到「每月总预算」后连打标也停。</p>
       {admin && <SaveBar mut={mut} dirty={dirty} onSave={(reason) => mut.mutate({ value: b, reason })} />}
     </div>
   );

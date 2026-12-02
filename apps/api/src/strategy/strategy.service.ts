@@ -85,7 +85,7 @@ export class StrategyService {
       await this.initOnce;
       return s;
     }
-    const s: Strategy = { products: withTrackDefaults(got.products), sources: got.sources, budget: { ...DEFAULT_BUDGET, ...got.budget }, prompts: got.prompts ?? {} };
+    const s: Strategy = { products: withTrackDefaults(got.products), sources: got.sources, budget: knownBudget(got.budget), prompts: got.prompts ?? {} };
     this.cache = { at: Date.now(), s };
     return s;
   }
@@ -143,7 +143,12 @@ export class StrategyService {
       for (const s of v) { const err = validateSource(s); if (err) throw new Error(`${s.id}: ${err}`); }
       return v;
     }
-    if (key === 'budget') return z.record(z.string(), z.number()).parse(value);
+    if (key === 'budget') {
+      const v = z.record(z.string(), z.number()).parse(value);
+      const unknown = Object.keys(v).filter((k) => !Object.hasOwn(DEFAULT_BUDGET, k));
+      if (unknown.length) throw new Error(`预算里没有这些项：${unknown.join('、')}`);
+      return v;
+    }
     if (key === 'prompts') {
       const v = z.partialRecord(z.enum(PROMPT_NAMES), z.string().max(20000)).parse(value);
       if (v.enrich && !v.enrich.includes('{{PRODUCTS}}')) throw new Error('enrich 提示词必须包含 {{PRODUCTS}} 占位符');
@@ -206,7 +211,7 @@ export class StrategyService {
   }
   async rollback(version: number, by: string, reason = ''): Promise<number> {
     const s = await this.snapshot(version);
-    return this.writeAll(by, async () => ({ next: { ...s, budget: { ...DEFAULT_BUDGET, ...s.budget }, prompts: s.prompts ?? {} }, keys: STRATEGY_KEYS, reason: reason || `回滚到第 ${version} 版` }));
+    return this.writeAll(by, async () => ({ next: { ...s, budget: knownBudget(s.budget), prompts: s.prompts ?? {} }, keys: STRATEGY_KEYS, reason: reason || `回滚到第 ${version} 版` }));
   }
 
   /**
@@ -236,6 +241,7 @@ export class StrategyService {
       keys.add(c.key);
       if (c.key === 'budget') {
         if (!c.field) throw new Error('budget 改动需要 field');
+        if (!Object.hasOwn(DEFAULT_BUDGET, c.field)) throw new Error(`预算里没有 ${c.field}`);
         next.budget[c.field] = Number(c.value);
       } else if (c.key === 'prompts') {
         if (!c.field) throw new Error('prompts 改动需要 field');
@@ -355,4 +361,9 @@ export function toDate(v: string): Date {
 
 function newId(type: string): string {
   return `${type}-${Date.now().toString(36)}`;
+}
+
+/** 预算只认出厂默认里有的键：改版后废弃的键（旧服务商的单价与日预算）留在历史快照里，但不再出现在当前策略中。 */
+export function knownBudget(stored: Budget | undefined): Budget {
+  return Object.fromEntries(Object.entries(DEFAULT_BUDGET).map(([k, v]) => [k, Number.isFinite(Number(stored?.[k])) && stored?.[k] !== undefined ? Number(stored[k]) : v]));
 }

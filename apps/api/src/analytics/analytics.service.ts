@@ -219,8 +219,7 @@ export class AnalyticsService {
 
   /**
    * 近几天采集步骤级的报错，按步骤汇总；failing_now = 这个步骤最近一次执行还在报。
-   * 步骤不分流水线：每小时的 bd_collect 和每日的 reddit_collect 收的是同一批 Bright Data 快照，
-   * 每日那轮失败之后每小时那轮已经收成功，就不该还挂着报错等到第二天。
+   * 同一个步骤在不同流水线里跑（例如 x 在每小时和每日都有），按步骤名合并：最近一次执行成功了就不该还挂着报错。
    */
   async pipelineErrors(days = 7): Promise<{ step: string; failed_runs: number; last_error: string; last_error_at: string; failing_now: boolean }[]> {
     const runs = await this.db.query<Row>(`SELECT argMax(output, updated_at) AS output, min(started_at) AS started FROM ${this.d}.tasks
@@ -263,12 +262,10 @@ export function toDate(v: unknown): Date {
 
 /** 从采集任务输出里找出各信息源的报错：任意层级的 {sources: {<id>: {error}}}。 */
 /**
- * 采集步骤级的报错：不属于任何一个源的失败（例如 Bright Data 收快照时整批写库失败）。
+ * 采集步骤级的报错：不属于任何一个源的失败（例如整批写库失败）。
  * 它们以前只躺在任务输出里，没有页面会显示 —— 一次写库失败连续 38 小时没人发现就是这么来的。
  */
-/** 同一件事在两条流水线里的不同叫法，归到一个名字下。 */
-const STEP_ALIAS: Record<string, string> = { reddit_collect: 'bd_collect' };
-function stepName(path: string): string { const [head, ...rest] = path.split('.'); return [STEP_ALIAS[head] ?? head, ...rest].join('.'); }
+function stepName(path: string): string { return path; }
 
 export function stepErrors(o: unknown): [string, string][] {
   if (!o || typeof o !== 'object') return [];

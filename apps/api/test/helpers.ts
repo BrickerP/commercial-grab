@@ -6,6 +6,7 @@ import cookieParser from 'cookie-parser';
 import type { z } from 'zod';
 import { AppModule, CoreModule } from '../src/app.module';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
+import type { GlasserApi, GlasserRun } from '../src/collectors/glasser';
 import { LlmService, type LlmApi, type LlmOpts, type LlmResult } from '../src/llm/llm.service';
 import { TaskContext } from '../src/tasks/task-context';
 
@@ -64,3 +65,19 @@ export async function apiApp(dbName: string, llm?: FakeLlm): Promise<INestApplic
   await db.applyDdl();
   return app;
 }
+
+/** 假 Glasser：按「服务商 + 端点」交给 handler 决定返回什么；handler 抛错或返回 { http } 模拟失败。 */
+export class FakeGlasser implements GlasserApi {
+  calls: { provider: string; endpoint: string; input: Record<string, unknown> }[] = [];
+  constructor(public handler: (provider: string, endpoint: string, input: Record<string, unknown>) => unknown, public price = 0.0005) {}
+  async run(provider: string, endpoint: string, input: Record<string, unknown>): Promise<GlasserRun> {
+    this.calls.push({ provider, endpoint, input });
+    const out = this.handler(provider, endpoint, input) as { http?: number; charge?: number } | null;
+    if (out && typeof out === 'object' && 'http' in out && typeof out.http === 'number') {
+      return { id: `run${this.calls.length}`, provider, endpoint, status: 'COMPLETED', output: null, http: out.http, charge: out.charge ?? 0, error: 'provider error' };
+    }
+    return { id: `run${this.calls.length}`, provider, endpoint, status: 'COMPLETED', output: out, http: 200, charge: this.price, error: '' };
+  }
+}
+/** AnyAPI 的外层包装 */
+export const anyapi = (data: Record<string, unknown>) => ({ items: 1, output: { data, found: true }, provider: 'AnyAPI' });

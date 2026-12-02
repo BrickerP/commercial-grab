@@ -1,4 +1,4 @@
-// 运行配置：全部来自环境变量，本地开发用 ~/.config/medo-radar/credentials.env（不进仓库）。前缀 MEDO_RADAR_ 是本服务自己的配置，MEDO_CH_ / MEDO_X_ 等是共享凭据。
+// 运行配置：全部来自环境变量，本地开发用 ~/.config/medo-radar/credentials.env（不进仓库）。前缀 MEDO_RADAR_ 是本服务自己的配置，MEDO_CH_ / MEDO_GLASSER_ 是共享凭据。
 import { z } from 'zod';
 
 const bool = (d: boolean) => z.string().optional().transform((v) => (v === undefined || v === '' ? d : !['0', 'false', 'no'].includes(v.toLowerCase())));
@@ -11,8 +11,8 @@ export const ConfigSchema = z.object({
   MEDO_CH_USER: z.string().default(''),
   MEDO_CH_PASS: z.string().default(''),
   MEDO_CH_SECURE: bool(true),               // 本地 Docker 测试关 TLS
-  MEDO_X_BEARER: z.string().default(''),
-  MEDO_BRIGHTDATA_TOKEN: z.string().default(''),
+  // Glasser 数据 API：X、Reddit 等付费采集都经它走
+  MEDO_GLASSER_API_KEY: z.string().default(''),
   // LLM 主服务商：OpenAI 兼容中转，不收费；端点要带 /v1。key 为空就不用它，只走下面的 ZenMux
   MEDO_RADAR_OPENAI_API_KEY: z.string().default(''),
   MEDO_RADAR_OPENAI_ENDPOINT: z.string().default(''),
@@ -29,6 +29,12 @@ export const ConfigSchema = z.object({
   MEDO_RADAR_DDL_DIR: z.string().default(''),
   MEDO_RADAR_PROMPT_DIR: z.string().default(''),
   MEDO_RADAR_EVAL_DIR: z.string().default(''),
+  // 对外 API：办公网入口的主机名（逗号分隔），从这里进来的读请求可以不带 Key；公网入口的完整地址（文档与示例里用）
+  MEDO_RADAR_OFFICE_HOSTS: z.string().default('radar.dev.medo.dev'),
+  MEDO_RADAR_PUBLIC_API_URL: z.string().default('https://radar-api.dev.medo.dev'),
+  // SQL 接口用的只读账号：只授权了内容、标签、话题与去掉花费的报告，写不了库，也看不到花费与模型调用记录。不配就关掉 SQL 接口
+  MEDO_RADAR_READER_USER: z.string().default(''),
+  MEDO_RADAR_READER_PASS: z.string().default(''),
   MEDO_RADAR_SCHEDULER: bool(true),        // 进程内定时任务；本地开发 / 测试设 0
   MEDO_RADAR_AUTO_DDL: bool(true),         // 启动时执行幂等 DDL
   PORT: num(8080),

@@ -5,60 +5,112 @@ import { mention, type Mention } from './types';
 type Raw = Record<string, any>;
 const js = (v: unknown, n = 0) => { const s = JSON.stringify(v ?? {}); return n ? s.slice(0, n) : s; };
 
-// ---------- X 官方 API v2 ----------
-export function fromXTweet(t: Raw, users: Record<string, Raw>, brand: string, keyword: string, kind = 'mention', run = ''): Mention {
-  const u = users[t.author_id ?? ''] ?? {};
-  const pm = t.public_metrics ?? {};
-  const handle: string = u.username ?? '';
-  const ref = Array.isArray(t.referenced_tweets) && t.referenced_tweets.length ? String(t.referenced_tweets[0]?.id ?? '') : '';
-  return mention({
-    platform: 'x', external_id: String(t.id), kind, brand_hint: brand, keyword, author: handle, author_id: String(t.author_id ?? ''),
-    text: clip(t.text), url: `https://x.com/${handle || 'i'}/status/${t.id}`, lang: t.lang ?? '',
-    metrics: { likes: toInt(pm.like_count), replies: toInt(pm.reply_count), reposts: toInt(pm.retweet_count) + toInt(pm.quote_count),
-               views: toInt(pm.impression_count), followers: toInt(u.public_metrics?.followers_count) },
-    parent_id: ref, published_at: parseDate(t.created_at), raw: js(t), source_run: run,
+// ---------- Glasser：X ----------
+/**
+ * X 帖子的统一形状。AnyAPI（twitter.user_posts / twitter.search）与 ScrapeCreators（twitter/user-tweets）字段各不相同，先收成这一种再入库。
+ * 同一条帖子不管哪家抓回来，external_id 都是帖子 id，所以换服务商不会重复入库。
+ */
+export type XPost = {
+  id: string; text: string; url: string; lang: string; handle: string; authorId: string; createdAt: Date | null;
+  likes: number; replies: number; retweets: number; quotes: number; views: number; followers: number;
+  isReply: boolean; inReplyToId: string; inReplyToUserId: string; conversationId: string; isRetweet: boolean; isPinned: boolean;
+};
+const fromUnix = (v: unknown): Date | null => { const n = Number(v); return Number.isFinite(n) && n > 0 ? new Date(n * 1000) : null; };
+const dateOf = (v: unknown): Date | null => { const t = Date.parse(String(v ?? '')); return Number.isFinite(t) ? new Date(t) : null; };
+const isRt = (text: string) => /^RT @\w+:/.test(text);
+
+/** AnyAPI：user_posts 的列表在 data.tweets，search 的在 data.items；两边的计数字段名不一样（likes / likeCount）。 */
+export function xPostsFromAnyApi(data: Raw, fallbackHandle = ''): XPost[] {
+  const list: Raw[] = Array.isArray(data.tweets) ? data.tweets : Array.isArray(data.items) ? data.items : [];
+  return list.filter((t) => /^\d+$/.test(String(t.id ?? ''))).map((t) => {
+    const text = String(t.text ?? '');
+    const handle = String(t.authorHandle ?? t.authorUsername ?? fallbackHandle ?? '');
+    return {
+      id: String(t.id), text, url: String(t.url || `https://x.com/${handle || 'i'}/status/${t.id}`), lang: String(t.lang ?? ''), handle, authorId: String(t.authorId ?? ''),
+      createdAt: fromUnix(t.createdUtc), likes: toInt(t.likes ?? t.likeCount), replies: toInt(t.replies ?? t.replyCount), retweets: toInt(t.retweets ?? t.retweetCount),
+      quotes: toInt(t.quotes ?? t.quoteCount), views: toInt(t.views ?? t.viewCount), followers: toInt(t.authorFollowers),
+      isReply: Boolean(t.isReply), inReplyToId: String(t.inReplyToId ?? ''), inReplyToUserId: String(t.inReplyToUserId ?? ''), conversationId: String(t.conversationId ?? ''),
+      isRetweet: isRt(text), isPinned: Boolean(t.isPinned),
+    };
   });
 }
 
-// ---------- Bright Data ----------
-export function fromBdRedditPost(r: Raw, brand: string, keyword: string, run = ''): Mention | null {
-  const pid = r.post_id || redditId(r.url ?? '');
-  if (!pid) return null;
+/** ScrapeCreators 的 user-tweets：原样是 X 网页接口的 legacy 结构；它只给账号自己的时间线（不含回复别人的）。 */
+export function xPostsFromScrapeCreators(out: Raw, handle: string): XPost[] {
+  const list: Raw[] = Array.isArray(out.tweets) ? out.tweets : [];
+  return list.map((t) => {
+    const l: Raw = t.legacy ?? {};
+    const id = String(t.rest_id ?? l.id_str ?? '');
+    const text = String(l.full_text ?? '');
+    return {
+      id, text, url: String(t.url || `https://x.com/${handle}/status/${id}`), lang: String(l.lang ?? ''), handle, authorId: String(l.user_id_str ?? ''),
+      createdAt: dateOf(l.created_at), likes: toInt(l.favorite_count), replies: toInt(l.reply_count), retweets: toInt(l.retweet_count), quotes: toInt(l.quote_count),
+      views: toInt(t.views?.count), followers: 0, isReply: Boolean(l.in_reply_to_status_id_str), inReplyToId: String(l.in_reply_to_status_id_str ?? ''),
+      inReplyToUserId: String(l.in_reply_to_user_id_str ?? ''), conversationId: String(l.conversation_id_str ?? ''),
+      isRetweet: Boolean(l.retweeted_status_result || t.retweeted_status_result) || isRt(text), isPinned: false,
+    };
+  }).filter((p) => /^\d+$/.test(p.id));
+}
+
+export function fromXPost(p: XPost, brand: string, keyword: string, kind = 'mention', run = ''): Mention {
   return mention({
-    platform: 'reddit', external_id: String(pid), kind: 'longform', brand_hint: brand, keyword,
-    author: clip(r.user_posted, 200), title: clip(r.title, 500), text: clip(r.description || r.description_markdown), url: r.url ?? '',
-    community: clip(r.community_name, 200),
-    metrics: { upvotes: toInt(r.num_upvotes), comments: toInt(r.num_comments), community_members: toInt(r.community_members_num) },
-    published_at: parseDate(r.date_posted), raw: js(r), source_run: run,
+    platform: 'x', external_id: p.id, kind, brand_hint: brand, keyword, author: clip(p.handle, 200), author_id: p.authorId,
+    text: clip(p.text), url: p.url, lang: p.lang,
+    metrics: { likes: p.likes, replies: p.replies, reposts: p.retweets + p.quotes, views: p.views, followers: p.followers },
+    parent_id: p.inReplyToId, published_at: p.createdAt ?? new Date(), raw: js({ via: 'glasser', ...p }, 8000), source_run: run,
   });
 }
-export function fromBdRedditComment(r: Raw, brand: string, keyword: string, run = ''): Mention | null {
-  const cid = r.comment_id || redditCommentId(r.url ?? '');
-  if (!cid) return null;
+
+// ---------- Glasser：Reddit ----------
+export type RedditPost = { id: string; title: string; text: string; author: string; subreddit: string; url: string; link: string; createdAt: Date | null; score: number; comments: number };
+export type RedditComment = { id: string; postId: string; text: string; author: string; url: string; createdAt: Date | null; score: number };
+const bare = (id: unknown) => String(id ?? '').replace(/^t[13]_/, '');
+const permalinkUrl = (p: unknown, sub: string, id: string) => (p ? `https://www.reddit.com${String(p)}` : `https://www.reddit.com/r/${sub}/comments/${id}/`);
+
+/** AnyAPI（data.posts，createdUtc / numComments）与 ScrapeCreators（posts，created_utc / num_comments）。链接帖的 url 是外链，帖子地址用 permalink 拼。 */
+export function redditPostsFrom(data: Raw): RedditPost[] {
+  const list: Raw[] = Array.isArray(data.posts) ? data.posts : [];
+  return list.map((r) => {
+    const id = bare(r.id ?? r.name);
+    const sub = String(r.subreddit ?? '');
+    const url = String(r.url ?? '');
+    const isSelf = /reddit\.com\/r\/[^/]+\/comments\//.test(url);
+    return { id, title: String(r.title ?? ''), text: String(r.selftext ?? ''), author: String(r.author ?? ''), subreddit: sub,
+      url: isSelf ? url : permalinkUrl(r.permalink, sub, id), link: isSelf ? '' : url,
+      createdAt: fromUnix(r.createdUtc ?? r.created_utc ?? r.created), score: toInt(r.score ?? r.ups), comments: toInt(r.numComments ?? r.num_comments) };
+  }).filter((p) => /^[a-z0-9]+$/.test(p.id));
+}
+
+/** 评论：AnyAPI 是平铺列表（data.comments），ScrapeCreators 是嵌套的（comments[].replies.items），一律拍平。 */
+export function redditCommentsFrom(data: Raw, postId: string): RedditComment[] {
+  const out: RedditComment[] = [];
+  const walk = (list: unknown) => {
+    for (const c of Array.isArray(list) ? (list as Raw[]) : []) {
+      const id = bare(c.id ?? c.name);
+      const body = String(c.body ?? '');
+      if (/^[a-z0-9]+$/.test(id) && body && body !== '[deleted]' && body !== '[removed]') {
+        out.push({ id, postId: bare(postId), text: body, author: String(c.author ?? ''), url: String(c.url ?? ''), createdAt: fromUnix(c.createdUtc ?? c.created_utc), score: toInt(c.score ?? c.ups) });
+      }
+      walk(c.replies?.items);
+    }
+  };
+  walk(data.comments);
+  return out;
+}
+
+/** 入库 id 沿用库里已有的写法：帖子带 t3_ 前缀，评论不带前缀，评论的 parent_id 是不带前缀的帖子 id。 */
+export function fromRedditPost(p: RedditPost, brand: string, keyword: string, run = '', sourceId = ''): Mention {
   return mention({
-    platform: 'reddit_comment', external_id: String(cid), kind: 'longform', brand_hint: brand, keyword,
-    author: clip(r.user_posted, 200), text: clip(r.comment), url: r.url ?? '', community: clip(r.community_name, 200),
-    metrics: { upvotes: toInt(r.num_upvotes), replies: toInt(r.num_replies) },
-    parent_id: String(r.post_id || redditId(r.post_url ?? '')), published_at: parseDate(r.date_posted), raw: js(r), source_run: run,
+    platform: 'reddit', external_id: `t3_${p.id}`, kind: 'longform', brand_hint: brand, keyword, source_id: sourceId, author: clip(p.author, 200), title: clip(p.title, 500),
+    text: clip(p.text, 20000), url: p.url, community: clip(p.subreddit, 200), metrics: { upvotes: p.score, comments: p.comments },
+    published_at: p.createdAt ?? new Date(), raw: js({ via: 'glasser', id: p.id, link: p.link }), source_run: run,
   });
 }
-/**
- * Bright Data 的 X 帖子（按账号抓）。和 X 官方接口抓到的同一条帖子用同一个 external_id，两条路可以互为回退而不重复入库。
- * 转推不要（那是别人的内容）；回复别人的不要（客服答疑、互动），回复自己的线程续帖保留。
- * 判回复对象用 parent_post_details.profile_id 和 user_id 比：profile_name 有时是账号名有时是显示名，不可靠（2026-10-09 实测）。
- */
-export function fromBdXPost(r: Raw, brand: string, keyword: string, run = ''): Mention | null {
-  const id = String(r.id ?? '');
-  if (!/^\d+$/.test(id) || r.is_repost === true) return null;
-  const parent = r.parent_post_details ?? {};
-  if (parent.post_id && String(parent.post_id) !== id && parent.profile_id && String(parent.profile_id) !== String(r.user_id ?? '')) return null;
-  const handle = String(r.user_posted ?? '');
-  const slim = { id, user_posted: handle, date_posted: r.date_posted, url: r.url, external_url: r.external_url, quoted_post: r.quoted_post, parent_post_details: parent, hashtags: r.hashtags };
+export function fromRedditComment(c: RedditComment, community: string, brand: string, run = '', sourceId = ''): Mention {
   return mention({
-    platform: 'x', external_id: id, kind: 'official', brand_hint: brand, keyword, author: handle, author_id: String(r.user_id ?? ''),
-    text: clip(r.description), url: r.url || `https://x.com/${handle || 'i'}/status/${id}`,
-    metrics: { likes: toInt(r.likes), replies: toInt(r.replies), reposts: toInt(r.reposts) + toInt(r.quotes), views: toInt(r.views), followers: toInt(r.followers) },
-    parent_id: parent.post_id && String(parent.post_id) !== id ? String(parent.post_id) : '', published_at: parseDate(r.date_posted), raw: js(slim, 8000), source_run: run,
+    platform: 'reddit_comment', external_id: c.id, kind: 'longform', brand_hint: brand, source_id: sourceId, author: clip(c.author, 200), text: clip(c.text, 20000),
+    url: c.url || `https://www.reddit.com/r/${community}/comments/${c.postId}/comment/${c.id}/`, community: clip(community, 200), metrics: { upvotes: c.score },
+    parent_id: c.postId, published_at: c.createdAt ?? new Date(), raw: js({ via: 'glasser', id: c.id }), source_run: run,
   });
 }
 
@@ -83,7 +135,3 @@ export function fromFeedEntry(e: FeedEntry, platform: string, brand: string, key
     published_at: parseDate(e.published || e.updated), raw: js(e, 20000), source_run: run,
   });
 }
-
-// ---------- id 提取 ----------
-export const redditId = (url: string) => /\/comments\/([a-z0-9]+)\//.exec(url ?? '')?.[1] ?? '';
-export const redditCommentId = (url: string) => /\/comments\/[a-z0-9]+\/[^/]+\/([a-z0-9]+)\/?/.exec(url ?? '')?.[1] ?? '';
