@@ -1,0 +1,115 @@
+---
+title: 系统架构
+scope: medo-radar
+status: active
+---
+
+# 系统架构
+
+目录：运行拓扑 · 管线 · 定时 · 数据表 · 模型服务 · 网络与凭据 · 成本 · 决策记录
+
+## 运行拓扑
+
+- **单进程**：EKS `eks-sandbox-md-001` 命名空间 `metabase` 里一个 Deployment `medo-radar`（`Recreate` 策略、单副本，因为调度器在进程内，同一时刻只能有一个实例）。它同时托管网页、网页用的 API（`/api`）、对外数据 API（`/v1`）和全部定时任务。没有 CronJob、没有 `/api/internal`，不访问公司内网。
+- **数据**：ClickHouse Cloud 库 `medo_radar`。应用账号只授权这个库；`/v1/sql` 另用只读账号（`docs/design/features/open-api.md`「只读 SQL」）。
+- **技术栈**：pnpm workspace；`apps/api` NestJS 11（CommonJS 构建），`apps/web` React 19 + Vite + Tailwind v4，`packages/shared` 前后端共用的枚举、API 类型、zod schema 与纯规则函数。代码布局见 `docs/design/modules/index.md`。
+- **入口**：
+  - 办公网 `https://radar.dev.medo.dev`：没有单独的 DNS 记录，由 Route53 的 `*.dev.medo.dev` 通配别名指向 office NLB，网页与 `/v1` 都在这里，公司网络内免登录。
+  - 公网 `https://radar-api.dev.medo.dev`：单独一条 A 别名记录指向 nginx-public 的 NLB，Ingress `medo-radar-api-public` 只转发 `/v1`，一律要 Key。
+  - 清单在 `deploy/kubernetes.yaml`，发版方式见 `docs/reference/operations.md`「发版」。
+
+## 管线
+
+采集 → 打标前收敛（链接去重、规则预筛、发布噪音）→ 打标（相关 → 有用 → 来源角色 → 信号类型 → 产品与赛道，附话题短句与原文引用）→ 归并 → 去重 → 简报与周报 → 复盘 → 质检 → 重算信源状态与额度。
+
+- 采集：`docs/design/features/collection.md`。
+- 打标、归并、去重、质检：`docs/design/features/labeling-and-topics.md`。
+- 简报与周报：`docs/design/features/reports.md`。
+- 复盘与策略：`docs/design/features/strategy.md`。
+
+## 定时
+
+调度器在 API 进程内（`apps/api/src/tasks/scheduler.service.ts`），时间都是 UTC：
+
+| 时间 | 流水线 | 内容 |
+| --- | --- | --- |
+| 每小时 :07 | hourly | 采 hourly 源（自家产品的 X 提及与官号）→ 打标 → 归并 |
+| 10:20、22:20 | reddit | Reddit 社区与关键词；22:20 那一轮另抓已判有用帖子的评论。入库后由下一轮 hourly 打标 |
+| 16:00（北京 00:00） | daily | 采全部 daily 源（免费源、X 官号、X 关键词搜索）→ 打标 → 归并 |
+| 00:30（北京 08:30） | morning | 打标 → 归并 → 话题去重 → 日报 → 近 7 天简报 → 周报（只在 UTC 周三）→ 复盘 → 质检 → 重算信源状态与额度 |
+
+- 同一种任务同时只跑一个（`TaskBusyError`）；每轮写 `tasks` 表，token 与费用归到该任务（`apps/api/src/tasks/task-context.ts`）。网页手动触发的任务在后台跑，立即返回 `run_id`。
+- 任务种类是 `TASK_KINDS`（`packages/shared/src/index.ts`），分派在 `apps/api/src/tasks/pipeline.service.ts`。
+- 每次部署都会重启进程、打断正在跑的任务；进程启动时把还标着「运行中」且早于本进程的任务标为失败（「进程重启，任务被中断」），已写下的产物不动。耗时长的任务（2026-10 实测 Reddit 一轮约 20～50 分钟，重新清洗 20 分钟到两小时）要避开发版。
+- `MEDO_RADAR_SCHEDULER=0` 关掉调度（本地开发与测试）。
+
+## 数据表
+
+DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动时自动执行（`MEDO_RADAR_AUTO_DDL`，默认开）；`{{ENGINE}}` 在 ClickHouse Cloud 上映射成 Shared 引擎。
+
+| 表 | 存什么 |
+| --- | --- |
+| `mentions` | 原始内容，`ORDER BY (platform, external_id)`，按 `published_at` 分区 |
+| `labels` | 模型或规则的判断，按 `prompt_version` 区分，含 `track` |
+| `label_overrides` | 管理员改过的标签，优先于 `labels` |
+| `topics` / `topic_assignments` | 话题（版本行）与内容的话题归属 |
+| `reports` / `reports_public` | 日报与近 7 天简报；`reports_public` 是去掉花费的视图 |
+| `weekly_reports` | 周报，每次改稿多一个版本（`docs/design/features/reports.md`「周报」） |
+| `strategy_versions` / `proposals` | 策略快照与提案（`docs/design/features/strategy.md`） |
+| `tasks` / `llm_calls` / `usage` | 任务运行、每次模型调用、按来源的费用 |
+| `source_stats` | 信源运行状态，每天重算 |
+| `state` | 采集游标与各类小状态（下表） |
+| `feedback` | 访客建议，IP 只存带密钥的哈希 |
+| `api_keys` / `api_requests` | 对外 API 的 Key 与调用日志 |
+
+`state` 表的 scope：
+
+| scope | 用途 |
+| --- | --- |
+| `x_cursor` | X 源抓到的最新一条推文 id；中途有页失败时不前移，下一轮重翻 |
+| `page_seen` | 订阅源与页面的已见条目、ETag 与 Last-Modified |
+| `reddit_comments_done` | 评论已抓过的帖子 |
+| `source_mute` | 自动停抓的记录，用于 30 天冷却 |
+| `merge_check` | 去重复核判过「不合」的话题对，7 天内不再复核 |
+| `seed` | 出厂名单各批次在本环境补过没有 |
+| `review` / `audit` | 最近一次复盘结论与质检结果 |
+
+- 规则写的标签用 `rule/` 开头的模型名（`rule/no-term` 规则预筛判无关、`rule/duplicate` 重复折叠、`rule/release-noise` 发布噪音、`rule/model-missing` 模型漏判占位），算有用率与自动停抓时不计入。
+- `usage` 排序键是 `(dt, provider, source, brand, run_id)`：同一轮里多个源必须各带唯一 `run_id`，否则合并后费用偏小。
+- ClickHouse 的写法约束见 `docs/reference/development.md`「ClickHouse 写法」。
+
+## 模型服务
+
+- Vercel AI SDK，按服务商链调用（`apps/api/src/llm/providers.ts`，每家一个适配器），只暴露结构化输出一种调用（`apps/api/src/llm/llm.service.ts`）。
+- **主服务商**：不收费的 OpenAI 兼容中转，模型 `gpt-6.1-sol`（Secret 里 `MEDO_RADAR_OPENAI_*`）。**兜底**：ZenMux 上的 DeepSeek V4.1 Flash（`deepseek/deepseek-v4.1-flash`；DeepSeek 官方端点上叫 `deepseek-flash`）。中转的 Key 和端点都配了才启用，否则只走兜底。
+- 两家都不认严格 `json_schema`：实际发 `json_object`，schema 注入 system，截断 JSON 有宽松解析兜底。
+- **切换与重试**：中转超时、连不上、鉴权失败直接换兜底；429 / 5xx 退避后再试一次中转；schema 不合在同一家原样再来。中转连续 3 次失败（schema 不合不算）熔断 15 分钟，到点放一次试探；鉴权失败立即熔断。中转费用记 0，只有落到兜底的调用记费用。
+- **思考档位**：在模型提供的档位里取中位，不取最高档（只有 2 档取最低档；超过 2 档取中间，偶数取偏低的那档）。DeepSeek V4.1 Flash 是 `low / high / max`，取 `high`（常量 `EFFORT_MID`，有测试禁止业务服务写死档位）。中转上的 gpt-6.1-sol 要思考一律发 `medium`，不思考发 `none`。打标不思考；归并、去重、去重复核、简报、周报、复盘、质检用 `EFFORT_MID`。开思考时 SDK 会丢掉 `temperature`，所以不传。
+- **超时与额度**：思考时单次 600 秒、不思考 300 秒、打标 150 秒（中转约 125 秒时自己断开）。思考与正文共用输出额度，各环节的上限写在调用处（例如去重 64000、去重复核 16000）；开思考却没返回正文时自动关思考重试。
+- `llm_calls` 每次调用一行（模型、档位、提示词 sha1、第几次尝试、结果、缓存命中与思考 token、耗时、SDK warning），排查模型问题先查它。
+
+## 网络与凭据
+
+- 集群访问不到公司内网（`*.baidu-int.com`，含 KU 与如流）。需要写 KU、推如流的分发放在开发机上，经公网 API 读雷达（`docs/design/features/reports.md`「分发」）。Glasser、模型服务、HN、Product Hunt、各更新页都从集群直连。
+- 集群的 ingress-nginx 开了 `use-forwarded-headers`，请求头里的 `X-Forwarded-Host` 可以伪造。所以服务端判断入口只看原始 `Host`（`apps/api/src/open-api/auth.guard.ts`），公网 Ingress 用 `upstream-vhost` 把 Host 固定成 `radar-api.dev.medo.dev`。
+- 抓外部页面与订阅源时逐跳检查目标地址，指向内网、回环或元数据地址的请求直接拦掉（`apps/api/src/common/safe-fetch.ts`）。
+- 凭据只在 Secret `medo-radar-runtime`（键名见 `deploy/secret.example.yaml`）。
+
+## 成本
+
+- **预算口径**：各项预算的默认值在 `apps/api/src/strategy/defaults.ts` 的 `DEFAULT_BUDGET`，线上以策略中心「预算」页为准；采集额度怎么分见 `docs/design/features/collection.md`「付费额度」。
+- **月度闸门**：当月花到 `competitor_stop_usd` 停竞品与领域的付费采集；花到 `monthly_cap_usd` 只留自家产品的采集，打标也停。
+- **采集**：X 与 Reddit 经 Glasser 按次扣费，以每次调用返回的 `charge_usd` 记账。
+- **模型**：主服务商不收费。兜底 DeepSeek V4.1 Flash 约 $0.15 / $0.60 每百万 token，缓存命中的输入 $0.003 每百万 token；峰值时段（UTC 周一至周五 01:00–04:00、06:00–10:00）单价 2 倍，daily 与 morning 都落在非峰值，记账按非峰值价。
+- **量级**（全部走兜底时，2026-10 实测）：打标 5249 条 $0.68、16 分钟；归并一轮 800 条约 $0.4、19 分钟；简报与复盘每次约 $0.01～0.03；重新清洗按有用内容条数算，约 1500 条时 $0.5、22 分钟，约 5900 条时要两小时左右。
+- 费用在任务结束时才写入 `usage` 与 `llm_calls`：被发版或重启打断的任务，已发生的模型调用不入账，对账以服务商后台为准。
+- 费用页 `/api/admin/usage` 与 `usage` 表按来源求和一致。
+
+## 决策记录
+
+- 2026-09-17：模型走公网的 OpenAI 兼容端点，不依赖内网 OneAPI；Agent 运行时用 Vercel AI SDK 进程内调用；CronJob 改为进程内调度器。
+- 2026-09-20：思考档位按中位规则定档，不用最高档。
+- 2026-10-10：打标开最低档思考在黄金集上比过，召回下降、费用约 2.4 倍，所以打标不开思考（数字见 `apps/api/evals/README.md`）。
+- 2026-10-15：模型改成服务商链，不收费的中转在前、ZenMux 兜底。判「有用」中转偏严、打标慢约 4 倍，权衡后仍全部先走中转，模型费用从每天约 $0.75 降到接近 0。
+- 2026-10-23：本机评测只用 `--provider openai`，不调 ZenMux：本机和线上是同一把 ZenMux Key，本机调用会在服务商后台显示成线上在调。
+- 2026-12-02：付费采集统一经 Glasser，一个账号、一把 Key、按次实收记账。

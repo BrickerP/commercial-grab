@@ -1,0 +1,79 @@
+---
+title: 对外数据 API
+scope: medo-radar
+status: active
+---
+
+# 对外数据 API
+
+雷达把采集和打标的结果作为只读数据集开放给其他业务。接口参数以线上 `/v1/docs` 与 `/v1/openapi.json`（OpenAPI 3.1，源在 `apps/api/src/open-api/spec.ts`）为准；接入方看的说明在 KU「MeDo 雷达数据平台：接入与共建指南」。代码在 `apps/api/src/open-api/`。
+
+目录：入口与鉴权 · 限额与错误 · 接口 · 增量拉取 · 只读 SQL · Key · 改接口时 · 决策记录
+
+## 入口与鉴权
+
+- 办公网 `https://radar.dev.medo.dev/v1`：读接口可以不带 Key（主机名列表 `MEDO_RADAR_OFFICE_HOSTS`）。
+- 公网 `https://radar-api.dev.medo.dev/v1`：一律要 Key。入口判断只看原始 `Host`，原因见 `docs/design/core/architecture.md`「网络与凭据」。
+- Key 放在 `Authorization: Bearer rdr_…` 或 `X-API-Key`。库里只存 sha256，明文只在发放时显示一次。权限分 `read`（全部读接口）与 `sql`（另加只读 SQL），并按数据集授权；现在只有一个数据集 `product_intel`。
+- Key 校验结果在进程内缓存 60 秒；网页上吊销或新建时清缓存，立即生效。无效 Key 每个 IP 每分钟最多试 30 次。
+
+## 限额与错误
+
+默认值都在 `packages/shared/src/open-api.ts`（`API_DEFAULT_RATE_PER_MIN`、`API_ANON_RATE_PER_MIN`、`API_DEFAULT_SQL_PER_MIN`、`API_PAGE_MAX`、`API_SQL_MAX_ROWS`、`API_SQL_TIMEOUT_S`）：
+
+- 普通读接口按 Key 限每分钟次数；办公网不带 Key 时按 IP 限。每把 Key 的限额（`rate_per_min`、`sql_per_min`）发 Key 时设定，存在 `api_keys`。
+- 只读 SQL 另有每分钟次数、单次超时与最大行数。
+- 单页有上限；`/v1/items` 用偏移翻页，超过一万条报 `cursor_too_deep`。
+- 每个响应带 `RateLimit-Limit`、`RateLimit-Remaining`、`RateLimit-Reset`，超限 429 带 `Retry-After`。
+- 错误统一 `application/problem+json`（`apps/api/src/open-api/problem.ts`），`code` 字段是稳定的错误码。
+- 每次调用写一行 `api_requests`（Key、路由模板、状态、耗时、返回条数，IP 只存哈希），保留 180 天（`apps/api/ddl/008_open_api.sql`）。
+
+## 接口
+
+| 接口 | 回答什么 |
+| --- | --- |
+| `GET /v1/items` | 按产品、信号、来源角色、赛道、平台、关键词、时间筛内容；`stats=true` 返回命中数、去重人数和按产品小计 |
+| `GET /v1/items/changes` | 增量拉取（下一节） |
+| `GET /v1/items/{platform}/{external_id}` | 一条内容的完整原文 |
+| `GET /v1/topics`、`GET /v1/topics/{id}` | 话题排行与单个话题的说明、产品分布和原文 |
+| `GET /v1/products`、`GET /v1/products/{slug}/summary` | 产品名单与某产品一页看完 |
+| `GET /v1/overview` | 各信号类型总数、产品 × 信号、条数最多和涨得最快的话题 |
+| `GET /v1/reports`、`GET /v1/weekly`、`GET /v1/weekly/{doc_id}` | 日报、近 7 天简报、周报 |
+| `GET /v1/sources`、`GET /v1/status` | 信息源与健康；最近一次采集、待打标条数、采集资金是否偏低 |
+| `GET /v1/me`、`GET /v1/datasets` | 当前 Key 的身份与限额；数据集 |
+| `POST /v1/sql`、`GET /v1/schema` | 只读 SQL 与可查的表和列（要 `sql` 权限） |
+
+- `product` 参数的口径是「提到这个产品」（主产品或提到的产品之一），只要主产品用 `brand`。
+- 读取时管理员改过的标签（`label_overrides`）优先于模型标签。
+- 周报接口对外把改稿人遮掉。
+
+## 增量拉取
+
+- `/v1/items/changes` 按 `labeled_at = greatest(judged_at, 人工改标的最新时间)` 排序，游标是 `(labeled_at, platform, external_id)`。
+- 只返回 5 秒以前的写入，避开同一秒里还没写完的批次。
+- 默认包含「没用」的内容，供下游把改判成没用的删掉；带 `useful=true` 才只要有用的。
+- 游标是没有签名的 base64url JSON，服务端只校验格式（`decodeCursor`，`apps/api/src/open-api/v1.service.ts`），格式不对报 `invalid_cursor`；调用方应原样回传上一页的 `next_cursor`。
+
+## 只读 SQL
+
+- 走只读账号 `medo_radar_reader`（凭据在 Secret 的 `MEDO_RADAR_READER_USER` / `MEDO_RADAR_READER_PASS`；不配时 SQL 接口返回 503，其余不受影响）。账号设置 `readonly = 1`、`max_execution_time = 30`、`max_result_rows = 10001`、`max_result_bytes = 100000000`、`result_overflow_mode = 'break'`。
+- 授权：`mentions`、`labels`、`topic_assignments`、`reports_public` 的 SELECT；`label_overrides`、`topics`、`weekly_reports` 只授不含改动人（`updated_by` / `built_by`）和周报生成数据（`data`）的列。先补授权再把账号写进 Secret：`{items}` 要读 `label_overrides`，没授权时用到它的 SQL 一律 ACCESS_DENIED。
+- 服务端再按白名单拒绝未开放的表和列（`apps/api/src/open-api/sql.service.ts` 的 `SQL_TABLES`、`SQL_HIDDEN_COLUMNS`），只接受单条只读查询，外层包 `LIMIT n+1` 判断是否截断。
+- 占位符 `{items}` 是「原文 + 最新标签 + 话题归属」的宽表，`{topics}` 是每个话题的最新版本。
+- ClickHouse 的 JSON 输出把 64 位整数写成字符串，调用方按 `columns[].type` 还原。
+
+## Key
+
+- 管理员在网页「API 密钥」页发放与吊销（`apps/api/src/open-api/admin-keys.controller.ts`），发放时定名称、权限、数据集、限额、有效期。Key 明文交给调用方后由调用方放在服务端的密钥管理里，前端不能直接带 Key 调。
+- 现有调用方：`growth-console`（增长平台的服务端，read）、`radar-dist`（开发机上的分发脚本，read）、维护者个人（read + sql）。
+
+## 改接口时
+
+- 已有的路径、参数和返回字段不删不改义，新增字段可以。
+- 同一个改动里改 `apps/api/src/open-api/spec.ts`；`apps/api/test/open-api.test.ts` 会核对每个路由都在描述里。
+- 同步 KU 接入指南；参数、返回字段、`{items}` / `{topics}` 的列或只读账号授权变化时，同步问雷达 Skill（`baidu/miaoda/miaoda-dev-skills` 的 `skills/medo-radar-ask/`，改 `bin/radar-ask` 与 `references/schema.md`）。
+- 新的数据口径另起数据集，不往 `product_intel` 里塞别的东西。
+
+## 决策记录
+
+- 2026-12-02：开放只读数据 API，作为团队的外部数据基建。读接口限额由负责人定为每 Key、每办公网 IP 每分钟 1200 次，按「基本是自己人用、成本不高」放宽；问雷达 Skill 与开发机分发都改走这套 API，不再直连数据库。

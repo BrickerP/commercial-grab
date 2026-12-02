@@ -12,3 +12,6 @@ build-cache/
 output/
 apps/api/evals/out/
 __pycache__/
+# 维护者本机的个人规则（根 CLAUDE.md「协作规则」）
+CLAUDE.local.md
+AGENTS.local.md

@@ -1,7 +1,7 @@
 // /v1 鉴权与限流。
 // - 带 Key（Authorization: Bearer rdr_… 或 X-API-Key）：按 Key 的权限范围与每分钟限额放行。
 // - 不带 Key：只有从办公网入口（MEDO_RADAR_OFFICE_HOSTS）进来的读请求放行，按 IP 每分钟限额；公网入口一律要 Key。
-//   办公网入口挂在只对公司出口开放的负载均衡上（另有一条经 OAuth 门禁的公网 Ingress，只有公司账号能过）；公网入口的 Ingress 只转发 radar-api 主机名的 /v1。
+//   办公网入口挂在只对公司出口开放的负载均衡上（集群里另有一条同主机名、经 OAuth 门禁的公网 Ingress，目前没有 DNS 指向它）；公网入口的 Ingress 只转发 radar-api 主机名的 /v1。
 //   判断用发到应用的 Host 头，不用 X-Forwarded-Host（trust proxy 下 req.hostname 会读它）。控制器开着 use-forwarded-headers，客户端的 X-Forwarded-Host
 //   会被当成发给后端的 Host，所以公网 Ingress 用 upstream-vhost 把 Host 钉成 radar-api 主机名（deploy/kubernetes.yaml），两边缺一不可。
 // - 无效 Key 按 IP 限流（每分钟 30 次），挡住在公网乱猜 Key 打满数据库。

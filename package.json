@@ -13,7 +13,7 @@
     "typecheck": "pnpm -r run typecheck",
     "ch:up": "scripts/ch-local.sh up",
     "ch:down": "scripts/ch-local.sh down",
-    "lint": "oxlint apps/api/src apps/api/test apps/web/src packages/shared/src"
+    "lint": "oxlint apps/api/src apps/api/test apps/web/src packages/shared/src && node scripts/check-docs.mjs"
   },
   "devDependencies": {
     "oxlint": "^1.81.0"

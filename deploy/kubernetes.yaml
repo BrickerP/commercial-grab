@@ -30,7 +30,7 @@ metadata:
 spec:
   ingressClassName: nginx
   rules:
-    - host: radar.dev.medo.dev   # Route53 里加一条与 metabase.dev.medo.dev 相同目标的 A 别名记录
+    - host: radar.dev.medo.dev   # DNS 由 Route53 的 *.dev.medo.dev 通配别名指向 office 负载均衡，不需要单独的记录
       http:
         paths:
           - path: /

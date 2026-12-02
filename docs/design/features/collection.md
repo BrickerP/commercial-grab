@@ -1,0 +1,96 @@
+---
+title: 信息源与采集
+scope: medo-radar
+status: active
+---
+
+# 信息源与采集
+
+目录：信息源类型 · Glasser · 出厂名单 · 健康状态 · 付费额度 · 打标前的收敛 · 采集硬事实 · 决策记录
+
+信息源的**定义**（类型、参数、归属产品、启用与否）在带版本的策略里（`docs/design/features/strategy.md`）；**运行状态**（健康、质量、额度）在 `source_stats` 表，每天早上由 `source_state` 任务重算，不产生策略版本。代码在 `apps/api/src/collectors/` 与 `apps/api/src/sources/`。
+
+## 信息源类型
+
+| 类型 | 走哪里 | 费用 | 说明 |
+| --- | --- | --- | --- |
+| `feed` | 直连 | 免费 | RSS / Atom：官方博客、GitHub releases、Newsletter、媒体、播客与 YouTube 频道（只取标题与简介）、Google News 关键词订阅、Product Hunt AI 类目、GitHub Trending、Hacker News 首页高分 |
+| `changelog` | 直连 | 免费 | 名单内产品的官方更新页与博客（有订阅源的读订阅源，没有的解析页面）、GitHub releases。打标时算官方来源 |
+| `hn_query` | Algolia | 免费 | Hacker News 关键词搜索 |
+| `reddit_subreddit` / `reddit_keyword` | Glasser | 按次 | 社区按最新排序抓帖子，关键词按精确短语搜近一周；只收 3 天内，每源每轮的新帖上限是源上的 `cap`（没设时用 `POSTS_NEW_PER_RUN`，`apps/api/src/collectors/reddit.service.ts`）。评论只抓近 3 天、已判有用（或还没打标但所在社区挂了产品）、发出 6 小时以上、至少 3 条评论的帖子，每天最多 `reddit_comment_posts_per_day` 个 |
+| `x_account` | Glasser | 按次 | 官号时间线，从最新一页往回翻到上次抓到的那条；只收本人原创与自己的串推，置顶不算。自家产品的官号每小时抓 |
+| `x_search` | Glasser | 按次 | 关键词搜索（最新优先，每页 20 条），只给自家品牌与应用生成赛道的直接竞品 |
+| `x_account`（博主） | Glasser | 按次 | 行业博主的个人账号：id 以 `x_blogger-` 开头、参数 `kind = blogger`，名单是 `apps/api/src/strategy/defaults.ts` 的 `BLOGGERS`。帖子是个人观点，不算官方来源；预算分配器不对他们降频停抓，复盘的自动规则也不碰；第一次抓回看 7 天。周报的「博主观点」读的就是这批人 |
+
+没有自己社区的产品（Personal Agent 赛道的大多数）靠官号、官方更新页和 Google News 关键词订阅覆盖。
+
+## Glasser
+
+- 付费源全部经 Glasser，一个账号一把 Key（Secret 里的 `MEDO_GLASSER_API_KEY`），客户端在 `apps/api/src/collectors/glasser.ts`。
+- 每个动作先走 AnyAPI，失败或没有结果再换 ScrapeCreators（`runChain`）。请求超时、轮询出错这类「可能已经扣费」的错误不换下一家，整条链停下，避免同一批数据付两次钱。
+- 请求必须带显式 User-Agent（否则被 Cloudflare 1010 拦）和 `Idempotency-Key`；200 是同步结果，202 要按 Run id 轮询；被拒（余额不足、没有端点权限、参数不合法）不产生 Run、不扣钱。AnyAPI 的结果包两层（`output.output.data`）。
+- 每次调用按返回的 `charge_usd` 记账。余额缓存 5 分钟，低于 `glasser_low_balance_usd` 时策略中心预算页标红，`/v1/status` 的 `collection_funds_low` 为 true。
+- Glasser 里的 Bright Data 端点只能按单个链接取详情，不用于发现内容。
+
+## 出厂名单
+
+- 默认值在 `apps/api/src/strategy/defaults.ts`（`DEFAULT_SOURCES`、`DEFAULT_PRODUCTS`，另有博主批次），首次启动写成策略 v1。已有策略的环境不自动跟随默认值，线上以策略中心为准。
+- `DEFAULT_SOURCES` 前段的 id 按位置计数，只能往末尾加；新加的源写进按批次的列表，id 由类型和关键参数生成。
+- 名单按批次扩充（`SEED_BATCHES`，补齐逻辑在 `apps/api/src/strategy/strategy.service.ts` 的 `seedDefaults`）：每个环境对每个批次在启动时自动补一次（`state` 表 `seed` 记着补过哪些批次），抢在第一轮打标之前。信息源只补本批列表里、策略中还没有的（按类型加关键参数对齐，被人停用的不会重新启用）；批次标了 `products: true` 时，产品从整个 `DEFAULT_PRODUCTS` 里补回策略中缺的全部（只排除 `LEGACY_PRODUCTS`），**人删掉的产品也会回来**。
+- 手动跑 `seed_defaults` 任务会对所有批次的源重补、产品全量重补，人删掉的源和产品都会回来，跑之前先确认。
+- 为什么抢在打标之前：见 `docs/reference/prompts-and-evals.md`「改提示词的规矩」。
+- 判断「是不是同一个源」按类型加规范化后的关键参数（去掉 `@`、`r/`、协议、`www.` 与末尾斜杠；订阅源与更新页按地址比、不分类型）。
+
+## 健康状态
+
+- `healthy` 正常；`degraded` 连续失败 3 轮以上，或发布型的源（订阅源、更新页、官号）30 天没有新内容；`failed` 连续失败满 14 天；`unknown` 还没跑过。成败从采集任务的输出里还原。
+- 失效的源平时不抓，每周一试抓一次，恢复后自动回来；连续失败 3 轮以上的非每小时源隔天重试。自家产品的源不跳过。手动跑采集并指定了源或类型时，不按健康状态跳过，方便修好后马上验证。
+- 质量分 = 健康 0.25 + 新鲜度 0.15 + 活跃度 0.1 + 有用率 0.5（判过不足 10 条时有用率按 0.3 计）。
+- 订阅源与页面带 `If-None-Match` / `If-Modified-Since` 请求，304 记成功但不解析。
+- 免费源自动停抓：非自家、非官方更新的免费源，近 14 天模型判过 20 条以上且有用率低于 5% 的停用；一天最多停 5 个，写成一次策略版本；同一个源 30 天内不重复处理，人重新启用后不会被反复停掉。
+- 失败的源不记 `usage`，报错在采集任务输出里，每天还原进 `source_stats`。不属于单个源的步骤级报错由 `pipelineErrors`（`apps/api/src/analytics/analytics.service.ts`）汇总，策略中心顶部标红，复盘输入里也带上。
+
+## 付费额度
+
+预算分配器是纯函数 `allocate`（`apps/api/src/sources/source-rules.ts`），每天早上算一次：
+
+- 每个付费源当日需要量 = 近 7 天日均新入库 × 1.3 + 2；新源或打标样本不足 20 条时至少给 10 条探索额度；不低于一次请求的最小量（20 条）。
+- 当日预算 `glasser_daily_usd` 按 `glasser_price_per_item` 折成条数分给付费源，不够时所有源按同一比例缩；缩完不足最小量的改成隔几天抓一次，最长 6 天，再长就给 0 并写明原因。不让成本最低的源把预算拿光：拿不到额度的源没有新样本，排名永远翻不了身。
+- 每条有用内容的成本高于同类中位数 3 倍的源（打标 20 条以上）先降到每 3 天一次，14 天没有改善就停抓。
+- 自家产品的源不限量、不占预算。人工设的 `cap` 仍然生效，取两者较小值。
+- 采集时再封一次顶：当日花到预算就不再触发；月度闸门见 `docs/design/core/architecture.md`「成本」。
+- 首次跑、还没有游标的源只回看有限时间（关键词搜索 24 小时、官号 2 天、博主 7 天），否则会把存量按条全买一遍。
+
+## 打标前的收敛
+
+- 订阅源与产品动态按规范化链接（只去掉跟踪参数）或同标题去重，重复的记 `rule/duplicate`，不送模型、不删数据。
+- 规则预筛（Reddit、订阅源、Product Hunt）：正文、标题、社区名里既不含产品名也不含领域词的直接判无关。纯英文的词按词首匹配（`dify` 不命中 modify，`agent` 命中 agents）。日常英文词当产品名的（`AMBIGUOUS_NAMES`）不拿名字本身当命中词，只用别名；信息源本身挂了产品的内容不预筛。
+- **发布噪音**：更新页与订阅源条目标题前三个词里第一个带数字的词是预发布版本（canary、nightly、alpha、beta、rc、preview、dev、insiders）、子包版本（`@scope/pkg@x.y.z`，大版本 x.0.0 除外）或按提交出的构建号（如 `b12111`），以及渠道写在括号里（`1.146 (Insiders)`）、不带版本号的 nightly / canary 时，采集时跳过（先剔再按每轮上限截，正式版不会被挤掉）；漏进库的由规则预筛记 `rule/release-noise`。
+- 每个免费源每轮新入库封顶：订阅源与页面 15 条（设了 `cap` 的按 `cap`），只收近 30 天发布的内容。
+- 订阅源与页面的地址只认公网 https 域名，请求逐跳校验（`docs/design/core/architecture.md`「网络与凭据」）。
+- 更新页条目的相对链接（`/path`、`#锚点`、`./xx`）按跟完重定向后的最终地址补全；条目 id 仍按配置的地址算。
+
+## 采集硬事实
+
+- **Reddit 帖子 id 带 `t3_` 前缀**，评论 id 与 `parent_id` 不带；入库前两种写法都查。换采集通道前先比对新旧通道的主键写法，否则同一批帖子会重复入库。
+- **X 官号的回复**：官方公告常是一串线程，第二条起是 reply；只留回复自己的（回复对象是作者本人，或会话根帖是本人的）。
+- **X 的游标是推文 id**：snowflake 按数值比较。
+- **官号零产出先查账号本身**：有的官号是 0 条推文的空账号（Windsurf 的动态在 @cognition）。
+- **X 关键词必须用精确品牌词**，裸产品名全是噪音。MeDo 提及源查询排除葡、西、印尼语（`"medo ai"` 在葡语里是常见短语；印尼语的语言码是 `id` 不是 `in`）。
+- **X 查询整体裹一层括号**（`xQuery`）：追加的过滤器否则只绑最后一个 OR 分支。
+- **更新页**：HTML / Markdown 更新页的条目没有日期，首次抓取只记为已见、不入库，之后新出现的才收；RSS / Atom 自带日期照常收。xml2js 对带属性的节点给出原型为 null 的对象，解析要容错。部分更新页响应头超过 Node 默认 16KB，镜像里设了 `NODE_OPTIONS=--max-http-header-size=65536`。
+- **Google News 关键词订阅**：`news.google.com/rss/search?q=<词>+when:7d` 免费可用，用来覆盖没有自己社区的产品。
+- **互动数可能为负**：被踩成负分的 Reddit 帖子 `upvotes` 为负，而 `metrics` 是无符号整数，入库时夹到 0 以上。
+
+## 各渠道的产出（2026-10-16 ～ 11-04 实测）
+
+模型判过的内容里有用的比例：更新页 91%、X 官号 66%、订阅源 57%、Reddit 帖子 51%、HN 36%、Reddit 评论 36%、X 关键词搜索 26%；规则预筛约占 8%。每天有用内容约 550 条。用户原声的大头在 Reddit 与 HN，X 上用户角色的有用内容 20 天约 200 条。
+
+## 决策记录
+
+- 2026-10-09：付费额度由预算分配器每天计算，取代「调上限」提案与相关自动规则。额度跟着真实新增量走，能涨也能落；只让 Agent 自动收紧时一周内退化成单向棘轮（七天自动落地 20 次全是下调）。
+- 2026-10-09：信源定义留在带版本的策略里，只把每天变化的运行状态拆到 `source_stats`：策略的版本与回滚已经是现成的审计与撤销机制。
+- 2026-10-09：历史数据不删，重复入库的帖子记规则标签折叠。
+- 2026-10-19：预发布构建与子包补丁版本采集时跳过、不送模型：它们几乎都被判成有用，单个子包话题堆到过 51 条。正式版本照收。
+- 2026-11-05：X 关键词搜索不作为用户原声的主要来源，预算只补到现有源的需要量，不加从业者名单。
+- 2026-12-02：付费采集统一经 Glasser，AnyAPI 为主、ScrapeCreators 备用。

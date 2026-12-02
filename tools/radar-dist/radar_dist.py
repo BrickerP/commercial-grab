@@ -3,7 +3,7 @@
 MeDo 雷达简报分发：把雷达已经生成好的日报写进 KU，再往如流群推一条要点；每周三另推一条周报（网页链接 + HTML 下载链接）。
 
 在开发机上跑：雷达所在的 AWS 集群访问不到 KU，所以这里经雷达的只读数据 API（公网入口 + API Key）读已经生成好的简报，
-不调模型、不改雷达的数据。KU 用 ku-doc-manage 的 CLI，如流用电子小 MeDo（原名电子林师傅）这个如流应用的身份发消息。
+不调模型、不改雷达的数据。KU 用 ku-doc-manage 的 CLI，如流用电子林师傅这个如流应用的身份发消息。
 
   radar_dist.py run [--day YYYY-MM-DD] [--force]   定时任务入口：缺什么补什么，已经做过的跳过
   radar_dist.py preview [--day YYYY-MM-DD]          只打印 KU 正文与群消息，不写不发
@@ -132,7 +132,7 @@ def cn_date(s):
 
 # ---------- 渲染 ----------
 def topic_links(cfg, ids):
-    """话题要点在雷达网页上要登录才看得到：KU 和群里改成链到这个话题最有代表性的那条原文，并带上条数与人数（话题全量累计）。"""
+    """雷达网页只在公司网络内能打开：KU 和群里改成链到这个话题最有代表性的那条原文，并带上条数与人数（话题全量累计）。"""
     out = {}
     for tid in dict.fromkeys(ids):
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", tid):
@@ -290,7 +290,7 @@ def publish_ku(cfg, st, r):
 
 # ---------- 如流 ----------
 def bridge_app(cfg):
-    """电子小 MeDo 的如流应用凭据在桥接配置里，只读进内存。"""
+    """电子林师傅的如流应用凭据在桥接配置里，只读进内存。"""
     vals = {}
     for line in BRIDGE_CONFIG.read_text().splitlines():
         m = re.match(r"^\s*(appId|appSecret)\s*:\s*['\"]?([^'\"#\s]+)", line)
