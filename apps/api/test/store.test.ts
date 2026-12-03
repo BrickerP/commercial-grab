@@ -116,7 +116,7 @@ test('topics: a topic whose mentions are all gone is zeroed and hidden', async (
 test('usage 的模型费用按每次调用记的费用汇总：不收费的服务商记 0，不按 token 重算', async () => {
   const tasks = mod.get(TasksService), ctx = mod.get(TaskContext);
   const call = (model: string, cost_usd: number) => ({ model, tokens_in: 100000, cached_in: 0, tokens_out: 50000, reasoning_out: 0, cost_usd, ms: 1, task: 't', effort: 'off', attempt: 1, outcome: 'ok' as const, prompt_sha: 'x', warnings: '', error: '' });
-  const r = await tasks.run('label', 'test', {}, async () => { ctx.addCall(call('gpt-6.1-sol', 0)); ctx.addCall(call('deepseek', 0.012)); return {}; });
+  const r = await tasks.run('label', 'test', {}, async () => { ctx.addCall(call('magpie-model', 0)); ctx.addCall(call('deepseek', 0.012)); return {}; });
   const row = await db.queryOne<{ c: number; n: number; ti: number }>(`SELECT sum(cost_usd) AS c, sum(records) AS n, sum(tokens_in) AS ti FROM ${db.database}.usage WHERE provider = 'llm' AND run_id = '${r.run_id}'`);
   expect(Number(row.c)).toBeCloseTo(0.012, 6);
   expect(Number(row.n)).toBe(2);

@@ -1,4 +1,4 @@
-// LLM 统一入口：Vercel AI SDK，按服务商链依次尝试（providers.ts：openai 中转在前、不收费，ZenMux 兜底）。
+// LLM 统一入口：Vercel AI SDK，按服务商链依次尝试（providers.ts：magpie 网关在前、订阅制，ZenMux 兜底）。
 // 只暴露「结构化输出」一种调用：给 zod schema，拿回对象。
 //
 // 四件事值得先知道：
@@ -6,8 +6,8 @@
 //    zod schema 被序列化成一句话塞进 system。所以模型偶尔会在 JSON 外多说一句、或把输出写截断 ——
 //    下面的宽松解析（extractJson + safeParse）不是锦上添花，是必需的。也因为 schema 已经进了 system，
 //    提示词里不必再逐字段重复解释一遍。
-// 2) 思考档位由各家适配器翻译：DeepSeek V4 只有 off / high / max（且默认开，要关必须显式传 disabled）；
-//    中转上的 gpt-6.1-sol 要思考一律 medium。思考开启时 temperature 会被丢弃，所以开思考时我们不再传它。
+// 2) 思考档位由各家适配器翻译：DeepSeek V4 的强度档是 low / high / max（且默认开，要关必须显式传 disabled）。
+//    思考开启时 temperature 会被丢弃，所以开思考时我们不再传它。
 // 3) 上下文缓存命中的输入 token 单价约为未命中的 1/50，费用要分开算，否则高估；不收费的服务商记 0。
 // 4) 服务商挂了不能让每次调用都白等一轮超时：主服务商连续几次调用失败就熔断一段时间，期间直接走兜底。
 //
@@ -29,7 +29,6 @@ export type { LlmEffort, ProviderName } from './providers';
  *
  * DeepSeek V4（deepseek-flash）的强度档是 low / high / max 三档（「不思考」是开关，不算强度档），
  * 3 是奇数，正中间是 high。所以本项目最高只用到 high，不用 max。
- * 中转上的 gpt-6.1-sol 不按这条走：适配器把所有要思考的档位都发成 medium。
  */
 export const EFFORT_MID: LlmEffort = 'high';
 export type LlmUsage = { model: string; tokens_in: number; cached_in: number; tokens_out: number; reasoning_out: number; cost_usd: number; ms: number };
@@ -42,7 +41,7 @@ export type LlmPrice = { in_per_1m: number; out_per_1m: number; cache_in_per_1m:
  */
 /** timeoutMs：单次请求的超时；不传时不思考 300 秒、开思考 600 秒。 */
 export type LlmOpts = { maxOutputTokens?: number; temperature?: number; task?: string; thinking?: LlmEffort; model?: string; provider?: ProviderName; timeoutMs?: number };
-/** 一次调用的流水，落 llm_calls 表。effort 是实际发出去的档位（各家叫法不同，比如中转上是 medium）。 */
+/** 一次调用的流水，落 llm_calls 表。effort 是实际发出去的档位（记的是实际发出去的档位）。 */
 export type LlmCall = LlmUsage & { task: string; effort: string; attempt: number; outcome: 'ok' | 'ok_loose' | 'error'; prompt_sha: string; warnings: string; error: string };
 
 export interface LlmApi {
@@ -122,7 +121,7 @@ export class LlmService implements LlmApi {
    * 业务链路：非末位的服务商各试两次（熔断中跳过，到点后只放一次）；末位的兜底和接入之前一样「主、主、兜底模型」。
    */
   private plan(opts: Pick<LlmOpts, 'model' | 'provider'>): Attempt[] {
-    if (!this.providers.length) throw new Error('没有可用的模型服务：MEDO_RADAR_OPENAI_API_KEY 与 MEDO_RADAR_LLM_API_KEY 都没配');
+    if (!this.providers.length) throw new Error('没有可用的模型服务：MEDO_RADAR_MAGPIE_API_KEY 与 MEDO_RADAR_LLM_API_KEY 都没配');
     if (opts.provider || opts.model) {
       const p = opts.provider ? this.providers.find((x) => x.name === opts.provider) : this.providers[0];
       if (!p) throw new Error(`没有配置模型服务 ${opts.provider}`);

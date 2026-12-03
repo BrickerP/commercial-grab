@@ -36,8 +36,7 @@ export function termHit(row: Row, terms: readonly string[]): boolean {
 /** 预发布构建、子包版本这类发布噪音的规则标签（采集时已经跳过，这里兜住采集改动之前入库、换提示词版本后又被翻出来重判的存量）。 */
 export const RULE_RELEASE_NOISE_MODEL = 'rule/release-noise';
 /**
- * 打标单次请求的超时。中转在约 125 秒时会自己断开连接（2026-10-26 ～ 11-02 实测 110 次都停在这里），
- * 一批 10 条正常 40～60 秒，150 秒还没回来就当这家不行，换下一家，不再白等 5 分钟。
+ * 打标单次请求的超时。一批 10 条正常几十秒，150 秒还没回来就当这家不行，换下一家，不再白等 5 分钟。
  */
 export const LABEL_TIMEOUT_MS = 150_000;
 const RELEASE_PLATFORMS = new Set(['changelog', 'feed']);
@@ -265,7 +264,7 @@ export class LabelingService {
 
   /**
    * 把积压的全部打完：每轮取 label_batch × label_concurrency 条，切成几批同时调模型，最多 maxBatches 批；轮与轮之间停 label_gap_ms。
-   * 默认一次一批：中转在并发高时变慢，越过它约 125 秒的断开线（每日采集后积压最多的那轮失败率曾到一半）。
+   * 默认一次一批：每日采集后积压最多，并发高时单次变慢；magpie 的订阅额度也和其他项目共用，不抢并发。
    */
   async labelPending(maxBatches?: number): Promise<Record<string, unknown>> {
     const b = await this.strategy.budget();

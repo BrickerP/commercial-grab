@@ -43,7 +43,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 
 ## 上下游
 
-- 依赖：ClickHouse Cloud、Glasser、模型服务（中转与 ZenMux）、各免费来源。
+- 依赖：ClickHouse Cloud、Glasser、模型服务（magpie 网关与 ZenMux）、各免费来源。
 - 被调：网页（`/api`）、其他业务与问雷达 Skill（`/v1`）、开发机分发脚本（`/v1`）。
 - 配置全部来自环境变量（`apps/api/src/config/config.ts`），本地与线上的变量表见 `docs/reference/development.md`「环境变量」。
 

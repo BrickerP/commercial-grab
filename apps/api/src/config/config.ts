@@ -13,10 +13,10 @@ export const ConfigSchema = z.object({
   MEDO_CH_SECURE: bool(true),               // 本地 Docker 测试关 TLS
   // Glasser 数据 API：X、Reddit 等付费采集都经它走
   MEDO_GLASSER_API_KEY: z.string().default(''),
-  // LLM 主服务商：OpenAI 兼容中转，不收费；端点要带 /v1。key 为空就不用它，只走下面的 ZenMux
-  MEDO_RADAR_OPENAI_API_KEY: z.string().default(''),
-  MEDO_RADAR_OPENAI_ENDPOINT: z.string().default(''),
-  MEDO_RADAR_OPENAI_MODEL: z.string().default('gpt-6.1-sol'),
+  // LLM 主服务商：magpie 模型网关（订阅制）；端点要带 /v1。key 或端点为空就不用它，只走下面的 ZenMux
+  MEDO_RADAR_MAGPIE_API_KEY: z.string().default(''),
+  MEDO_RADAR_MAGPIE_ENDPOINT: z.string().default(''),
+  MEDO_RADAR_MAGPIE_MODEL: z.string().default('group/deepseek-v4-1-flash'),
   // LLM 兜底服务商：线上是 ZenMux（DeepSeek 官方端点也行）
   MEDO_RADAR_LLM_API_KEY: z.string().default(''),
   MEDO_RADAR_LLM_ENDPOINT: z.string().default('https://api.deepseek.com/v1'),

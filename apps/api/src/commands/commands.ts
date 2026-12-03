@@ -35,7 +35,7 @@ export class TopicsRefreshCommand extends CommandRunner {
 @Command({ name: 'eval', arguments: '<what> [file]', description: '提示词评测：labels <enrich 文件名> / pairs <consolidate 文件名> / merge（去重复核）/ frag（线上碎片化）。选项 --provider --model --effort --batch --limit' })
 export class EvalCommand extends CommandRunner {
   constructor(private readonly ev: EvalService) { super(); }
-  @Option({ flags: '--provider <openai|zenmux>', description: '钉死一家服务商，不跨家兜底；默认链上第一家' }) provider(v: string) { return v; }
+  @Option({ flags: '--provider <magpie|zenmux>', description: '钉死一家服务商，不跨家兜底；默认链上第一家' }) provider(v: string) { return v; }
   @Option({ flags: '--model <id>', description: '覆盖模型（标注 / 裁判用更强的模型）' }) model(v: string) { return v; }
   @Option({ flags: '--effort <off|low|high|max>', description: '思考档位，默认 off' }) effort(v: string) { return v; }
   @Option({ flags: '--batch <n>', description: '每次送几条，默认 40（与线上一致）' }) batch(v: string) { return Number(v); }

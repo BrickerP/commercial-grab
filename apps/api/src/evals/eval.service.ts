@@ -3,8 +3,8 @@
 // 两个黄金集都只存「提及 / 话题的键 + 期望结果」，正文运行时从库里取 ——
 // 生产内容不进仓库，文件也就几十 KB。标注流程见 apps/api/evals/README.md。
 //
-// provider / model 参数用来钉死一家、一个模型来比：线上是中转的 gpt-6.1-sol 在前、ZenMux 的 deepseek 兜底，
-// 评测时用 --provider openai|zenmux 分别跑，不会跨家兜底把两家的结果混在一起。黄金集是人工标的；
+// provider / model 参数用来钉死一家、一个模型来比：线上是 magpie 的 DeepSeek 在前、ZenMux 的 DeepSeek 兜底，
+// 评测时用 --provider magpie|zenmux 分别跑，不会跨家兜底把两家的结果混在一起。黄金集是人工标的；
 // 要「用更强的模型当标注员或裁判」时，用 --model 指过去重新标一遍并冻结即可，代码不用改。
 import { Inject, Injectable } from '@nestjs/common';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';

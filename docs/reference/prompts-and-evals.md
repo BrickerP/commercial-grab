@@ -25,6 +25,6 @@ status: active
 ## 评测
 
 - 命令、黄金集的来历与历次对比数字在 `apps/api/evals/README.md`。黄金集（`apps/api/evals/golden/`）只存键与期望结果，正文运行时从库里取，生产内容不进仓库；建议连本地镜像库跑（`docs/reference/operations.md`「查库」）。
-- 评测调真模型、要花钱（一次约 $0.02～0.05），不进 CI。本机评测用 `--provider openai` 钉在中转上，不调 ZenMux：本机和线上共用同一把 ZenMux Key，本机调用会在服务商后台显示成线上在调。
+- 评测调真模型、要花钱（一次约 $0.02～0.05），不进 CI。本机评测用 `--provider magpie` 钉在 magpie 上，不调 ZenMux：本机和线上共用同一把 ZenMux Key，本机调用会在服务商后台显示成线上在调。magpie 本机用单独的网关 Key（本机文件，不进仓库），和线上那把分开，额度与并发上限各自计。
 - 改去重逻辑或去重提示词，除了 `eval pairs` / `eval merge`，还要在本地镜像上连跑两轮去重看成员（`docs/design/features/labeling-and-topics.md`「话题去重」）。
 - 管理员在网页上改过的标签（`label_overrides`）是黄金集的增长来源，定期补进 `apps/api/evals/golden/labels.jsonl`。

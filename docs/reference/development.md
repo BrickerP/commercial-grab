@@ -48,7 +48,7 @@ pnpm lint && pnpm typecheck && pnpm build      # 提交前必过；lint 里含�
 | `MEDO_GLASSER_API_KEY` | Glasser 的 Key：X 与 Reddit 的付费采集 |
 | `MEDO_RADAR_READER_USER` `MEDO_RADAR_READER_PASS` | `/v1/sql` 用的只读账号；不配则 SQL 接口返回 503 |
 | `MEDO_RADAR_OFFICE_HOSTS` | 允许匿名读 `/v1` 的主机名（逗号分隔），默认 `radar.dev.medo.dev` |
-| `MEDO_RADAR_OPENAI_API_KEY` `MEDO_RADAR_OPENAI_ENDPOINT` `MEDO_RADAR_OPENAI_MODEL` | 主服务商（OpenAI 兼容中转）。端点要带 `/v1`；Key 为空就只用兜底 |
+| `MEDO_RADAR_MAGPIE_API_KEY` `MEDO_RADAR_MAGPIE_ENDPOINT` `MEDO_RADAR_MAGPIE_MODEL` | 主服务商（magpie 模型网关上的固定组 `group/deepseek-v4-1-flash`）。端点要带 `/v1`；Key 或端点为空就只用兜底。网关域名不进仓库 |
 | `MEDO_RADAR_LLM_API_KEY` `MEDO_RADAR_LLM_ENDPOINT` | 兜底服务商的 Key 与端点（线上是 ZenMux）；端点要支持 `thinking` 开关、`reasoning_effort` 与 `json_object` |
 | `MEDO_RADAR_LLM_MODEL` `MEDO_RADAR_LLM_FALLBACK_MODEL` | 兜底的主模型与备用模型（备用为空时仍用主模型） |
 | `MEDO_RADAR_ADMIN_USER` `MEDO_RADAR_ADMIN_PASSWORD` `MEDO_RADAR_SESSION_SECRET` | 管理员账号、口令与会话签名 |

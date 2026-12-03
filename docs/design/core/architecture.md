@@ -81,11 +81,11 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 ## 模型服务
 
 - Vercel AI SDK，按服务商链调用（`apps/api/src/llm/providers.ts`，每家一个适配器），只暴露结构化输出一种调用（`apps/api/src/llm/llm.service.ts`）。
-- **主服务商**：不收费的 OpenAI 兼容中转，模型 `gpt-6.1-sol`（Secret 里 `MEDO_RADAR_OPENAI_*`）。**兜底**：ZenMux 上的 DeepSeek V4.1 Flash（`deepseek/deepseek-v4.1-flash`；DeepSeek 官方端点上叫 `deepseek-flash`）。中转的 Key 和端点都配了才启用，否则只走兜底。
+- **主服务商**：magpie 模型网关（自建、OpenAI 兼容）上的固定组 `group/deepseek-v4-1-flash`（Secret 里 `MEDO_RADAR_MAGPIE_*`）。固定组先走 OpenCode Go，失败依次换 WorkBuddy 国际版、国内版；回退到 WorkBuddy 时关了思考也照样会想。订阅制不按 token 收费，和其他项目共用 5 小时、每周、每月三个用量窗口，所以不抢并发（雷达专用网关 Key 限同时 4 个请求）。**兜底**：ZenMux 上的 DeepSeek V4.1 Flash（`deepseek/deepseek-v4.1-flash`；DeepSeek 官方端点上叫 `deepseek-flash`）。magpie 的 Key 和端点都配了才启用，否则只走兜底。两家是同一个模型，参数形状相同。
 - 两家都不认严格 `json_schema`：实际发 `json_object`，schema 注入 system，截断 JSON 有宽松解析兜底。
-- **切换与重试**：中转超时、连不上、鉴权失败直接换兜底；429 / 5xx 退避后再试一次中转；schema 不合在同一家原样再来。中转连续 3 次失败（schema 不合不算）熔断 15 分钟，到点放一次试探；鉴权失败立即熔断。中转费用记 0，只有落到兜底的调用记费用。
-- **思考档位**：在模型提供的档位里取中位，不取最高档（只有 2 档取最低档；超过 2 档取中间，偶数取偏低的那档）。DeepSeek V4.1 Flash 是 `low / high / max`，取 `high`（常量 `EFFORT_MID`，有测试禁止业务服务写死档位）。中转上的 gpt-6.1-sol 要思考一律发 `medium`，不思考发 `none`。打标不思考；归并、去重、去重复核、简报、周报、复盘、质检用 `EFFORT_MID`。开思考时 SDK 会丢掉 `temperature`，所以不传。
-- **超时与额度**：思考时单次 600 秒、不思考 300 秒、打标 150 秒（中转约 125 秒时自己断开）。思考与正文共用输出额度，各环节的上限写在调用处（例如去重 64000、去重复核 16000）；开思考却没返回正文时自动关思考重试。
+- **切换与重试**：magpie 超时、连不上、鉴权失败直接换兜底；429 / 5xx 退避后再试一次 magpie；schema 不合在同一家原样再来。magpie 连续 3 次失败（schema 不合不算）熔断 15 分钟，到点放一次试探；鉴权失败立即熔断。magpie 费用记 0，只有落到兜底的调用记费用。
+- **思考档位**：在模型提供的档位里取中位，不取最高档（只有 2 档取最低档；超过 2 档取中间，偶数取偏低的那档）。DeepSeek V4.1 Flash 是 `low / high / max`，取 `high`（常量 `EFFORT_MID`，有测试禁止业务服务写死档位）。打标不思考；归并、去重、去重复核、简报、周报、复盘、质检用 `EFFORT_MID`。开思考时 SDK 会丢掉 `temperature`，所以不传。
+- **超时与额度**：思考时单次 600 秒、不思考 300 秒、打标 150 秒（旧中转约 125 秒断开时定的，magpie 上正常几十秒）。思考与正文共用输出额度，各环节的上限写在调用处（例如去重 64000、去重复核 16000）；开思考却没返回正文时自动关思考重试。
 - `llm_calls` 每次调用一行（模型、档位、提示词 sha1、第几次尝试、结果、缓存命中与思考 token、耗时、SDK warning），排查模型问题先查它。
 
 ## 网络与凭据
@@ -100,7 +100,7 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 - **预算口径**：各项预算的默认值在 `apps/api/src/strategy/defaults.ts` 的 `DEFAULT_BUDGET`，线上以策略中心「预算」页为准；采集额度怎么分见 `docs/design/features/collection.md`「付费额度」。
 - **月度闸门**：当月花到 `competitor_stop_usd` 停竞品与领域的付费采集；花到 `monthly_cap_usd` 只留自家产品的采集，打标也停。
 - **采集**：X 与 Reddit 经 Glasser 按次扣费，以每次调用返回的 `charge_usd` 记账。
-- **模型**：主服务商不收费。兜底 DeepSeek V4.1 Flash 约 $0.15 / $0.60 每百万 token，缓存命中的输入 $0.003 每百万 token；峰值时段（UTC 周一至周五 01:00–04:00、06:00–10:00）单价 2 倍，daily 与 morning 都落在非峰值，记账按非峰值价。
+- **模型**：主服务商 magpie 订阅制，费用记 0。兜底 DeepSeek V4.1 Flash 约 $0.15 / $0.60 每百万 token，缓存命中的输入 $0.003 每百万 token；峰值时段（UTC 周一至周五 01:00–04:00、06:00–10:00）单价 2 倍，daily 与 morning 都落在非峰值，记账按非峰值价。
 - **量级**（全部走兜底时，2026-10 实测）：打标 5249 条 $0.68、16 分钟；归并一轮 800 条约 $0.4、19 分钟；简报与复盘每次约 $0.01～0.03；重新清洗按有用内容条数算，约 1500 条时 $0.5、22 分钟，约 5900 条时要两小时左右。
 - 费用在任务结束时才写入 `usage` 与 `llm_calls`：被发版或重启打断的任务，已发生的模型调用不入账，对账以服务商后台为准。
 - 费用页 `/api/admin/usage` 与 `usage` 表按来源求和一致。
@@ -111,5 +111,6 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 - 2026-09-20：思考档位按中位规则定档，不用最高档。
 - 2026-10-10：打标开最低档思考在黄金集上比过，召回下降、费用约 2.4 倍，所以打标不开思考（数字见 `apps/api/evals/README.md`）。
 - 2026-10-15：模型改成服务商链，不收费的中转在前、ZenMux 兜底。判「有用」中转偏严、打标慢约 4 倍，权衡后仍全部先走中转，模型费用从每天约 $0.75 降到接近 0。
-- 2026-10-23：本机评测只用 `--provider openai`，不调 ZenMux：本机和线上是同一把 ZenMux Key，本机调用会在服务商后台显示成线上在调。
+- 2026-10-23：本机评测只钉主服务商，不调 ZenMux：本机和线上是同一把 ZenMux Key，本机调用会在服务商后台显示成线上在调。
 - 2026-12-02：付费采集统一经 Glasser，一个账号、一把 Key、按次实收记账。
+- 2026-12-04：主服务商由不收费的 OpenAI 兼容中转（gpt-6.1-sol）换成 magpie 网关上的固定组 `group/deepseek-v4-1-flash`，ZenMux 兜底不变，中转整条去掉（适配器、`MEDO_RADAR_OPENAI_*`、`@ai-sdk/openai-compatible`）。主备同一个模型，所以思考档位不再按服务商分别翻译，打标与去重的口径回到 DeepSeek 一套。网关域名是个人域名，只放 Secret 与本机文件。
