@@ -30,6 +30,7 @@ const router = createBrowserRouter([
     { path: 'blockers', lazy: () => import('./pages/Topics').then((m) => ({ Component: () => <m.Topics blockers /> })) },
     { path: 'topics/:id', lazy: () => import('./pages/TopicDetail').then((m) => ({ Component: m.TopicDetail })) },
     { path: 'timeline', lazy: () => import('./pages/Timeline').then((m) => ({ Component: m.Timeline })) },
+    { path: 'marketing/opportunities', lazy: () => import('./pages/Opportunities').then((m) => ({ Component: m.Opportunities })) },
     { path: 'stream', lazy: () => import('./pages/Stream').then((m) => ({ Component: m.Stream })) },
     { path: 'marketing', lazy: () => import('./pages/Marketing').then((m) => ({ Component: m.MarketingPicks })) },
     { path: 'marketing/hits', lazy: () => import('./pages/Marketing').then((m) => ({ Component: m.MarketingHits })) },

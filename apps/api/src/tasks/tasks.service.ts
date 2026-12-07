@@ -56,7 +56,11 @@ export class TasksService {
         await this.writeCalls(state).catch(() => undefined);
         await this.write(state, 'failed', trigger, input, null, msg, started, new Date()).catch(() => undefined);
         throw e;
-      } finally { this.running.delete(kind); }
+      } finally {
+        // 模型费已经记进 usage（成功、失败两条路径都在上面记过），这时才放掉打标先占的预算
+        for (const r of state.afterUsage.splice(0)) r();
+        this.running.delete(kind);
+      }
     };
     if (!opts.detached) return body();
     body().catch(() => undefined);

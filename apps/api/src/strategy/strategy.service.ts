@@ -2,7 +2,7 @@
 // 提案（proposals）：复盘 Agent 或人提出的改动，批准时通过 applyChanges 落成新版本。
 // Agent 只能自己批准 autoApplyRule 认下的几类低风险改动（见 review.service），其余一律等人批。
 import { Inject, Injectable } from '@nestjs/common';
-import { DATASET_IDS, TRACKS, TRACK_LABEL, PROMPT_FILES, UGC_CREATOR_PLATFORMS, UGC_PLATFORMS, isUgcPlatform, PROMPT_NAMES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type DatasetId, type Change, type Product, type Proposal, type Source, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
+import { DATASET_IDS, REPLY_POLICIES, isDatasetId, isReplyPolicy, oppQueries, TRACKS, TRACK_LABEL, PROMPT_FILES, UGC_CREATOR_PLATFORMS, UGC_PLATFORMS, isUgcPlatform, PROMPT_NAMES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type DatasetId, type Change, type Product, type Proposal, type Source, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -25,7 +25,7 @@ export const SourceSchema = z.object({
   schedule: z.enum(['hourly', 'daily']).default('daily'), note: z.string().max(500).default(''), added_by: z.string().max(64).default(''), added_at: z.string().max(32).default(''),
 });
 const REQUIRED_PARAM: Record<string, string | null> = { x_search: 'query', x_account: 'handle', reddit_subreddit: 'subreddit', reddit_keyword: 'keyword', hn_query: 'query', feed: 'url', changelog: 'url', producthunt: null,
-  ugc_search: 'query', ugc_creator: 'handle', ugc_ads: 'network' };
+  ugc_search: 'query', ugc_creator: 'handle', ugc_ads: 'network', opp_search: 'subreddit' };
 const UGC_TYPES = new Set(['ugc_search', 'ugc_creator', 'ugc_ads']);
 /**
  * 赛道是后加的字段：存量策略的快照里没有（只有更早的 tier：竞品 / 相邻 / 参考），按出厂值补上；
@@ -61,6 +61,8 @@ export function sourceKey(s: Source): string {
   const ds = s.dataset;
   if (s.type === 'x_account') return `${ds}|x_account|${v('handle').replace(/^@/, '')}`;
   if (s.type === 'reddit_subreddit') return `${ds}|reddit_subreddit|${v('subreddit').replace(/^\/?r\//, '')}`;
+  // 机会帖一个版块一个源：短语、口径改了还是同一个源
+  if (s.type === 'opp_search') return `${ds}|opp_search|${v('subreddit').replace(/^\/?r\//, '')}`;
   if (s.type === 'feed' || s.type === 'changelog') return `${ds}|url|${v('url').replace(/^https?:\/\/(www\.)?/, '').replace(/\/+$/, '')}`;
   return `${ds}|${s.type}|${Object.keys(s.params).sort().map((k) => v(k)).join('|')}`;
 }
@@ -77,6 +79,13 @@ export function validateSource(s: Source): string | null {
     if (s.params.network === 'meta' && !/^\d{5,20}$/.test(s.params.page_id ?? '')) return 'Meta 广告源需要数字 page_id（按公司名查会撞同名品牌）';
     if (s.params.network === 'google' && !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(s.params.domain ?? '')) return 'Google 广告源需要 domain（如 lovable.dev）';
     if (s.params.network !== 'meta' && s.params.network !== 'google') return 'network 只能是 meta / google';
+  }
+  // 机会帖：一个版块一个源，搜索短语与版规口径都要写明 —— 口径随每条数据返回，缺了运营不知道能不能回
+  if (s.type === 'opp_search') {
+    if (s.dataset !== 'opportunities') return 'opp_search 类型的源只能放在 opportunities 数据集';
+    if (!/^[A-Za-z0-9_]{2,40}$/.test(String(s.params.subreddit ?? '').replace(/^\/?r\//, ''))) return 'subreddit 写版块名，例如 smallbusiness';
+    if (!oppQueries(s.params.queries).length) return 'opp_search 需要参数 queries（搜索短语，| 分隔）';
+    if (!isReplyPolicy(s.params.reply_policy)) return `reply_policy 只能是 ${REPLY_POLICIES.join(' / ')}`;
   }
   return null;
 }
@@ -311,15 +320,18 @@ export class StrategyService {
     await this.preview(p.changes); // 提案本身必须能套上去，否则不收
     const id = newRunId('prop');
     const now = new Date();
-    await this.db.insert('proposals', [{ proposal_id: id, created_by: by, status: 'pending', title: p.title.slice(0, 200), reason: p.reason.slice(0, 2000), evidence: p.evidence.slice(0, 8000),
+    const dataset = proposalDataset(p.changes, by, (await this.get()).sources);
+    await this.db.insert('proposals', [{ proposal_id: id, created_by: by, dataset, status: 'pending', title: p.title.slice(0, 200), reason: p.reason.slice(0, 2000), evidence: p.evidence.slice(0, 8000),
       changes: JSON.stringify(p.changes), decided_by: '', decision_note: '', applied_version: 0, created_at: now, updated_at: now }]);
     return id;
   }
-  async proposals(status = '', limit = 100): Promise<Proposal[]> {
-    const rows = await this.db.query<Row>(`SELECT proposal_id, argMax(created_by, updated_at) AS created_by, argMax(status, updated_at) AS status, argMax(title, updated_at) AS title, argMax(reason, updated_at) AS reason,
+  /** where：额外的 HAVING 条件（列名用下面的别名，如 dataset、created_by），在库里筛完再截 limit 条。 */
+  async proposals(status = '', limit = 100, where = ''): Promise<Proposal[]> {
+    const having = [status ? `status = '${esc(status)}'` : '', where].filter(Boolean).join(' AND ');
+    const rows = await this.db.query<Row>(`SELECT proposal_id, argMax(created_by, updated_at) AS created_by, argMax(dataset, updated_at) AS dataset, argMax(status, updated_at) AS status, argMax(title, updated_at) AS title, argMax(reason, updated_at) AS reason,
         argMax(evidence, updated_at) AS evidence, argMax(changes, updated_at) AS changes, argMax(decided_by, updated_at) AS decided_by, argMax(decision_note, updated_at) AS decision_note,
         argMax(applied_version, updated_at) AS applied_version, min(created_at) AS created_first, max(updated_at) AS updated_last
-      FROM ${this.d}.proposals GROUP BY proposal_id ${status ? `HAVING status = '${esc(status)}'` : ''} ORDER BY created_first DESC LIMIT ${Math.trunc(limit)}`);
+      FROM ${this.d}.proposals GROUP BY proposal_id ${having ? `HAVING ${having}` : ''} ORDER BY created_first DESC LIMIT ${Math.trunc(limit)}`);
     return rows.map(({ created_first, updated_last, ...r }) => ({ ...r, created_at: created_first, updated_at: updated_last, changes: JSON.parse(String(r.changes || '[]')), applied_version: Number(r.applied_version) })) as unknown as Proposal[];
   }
   /**
@@ -368,7 +380,7 @@ export class StrategyService {
     let version: number | undefined;
     if (decision === 'approve') version = await this.applyChanges(p.changes, by, `批准提案「${p.title}」${note ? '：' + note : ''}`);
     const status = decision === 'approve' ? 'approved' : 'rejected';
-    await this.db.insert('proposals', [{ proposal_id: id, created_by: p.created_by, status, title: p.title, reason: p.reason, evidence: p.evidence, changes: JSON.stringify(p.changes),
+    await this.db.insert('proposals', [{ proposal_id: id, created_by: p.created_by, dataset: p.dataset ?? '', status, title: p.title, reason: p.reason, evidence: p.evidence, changes: JSON.stringify(p.changes),
       decided_by: by, decision_note: note, applied_version: version ?? 0, created_at: toDate(p.created_at), updated_at: new Date() }]);
     return { status, version };
   }
@@ -381,6 +393,22 @@ export function toDate(v: string): Date {
 
 function newId(type: string): string {
   return `${type}-${Date.now().toString(36)}`;
+}
+
+/**
+ * 提案属于哪个数据集：营销复盘建的算营销；改到（或新增）别的数据集的源，算那个数据集；其余算产品情报。
+ * 复盘回喂「最近提过什么」按它在库里筛，不用先取一大批再在代码里滤。
+ */
+export function proposalDataset(changes: Change[], by: string, sources: Source[]): DatasetId {
+  if (by === 'agent:ugc-review') return 'marketing_ugc';
+  const dsOf = new Map(sources.map((x) => [x.id, x.dataset]));
+  for (const c of changes) {
+    if (c.key !== 'sources') continue;
+    const v = c.value as { dataset?: string; type?: string; id?: string } | undefined;
+    const ds = (c.id && dsOf.get(c.id)) || (v && typeof v === 'object' && (isDatasetId(v.dataset) ? v.dataset : String(v.type ?? '').startsWith('ugc_') ? 'marketing_ugc' : String(v.type ?? '').startsWith('opp_') ? 'opportunities' : v.id ? dsOf.get(v.id) : undefined));
+    if (ds && ds !== 'product_intel') return ds;
+  }
+  return 'product_intel';
 }
 
 /** 预算只认出厂默认里有的键：改版后废弃的键（旧服务商的单价与日预算）留在历史快照里，但不再出现在当前策略中。 */

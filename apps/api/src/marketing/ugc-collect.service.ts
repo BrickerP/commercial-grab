@@ -1,11 +1,12 @@
 // 营销爆款采集：主题搜索、领域事件后的突击搜索、引用链溯源、对标账号跟踪、互动快照回抓、竞品广告。全部经 Glasser，按次实收记账到 marketing_ugc。
-// 费用闸门：营销当天花到 marketing_ugc_daily_usd、或营销当月花到 marketing_ugc_monthly_usd 就停（只看营销自己的花费，含模型费）；营销没有「自家产品不限量」的源。
+// 费用闸门（sources/purse.service）：营销当天花到 marketing_ugc_daily_usd、或营销当月花到 marketing_ugc_monthly_usd 就停（只看营销自己的花费，含模型费）；营销没有「自家产品不限量」的源。
 import { Injectable } from '@nestjs/common';
-import { CREATOR_SLOW_CADENCE_DAYS, DATASET_DAILY_BUDGET_KEY, DATASET_MONTHLY_BUDGET_KEY, effectiveEngagement, isUgcPlatform, medianOf, type Source, type UgcPlatform } from '@medo-radar/shared';
+import { CREATOR_SLOW_CADENCE_DAYS, effectiveEngagement, isUgcPlatform, medianOf, type Source, type UgcPlatform } from '@medo-radar/shared';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { ChainError, GlasserService, runChain, type GlasserApi, type Step } from '../collectors/glasser';
 import { newRunId } from '../common/util';
 import { StoreService } from '../mentions/store.service';
+import { BudgetStop, CALL_RESERVE_USD, PurseService } from '../sources/purse.service';
 import { SourceStateService } from '../sources/source-state.service';
 import { dueToday } from '../sources/source-rules';
 import { StrategyService } from '../strategy/strategy.service';
@@ -37,8 +38,7 @@ export const ADS_STALE_DAYS = ADS_EVERY_DAYS * 2 + 1;
 
 const DAY = 86400_000;
 
-/** 一次 Glasser 调用先占多少额度（实测单次最多约 $0.004）：在途的调用还没记账，先按它占上，并发的调用才看得见彼此。 */
-export const CALL_RESERVE_USD = 0.005;
+export { BudgetStop, CALL_RESERVE_USD };
 
 /** stopped：这一轮被花费闸门拦下的原因（有一次就记下，任务输出里给人看）。 */
 type Ctx = { api: GlasserApi; run: string; seq: number; stopped: string };
@@ -46,40 +46,12 @@ type Ctx = { api: GlasserApi; run: string; seq: number; stopped: string };
 @Injectable()
 export class UgcCollectService {
   constructor(private readonly store: StoreService, private readonly ugc: UgcStore, private readonly strategy: StrategyService, private readonly glasser: GlasserService,
-    private readonly sourceState: SourceStateService, private readonly analytics: AnalyticsService) {}
+    private readonly sourceState: SourceStateService, private readonly analytics: AnalyticsService, private readonly purse: PurseService) {}
 
-  /** 本进程在途调用（已放行、还没记账）占的额度。服务是单例，采集、快照、基线、打标共用这一份。 */
-  private reserved = 0;
-
-  /**
-   * 营销花费闸门：占一份额度，放行时返回释放函数（记完账再调），不放行抛 BudgetStop。
-   * 每次都重查 usage 里营销当天与当月的实际花费（各计费方合计，含模型费），再加上本进程其他在途调用的占位；
-   * 占位在查询前同步加上，同时发起的采集、快照、基线互相看得见，不会都按同一个旧余额放行。
-   */
-  async reserve(usd = CALL_RESERVE_USD): Promise<() => void> {
-    this.reserved += usd;
-    let held = true;
-    const release = () => { if (held) { held = false; this.reserved -= usd; } };
-    try {
-      const why = await this.budgetReason(this.reserved - usd);
-      if (why) throw new BudgetStop(why);
-      return release;
-    } catch (e) { release(); throw e; }
-  }
-
-  /** 现在为什么不能花钱；空串表示还有额度。inflight：要一并算上的在途占位。 */
-  async budgetReason(inflight = this.reserved): Promise<string> {
-    const b = await this.strategy.budget();
-    const dayCap = Number(b[DATASET_DAILY_BUDGET_KEY.marketing_ugc] ?? 0), monthCap = Number(b[DATASET_MONTHLY_BUDGET_KEY.marketing_ugc] ?? 0);
-    if (!(dayCap > 0)) return '营销日预算为 0';
-    const day = (await this.store.daySpend('', 'marketing_ugc')) + inflight;
-    if (day >= dayCap) return `营销今天已花 $${day.toFixed(3)}，到了营销日预算 $${dayCap}`;
-    if (monthCap > 0) {
-      const month = (await this.store.monthSpend({ dataset: 'marketing_ugc' })) + inflight;
-      if (month >= monthCap) return `营销本月已花 $${month.toFixed(2)}，到了营销月上限 $${monthCap}`;
-    }
-    return '';
-  }
+  /** 营销花费闸门：占一份额度，放行时返回释放函数（记完账再调），不放行抛 BudgetStop。采集、快照、基线、打标共用营销这一份在途占位。 */
+  reserve(usd = CALL_RESERVE_USD): Promise<() => void> { return this.purse.reserve('marketing_ugc', usd); }
+  /** 现在为什么不能花钱；空串表示还有额度。 */
+  budgetReason(): Promise<string> { return this.purse.reason('marketing_ugc'); }
 
   private ctx(api?: GlasserApi): Ctx { return { api: api ?? this.glasser.client(), run: newRunId('ugc'), seq: 0, stopped: '' }; }
 
@@ -196,10 +168,12 @@ export class UgcCollectService {
         const baseline = medianOf(posts.slice(0, 20).map((p) => effectiveEngagement(p.metrics)));
         const any = posts[0];
         // 只更新基线与资料，不改状态：状态（含转为跟踪的时间 tracked_at）只由整理任务按策略里的源同步，
-        // 否则人刚启用 / 批准的账号在这里被写成 tracked 却没有 tracked_at，当天就会按旧的时间被降频
+        // 否则人刚启用 / 批准的账号在这里被写成 tracked 却没有 tracked_at，当天就会按旧的时间被降频。
+        // 写之前重读这一行：saveCreator 写整行、没给的列沿用传入的旧值，用这一轮开头读的快照会把这期间整理任务改的状态盖回去
+        const cur = await this.ugc.creator(platform, h);
         await this.ugc.saveCreator({ platform, handle: h, baseline, baseline_at: now.toISOString(),
-          ...(any ? { author_id: any.author_id || prev?.author_id, display_name: any.author_name || prev?.display_name, followers: any.followers || prev?.followers } : {}),
-          ...(prev ? {} : { origin: s.params.origin || 'seed', category: s.params.category || '', first_seen: now.toISOString() }) }, prev);
+          ...(any ? { author_id: any.author_id || cur?.author_id, display_name: any.author_name || cur?.display_name, followers: any.followers || cur?.followers } : {}),
+          ...(cur ? {} : { origin: s.params.origin || 'seed', category: s.params.category || '', first_seen: now.toISOString() }) }, cur);
         res[s.id] = { got: posts.length, new: fresh, baseline };
       } catch (e) { res[s.id] = e instanceof BudgetStop ? `skipped: ${e.message}` : { error: (e as Error).message.slice(0, 200) }; if (e instanceof BudgetStop) break; }
     }
@@ -307,8 +281,6 @@ export class UgcCollectService {
   }
   newCtx(api?: GlasserApi): Ctx { return this.ctx(api); }
 }
-
-export class BudgetStop extends Error {}
 
 function singleStepsOf(r: { platform: string; external_id: string; url: string; author: string }): Step[] {
   const steps = singleSteps(r.platform as UgcPlatform, r);

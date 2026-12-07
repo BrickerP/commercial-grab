@@ -57,9 +57,10 @@ export class ReviewService {
     const visitor = (await this.feedback.list({ status: 'pending', since: new Date(Date.now() - 14 * 86400_000), limit: 20 }))
       .map((f) => ({ feedback_id: f.feedback_id, kind: f.kind, text: f.text.slice(0, 300), url: f.url.slice(0, 200), created_at: f.created_at }));
     const clauses = await this.analytics.clauseStats(days, own.filter((x) => x.enabled && typeof x.params.query === 'string').map((x) => ({ id: x.id, clauses: queryClauses(x.params.query) })));
-    // 只回喂产品情报的提案：营销的对标账号与主题词提案（agent:ugc-review、改营销源的）不是它的事，混进来会被当成「已经提过」或照着去提
+    // 只回喂产品情报的提案：营销的对标账号与主题词提案（agent:ugc-review、改营销源的）不是它的事，混进来会被当成「已经提过」或照着去提。
+    // 在库里按提案的数据集筛完再取 15 条；没有数据集字段的旧提案（dataset 为空）按建的人筛，代码里再按改到的源兜一遍
     const otherIds = new Set(s.sources.filter((x) => x.dataset !== 'product_intel').map((x) => x.id));
-    const proposals = (await this.strategy.proposals('', 60)).filter((p) => isProductIntelProposal(p, otherIds)).slice(0, 15)
+    const proposals = (await this.strategy.proposals('', 15, `(dataset = 'product_intel' OR (dataset = '' AND created_by != 'agent:ugc-review'))`)).filter((p) => isProductIntelProposal(p, otherIds))
       .map((p) => ({ title: p.title, status: p.status, decision_note: p.decision_note, created_at: p.created_at }));
     // 上一轮连入库都没通过的提案（changes 写错）：不回喂就会每轮重犯同一个错
     const lastRun = await this.store.getState<{ rejected?: string[] }>('review', 'last', {});

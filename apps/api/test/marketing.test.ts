@@ -452,6 +452,22 @@ describe('采集、打标、对标账号与精选', () => {
     mod.get(GlasserService).override = undefined;
   });
 
+  test('track 写回前重读这一行：抓取期间整理任务改了状态，不会被这一轮开头读的旧快照盖回去', async () => {
+    await ugc.saveCreator({ platform: 'x', handle: 'flip', status: 'tracked', origin: 'seed', first_seen: now.toISOString(), tracked_at: now.toISOString() });
+    const src = { ...(await strategy.sources('marketing_ugc', false)).find((s) => s.type === 'ugc_search')!, id: 'ugc_creator-x-flip', type: 'ugc_creator' as const, params: { platform: 'x', handle: 'flip' } };
+    const inner = new FakeGlasser(handler, 0.001);
+    // 抓时间线的同时，整理任务把它降了频
+    const racing: GlasserApi = { run: async (p, e, i) => {
+      if (e === '/twitter.user_posts') await ugc.saveCreator({ platform: 'x', handle: 'flip', status: 'slowed', slowed_at: now.toISOString() }, await ugc.creator('x', 'flip'));
+      return inner.run(p, e, i);
+    } };
+    await new Promise((r) => setTimeout(r, 5));
+    await collect.track(collect.newCtx(racing), [src], now);
+    const c = (await ugc.creators()).find((x) => x.handle === 'flip')!;
+    expect(c.status).toBe('slowed');
+    expect(c.baseline).toBeGreaterThan(0);
+  });
+
   test('候选基线：只给近 30 天有命中的候选抓；抓失败也记 baseline_at，7 天内不重抓', async () => {
     // user9 在爆款里（x:109 打过标）；ghost 早已没有命中，会被清零
     await ugc.saveCreator({ platform: 'x', handle: 'user9', status: 'candidate', origin: 'discovered', first_seen: now.toISOString() });
@@ -553,6 +569,18 @@ describe('采集、打标、对标账号与精选', () => {
     expect((await query.ads({ activeOnly: false, days: 30 }, 50)).find((a) => a.ad_id === 'gone-1')).toMatchObject({ active: false });
     expect(adActive(true, new Date().toISOString())).toBe(true);
     expect(adActive(false, new Date().toISOString())).toBe(false);
+  });
+
+  test('复盘回喂的提案在库里按数据集筛：营销提案再多也挤不掉早于 dataset 字段的旧产品情报提案', async () => {
+    const t = Date.now();
+    const row = (id: string, by: string, dataset: string, title: string, ago: number) => ({ proposal_id: id, created_by: by, dataset, status: 'pending', title, reason: '', evidence: '',
+      changes: '[]', decided_by: '', decision_note: '', applied_version: 0, created_at: new Date(t - ago), updated_at: new Date(t - ago) });
+    await db.insert('proposals', [row('prop-old-pi', 'agent:review', '', '旧产品情报提案', 60_000),
+      ...Array.from({ length: 20 }, (_, i) => row(`prop-mkt-${i}`, 'agent:ugc-review', 'marketing_ugc', `营销提案 ${i}`, i * 100))]);
+    const input = await mod.get(ReviewService).input(7, []) as { recent_proposals: { title: string }[] };
+    const titles = input.recent_proposals.map((p) => p.title);
+    expect(titles).toContain('旧产品情报提案');
+    expect(titles.some((x) => x.startsWith('营销提案'))).toBe(false);
   });
 
   test('复盘只看产品情报：营销提案不回喂，预算占用按产品情报自己的花费对它的月上限', async () => {

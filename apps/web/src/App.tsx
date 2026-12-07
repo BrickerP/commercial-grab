@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Activity, AlertTriangle, Database, FileText, Flame, KeySquare, Lightbulb, ListChecks, Megaphone, Menu, MessageSquarePlus, Moon, Newspaper, Rss, SlidersHorizontal, Sparkles, Sun, SunMoon, TrendingUp, Users, X, type LucideIcon } from 'lucide-react';
+import { Activity, AlertTriangle, Database, FileText, Flame, KeySquare, Lightbulb, ListChecks, Megaphone, Menu, MessageSquarePlus, MessagesSquare, Moon, Newspaper, Rss, SlidersHorizontal, Sparkles, Sun, SunMoon, TrendingUp, Users, X, type LucideIcon } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { AdminMenu } from './components/AdminMenu';
@@ -28,6 +28,7 @@ const NAV_GROUPS: { id: string; label: string; items: NavItem[] }[] = [
     { to: '/marketing/rising', label: '上升最快', short: '上升', icon: TrendingUp },
     { to: '/marketing/creators', label: '对标账号', short: '对标', icon: Users },
     { to: '/marketing/ads', label: '竞品广告', short: '广告', icon: Megaphone },
+    { to: '/marketing/opportunities', label: '机会帖', short: '机会帖', icon: MessagesSquare },
   ] },
   { id: 'platform', label: '数据平台', items: [
     { to: '/', label: '数据集总览', short: '总览', icon: Database },

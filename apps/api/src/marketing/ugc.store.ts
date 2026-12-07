@@ -148,6 +148,10 @@ export class UgcStore {
       last_hit_at: isoOf(r.last_hit_at_), first_seen: isoOf(r.first_seen_), slowed_at: isoOf(r.slowed_at_), tracked_at: isoOf(r.tracked_at_), note: String(r.note_), updated_at: isoOf(r.updated_last),
     }));
   }
+  /** 一个账号的当前版本（没有返回 undefined）。 */
+  async creator(platform: string, handle: string): Promise<CreatorRow | undefined> {
+    return (await this.creators(`platform = '${esc(platform)}' AND handle = '${esc(handle.toLowerCase().replace(/^@/, ''))}'`))[0];
+  }
   /** 写一个账号的新版本：没给的字段沿用旧值。 */
   async saveCreator(c: Partial<CreatorRow> & { platform: string; handle: string }, prev?: CreatorRow): Promise<void> {
     const base: Partial<CreatorRow> = prev ?? { author_id: '', display_name: '', followers: 0, category: '', status: 'candidate', origin: 'discovered', baseline: 0, hits_30d: 0, note: '' };

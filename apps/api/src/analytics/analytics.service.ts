@@ -156,11 +156,16 @@ export class AnalyticsService {
       FROM (SELECT platform, external_id, any(source_id) AS sid FROM ${d}.ugc_items WHERE fetched_at >= now() - INTERVAL ${Math.trunc(days)} DAY AND source_id != '' GROUP BY platform, external_id) AS i
       LEFT JOIN (SELECT DISTINCT platform, external_id FROM ${d}.ugc_labels) AS l ON l.platform = i.platform AND l.external_id = i.external_id
       GROUP BY source_id SETTINGS join_use_nulls = 0`);
+    // 机会帖源：模型判过的算「判过」，判成合格（且不是疑似托帖）的算「有用」—— 预算分配器按每条有用的花费给这些源降频、停抓，试采版块转不转正由负责人定
+    const o = await this.db.query<Row>(`SELECT i.source_id AS source_id, count() AS labeled, countIf(l.qualified = 1 AND l.suspected_planted = 0) AS useful
+      FROM (SELECT external_id, source_id FROM ${d}.opp_items FINAL WHERE first_seen_at >= now() - INTERVAL ${Math.trunc(days)} DAY AND source_id != '') AS i
+      INNER JOIN (SELECT external_id, argMax(qualified, judged_at) AS qualified, argMax(suspected_planted, judged_at) AS suspected_planted FROM ${d}.opp_labels GROUP BY external_id) AS l ON l.external_id = i.external_id
+      GROUP BY source_id`);
     const out: Record<string, SourceStat> = {};
     const at = (id: string) => (out[id] ??= { source_id: id, records: 0, new_records: 0, labeled: 0, relevant: 0, useful: 0, cost: 0, last_run: '' });
     for (const r of u) { const s = at(String(r.source_id)); s.records = Number(r.records); s.new_records = Number(r.new_records); s.cost = Math.round(Number(r.cost) * 1e4) / 1e4; s.last_run = String(r.last_run); }
     for (const r of l) { const s = at(String(r.source_id)); s.labeled = Number(r.labeled); s.relevant = Number(r.relevant); s.useful = Number(r.useful); }
-    for (const r of g) { const s = at(String(r.source_id)); s.labeled = Number(r.labeled); s.relevant = Number(r.labeled); s.useful = Number(r.useful); }
+    for (const r of [...g, ...o]) { const s = at(String(r.source_id)); s.labeled = Number(r.labeled); s.relevant = Number(r.labeled); s.useful = Number(r.useful); }
     for (const s of Object.values(out)) {
       if (s.records > 0) s.new_ratio = Math.round((s.new_records / s.records) * 100) / 100;
       if (s.useful > 0) s.cost_per_useful = Math.round((s.cost / s.useful) * 1e4) / 1e4;
@@ -300,7 +305,7 @@ export function stepErrors(o: unknown): [string, string][] {
  * 因预算或额度被跳过的（值是字符串）不算成功也不算失败。
  */
 /** 输出里带每个源成败（{…: {sources: {id: {error?}}}}）的采集任务。 */
-export const COLLECT_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 'ugc_collect'].map((k) => `'${k}'`).join(', ');
+export const COLLECT_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 'ugc_collect', 'opp_collect'].map((k) => `'${k}'`).join(', ');
 
 export function sourceOutcomes(o: unknown, out: [string, string | null][] = []): [string, string | null][] {
   if (!o || typeof o !== 'object') return out;

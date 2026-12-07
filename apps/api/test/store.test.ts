@@ -48,7 +48,7 @@ test('upsert dedup, unlabeled, state, usage', async () => {
   await db.command(`OPTIMIZE TABLE ${db.database}.usage FINAL`);
   expect(await store.monthSpend({ provider: 'free' })).toBeCloseTo(0.03, 6);
 
-  // 费用按数据集记：各数据集的日预算各算各的，月度总预算看全平台合计
+  // 费用按数据集记：各数据集的日预算与月上限都各算各的（月度按 usage.dataset 分开合计）；不传数据集时是全平台合计
   await store.recordUsage({ provider: 'glasser', source: 'tiktok_search', brand: '', records: 20, newRecords: 20, runId: 'mkt:1', costUsd: 0.4, sourceId: 'mkt-1', dataset: 'marketing_ugc' });
   expect(await store.daySpend('glasser', 'product_intel')).toBeCloseTo(0.2, 6);
   expect(await store.daySpend('glasser', 'product_intel', 'medo')).toBeCloseTo(0.15, 6);

@@ -88,10 +88,11 @@ export class SourceStateService {
     const d = this.d;
     const perDay = new Map((await this.db.query<Row>(`SELECT source_id, sum(new_records) / 7 AS n FROM ${d}.usage WHERE provider != 'llm' AND source != 'sample' AND ran_at >= now() - INTERVAL 7 DAY AND source_id != '' GROUP BY source_id`))
       .map((r) => [String(r.source_id), Number(r.n)]));
-    // 营销源的内容在 ugc_items：两张表各取各的源（id 不重叠）
+    // 营销源的内容在 ugc_items、机会帖源的在 opp_items：几张表各取各的源（id 不重叠）
     const lastItem = new Map((await this.db.query<Row>(`SELECT source_id, max(published_at) AS t FROM (
         SELECT source_id, published_at FROM ${d}.mentions WHERE fetched_at >= now() - INTERVAL 90 DAY AND source_id != ''
-        UNION ALL SELECT source_id, published_at FROM ${d}.ugc_items WHERE fetched_at >= now() - INTERVAL 90 DAY AND source_id != '') GROUP BY source_id`))
+        UNION ALL SELECT source_id, published_at FROM ${d}.ugc_items WHERE fetched_at >= now() - INTERVAL 90 DAY AND source_id != ''
+        UNION ALL SELECT source_id, published_at FROM ${d}.opp_items WHERE sampled_at >= now() - INTERVAL 90 DAY AND source_id != '') GROUP BY source_id`))
       .map((r) => [String(r.source_id), asDate(r.t)]));
     const runs = await this.runLog(STATS_WINDOW_DAYS + FAILED_LOOKBACK_EXTRA);
     const own = new Set(s.products.filter((p) => p.is_own).map((p) => p.name));

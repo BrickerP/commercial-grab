@@ -1,5 +1,5 @@
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { ChevronLeft, ChevronRight, Flame, Megaphone, Sparkles, TrendingUp, Users, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Flame, Megaphone, MessagesSquare, Sparkles, TrendingUp, Users, X } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useSearchParams } from 'react-router-dom';
 import { TrendLine, UgcCard } from '../components/UgcCard';
@@ -16,6 +16,7 @@ const PAGES = [
   { to: '/marketing/rising', label: '上升最快', icon: TrendingUp },
   { to: '/marketing/creators', label: '对标账号', icon: Users },
   { to: '/marketing/ads', label: '竞品广告', icon: Megaphone },
+  { to: '/marketing/opportunities', label: '机会帖', icon: MessagesSquare },
 ];
 function MarketingTabs() {
   return (
@@ -33,7 +34,8 @@ function MarketingTabs() {
   );
 }
 
-function MarketingPage({ title, intro, actions, children }: { title: string; intro: ReactNode; actions?: ReactNode; children: ReactNode }) {
+/** 营销各页的外框（机会帖页也用）：同一个页眉和顶部切换 */
+export function MarketingPage({ title, intro, actions, children }: { title: string; intro: ReactNode; actions?: ReactNode; children: ReactNode }) {
   return (
     <Page eyebrow="营销" title={title} intro={intro} actions={actions}>
       <MarketingTabs />

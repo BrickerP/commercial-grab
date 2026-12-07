@@ -1,11 +1,13 @@
 // 首页「数据底座总览」：每个已开放的数据集一张卡（规模、采集是否健康、亮点）。
 // 每个数据集的卡怎么算写在 builders 里，按 OpenDatasetId 做键：开放新数据集却没写它的构建函数，编译就过不了。
 import { Injectable } from '@nestjs/common';
-import { autoHighlights, DATASETS, parseBriefStats, PROMPT_VERSION, SOURCE_HEALTH, UGC_PLATFORM_LABEL, ugcAnchor, type DatasetCard, type UgcPlatform, type DatasetId, type DatasetPeriodCount, type Highlight, type OpenDatasetId } from '@medo-radar/shared';
+import { autoHighlights, DATASETS, OPP_SCENARIO_LABEL, parseBriefStats, PROMPT_FILES, PROMPT_VERSION, SOURCE_HEALTH, UGC_PLATFORM_LABEL, ugcAnchor, type DatasetCard, type UgcPlatform, type DatasetId, type DatasetPeriodCount, type Highlight, type OpenDatasetId } from '@medo-radar/shared';
 import { DigestService, periodOf } from '../digest/digest.service';
 import { UgcCurateService } from '../marketing/ugc-curate.service';
 import { UgcStore } from '../marketing/ugc.store';
 import { StoreService } from '../mentions/store.service';
+import { OppQueryService } from '../opportunities/opp-query.service';
+import { OppStore } from '../opportunities/opp.store';
 import { SourceStateService } from '../sources/source-state.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { TasksService } from '../tasks/tasks.service';
@@ -22,11 +24,12 @@ const md = (d: string) => `${Number(d.slice(5, 7))} 月 ${Number(d.slice(8, 10))
 
 @Injectable()
 export class DatasetOverviewService {
-  private readonly builders: Record<OpenDatasetId, Builder> = { product_intel: (admin) => this.productIntel(admin), marketing_ugc: (admin) => this.marketing(admin) };
+  private readonly builders: Record<OpenDatasetId, Builder> = { product_intel: (admin) => this.productIntel(admin), marketing_ugc: (admin) => this.marketing(admin),
+    opportunities: (admin) => this.opportunities(admin) };
 
   constructor(private readonly analytics: AnalyticsService, private readonly strategy: StrategyService, private readonly sourceState: SourceStateService,
     private readonly tasks: TasksService, private readonly store: StoreService, private readonly digest: DigestService,
-    private readonly ugc: UgcStore, private readonly ugcCurate: UgcCurateService) {}
+    private readonly ugc: UgcStore, private readonly ugcCurate: UgcCurateService, private readonly opp: OppStore, private readonly oppQuery: OppQueryService) {}
 
   async cards(admin: boolean): Promise<DatasetCard[]> {
     const out: DatasetCard[] = [];
@@ -95,4 +98,28 @@ export class DatasetOverviewService {
       headline: !picks.day ? '' : fresh ? `每日精选 · ${md(picks.day)}（北京时间）` : `每日精选已超过 ${PICKS_FRESH_DAYS} 天没有更新，最近一份是 ${md(picks.day)}`, highlights,
     };
   }
+  /**
+   * 社区机会帖：「今日」「近 7 天」同一个时间窗，条数按发布时间算入库（过了本地粗筛）的帖子，「合格」是判成合格且不是疑似托帖的。
+   * 亮点取还能回复（没锁、7 天内）的合格帖，新发的在前。
+   */
+  private async opportunities(admin: boolean): Promise<DatasetCard> {
+    const meta = DATASETS.find((d) => d.id === 'opportunities')!;
+    const pd = periodOf('daily'), pw = periodOf('weekly');
+    const [[cd, cw], sources, last, open] = await Promise.all([
+      this.opp.periodCounts([pd.range, pw.range]), this.sourceHealth('opportunities'), this.tasks.lastDone('opp_collect'),
+      this.oppQuery.list({ days: 7, qualified: true, openOnly: true, includePlanted: false }, HIGHLIGHTS),
+    ]);
+    const count = (p: typeof pd, v: { total: number; useful: number }): DatasetPeriodCount => ({ label: p.label, start: day(p.range.start), end: day(new Date(p.range.end.getTime() - 1)), ...v });
+    const highlights: Highlight[] = open.data.map((it) => ({
+      text: `r/${it.community} · ${OPP_SCENARIO_LABEL[it.judgment!.scenario] ?? it.judgment!.scenario} · ${(it.judgment!.summary_zh || it.title).replace(/\s+/g, ' ').slice(0, 80)}`, signal: '', url: it.url,
+    }));
+    return {
+      id: meta.id, name: meta.name, description: meta.description, day: count(pd, cd), week: count(pw, cw), useful_label: '合格',
+      last_collect_at: last?.finished_at ?? null, sources,
+      unlabeled: admin ? await this.opp.pendingCount(PROMPT_FILES.opp_judge) : null,
+      month_spend_usd: admin ? Math.round((await this.store.monthSpend({ dataset: 'opportunities' })) * 100) / 100 : null,
+      headline: open.data.length ? '还能回复的合格机会帖' : '', highlights,
+    };
+  }
+
 }

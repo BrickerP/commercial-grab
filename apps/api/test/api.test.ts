@@ -108,7 +108,7 @@ test('visitors never see money: strategy, brief, tasks and usage are gated', asy
 test('strategy read, put, rollback, source stats', async () => {
   const s = (await request(srv()).get('/api/strategy').set('Cookie', cookie)).body;
   expect(s.products.map((p: any) => p.name)).toEqual(expect.arrayContaining(['medo', 'lovable', 'cursor']));
-  expect(s.prompts.map((p: any) => p.name)).toEqual(['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'weekly', 'review', 'audit', 'ugc_label']); expect(s.prompts[0].customized).toBe(false);
+  expect(s.prompts.map((p: any) => p.name)).toEqual(['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'weekly', 'review', 'audit', 'ugc_label', 'opp_judge']); expect(s.prompts[0].customized).toBe(false);
   expect(s.versions.map((v: any) => v.version)).toEqual([1]);
   expect(s.source_stats['reddit_subreddit-023']).toMatchObject({ records: 100, new_records: 90, labeled: 1, relevant: 1, useful: 1 });
   expect((await request(srv()).put('/api/admin/strategy').send({ key: 'budget', value: {} })).status).toBe(401);
@@ -283,7 +283,7 @@ test('brief and digest', async () => {
 
 test('首页总览（当期报告已生成）：「今日」「近 7 天」与简报页头部是同一个数；要点取当期报告；花费与待打标只给管理员', async () => {
   const visitor = (await request(srv()).get('/api/datasets')).body.items;
-  expect(visitor.map((d: any) => d.id)).toEqual(['product_intel', 'marketing_ugc']);   // 需求帖还没开放，不出卡
+  expect(visitor.map((d: any) => d.id)).toEqual(['product_intel', 'marketing_ugc', 'opportunities']);
   // 营销卡：库里还没有营销内容，条数为 0、没有精选；时间窗与产品情报同一期；信源是营销的出厂源；花费与待打标访客看不到
   const mk = visitor[1];
   expect(mk).toMatchObject({ name: '营销爆款内容', useful_label: '爆款', unlabeled: null, month_spend_usd: null, headline: '', highlights: [], last_collect_at: null });
@@ -303,7 +303,7 @@ test('首页总览（当期报告已生成）：「今日」「近 7 天」与�
   expect(admin.month_spend_usd).toBeGreaterThanOrEqual(0.15); expect(typeof admin.unlabeled).toBe('number');
   expect(admins[1]).toMatchObject({ id: 'marketing_ugc', month_spend_usd: 0, unlabeled: 0 });
   // 内容流的数据集选项来自 meta；没有内容流的数据集直接 400
-  expect((await request(srv()).get('/api/meta')).body.datasets).toEqual([{ id: 'product_intel', name: 'Agent 领域产品情报', stream: true }, { id: 'marketing_ugc', name: '营销爆款内容', stream: false }]);
+  expect((await request(srv()).get('/api/meta')).body.datasets).toEqual([{ id: 'product_intel', name: 'Agent 领域产品情报', stream: true }, { id: 'marketing_ugc', name: '营销爆款内容', stream: false }, { id: 'opportunities', name: '社区机会帖', stream: false }]);
   expect((await request(srv()).get('/api/mentions?dataset=marketing_ugc')).status).toBe(400);
   expect((await request(srv()).get('/api/mentions?dataset=product_intel&days=7')).status).toBe(200);
 });

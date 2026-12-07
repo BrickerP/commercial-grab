@@ -22,6 +22,7 @@ status: active
 | `x_search` | Glasser | 按次 | 关键词搜索（最新优先，每页 20 条），只给自家品牌与应用生成赛道的直接竞品 |
 | `x_account`（博主） | Glasser | 按次 | 行业博主的个人账号：id 以 `x_blogger-` 开头、参数 `kind = blogger`，名单是 `apps/api/src/strategy/defaults.ts` 的 `BLOGGERS`。帖子是个人观点，不算官方来源；预算分配器不对他们降频停抓，复盘的自动规则也不碰；第一次抓回看 7 天。周报的「博主观点」读的就是这批人 |
 | `ugc_search` / `ugc_creator` / `ugc_ads` | Glasser | 按次 | 营销爆款数据集的主题搜索、对标账号、竞品广告，只能放在 `marketing_ugc`，由营销采集任务跑（`docs/design/features/marketing-ugc.md`「发现」） |
+| `opp_search` | Glasser | 按次 | 社区机会帖：一个 Reddit 版块 + 一组搜索短语 + 版规口径，只能放在 `opportunities`，由机会帖采集任务跑（`docs/design/features/opportunities.md`「信息源与版规口径」） |
 
 没有自己社区的产品（Personal Agent 赛道的大多数）靠官号、官方更新页和 Google News 关键词订阅覆盖。
 
@@ -58,7 +59,7 @@ status: active
 
 - 每个付费源当日需要量 = 近 7 天日均新入库 × 1.3 + 2；新源或打标样本不足 20 条时至少给 10 条探索额度；不低于一次请求的最小量（20 条）。
 - 每个数据集一个预算池，各分各的（`docs/design/core/architecture.md`「数据集」）；下面讲的是一个池里怎么分。
-- 当日预算（产品情报是 `glasser_daily_usd`，营销是 `marketing_ugc_daily_usd`）按 `glasser_price_per_item` 折成条数分给付费源，不够时所有源按同一比例缩；缩完不足最小量的改成隔几天抓一次，最长 6 天，再长就给 0 并写明原因。不让成本最低的源把预算拿光：拿不到额度的源没有新样本，排名永远翻不了身。
+- 当日预算（产品情报是 `glasser_daily_usd`，营销是 `marketing_ugc_daily_usd`，机会帖是 `opportunities_daily_usd`）按 `glasser_price_per_item` 折成条数分给付费源，不够时所有源按同一比例缩；缩完不足最小量的改成隔几天抓一次，最长 6 天，再长就给 0 并写明原因。不让成本最低的源把预算拿光：拿不到额度的源没有新样本，排名永远翻不了身。
 - 每条有用内容的成本高于同类中位数 3 倍的源（打标 20 条以上）先降到每 3 天一次，14 天没有改善就停抓。
 - 自家产品的源不限量、不占预算。人工设的 `cap` 仍然生效，取两者较小值。
 - 采集时再封一次顶：当日花到预算就不再触发（只算本数据集当天的花费，`StoreService.daySpend`）；月度闸门见 `docs/design/core/architecture.md`「成本」。

@@ -13,6 +13,8 @@ import { SIGNAL_TYPES, isUgcPlatform } from '@medo-radar/shared';
 import { ChainError, GlasserService, runChain } from '../collectors/glasser';
 import { parseSinglePost, singleSteps } from '../marketing/normalize';
 import { UgcLabelSchema, packUgc, ugcLabelTokens } from '../marketing/ugc-curate.service';
+import { OppJudgeSchema, oppJudgeTokens, packOpps } from '../opportunities/opp.service';
+import { OPP_SOURCES } from '../strategy/defaults';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc, newRunId } from '../common/util';
 import { StoreService } from '../mentions/store.service';
@@ -24,6 +26,8 @@ import { StrategyService } from '../strategy/strategy.service';
 
 export type GoldLabel = { id: string; relevant: boolean; useful: boolean; signal_type: string; note?: string };
 export type GoldPair = { a: string; b: string; same: boolean; note?: string };
+/** 机会帖判定黄金集：scenario 只对合格的计分；planted 是疑似托帖。 */
+export type GoldOpp = { id: string; url: string; qualified: boolean; scenario: string | null; planted: boolean; note?: string };
 /** 营销标签黄金集：format 为 null 的不计形式准确率（几种形式都说得过去）。 */
 export type GoldUgc = { id: string; url: string; format: string | null; replicable: boolean; risk: string; note?: string };
 type Pred = { relevant: boolean; useful: boolean; signal_type: string; quote: string; topic: string };
@@ -123,8 +127,53 @@ export class EvalService {
   }
 
   /**
+   * 机会帖判定评测：合格的 P·R·F1、合格帖的场景准确率、疑似托帖的 P·R。
+   * 正文先从 opp_items 取；posts 给了本地 JSON 文件（[{id, sub | community, title, text}]，调研时存下的帖子）就从文件补，不回抓、不花钱。
+   * 版规口径按出厂名单里同名版块的 reply_policy，名单外的版块按 advice_only。
+   */
+  async opps(file: string, opts: { model?: string; provider?: ProviderName; effort?: LlmEffort; batch?: number; limit?: number; posts?: string } = {}) {
+    const gold = this.read<GoldOpp>('opp-judge.jsonl').slice(0, opts.limit ?? 10_000);
+    const ids = gold.map((g) => g.id.slice('reddit:'.length));
+    const rows = await this.db.query<Row>(`SELECT external_id, community, title, text, published_at, reply_policy FROM ${this.db.database}.opp_items FINAL WHERE platform = 'reddit' AND external_id IN (${ids.map((i) => `'${esc(i)}'`).join(',')})`);
+    const byId = new Map<string, Row>(rows.map((r) => [String(r.external_id), r]));
+    if (opts.posts) {
+      const policy = new Map(OPP_SOURCES.map((x) => [x.params.subreddit.toLowerCase(), x.params.reply_policy]));
+      for (const p of JSON.parse(readFileSync(opts.posts, 'utf8')) as { id: string; sub?: string; community?: string; title: string; text: string }[]) {
+        const community = String(p.community ?? p.sub ?? '');
+        if (!byId.has(p.id)) byId.set(p.id, { external_id: p.id, community, title: p.title, text: p.text, published_at: '', reply_policy: policy.get(community.toLowerCase()) ?? 'advice_only' });
+      }
+    }
+    const usable = gold.filter((g) => byId.has(g.id.slice('reddit:'.length)));
+    const system = this.promptFile(file);
+    const batch = opts.batch ?? 10;
+    const pred = new Map<string, { qualified: boolean; scenario: string; requester_type: string; planted: boolean; angle: string; summary: string }>();
+    let cost = 0, calls = 0;
+    for (let i = 0; i < usable.length; i += batch) {
+      const part = usable.slice(i, i + batch).map((g) => byId.get(g.id.slice('reddit:'.length))!);
+      const r = await this.llm.object(OppJudgeSchema, system, packOpps(part), { maxOutputTokens: oppJudgeTokens(part.length), task: `eval:${file}`, thinking: opts.effort ?? 'off', model: opts.model, provider: opts.provider });
+      cost += r.usage.cost_usd; calls++;
+      // 线上入库时 vendor 一律算不合格，评测按同一口径
+      for (const it of r.value.items) pred.set(it.id, { qualified: it.qualified && it.requester_type !== 'vendor', scenario: it.scenario, requester_type: it.requester_type, planted: it.suspected_planted, angle: it.reply_angle_zh, summary: it.summary_zh });
+    }
+    const scored = usable.filter((g) => pred.has(g.id));
+    const qual = prf(scored.map((g) => [g.qualified, pred.get(g.id)!.qualified] as [boolean, boolean]));
+    const scOn = scored.filter((g) => g.qualified && g.scenario);
+    const scHit = scOn.filter((g) => pred.get(g.id)!.scenario === g.scenario).length;
+    const planted = prf(scored.map((g) => [g.planted, pred.get(g.id)!.planted] as [boolean, boolean]));
+    const diffs = scored.filter((g) => { const p = pred.get(g.id)!; return p.qualified !== g.qualified || p.planted !== g.planted || (g.qualified && g.scenario && p.scenario !== g.scenario); })
+      .map((g) => ({ id: g.id, gold: { qualified: g.qualified, scenario: g.scenario, planted: g.planted }, pred: pred.get(g.id), note: g.note ?? '' }));
+    const summary = {
+      prompt: file, model: this.llm.target(opts), effort: opts.effort ?? 'off', batch, n: scored.length, missing: gold.length - usable.length, no_prediction: usable.length - scored.length,
+      qualified: qual, scenario_accuracy: scOn.length ? r3(scHit / scOn.length) : null, scenario_n: scOn.length, planted, cost_usd: Math.round(cost * 1e5) / 1e5, calls, diffs: diffs.length,
+    };
+    const path = this.write(`opps-${file}-${Date.now()}.json`, JSON.stringify({ summary, diffs, predictions: Object.fromEntries(pred) }, null, 2));
+    return { ...summary, detail: path };
+  }
+
+  /**
    * 营销标签评测：能不能做同款（replicable）的 P·R·F1、版权风险与内容形式的准确率。
    * 正文从 ugc_items 取；fetch 时库里没有的经 Glasser 单条回抓（每条约 $0.0005，只在内存里用，不入库）。
+   * 回抓在命令行进程里跑，只按 usage 里已记下的营销花费判闸门（看不见服务进程里在途的占位），也不在这里拦：一遍 27 条约 $0.0065，记账照记。
    */
   async ugc(file: string, opts: { model?: string; provider?: ProviderName; effort?: LlmEffort; batch?: number; limit?: number; fetch?: boolean } = {}) {
     const gold = this.read<GoldUgc>('ugc-labels.jsonl').slice(0, opts.limit ?? 10_000);
@@ -149,7 +198,7 @@ export class EvalService {
           charge = r.charge;
           const p = parseSinglePost(platform, r.run.output);
           if (p) { byId.set(g.id, { platform, external_id, author: p.author, title: p.title, text: p.text, metrics: p.metrics }); got = 1; }
-        } catch (e) { charge = e instanceof ChainError ? e.charge : 0; /* 回抓失败的算 missing，失败那几次的费用照记 */ }
+        } catch (e) { charge ||= e instanceof ChainError ? e.charge : 0; /* 回抓失败的算 missing，失败那几次的费用照记；解析抛错时 runChain 已经收的费用不能清零 */ }
         fetchCost += charge;
         await this.store.recordUsage({ provider: 'glasser', source: 'eval', brand: '', records: got, newRecords: 0, runId: `${run}:${++seq}`, costUsd: charge, dataset: 'marketing_ugc', sourceId: '' });
       }

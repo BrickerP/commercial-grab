@@ -14,6 +14,7 @@ type EntryLink = { to: string; label: string };
 const ENTRY: Record<OpenDatasetId, { main: EntryLink; more: EntryLink[]; empty?: { text: string; link: EntryLink } }> = {
   product_intel: { main: { to: '/brief', label: '看简报' }, more: [{ to: '/topics', label: '需求与话题' }, { to: '/blockers', label: '卡点' }, { to: '/timeline', label: '产品动态' }, { to: '/weekly', label: '周报' }] },
   marketing_ugc: { main: { to: '/marketing', label: '看每日精选' }, more: [{ to: '/marketing/hits', label: '爆款榜' }, { to: '/marketing/rising', label: '上升最快' }, { to: '/marketing/creators', label: '对标账号' }, { to: '/marketing/ads', label: '竞品广告' }], empty: { text: '每日精选每天北京时间 07:50 生成，首份在采集满一天后出现', link: { to: '/marketing/hits', label: '先看爆款榜' } } },
+  opportunities: { main: { to: '/marketing/opportunities', label: '看机会帖' }, more: [{ to: '/v1/docs#tag-机会帖', label: '机会帖接口' }] },
 };
 const isServer = (to: string) => to.startsWith('/v1');
 function EntryButton({ e }: { e: EntryLink }) {

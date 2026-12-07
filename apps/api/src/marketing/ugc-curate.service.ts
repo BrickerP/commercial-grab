@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { LlmService } from '../llm/llm.service';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
+import { TaskContext } from '../tasks/task-context';
 import { BudgetStop, UgcCollectService } from './ugc-collect.service';
 import { CREATOR_PLATFORMS } from './normalize';
 import { UgcStore, isoOf, metricsOf } from './ugc.store';
@@ -67,7 +68,8 @@ export const ugcLabelTokens = (n: number) => Math.min(16000, 400 * n + 800);
 @Injectable()
 export class UgcCurateService {
   private readonly log = new Logger('ugc');
-  constructor(private readonly ugc: UgcStore, private readonly store: StoreService, private readonly llm: LlmService, private readonly strategy: StrategyService, private readonly collect: UgcCollectService) {}
+  constructor(private readonly ugc: UgcStore, private readonly store: StoreService, private readonly llm: LlmService, private readonly strategy: StrategyService, private readonly collect: UgcCollectService,
+    private readonly tasks: TaskContext) {}
   /** 批间等待，测试里替换成不等。 */
   sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
@@ -93,7 +95,7 @@ export class UgcCurateService {
     const { hits, todo } = await this.pending();
     const system = await this.strategy.prompt('ugc_label');
     let done = 0, batches = 0, missed = 0, stopped = '';
-    const held: (() => void)[] = [];   // 占位留到这一轮结束：模型费在任务结束时才记账，提前放掉别的调用会看不见这笔
+    const held: (() => void)[] = [];   // 占位留到模型费记进 usage 之后（任务收尾时）再放，见 TaskContext.releaseAfterUsage
     try {
       for (let i = 0; i < todo.length && batches < maxBatches; i += UGC_LABEL_BATCH, batches++) {
         try { held.push(await this.collect.reserve(UGC_LABEL_RESERVE_USD)); } catch (e) { if (e instanceof BudgetStop) { stopped = e.message; break; } throw e; }
@@ -112,7 +114,7 @@ export class UgcCurateService {
         done += out.length;
         if (i + UGC_LABEL_BATCH < todo.length) await this.sleep(2000);
       }
-    } finally { for (const r of held) r(); }
+    } finally { for (const r of held) this.tasks.releaseAfterUsage(r); }
     return { hits: hits.size, todo: todo.length, labeled: done, missed, batches, ...(stopped ? { stopped } : {}) };
   }
 

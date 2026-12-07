@@ -15,8 +15,8 @@ export const DATASETS = [
     description: 'X、TikTok、YouTube、Instagram、Threads、LinkedIn 上正在起量的内容（主题搜索、领域事件、引用链、对标账号）、互动快照、营销标签（形式、钩子、能否用 MeDo 做同款、版权风险）、对标账号名单、竞品在 Meta 与 Google 的在投广告和每日精选，给营销选题用。',
   },
   {
-    id: 'opportunities', name: '社区需求帖', open: false,
-    description: '社区里有人在找预约、询盘、客户门户这类应用的讨论帖，给增长运营回复用。',
+    id: 'opportunities', name: '社区机会帖', open: true,
+    description: 'Reddit 小商家与无代码版块里，店主或经营者在找预约 / 询盘页、客户门户、CRM 或一般建站做法的求助帖：模型判过是否合格、场景、发帖人、行业、地区、是否在问工具、是否疑似托帖，附回复切入点；每条带版规口径（reply_policy），给增长运营人工回复用。'
   },
 ] as const;
 export type DatasetId = (typeof DATASETS)[number]['id'];

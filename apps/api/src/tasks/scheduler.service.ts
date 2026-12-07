@@ -6,10 +6,20 @@
 //   05:50 对标账号与主题的自我进化（用上 04:40 那一轮）；23:50（北京 07:50）补打标 + 出每日精选，北京 9 点前可用。
 //   营销打标同样走 magpie：避开产品情报 16:00 daily 之后的打标与归并、00:30 morning 的打标 / 归并 / 简报 / 复盘，
 //   也排在 22:20 Reddit 那一轮之后 23:07 hourly 的打标后面。
+// 社区机会帖（opportunities）：07:20 与 14:20 各一轮采集 + 判定。两轮隔 7 小时，分别赶美国西海岸深夜与东海岸早上的新帖；
+//   避开产品情报 00:30 morning、16:00 daily 后的打标与归并和营销 04:40、19:40、23:50 的打标（共用 magpie），也不和 :07 hourly、:37 快照同分钟。
 import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { PipelineService } from './pipeline.service';
 
 export type Schedule = { name: string; hour: number | '*'; minute: number; run: () => Promise<unknown> };
+
+/** 日志里的时刻表：从 schedules 生成，改了时刻不会和日志对不上。同名的并成一项，例如 reddit 10:20 22:20。 */
+export function describeSchedules(list: Schedule[]): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const by = new Map<string, string[]>();
+  for (const s of list) by.set(s.name, [...(by.get(s.name) ?? []), s.hour === '*' ? `每小时 :${pad(s.minute)}` : `${pad(s.hour)}:${pad(s.minute)}`]);
+  return [...by].map(([n, t]) => `${n} ${t.join(' ')}`).join(' / ');
+}
 
 export function due(s: Schedule, now: Date): boolean {
   return now.getUTCMinutes() === s.minute && (s.hour === '*' || now.getUTCHours() === s.hour);
@@ -33,6 +43,8 @@ export class SchedulerService implements OnApplicationBootstrap, OnModuleDestroy
       { name: 'ugc_snapshot', hour: '*', minute: 37, run: () => this.pipeline.ugcSnapshot() },
       { name: 'ugc_evolve', hour: 5, minute: 50, run: () => this.pipeline.ugcEvolve() },
       { name: 'ugc_picks', hour: 23, minute: 50, run: () => this.pipeline.ugcPicks() },
+      { name: 'opp', hour: 7, minute: 20, run: () => this.pipeline.oppRun() },
+      { name: 'opp', hour: 14, minute: 20, run: () => this.pipeline.oppRun() },
     ];
   }
 
@@ -42,7 +54,7 @@ export class SchedulerService implements OnApplicationBootstrap, OnModuleDestroy
     await this.pipeline.seedOnce().then((r) => this.log.log(`出厂名单 ${JSON.stringify(r).slice(0, 300)}`)).catch((e) => this.log.error(`出厂名单补齐失败: ${(e as Error).message}`));
     this.timer = setInterval(() => this.tick(new Date()), 20_000);
     this.timer.unref();
-    this.log.log('定时任务已注册：hourly :07 / daily 16:00Z / morning 00:30Z / reddit 10:20Z 22:20Z / ugc 04:40Z 16:40Z(x) / ugc_snapshot :37 / ugc_evolve 05:50Z / ugc_picks 01:00Z');
+    this.log.log(`定时任务已注册（UTC）：${describeSchedules(this.schedules)}`);
   }
   onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
 

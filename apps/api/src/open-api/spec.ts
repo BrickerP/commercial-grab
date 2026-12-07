@@ -1,6 +1,6 @@
 // /v1 的 OpenAPI 3.1 描述与文档页。文档页由同一份描述在服务端渲染成静态 HTML，不加载任何外部脚本。
 // 新增或修改 /v1 接口时同步改这里；测试会核对控制器里的每个路由都在描述里。
-import { API_ANON_RATE_PER_MIN, API_DEFAULT_RATE_PER_MIN, API_DEFAULT_SQL_PER_MIN, API_PAGE_MAX, API_SQL_MAX_ROWS, API_SQL_TIMEOUT_S, CREATOR_STATUS, DATASETS, SIGNAL_TYPES, TRACKS, UGC_DISCOVERY, UGC_FORMATS, UGC_PLATFORMS, UGC_RISKS } from '@medo-radar/shared';
+import { API_ANON_RATE_PER_MIN, API_DEFAULT_RATE_PER_MIN, API_DEFAULT_SQL_PER_MIN, API_PAGE_MAX, API_SQL_MAX_ROWS, API_SQL_TIMEOUT_S, CREATOR_STATUS, DATASETS, OPP_REQUESTERS, OPP_SCENARIOS, REPLY_POLICIES, SIGNAL_TYPES, TRACKS, UGC_DISCOVERY, UGC_FORMATS, UGC_PLATFORMS, UGC_RISKS } from '@medo-radar/shared';
 import { ROLES } from './params';
 
 type Param = { name: string; in: 'query' | 'path'; description: string; required?: boolean; schema: Record<string, unknown> };
@@ -67,6 +67,25 @@ const UGC_ITEM = {
       summary_zh: { type: 'string' }, labeled_at: { type: 'string', format: 'date-time' } } },
   },
 };
+const OPP_ITEM = {
+  type: 'object',
+  description: '一条社区机会帖：帖子原文、采样时的状态、版块的版规口径与模型判定。字段是白名单：不含邮箱、电话（入库前已抹掉），不含平台原始返回。',
+  properties: {
+    id: { type: 'string', description: 'reddit:<external_id>' }, dataset: { type: 'string', enum: ['opportunities'] }, platform: { type: 'string', enum: ['reddit'] }, external_id: { type: 'string' },
+    url: { type: 'string', description: '原帖链接' }, community: { type: 'string', description: '版块名（不带 r/）' }, title: { type: 'string' }, text: { type: 'string', description: '正文，邮箱与电话已替换成占位' },
+    author: { type: 'string', description: '发帖人的公开用户名' }, published_at: { type: 'string', format: 'date-time' }, first_seen_at: { type: 'string', format: 'date-time', description: '第一次采到的时间' },
+    sampled_at: { type: 'string', format: 'date-time', description: '最近一次采到的时间；locked、archived、comments 是那一刻的状态' }, age_hours: { type: 'integer', description: '发布到现在多少小时（按请求时刻算）' },
+    locked: { type: 'boolean' }, archived: { type: 'boolean' }, open: { type: 'boolean', description: '还能回复：没锁、没归档、发布不超过 7 天' }, comments: { type: 'integer' },
+    reply_policy: { ...en(REPLY_POLICIES), description: '版规口径：can_mention_tool 可以提工具（须披露关系）/ advice_only 只给方法，不带链接、不点名 / no_reply 只读不回' },
+    source_id: { type: 'string' }, query: { type: 'string', description: '搜到它的短语' },
+    judgment: { type: 'object', properties: {
+      qualified: { type: 'boolean', description: '有明确的建站 / 小应用需求、发帖人是需求方、不是招聘外包' }, scenario: { ...en(OPP_SCENARIOS), description: 'booking 预约询盘 / portal 客户门户与轻管理 / other_site 一般建站' },
+      requester_type: en(OPP_REQUESTERS), industry: { type: 'string' }, region_hint: { type: 'string', description: '正文里明确写的地区；没有为 unknown' }, asks_for_tool: { type: 'boolean' },
+      suspected_planted: { type: 'boolean', description: '疑似厂商铺垫的托帖；默认不返回这类帖子' }, reply_angle_zh: { type: 'string', description: '回复切入点（一句中文要点，不是回复正文）' },
+      summary_zh: { type: 'string' }, judged_at: { type: 'string', format: 'date-time' }, prompt_version: { type: 'string' } } },
+  },
+};
+const PLANTED = q('include_planted', '也返回疑似托帖（judgment.suspected_planted=true）', { type: 'boolean', default: false });
 const UGC_DAYS = q('days', '近多少天发布的（UTC 滚动窗口）', int(7, 1, 30));
 const COVERAGE = { type: 'object', description: '有用内容里还没归进话题的条数：话题归并有滞后，最近几天的话题 n 偏低', properties: { items: { type: 'integer' }, untopiced: { type: 'integer' } } };
 const PROBLEM = { type: 'object', description: 'RFC 9457 problem+json', properties: { type: { type: 'string' }, title: { type: 'string' }, status: { type: 'integer' }, code: { type: 'string' }, detail: { type: 'string' } } };
@@ -160,6 +179,24 @@ op('get', '/v1/marketing/picks', {
   ok: { type: 'object', properties: { day: { type: ['string', 'null'] }, days: { type: 'array', items: { type: 'string' } }, data: { type: 'array', items: { type: 'object', properties: { day: { type: 'string' }, rank: { type: 'integer' }, reason: { type: 'string' }, item: ref('UgcItem') } } } } },
 });
 
+op('get', '/v1/opportunities/items', {
+  tag: '机会帖', summary: '社区机会帖列表（Reddit 小商家与无代码版块的求助帖）',
+  description: '只给模型判过的帖子，新发的在前。默认只给合格、不是疑似托帖的；open=true 只要还能回复的（没锁、没归档、7 天内）。每条带版块的版规口径 reply_policy，回复由人工按口径写，提到 MeDo 要披露关系。每天两轮采集（UTC 07:20、14:20）。',
+  params: [q('scenario', '场景', en(OPP_SCENARIOS)), q('community', '版块名，例如 smallbusiness'), q('reply_policy', '版规口径', en(REPLY_POLICIES)), q('days', '近多少天发布的（UTC 滚动窗口）', int(7, 1, 30)),
+    q('qualified', '合格 / 不合格', { type: 'boolean', default: true }), q('open', '只要还能回复的', { type: 'boolean', default: false }), PLANTED, P.limit(50), q('cursor', '上一页的 next_cursor')],
+  ok: list(ref('OppItem'), { next_cursor: { type: ['string', 'null'] } }),
+});
+op('get', '/v1/opportunities/items/changes', {
+  tag: '机会帖', summary: '增量拉取：新判定或重判过的机会帖',
+  description: '按判定写入时间排序，游标包含时间和主键，不漏不重。合格与不合格都给，按 judgment.qualified 取；疑似托帖默认跳过（游标照样前进），带 include_planted=true 才给。第一次可用 since（UTC 日期或时间）起步，之后只传 next_cursor。',
+  params: [q('cursor', '上次返回的 next_cursor'), q('since', '没有游标时从这个时间开始（UTC）'), PLANTED, P.limit(200)],
+  ok: list(ref('OppItem'), { next_cursor: { type: ['string', 'null'] }, has_more: { type: 'boolean' } }),
+});
+op('get', '/v1/opportunities/items/reddit/{external_id}', {
+  tag: '机会帖', summary: '一条机会帖', description: '字段与列表相同。疑似托帖不带 include_planted=true 时返回 404。',
+  params: [path('external_id', 'Reddit 帖子 id，例如 1yekwxr'), PLANTED], ok: { type: 'object', properties: { data: ref('OppItem') } },
+});
+
 op('get', '/v1/schema', { tag: 'SQL', summary: 'SQL 能查的表、列与占位符', scope: 'sql', ok: { type: 'object' } });
 op('post', '/v1/sql', {
   tag: 'SQL', summary: '只读 SQL', scope: 'sql',
@@ -199,14 +236,14 @@ export function openApiSpec(): Record<string, unknown> {
       description: `MeDo 雷达的只读数据接口。数据集：${DATASETS.filter((d) => d.open).map((d) => `${d.id}（${d.name}）`).join('、')}。所有时间都是 UTC。`,
     },
     servers: [{ url: 'https://radar-api.dev.medo.dev', description: '公网，必须带 Key' }, { url: 'https://radar.dev.medo.dev', description: '办公网，读接口可匿名' }],
-    tags: ['基础', '内容', '话题', '产品', '报告', '营销', 'SQL'].map((name) => ({ name })),
+    tags: ['基础', '内容', '话题', '产品', '报告', '营销', '机会帖', 'SQL'].map((name) => ({ name })),
     paths,
     components: {
       securitySchemes: {
         bearer: { type: 'http', scheme: 'bearer', description: 'Authorization: Bearer rdr_…' },
         apiKeyHeader: { type: 'apiKey', in: 'header', name: 'X-API-Key' },
       },
-      schemas: { Item: ITEM, UgcItem: UGC_ITEM, TopicRow: TOPIC_ROW, Coverage: COVERAGE, Problem: PROBLEM },
+      schemas: { Item: ITEM, UgcItem: UGC_ITEM, OppItem: OPP_ITEM, TopicRow: TOPIC_ROW, Coverage: COVERAGE, Problem: PROBLEM },
     },
   };
 }
@@ -222,7 +259,7 @@ const typeOf = (s: Record<string, unknown>): string => s.enum ? (s.enum as strin
 let cachedDocs = '';
 export function docsHtml(): string {
   if (cachedDocs) return cachedDocs;
-  const sections = ['基础', '内容', '话题', '产品', '报告', '营销', 'SQL'].map((tag) => {
+  const sections = ['基础', '内容', '话题', '产品', '报告', '营销', '机会帖', 'SQL'].map((tag) => {
     const ops = Object.entries(OPS).flatMap(([p, ms]) => (['get', 'post'] as const).filter((m) => ms[m]?.tag === tag).map((m) => ({ p, m, o: ms[m]! })));
     return `<section><h2 id="tag-${h(tag)}">${h(tag)}</h2>${ops.map(({ p, m, o }) => `
       <article class="op"><h3><span class="m m-${m}">${m.toUpperCase()}</span> <code>${h(p)}</code> <span class="scope">${{ public: '无需鉴权', read: 'read', sql: '需 sql 权限' }[o.scope ?? 'read']}</span></h3>
@@ -238,7 +275,7 @@ pre{background:#11151c;color:#e8eaee;padding:14px 16px;border-radius:8px;overflo
 .desc{color:#424a53}table{border-collapse:collapse;width:100%;display:block;overflow-x:auto;font-size:13.5px}th,td{border-top:1px solid #eaeef2;padding:6px 8px;text-align:left;vertical-align:top}th{color:#57606a;font-weight:600}
 td code{word-break:break-all}.note{background:#fff;border:1px solid #e3e6eb;border-radius:10px;padding:12px 16px}a{color:#0b57d0}</style></head><body><main>
 <h1>MeDo 雷达数据 API</h1>
-<p>Agent 领域公开内容的只读数据接口：X、Reddit、Hacker News、Product Hunt、官方更新页与博客，模型判过有没有用、属于哪个产品和信号类型，并归并成话题（数据集 <code>product_intel</code>，路径 <code>/v1/items</code>、<code>/v1/topics</code> 等）；以及各平台正在起量的营销内容、对标账号与竞品广告（数据集 <code>marketing_ugc</code>，路径 <code>/v1/marketing/*</code>）。机器可读描述：<a href="/v1/openapi.json">/v1/openapi.json</a>（OpenAPI 3.1）。</p>
+<p>Agent 领域公开内容的只读数据接口：X、Reddit、Hacker News、Product Hunt、官方更新页与博客，模型判过有没有用、属于哪个产品和信号类型，并归并成话题（数据集 <code>product_intel</code>，路径 <code>/v1/items</code>、<code>/v1/topics</code> 等）；以及各平台正在起量的营销内容、对标账号与竞品广告（数据集 <code>marketing_ugc</code>，路径 <code>/v1/marketing/*</code>）；以及 Reddit 小商家与无代码版块里在找预约页、客户门户或建站做法的求助帖（数据集 <code>opportunities</code>，路径 <code>/v1/opportunities/*</code>）。机器可读描述：<a href="/v1/openapi.json">/v1/openapi.json</a>（OpenAPI 3.1）。</p>
 <h2 id="auth">鉴权</h2>
 <div class="note"><p>公网地址 <code>https://radar-api.dev.medo.dev</code> 必须带 Key：<code>Authorization: Bearer rdr_…</code> 或 <code>X-API-Key: rdr_…</code>。办公网地址 <code>https://radar.dev.medo.dev</code> 的读接口可以不带 Key。Key 向雷达管理员申请，只在创建时显示一次，只能放在服务端（环境变量或密钥管理），不要写进前端代码或仓库。</p>
 <p>权限：<code>read</code> = 全部读接口；<code>sql</code> = 额外允许只读 SQL。数据集：Key 只能读授权给它的数据集，授权为 <code>*</code> 的 Key 能读全部已开放的数据集；没有授权时返回 403 <code>dataset_forbidden</code>。只读 SQL 目前只开放产品情报的表。</p></div>

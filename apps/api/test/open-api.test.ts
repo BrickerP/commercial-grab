@@ -12,6 +12,7 @@ import { ApiKeysService, newSecret, sha256 } from '../src/open-api/keys.service'
 import { RequestLogService } from '../src/open-api/request-log.service';
 import { checkSql, explain } from '../src/open-api/sql.service';
 import { specRoutes } from '../src/open-api/spec';
+import { V1OpportunitiesController } from '../src/opportunities/opp.controller';
 import { V1MarketingController } from '../src/marketing/marketing.controller';
 import { V1Controller } from '../src/open-api/v1.controller';
 import { V1Service, decodeCursor, encodeCursor, isOffsetCursor } from '../src/open-api/v1.service';
@@ -157,6 +158,10 @@ test('revoked and expired keys stop working', async () => {
   expect((await request(srv()).get('/v1/items').set('X-API-Key', mk.key)).body.code).toBe('dataset_forbidden');
   expect((await request(srv()).get('/v1/marketing/creators').set('X-API-Key', exp.key)).status).toBe(200);   // 授权 * 的 Key
   expect((await request(srv()).get('/v1/marketing/items').set('Host', OFFICE)).status).toBe(200);
+  // 机会帖数据集：只授权机会帖的 Key 能读机会帖、读不了营销；只授权营销的读不了机会帖
+  expect((await request(srv()).get('/v1/opportunities/items').set('X-API-Key', ds.key)).status).toBe(200);
+  expect((await request(srv()).get('/v1/marketing/items').set('X-API-Key', ds.key)).body.code).toBe('dataset_forbidden');
+  expect((await request(srv()).get('/v1/opportunities/items/changes').set('X-API-Key', mk.key)).body.code).toBe('dataset_forbidden');
   expect((await request(srv()).get('/v1/marketing/items?platform=reddit').set('X-API-Key', exp.key)).body.code).toBe('invalid_param');
   expect((await request(srv()).get('/v1/marketing/items/x/nope').set('X-API-Key', exp.key)).body.code).toBe('not_found');
   expect((await request(srv()).get('/api/marketing/items?days=99')).status).toBe(400);
@@ -281,10 +286,10 @@ test('topics, topic detail, products, summary, overview, sources, reports, statu
   expect((await get('/v1/weekly')).body.data).toEqual([]);
   expect((await get('/v1/weekly/bad')).status).toBe(400);
   expect((await get('/v1/status')).body).toMatchObject({ collection_funds_low: false });
-  // 只列已开放的数据集，字段和开放前一样；占好 id 但还没开放的不出现
+  // 只列已开放的数据集，字段和开放前一样
   expect((await get('/v1/datasets')).body.data).toEqual([{ id: 'product_intel', name: 'Agent 领域产品情报', description: expect.stringContaining('Agent 产品') },
-    { id: 'marketing_ugc', name: '营销爆款内容', description: expect.stringContaining('起量') }]);
-  expect((await get('/v1')).body.datasets).toEqual(['product_intel', 'marketing_ugc']);
+    { id: 'marketing_ugc', name: '营销爆款内容', description: expect.stringContaining('起量') }, { id: 'opportunities', name: '社区机会帖', description: expect.stringContaining('Reddit') }]);
+  expect((await get('/v1')).body.datasets).toEqual(['product_intel', 'marketing_ugc', 'opportunities']);
 });
 
 test('sql: macros, row cap, read-only checks, errors', async () => {
@@ -341,7 +346,7 @@ test('invalid keys are rate limited per IP before hitting the database', async (
 });
 
 test('OpenAPI spec covers every /v1 route', () => {
-  const routes = ([[V1Controller, '/v1'], [V1MarketingController, '/v1/marketing']] as const).flatMap(([ctl, base]) => {
+  const routes = ([[V1Controller, '/v1'], [V1MarketingController, '/v1/marketing'], [V1OpportunitiesController, '/v1/opportunities']] as const).flatMap(([ctl, base]) => {
     const proto = ctl.prototype as unknown as Record<string, unknown>;
     return Object.getOwnPropertyNames(proto).filter((n) => n !== 'constructor' && Reflect.getMetadata(PATH_METADATA, proto[n] as object) !== undefined).map((n) => {
       const p = String(Reflect.getMetadata(PATH_METADATA, proto[n] as object));
