@@ -76,8 +76,11 @@ export class OppQueryService {
     return rows.length ? this.view(rows[0]) : null;
   }
 
-  /** 增量拉取：按判定的写入时间，游标 (judged_at, external_id)。合格与不合格都给（调用方按 judgment.qualified 取）；疑似托帖默认跳过，游标照样前进。 */
-  async changes(cursor: string | undefined, since: string | undefined, limit: number, includePlanted: boolean): Promise<{ data: OppItemView[]; next_cursor: string | null; has_more: boolean }> {
+  /**
+   * 增量拉取：按判定的写入时间，游标 (judged_at, external_id)。合格与不合格都给（调用方按 judgment.qualified 取）；
+   * 疑似托帖默认不给正文，只在 removed 里给出 id（重判成托帖的帖子，下游已经同步过的副本据此删掉），游标照样前进。
+   */
+  async changes(cursor: string | undefined, since: string | undefined, limit: number, includePlanted: boolean): Promise<{ data: OppItemView[]; removed: { platform: 'reddit'; external_id: string; reason: 'suspected_planted' }[]; next_cursor: string | null; has_more: boolean }> {
     const c = decodeCursor<{ t: string; e: string }>(cursor, isChanges);
     let cond = `judged_last <= now64(3) - INTERVAL 5 SECOND`;
     if (c) cond += ` AND (judged_last, external_id) > (toDateTime64('${c.t.replace('T', ' ').replace('Z', '')}', 3, 'UTC'), '${esc(c.e)}')`;
@@ -88,14 +91,15 @@ export class OppQueryService {
     const keys = await this.opp.db.query<Row>(`SELECT external_id, judged_last, suspected_planted FROM ${this.opp.labelsSql()} WHERE platform = 'reddit' AND ${cond} ORDER BY judged_last, external_id LIMIT ${Math.trunc(limit) + 1}`);
     const more = keys.length > limit;
     const page = keys.slice(0, limit);
-    if (!page.length) return { data: [], next_cursor: cursor ?? null, has_more: false };
+    if (!page.length) return { data: [], removed: [], next_cursor: cursor ?? null, has_more: false };
     const want = page.filter((k) => includePlanted || Number(k.suspected_planted) !== 1);
+    const removed = includePlanted ? [] : page.filter((k) => Number(k.suspected_planted) === 1).map((k) => ({ platform: 'reddit' as const, external_id: String(k.external_id), reason: 'suspected_planted' as const }));
     const rows = want.length ? await this.wide(`platform = 'reddit' AND external_id IN (${want.map((k) => `'${esc(k.external_id)}'`).join(',')})`, this.labelWhere({ includePlanted })) : [];
     const byId = new Map(rows.map((r) => [String(r.external_id), r]));
     const now = Date.now();
     const data = want.map((k) => byId.get(String(k.external_id))).filter((r): r is Row => Boolean(r)).map((r) => this.view(r, now));
     const last = page[page.length - 1];
-    return { data, next_cursor: encodeCursor({ t: isoOf(last.judged_last), e: String(last.external_id) }), has_more: more };
+    return { data, removed, next_cursor: encodeCursor({ t: isoOf(last.judged_last), e: String(last.external_id) }), has_more: more };
   }
 
   /** 有数据的版块（给网页的筛选下拉用），按条数排。 */

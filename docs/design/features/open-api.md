@@ -84,6 +84,7 @@ status: active
 - 同一个改动里改 `apps/api/src/open-api/spec.ts`；`apps/api/test/open-api.test.ts` 会核对每个路由都在描述里。
 - 同步 KU 接入指南；参数、返回字段、`{items}` / `{topics}` 的列或只读账号授权变化时，同步问雷达 Skill（`baidu/miaoda/miaoda-dev-skills` 的 `skills/medo-radar-ask/`，改 `bin/radar-ask` 与 `references/schema.md`）。
 - 新的数据口径另起数据集，不往 `product_intel` 里塞别的东西；新数据集的接口用自己的控制器与路由前缀，控制器上标它的 `@Dataset`。
+- 唯一的例外是周报：周报本身跨数据集，带一栏「本周营销爆款」（前 10 条爆款与 3 条合格机会帖的链接摘要，不含疑似托帖），`/v1/weekly/*` 与 `/v1/sql` 的 `weekly_reports` 仍按 `product_intel` 授权读取。只授权 `product_intel` 的 Key 能读到这一栏摘要，读不到营销与机会帖的明细接口。
 
 ## 决策记录
 

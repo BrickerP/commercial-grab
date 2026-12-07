@@ -18,7 +18,7 @@ MeDo 雷达是 MeDo 的外部公开数据底座：统一从公开渠道采集内
 ## 当前阶段
 
 - 线上在跑：EKS `eks-sandbox-md-001` 命名空间 `metabase` 里一个 Deployment，数据在 ClickHouse Cloud 库 `medo_radar`。master 合入后 iPipe 流水线自动发版（`docs/reference/operations.md`「发版」）。
-- 三个数据集都已上线，网页与 `/v1` 都能读；营销爆款对标账号的人工种子名单还是空的，等负责人审过候选再入库（`docs/design/features/marketing-ugc.md`「对标账号」）。
+- 三个数据集都已上线，网页与 `/v1` 都能读；营销对标账号的起步名单（171 个 X 账号）2026-12-08 已入库（`docs/design/features/marketing-ugc.md`「对标账号」）。
 - 对外数据 API 已开放，现有调用方见 `docs/design/features/open-api.md`「Key」。接入方看的说明在 KU「MeDo 雷达数据平台：接入与共建指南」。
 - 文档写的是线上现在的样子。除代码与验证证据证明外，不得把规划能力写成已实现，不虚构命令、接口或部署事实。
 

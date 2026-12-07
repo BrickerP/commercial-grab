@@ -203,7 +203,7 @@ describe('采集、判定与对外接口', () => {
     expect(Object.keys(it.judgment).sort()).toEqual(['asks_for_tool', 'industry', 'judged_at', 'prompt_version', 'qualified', 'reply_angle_zh', 'region_hint', 'requester_type', 'scenario', 'summary_zh', 'suspected_planted'].sort());
     expect(it).toMatchObject({ id: 'reddit:on1', dataset: 'opportunities', community: 'nocode', reply_policy: 'can_mention_tool', open: true, locked: false, comments: 4, query: 'booking page' });
     expect(it.age_hours).toBeGreaterThanOrEqual(4);
-    expect(it.judgment).toMatchObject({ qualified: true, scenario: 'booking', region_hint: 'unknown', reply_angle_zh: '切入点 can_mention_tool', prompt_version: 'opp_judge_v1' });
+    expect(it.judgment).toMatchObject({ qualified: true, scenario: 'booking', region_hint: 'unknown', reply_angle_zh: '切入点 can_mention_tool', prompt_version: 'opp_judge_v2' });
     expect(JSON.stringify(it)).not.toMatch(/owner@groom|555|source_run|raw/);
   });
 
@@ -214,21 +214,22 @@ describe('采集、判定与对外接口', () => {
     expect((await get('/v1/opportunities/items/reddit/no%20pe')).status).toBe(400);
   });
 
-  test('增量：按判定时间翻页不漏不重，托帖默认跳过', async () => {
+  test('增量：按判定时间翻页不漏不重，托帖默认不给正文、只在 removed 里给 id', async () => {
     await new Promise((r) => setTimeout(r, 5200));   // 增量只给 5 秒前写入的，等判定落定
     const pull = async (planted: boolean) => {
-      const got: string[] = [];
+      const got: string[] = [], removed: string[] = [];
       let cursor = '';
       for (let i = 0; i < 10; i++) {
         const b = (await get(`/v1/opportunities/items/changes?limit=2${planted ? '&include_planted=true' : ''}${cursor ? `&cursor=${cursor}` : ''}`)).body;
         got.push(...ids(b));
+        removed.push(...b.removed.map((x: { external_id: string; reason: string }) => `${x.external_id}:${x.reason}`));
         cursor = b.next_cursor;
         if (!b.has_more) break;
       }
-      return got.sort();
+      return { got: got.sort(), removed };
     };
-    expect(await pull(false)).toEqual(['on1', 'on2', 'on5', 'on6', 'os1']);
-    expect(await pull(true)).toEqual(['on1', 'on2', 'on3', 'on5', 'on6', 'os1']);
+    expect(await pull(false)).toEqual({ got: ['on1', 'on2', 'on5', 'on6', 'os1'], removed: ['on3:suspected_planted'] });
+    expect(await pull(true)).toEqual({ got: ['on1', 'on2', 'on3', 'on5', 'on6', 'os1'], removed: [] });
   }, 20_000);
 
   test('网页接口与总览卡同口径', async () => {

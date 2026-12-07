@@ -59,7 +59,7 @@ status: active
 - 同一种任务同时只跑一个（`TaskBusyError`）；每轮写 `tasks` 表，token 与费用归到该任务（`apps/api/src/tasks/task-context.ts`）。网页手动触发的任务在后台跑，立即返回 `run_id`。
 - 任务种类是 `TASK_KINDS`（`packages/shared/src/index.ts`），分派在 `apps/api/src/tasks/pipeline.service.ts`。
 - 每次部署都会重启进程、打断正在跑的任务；进程启动时把还标着「运行中」且早于本进程的任务标为失败（「进程重启，任务被中断」），已写下的产物不动。耗时长的任务（2026-10 实测 Reddit 一轮约 20～50 分钟，重新清洗 20 分钟到两小时）要避开发版。
-- 营销爆款数据集另有一组定时（04:40、19:40、每小时 :37、05:50、23:50），避开产品情报 daily 与 morning 之后的打标高峰，见 `docs/design/features/marketing-ugc.md`「定时与任务」。
+- 营销爆款数据集另有一组定时（04:40、19:40、每小时 :37、05:50、23:50，01:50 补跑当天没出的精选），避开产品情报 daily 与 morning 之后的打标高峰，见 `docs/design/features/marketing-ugc.md`「定时与任务」。
 - 社区机会帖 07:20、14:20（北京 15:20、22:20）各采一轮并判定，见 `docs/design/features/opportunities.md`「定时与任务」。
 - 进程启动时日志按 UTC 列出全部定时时刻（`describeSchedules`）。
 - `MEDO_RADAR_SCHEDULER=0` 关掉调度（本地开发与测试）。

@@ -140,12 +140,40 @@ export class PipelineService {
   async ugcSnapshot(trigger = 'schedule'): Promise<Record<string, unknown>> {
     return { snapshot: await this.step('ugc_snapshot', trigger, {}, () => this.ugcCollect.snapshots()) };
   }
-  /** 对标账号与主题的自我进化：候选、基线、收紧、提案。放在当天第一轮采集打标之后。 */
+  /** 等待间隔，测试里替换成不等。 */
+  sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  /** 等这几类任务都不在跑（连续两次看到空闲，跨过采集与打标之间的空档），最多等 maxMs；返回等了多久。 */
+  async waitIdle(kinds: string[], maxMs = 3 * 3600_000, stepMs = 60_000): Promise<number> {
+    const busy = () => kinds.some((k) => this.tasks.isRunning(k));
+    let waited = 0;
+    while (waited < maxMs) {
+      if (!busy()) { await this.sleep(5_000); if (!busy()) return waited; }
+      await this.sleep(stepMs); waited += stepMs;
+    }
+    return waited;
+  }
+
+  /**
+   * 对标账号与主题的自我进化：候选、基线、收紧、提案。要用上当天第一轮采集打标的结果：
+   * 定时触发时先等 ugc_collect / ugc_label 跑完（对标账号多了以后 04:40 那一轮可能超过 70 分钟），
+   * 否则会按没打完的标签计命中，并用开头读到的旧快照把采集刚写的基线与资料盖回去。
+   */
   async ugcEvolve(trigger = 'schedule'): Promise<Record<string, unknown>> {
+    if (trigger === 'schedule') await this.waitIdle(['ugc_collect', 'ugc_label']);
     return { creators: await this.step('ugc_creators', trigger, {}, async () => ({ creators: await this.ugcCurate.creators(), themes: await this.ugcCurate.themes() })) };
   }
-  /** 每日精选（UTC 23:50，北京 07:50，9 点前可用）：先把还没打的爆款打完再选。 */
-  async ugcPicks(trigger = 'schedule'): Promise<Record<string, unknown>> {
+  /**
+   * 每日精选（UTC 23:50，北京 07:50，9 点前可用）：先把还没打的爆款打完再选。
+   * onlyIfMissing：01:50 的补跑用——23:50 那一轮被发版重启打断时当天就没有精选，这里看当天（北京日期）还没出就补一次，出过了不动。
+   */
+  async ugcPicks(trigger = 'schedule', onlyIfMissing = false, now = new Date()): Promise<Record<string, unknown>> {
+    if (onlyIfMissing) {
+      // 23:50 那一轮还在打标或选：别拿没打完的标签抢先出一份，等它自己出
+      if (this.tasks.isRunning('ugc_label') || this.tasks.isRunning('ugc_picks')) return { skipped: '23:50 那一轮还在跑' };
+      const built = await this.ugcCurate.picksBuilt(now);
+      if (built) return { skipped: `${built} 的精选已生成` };
+    }
     await this.syncLlmPrice();
     return {
       label: await this.step('ugc_label', trigger, {}, () => this.ugcCurate.label()),

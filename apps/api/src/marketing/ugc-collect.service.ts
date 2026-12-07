@@ -9,6 +9,7 @@ import { StoreService } from '../mentions/store.service';
 import { BudgetStop, CALL_RESERVE_USD, PurseService } from '../sources/purse.service';
 import { SourceStateService } from '../sources/source-state.service';
 import { dueToday } from '../sources/source-rules';
+import { AMBIGUOUS_NAMES } from '../strategy/defaults';
 import { StrategyService } from '../strategy/strategy.service';
 import { CREATOR_PLATFORMS, SNAPSHOT_PLATFORMS, adSteps, creatorSteps, parseAds, parseList, parseSingle, quoteSteps, searchSteps, singleSteps, type UgcPost } from './normalize';
 import { UgcStore, isoOf } from './ugc.store';
@@ -42,6 +43,16 @@ export { BudgetStop, CALL_RESERVE_USD };
 
 /** stopped：这一轮被花费闸门拦下的原因（有一次就记下，任务输出里给人看）。 */
 type Ctx = { api: GlasserApi; run: string; seq: number; stopped: string };
+
+/**
+ * 突击搜索用的词：产品名短（4 个字符以内）或是日常词（AMBIGUOUS_NAMES）时，平台搜索会按别的语言或日常用法命中一大片无关内容
+ * （Cua 会搜出越南语的「của」），改用第一个足够长、不是日常词的别名（Cua → trycua）；找不到就不突击。
+ */
+export function burstTerm(p: { label: string; aliases: string[] }): string {
+  const ok = (t: string) => t.trim().length >= 5 && !AMBIGUOUS_NAMES.has(t.trim().toLowerCase());
+  if (ok(p.label)) return p.label.trim();
+  return p.aliases.find(ok)?.trim() ?? '';
+}
 
 @Injectable()
 export class UgcCollectService {
@@ -124,7 +135,7 @@ export class UgcCollectService {
     const res: Record<string, unknown> = {};
     for (const p of names) {
       for (const platform of platforms.filter((x) => x === 'x' || x === 'tiktok')) {
-        const q = platform === 'x' ? `"${p.label}"` : p.label;
+        const q = platform === 'x' ? `"${p.term}"` : p.term;
         try {
           await this.call(c, searchSteps(platform, q, { minFaves: BURST_MIN_FAVES }), `burst_${platform}`, '', async (out) => {
             const posts = keepFresh(parseList(platform, out), now).filter((x) => !x.isReply);
@@ -137,7 +148,7 @@ export class UgcCollectService {
     }
     return res;
   }
-  async eventProducts(now: Date): Promise<{ name: string; label: string }[]> {
+  async eventProducts(now: Date): Promise<{ name: string; label: string; term: string }[]> {
     const d = this.store.d;
     const since = new Date(now.getTime() - 3 * DAY).toISOString().slice(0, 19).replace('T', ' ');
     const rows = await this.store.db.query<{ brand: string; c: number }>(`
@@ -145,8 +156,12 @@ export class UgcCollectService {
       WHERE m.published_at >= '${since}' AND m.platform != 'changelog' AND v.useful = 1 AND v.signal_type IN ('领域事件', '产品动作') AND v.source_role IN ('official', 'media') AND v.track = 'infra'
         AND v.brand NOT IN ('', 'other', 'industry')
       GROUP BY brand ORDER BY c DESC LIMIT ${BURST_MAX}`);
-    const label = new Map((await this.strategy.products(false)).map((p) => [p.name, p.label]));
-    return rows.map((r) => ({ name: String(r.brand), label: label.get(String(r.brand)) ?? String(r.brand) })).filter((x) => x.label);
+    const prod = new Map((await this.strategy.products(false)).map((p) => [p.name, p]));
+    return rows.map((r) => {
+      const p = prod.get(String(r.brand));
+      const label = p?.label ?? String(r.brand);
+      return { name: String(r.brand), label, term: burstTerm({ label, aliases: p?.aliases ?? [] }) };
+    }).filter((x) => x.label && x.term);
   }
 
   /** 对标账号跟踪：抓最近一页，新帖入库，顺手按这一页更新作者基线（近 20 条互动量的中位数）与资料。降频的账号每 3 天抓一次。 */

@@ -238,6 +238,10 @@ export class UgcStore {
     })));
     return fresh.size;
   }
+  async hasPicks(day: string): Promise<boolean> {
+    const [r] = await this.db.query<{ n: number }>(`SELECT count() AS n FROM ${this.d}.ugc_picks WHERE day = '${esc(day)}'`);
+    return Number(r?.n ?? 0) > 0;
+  }
   async savePicks(day: string, picks: { platform: string; external_id: string; score: number; reason: string }[]): Promise<void> {
     const now = new Date();
     // 同一天重跑：名次少了的那几行要清掉，否则旧的第 19、20 名会留着。写一行空占位覆盖它们（读取时过滤掉 external_id 为空的）

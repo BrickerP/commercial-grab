@@ -188,9 +188,9 @@ op('get', '/v1/opportunities/items', {
 });
 op('get', '/v1/opportunities/items/changes', {
   tag: '机会帖', summary: '增量拉取：新判定或重判过的机会帖',
-  description: '按判定写入时间排序，游标包含时间和主键，不漏不重。合格与不合格都给，按 judgment.qualified 取；疑似托帖默认跳过（游标照样前进），带 include_planted=true 才给。第一次可用 since（UTC 日期或时间）起步，之后只传 next_cursor。',
+  description: '按判定写入时间排序，游标包含时间和主键，不漏不重。合格与不合格都给，按 judgment.qualified 取；疑似托帖默认不给正文，只在 removed 里列出 id（含第一次判定就是托帖的；重判成托帖的帖子，已同步过的副本据此删掉），带 include_planted=true 才和其他帖子一样放进 data。第一次可用 since（UTC 日期或时间）起步，之后只传 next_cursor。',
   params: [q('cursor', '上次返回的 next_cursor'), q('since', '没有游标时从这个时间开始（UTC）'), PLANTED, P.limit(200)],
-  ok: list(ref('OppItem'), { next_cursor: { type: ['string', 'null'] }, has_more: { type: 'boolean' } }),
+  ok: list(ref('OppItem'), { removed: { type: 'array', items: { type: 'object', properties: { platform: { type: 'string' }, external_id: { type: 'string' }, reason: { type: 'string', enum: ['suspected_planted'] } } } }, next_cursor: { type: ['string', 'null'] }, has_more: { type: 'boolean' } }),
 });
 op('get', '/v1/opportunities/items/reddit/{external_id}', {
   tag: '机会帖', summary: '一条机会帖', description: '字段与列表相同。疑似托帖不带 include_planted=true 时返回 404。',

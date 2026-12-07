@@ -3,7 +3,8 @@
 //   每小时 :07 跑 hourly；16:00（北京 00:00）跑 daily 采集；00:30（北京 08:30）出简报 + 复盘；
 //   10:20 与 22:20 跑 Reddit（后一轮带评论，赶在早上的简报之前）。
 // 营销爆款（marketing_ugc）：04:40 全平台采集 + 打营销标签，19:40 只跑 X（X 起量最快）；每小时 :37 补互动快照（只调 Glasser）；
-//   05:50 对标账号与主题的自我进化（用上 04:40 那一轮）；23:50（北京 07:50）补打标 + 出每日精选，北京 9 点前可用。
+//   05:50 对标账号与主题的自我进化（等 04:40 那一轮的采集与打标跑完再开始）；23:50（北京 07:50）补打标 + 出每日精选，北京 9 点前可用；
+//   01:50 看当天精选还没出（23:50 那轮被发版重启打断）就补一次。
 //   营销打标同样走 magpie：避开产品情报 16:00 daily 之后的打标与归并、00:30 morning 的打标 / 归并 / 简报 / 复盘，
 //   也排在 22:20 Reddit 那一轮之后 23:07 hourly 的打标后面。
 // 社区机会帖（opportunities）：07:20 与 14:20 各一轮采集 + 判定。两轮隔 7 小时，分别赶美国西海岸深夜与东海岸早上的新帖；
@@ -43,6 +44,7 @@ export class SchedulerService implements OnApplicationBootstrap, OnModuleDestroy
       { name: 'ugc_snapshot', hour: '*', minute: 37, run: () => this.pipeline.ugcSnapshot() },
       { name: 'ugc_evolve', hour: 5, minute: 50, run: () => this.pipeline.ugcEvolve() },
       { name: 'ugc_picks', hour: 23, minute: 50, run: () => this.pipeline.ugcPicks() },
+      { name: 'ugc_picks_retry', hour: 1, minute: 50, run: () => this.pipeline.ugcPicks('schedule', true) },
       { name: 'opp', hour: 7, minute: 20, run: () => this.pipeline.oppRun() },
       { name: 'opp', hour: 14, minute: 20, run: () => this.pipeline.oppRun() },
     ];

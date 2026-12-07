@@ -1,7 +1,6 @@
-// 机会帖判定黄金集（2026-12-07 Glasser 调研时搜回的帖子里挑判断明确的）：合格 10 条（其中疑似托帖 2 条）、不合格 25 条。正文从 opp_items 取，或用 --posts 指定调研时存下的本地文件。
+// 机会帖判定黄金集（2026-12-07 Glasser 调研时搜回的帖子里挑判断明确的）：合格 10 条（其中疑似托帖 2 条）、不合格 25 条；2026-12-08 线上抽样核对补 6 条（opp_judge_v1 判错的：不合格 4 条、托帖 2 条），原有的「把短信通话同步进 CRM」两种判法都说得过去，移出。正文从 opp_items 取，或用 --posts 指定调研时存下的本地文件。
 {"id": "reddit:1yekwxr", "url": "https://www.reddit.com/r/smallbusiness/comments/1yekwxr/better_booking_or_storefront_tool_than_free/", "qualified": true, "scenario": "booking", "planted": false, "note": "凤凰城上门配送，问比 Square 免费版更好的预约/店铺工具"}
 {"id": "reddit:1yebn2e", "url": "https://www.reddit.com/r/smallbusiness/comments/1yebn2e/how_do_you_keep_track_of_customer_enquiries_im/", "qualified": true, "scenario": "portal", "planted": false, "note": "用 Excel 管询盘，问下一步用 CRM 还是更简单的办法"}
-{"id": "reddit:1ydycav", "url": "https://www.reddit.com/r/smallbusiness/comments/1ydycav/rescue_me_from_hell_pls_syncing_imessages_iphone/", "qualified": true, "scenario": "portal", "planted": false, "note": "家政服务商想把短信电话汇进 CRM 给 AI 用，偏集成"}
 {"id": "reddit:1ybsg6o", "url": "https://www.reddit.com/r/smallbusiness/comments/1ybsg6o/system_device_recommendationsadvice/", "qualified": true, "scenario": "portal", "planted": false, "note": "家族配送 65 个客户还在手写发票，想全面电子化"}
 {"id": "reddit:1y9flm0", "url": "https://www.reddit.com/r/nocode/comments/1y9flm0/permissions_are_where_my_vibe_coded_crm_goes_to/", "qualified": true, "scenario": "portal", "planted": true, "note": "用 Lovable 做的销售 CRM 门户卡在权限，问有没有带角色的 AI 建应用平台（疑似软文铺垫）"}
 {"id": "reddit:1yahw1j", "url": "https://www.reddit.com/r/nocode/comments/1yahw1j/halfway_through_building_in_a_nocode_and_thinking/", "qualified": true, "scenario": "booking", "planted": true, "note": "宠物托管预约应用做到一半卡在每人只看自己的客户（疑似为后续推广铺垫）"}
@@ -34,3 +33,9 @@
 {"id": "reddit:1yeihqw", "url": "https://www.reddit.com/r/EntrepreneurRideAlong/comments/1yeihqw/starting_a_propane_tank_delivery_service_in/", "qualified": false, "scenario": null, "planted": false, "note": "同一个店主问价目表，不是要做东西"}
 {"id": "reddit:1y9njf5", "url": "https://i.redd.it/h4lv1jae4u4i1.png", "qualified": false, "scenario": null, "planted": false, "note": "推广 Squarespace 导出插件"}
 {"id": "reddit:1y90aqb", "url": "https://www.reddit.com/r/squarespace/comments/1y90aqb/paypal_double_charging_customer/", "qualified": false, "scenario": null, "planted": false, "note": "问 PayPal 重复扣款"}
+{"id": "reddit:1y730g4", "url": "https://www.reddit.com/r/nocode/comments/1y730g4/", "qualified": false, "scenario": null, "planted": false, "note": "整理自家老照片，个人用途"}
+{"id": "reddit:1xux3j8", "url": "https://www.reddit.com/r/vibecoding/comments/1xux3j8/", "qualified": false, "scenario": null, "planted": false, "note": "问怎么管编码 Agent / 子代理，开发者工作方法"}
+{"id": "reddit:1yeg5aw", "url": "https://www.reddit.com/r/vibecoding/comments/1yeg5aw/", "qualified": false, "scenario": null, "planted": false, "note": "自建内部 CRM 后问技能还是拆子代理，开发者工作方法"}
+{"id": "reddit:1xv0xdw", "url": "https://www.reddit.com/r/smallbusinessuk/comments/1xv0xdw/", "qualified": false, "scenario": null, "planted": false, "note": "居家网店主要在问记账和 VAT"}
+{"id": "reddit:1y6cfri", "url": "https://www.reddit.com/r/nocode/comments/1y6cfri/", "qualified": true, "scenario": "portal", "planted": true, "note": "要做内部业务工具，点名 Lovable / Replit / Superblocks 再求推荐"}
+{"id": "reddit:1y8cev3", "url": "https://www.reddit.com/r/nocode/comments/1y8cev3/", "qualified": true, "scenario": "portal", "planted": true, "note": "自行车零件店库存，先点名 jet admin 再问层级对不对"}

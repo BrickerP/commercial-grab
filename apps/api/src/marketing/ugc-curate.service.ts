@@ -66,6 +66,9 @@ export function packUgc(items: Record<string, unknown>[]): string {
 }
 export const ugcLabelTokens = (n: number) => Math.min(16000, 400 * n + 800);
 
+/** 每日精选按北京日期存：UTC 23:50 生成的是北京第二天早上那一份。 */
+export const picksDay = (now: Date): string => new Date(now.getTime() + 8 * 3600_000).toISOString().slice(0, 10);
+
 @Injectable()
 export class UgcCurateService {
   private readonly log = new Logger('ugc');
@@ -278,8 +281,14 @@ export class UgcCurateService {
   }
 
   /** 每日精选：近 48 小时发布、打过营销标签的爆款按 UGC 分排序，每个平台、每个作者有上限，取前 20 条，按北京时间的日期存档。 */
+  /** 这一刻对应的精选日期（北京日期）已经出过精选就返回它，没出过返回 null（出过但 0 条也算出过）。 */
+  async picksBuilt(now = new Date()): Promise<string | null> {
+    const day = picksDay(now);
+    return (await this.ugc.hasPicks(day)) ? day : null;
+  }
+
   async picks(now = new Date()): Promise<Record<string, unknown>> {
-    const day = new Date(now.getTime() + 8 * 3600_000).toISOString().slice(0, 10);
+    const day = picksDay(now);
     const d = this.ugc.d;
     const rows = (await this.ugc.recent(3, `AND published_at >= now() - INTERVAL ${PICKS_WINDOW_HOURS} HOUR`)).filter((r) => r.labeled);
     if (!rows.length) { await this.ugc.savePicks(day, []); return { day, picks: 0 }; }

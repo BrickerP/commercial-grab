@@ -8,7 +8,7 @@ import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { GlasserClient, GlasserService, type GlasserApi } from '../src/collectors/glasser';
 import { MarketingController } from '../src/marketing/marketing.controller';
 import { cleanTikTokUrl, creatorSteps, mediaUrlsOf, parseAds, parseList, parseSingle, searchSteps } from '../src/marketing/normalize';
-import { ADS_STALE_DAYS, BudgetStop, UgcCollectService, keepFresh, snapshotDue } from '../src/marketing/ugc-collect.service';
+import { ADS_STALE_DAYS, BudgetStop, UgcCollectService, keepFresh, snapshotDue, burstTerm } from '../src/marketing/ugc-collect.service';
 import { UgcCurateService, UgcLabelSchema, hitAuthors } from '../src/marketing/ugc-curate.service';
 import { UgcQueryService, adActive, trendOf } from '../src/marketing/ugc-query.service';
 import { ReviewService, isProductIntelProposal } from '../src/review/review.service';
@@ -20,6 +20,8 @@ import { periodOf } from '../src/digest/digest.service';
 import { DEFAULT_BUDGET, SEED_BATCHES, UGC_AD_SOURCES, UGC_SEED_BATCH, UGC_THEME_SOURCES } from '../src/strategy/defaults';
 import { StrategyService, validateSource } from '../src/strategy/strategy.service';
 import { creatorBatches } from '../src/strategy/ugc-creators';
+import { TasksService } from '../src/tasks/tasks.service';
+import { PipelineService } from '../src/tasks/pipeline.service';
 import { FakeGlasser, FakeLlm, anyapi, coreModule } from './helpers';
 import { label, mention } from '../src/mentions/types';
 
@@ -321,6 +323,15 @@ describe('采集、打标、对标账号与精选', () => {
     expect((await collect.eventProducts(new Date())).map((p) => p.name)).toEqual(['newmodel']);
   });
 
+  test('突击搜索词：短名或日常词换成别名（Cua 在越南语里会命中「của」），找不到合适的别名就不突击', () => {
+    expect(burstTerm({ label: 'Cua', aliases: ['trycua', 'cua.ai'] })).toBe('trycua');
+    expect(burstTerm({ label: 'Amp', aliases: ['ampcode', 'amp code'] })).toBe('ampcode');
+    expect(burstTerm({ label: 'pi', aliases: ['pi-mono', 'pi coding agent'] })).toBe('pi-mono');
+    expect(burstTerm({ label: 'Gemini 4 Neon', aliases: ['gemini 4 neon'] })).toBe('Gemini 4 Neon');
+    expect(burstTerm({ label: 'Supabase', aliases: [] })).toBe('Supabase');
+    expect(burstTerm({ label: 'Poke', aliases: ['poke'] })).toBe('');
+  });
+
   test('花费闸门：营销日预算花完就停，后面的源记成跳过，不影响产品情报', async () => {
     await strategy.set('budget', { ...(await strategy.budget()), marketing_ugc_daily_usd: (await store.daySpend('', 'marketing_ugc')) + 0.0005 }, 'test');
     const api = new FakeGlasser(handler, 0.001);
@@ -424,6 +435,37 @@ describe('采集、打标、对标账号与精选', () => {
     expect(Math.max(...perAuthor.values())).toBeLessThanOrEqual(2);
     expect(p.data[0].reason).toMatch(/互动/);
     await expect(query.picks('2026/12/01')).rejects.toThrow();
+    // 01:50 的补跑：当天（北京日期）出过了就不动，没出过才出
+    expect(await curate.picksBuilt(now)).toBe(p.day);
+    expect(await curate.picksBuilt(new Date(now.getTime() + 2 * 24 * H))).toBeNull();
+    const pipeline = mod.get(PipelineService);
+    expect(await pipeline.ugcPicks('test', true, now)).toEqual({ skipped: `${p.day} 的精选已生成` });
+    const tasks = mod.get(TasksService), realRunning = tasks.isRunning.bind(tasks);
+    try {
+      tasks.isRunning = (k: string) => k === 'ugc_label';   // 23:50 那一轮的打标拖过了 01:50
+      expect(await pipeline.ugcPicks('test', true, new Date(now.getTime() + 2 * 24 * H))).toEqual({ skipped: '23:50 那一轮还在跑' });
+    } finally { tasks.isRunning = realRunning; }
+  });
+
+  test('05:50 的对标账号进化先等采集与打标跑完：连续两次看到空闲才开始，最多等到上限', async () => {
+    const pipeline = mod.get(PipelineService), tasks = mod.get(TasksService);
+    const sleeps: number[] = [];
+    const realSleep = pipeline.sleep, realRunning = tasks.isRunning.bind(tasks);
+    try {
+      pipeline.sleep = async (ms) => { sleeps.push(ms); };
+      let busyChecks = 3;   // 前 3 次看都在跑，每次没空闲就等一步（60 秒）
+      tasks.isRunning = (k: string) => (k === 'ugc_collect' || k === 'ugc_label') && busyChecks-- > 0;
+      expect(await pipeline.waitIdle(['ugc_collect', 'ugc_label'], 10 * 60_000, 60_000)).toBe(3 * 60_000);
+      // 看到一次空闲后隔 5 秒再看，又在跑（采集刚结束、打标刚开始）就接着等
+      const seq = [false, true, false, false];
+      tasks.isRunning = () => Boolean(seq.shift());
+      expect(await pipeline.waitIdle(['ugc_collect'], 10 * 60_000, 60_000)).toBe(60_000);
+      tasks.isRunning = () => true;
+      expect(await pipeline.waitIdle(['ugc_collect'], 3 * 60_000, 60_000)).toBe(3 * 60_000);
+      tasks.isRunning = () => false;
+      expect(await pipeline.waitIdle(['ugc_collect'])).toBe(0);
+      expect(sleeps).toContain(5_000);
+    } finally { pipeline.sleep = realSleep; tasks.isRunning = realRunning; }
   });
 
   test('主题词：满 14 天零爆款的自动停用；爆款里反复出现、又没覆盖的主题短语提案等人批，14 天内不重复提', async () => {
