@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Activity, AlertTriangle, Database, FileText, KeySquare, Lightbulb, ListChecks, Menu, MessageSquarePlus, Moon, Newspaper, Rss, SlidersHorizontal, Sun, SunMoon, X, type LucideIcon } from 'lucide-react';
+import { Activity, AlertTriangle, Database, FileText, Flame, KeySquare, Lightbulb, ListChecks, Megaphone, Menu, MessageSquarePlus, Moon, Newspaper, Rss, SlidersHorizontal, Sparkles, Sun, SunMoon, TrendingUp, Users, X, type LucideIcon } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { AdminMenu } from './components/AdminMenu';
@@ -8,7 +8,7 @@ import { LogoMark } from './components/Logo';
 import { api } from './lib/api';
 import { useAuth } from './lib/auth';
 
-type NavItem = { to: string; label: string; short: string; icon: LucideIcon; admin?: boolean };
+type NavItem = { to: string; label: string; short: string; icon: LucideIcon; admin?: boolean; end?: boolean };
 /**
  * 侧栏按用途分组：产品情报（读者每天看的）、营销（营销数据集的页面，开放后再加条目）、数据平台（底座本身：数据集、原始内容、策略、接口与任务）。
  * 组里没有条目就不渲染，不放占位；admin 条目只对管理员显示（管理员菜单里也有）。
@@ -21,7 +21,14 @@ const NAV_GROUPS: { id: string; label: string; items: NavItem[] }[] = [
     { to: '/timeline', label: '产品动态', short: '动态', icon: Activity },
     { to: '/weekly', label: '周报', short: '周报', icon: FileText },
   ] },
-  { id: 'marketing', label: '营销', items: [] },
+  { id: 'marketing', label: '营销', items: [
+    // 每日精选是营销组的落地页，/marketing 只在本页高亮，不跟着子页面亮
+    { to: '/marketing', label: '每日精选', short: '营销', icon: Sparkles, end: true },
+    { to: '/marketing/hits', label: '爆款榜', short: '爆款', icon: Flame },
+    { to: '/marketing/rising', label: '上升最快', short: '上升', icon: TrendingUp },
+    { to: '/marketing/creators', label: '对标账号', short: '对标', icon: Users },
+    { to: '/marketing/ads', label: '竞品广告', short: '广告', icon: Megaphone },
+  ] },
   { id: 'platform', label: '数据平台', items: [
     { to: '/', label: '数据集总览', short: '总览', icon: Database },
     { to: '/stream', label: '内容流', short: '内容', icon: Rss },
@@ -31,7 +38,7 @@ const NAV_GROUPS: { id: string; label: string; items: NavItem[] }[] = [
   ] },
 ];
 /** 手机底栏常驻的几项，其余收进「更多」 */
-const TAB_BAR = ['/', '/brief', '/topics', '/weekly'];
+const TAB_BAR = ['/', '/brief', '/marketing', '/weekly'];
 
 function visibleGroups(admin: boolean) {
   return NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter((n) => admin || !n.admin) })).filter((g) => g.items.length > 0);
@@ -73,7 +80,7 @@ function MoreMenu({ admin }: { admin: boolean }) {
               <div className="kicker px-3 pb-1 pt-1.5" id={`more-${g.id}`}>{g.label}</div>
               <ul aria-labelledby={`more-${g.id}`} className="grid grid-cols-2 gap-0.5">
                 {g.items.map((n) => (
-                  <li key={n.to}><NavLink to={n.to} end={n.to === '/'} onClick={() => setOpenAt(null)} className={({ isActive }) => `nav-link ${isActive ? 'bg-button-secondary text-fg-primary' : 'text-fg-secondary'}`}><n.icon size={18} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />{n.label}</NavLink></li>
+                  <li key={n.to}><NavLink to={n.to} end={n.end ?? n.to === '/'} onClick={() => setOpenAt(null)} className={({ isActive }) => `nav-link ${isActive ? 'bg-button-secondary text-fg-primary' : 'text-fg-secondary'}`}><n.icon size={18} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />{n.label}</NavLink></li>
                 ))}
               </ul>
             </div>
@@ -125,7 +132,7 @@ export default function App() {
             <div key={g.id} className="mt-3 first:mt-0">
               <div className="kicker px-3 pb-1.5 pt-1" id={`nav-${g.id}`}>{g.label}</div>
               <ul aria-labelledby={`nav-${g.id}`} className="flex flex-col gap-0.5">
-                {g.items.map((n) => <li key={n.to}><NavLink to={n.to} end={n.to === '/'} className={side}><n.icon size={18} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />{n.label}</NavLink></li>)}
+                {g.items.map((n) => <li key={n.to}><NavLink to={n.to} end={n.end ?? n.to === '/'} className={side}><n.icon size={18} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />{n.label}</NavLink></li>)}
               </ul>
             </div>
           ))}

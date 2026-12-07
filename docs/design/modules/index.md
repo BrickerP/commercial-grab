@@ -19,7 +19,7 @@ status: active
 
 ## apps/web
 
-- 入口 `apps/web/src/main.tsx` 定义路由（首页 `/` 是数据集总览 `apps/web/src/pages/Overview.tsx`，简报在 `/brief`），`apps/web/src/App.tsx` 是外框（侧栏分组 `NAV_GROUPS`、手机底栏与「更多」、主题、管理员菜单）。每个页面一个文件，在 `apps/web/src/pages/`；页面与它回答的问题见 `docs/design/features/web-console.md`「页面」。
+- 入口 `apps/web/src/main.tsx` 定义路由（首页 `/` 是数据集总览 `apps/web/src/pages/Overview.tsx`，简报在 `/brief`），`apps/web/src/App.tsx` 是外框（侧栏分组 `NAV_GROUPS`、手机底栏与「更多」、主题、管理员菜单）。每个页面一个文件，在 `apps/web/src/pages/`（营销组五个页面同在 `Marketing.tsx`，共用的内容卡片是 `components/UgcCard.tsx`，发现方式与风险的中文名、复制选题的文本在 `lib/marketing.ts`）；页面与它回答的问题见 `docs/design/features/web-console.md`「页面」。
 - 开放新数据集时网页相关要动四处：`NAV_GROUPS` 里对应组的条目、`apps/web/src/pages/Overview.tsx` 的 `ENTRY`（总览卡点进哪页）、后端 `apps/api/src/analytics/dataset-overview.service.ts` 的构建函数，以及 `apps/api/src/http/public.controller.ts` 里 `/api/mentions` 的数据集校验（现在只认产品情报）。其中 `ENTRY` 与构建函数按 `OpenDatasetId` 做键，漏了编译不过。
 - 后端调用集中在 `apps/web/src/lib/api.ts`（类型来自 `packages/shared`），登录状态在 `apps/web/src/lib/auth.ts`，周报导出在 `apps/web/src/lib/weekly-export.ts`。
 - 开发服务器与代理配置在 `apps/web/vite.config.ts`；构建产物由 API 进程托管。

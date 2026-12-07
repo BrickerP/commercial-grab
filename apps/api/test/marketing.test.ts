@@ -2,14 +2,15 @@
 // 采集与费用闸门、打标与爆款、对标账号升降级与提案、每日精选、出厂名单与源校验。
 import type { TestingModule } from '@nestjs/testing';
 import {
-  CREATOR_STATUS, effectiveEngagement, engagementOf, isCandidate, medianOf, nextCreatorStatus, selectHits, topShareCut, ugcScore, velocityOf,
+  CREATOR_STATUS, effectiveEngagement, engagementOf, isCandidate, medianOf, nextCreatorStatus, selectHits, topShareCut, ugcAnchor, ugcScore, velocityOf,
 } from '@medo-radar/shared';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { GlasserClient, GlasserService, type GlasserApi } from '../src/collectors/glasser';
-import { creatorSteps, mediaUrlsOf, parseAds, parseList, parseSingle, searchSteps } from '../src/marketing/normalize';
+import { MarketingController } from '../src/marketing/marketing.controller';
+import { cleanTikTokUrl, creatorSteps, mediaUrlsOf, parseAds, parseList, parseSingle, searchSteps } from '../src/marketing/normalize';
 import { ADS_STALE_DAYS, BudgetStop, UgcCollectService, keepFresh, snapshotDue } from '../src/marketing/ugc-collect.service';
 import { UgcCurateService, UgcLabelSchema, hitAuthors } from '../src/marketing/ugc-curate.service';
-import { UgcQueryService, adActive } from '../src/marketing/ugc-query.service';
+import { UgcQueryService, adActive, trendOf } from '../src/marketing/ugc-query.service';
 import { ReviewService, isProductIntelProposal } from '../src/review/review.service';
 import { UgcStore } from '../src/marketing/ugc.store';
 import { StoreService } from '../src/mentions/store.service';
@@ -117,6 +118,12 @@ describe('返回解析', () => {
     const sc = parseList('tiktok', { success: true, cursor: '1', search_item_list: [{ aweme_info: ttSc('7002', 'Coder', 80, ago(5)) }] });
     expect(sc[0]).toMatchObject({ external_id: '7002', author: 'coder', author_name: 'Coder', followers: 1200, lang: 'en', metrics: { likes: 80, views: 800, shares: 4, saves: 6, comments: 2 } });
     expect(sc[0].url).toBe('https://www.tiktok.com/@Coder/video/7002');
+    // 分享追踪参数（u_code、sharer_language 等）入库前去掉，只留视频路径
+    expect(a[0].url).toBe('https://www.tiktok.com/@maker/video/7001');
+    expect(cleanTikTokUrl('https://www.tiktok.com/@a/video/1?_r=1&u_code=abc&sharer_language=en&share_item_id=1#x')).toBe('https://www.tiktok.com/@a/video/1');
+    expect(cleanTikTokUrl('https://vm.tiktok.com/ZMabc/?u_code=1')).toBe('https://vm.tiktok.com/ZMabc/');
+    expect(cleanTikTokUrl('https://example.com/a?b=1')).toBe('https://example.com/a?b=1');
+    expect(cleanTikTokUrl('not a url')).toBe('not a url');
   });
   test('Instagram / Threads：ScrapeCreators 的「媒体 id_作者 id」统一成媒体 id；AnyAPI 作者在 username', () => {
     const ig = parseList('instagram', { reels: [{ media: { id: '3001_555', code: 'AbC', owner: { username: 'Designer', id: '555', follower_count: 3000 }, caption: { text: 'reel' }, play_count: 9000, like_count: 400, comment_count: 7, taken_at: unix(ago(10)) } }] });
@@ -302,8 +309,17 @@ describe('采集、打标、对标账号与精选', () => {
     const next = await query.list({ days: 7, hitsOnly: false, platform: 'x' }, 'engagement', 3, all.next_cursor!);
     expect(next.data[0].id).toBe('x:106');
     expect(next.data[0].label).toBeNull();
+    // 按作者筛（不分大小写、可带 @），网页「对标账号」点「看 TA 的爆款」用
+    const byAuthor = await query.list({ days: 7, hitsOnly: false, author: '@USER9' }, 'published', 10);
+    expect(byAuthor.data.map((v) => v.id)).toEqual(['x:109']);
+    // 按 UGC 分 / 增速排序时带最近两次快照的互动量；按互动量排序不带
+    const withTrend = list.data.find((v) => v.id === 'x:109')!;
+    expect(withTrend.trend).not.toBeNull();
+    expect(Date.parse(withTrend.trend!.to.at)).toBeGreaterThan(Date.parse(withTrend.trend!.from.at));
+    expect(all.data[0].trend).toBeUndefined();
     const one = await query.item('x', '109');
     expect(one!.snapshots.length).toBeGreaterThanOrEqual(2);
+    expect(withTrend.trend!.to.engagement).toBe(effectiveEngagement(one!.snapshots[one!.snapshots.length - 1].metrics));
     expect(one!.text).toBe('post 109 by user9');
     expect(await query.item('x', 'nope')).toBeNull();
     await new Promise((r) => setTimeout(r, 5200));
@@ -395,6 +411,9 @@ describe('采集、打标、对标账号与精选', () => {
     expect(card.highlights.length).toBe(Math.min(5, (await query.picks()).data.length));
     expect(card.highlights.length).toBeGreaterThan(0);
     expect(card.highlights[0].url).toMatch(/^https:\/\//);
+    // 点进去是网页「每日精选」里定位到那一条
+    const first = (await query.picks()).data[0];
+    expect(card.highlights[0].to).toBe(`/marketing?day=${first.day}#${ugcAnchor(first.item.platform, first.item.external_id)}`);
     expect(card.highlights[0].text).toMatch(/^(X|TikTok) · /);
     expect(card.headline).toMatch(/^每日精选 · /);
     expect(card.month_spend_usd).toBeGreaterThan(0);
@@ -547,5 +566,67 @@ describe('采集、打标、对标账号与精选', () => {
     expect(isProductIntelProposal({ created_by: 'agent:review', changes: [{ key: 'sources', op: 'update', id: 'ugc_search-x-vibe-coding', field: 'enabled', value: false }] }, other)).toBe(false);
     expect(isProductIntelProposal({ created_by: 'agent:review', changes: [{ key: 'sources', op: 'add', value: { type: 'ugc_search', dataset: 'marketing_ugc' } }] }, other)).toBe(false);
     expect(isProductIntelProposal({ created_by: 'agent:review', changes: [{ key: 'sources', op: 'update', id: 'reddit_subreddit-1', field: 'cap', value: 5 }] }, other)).toBe(true);
+  });
+  test('网页接口：上升最快的前后对比与增速同口径，作者筛选，广告按竞品取，对标账号页签计数与待审批提案', async () => {
+    // 三次快照：trend 取最近两次（和 velocity 同一口径），不是第一次
+    const t0 = Date.now() - 20 * H;
+    const snaps = [{ at: new Date(t0).toISOString(), age_hours: 1, metrics: { likes: 100 } }, { at: new Date(t0 + 10 * H).toISOString(), age_hours: 11, metrics: { likes: 400 } }, { at: new Date(t0 + 12 * H).toISOString(), age_hours: 13, metrics: { likes: 1000 } }];
+    expect(trendOf(snaps)).toEqual({ from: { at: snaps[1].at, engagement: 400 }, to: { at: snaps[2].at, engagement: 1000 } });
+    expect(trendOf(snaps.slice(0, 1))).toBeNull();
+    expect(trendOf(undefined)).toBeNull();
+    // 库里：一条有三次快照、一条只有一次；按增速排序时前者在前且 trend 取最近两次，后者 trend 为 null
+    const pub = new Date(t0 - H);
+    const mk = (id: string, author: string) => ({ platform: 'threads' as const, external_id: id, url: `https://www.threads.net/@${author}/post/${id}`, author, author_id: '', author_name: author, followers: 10, title: '', text: `t ${id}`, lang: '', published_at: pub, metrics: { likes: 1 }, raw: {} });
+    await ugc.saveItems([mk('th-3', 'fast'), mk('th-1', 'slow')], { source_id: 's-th', discovery: 'theme_search', query: 'q', run: 'r' }, new Date(t0));
+    await ugc.addSnapshots([{ platform: 'threads', external_id: 'th-3', metrics: { likes: 400 } }], 'r', new Date(t0 + 10 * H));
+    await ugc.addSnapshots([{ platform: 'threads', external_id: 'th-3', metrics: { likes: 1000 } }], 'r', new Date(t0 + 12 * H));
+    const rising = await query.list({ days: 7, hitsOnly: false, platform: 'threads' }, 'velocity', 10);
+    expect(rising.data.map((v) => v.id)).toEqual(['threads:th-3', 'threads:th-1']);
+    expect(rising.data[0].velocity).toBe(300);
+    expect(rising.data[0].trend).toMatchObject({ from: { engagement: 400 }, to: { engagement: 1000 } });
+    expect(rising.data[1].trend).toBeNull();
+    // 作者筛选：库里是小写，参数大小写、带不带 @ 都行
+    expect((await query.list({ days: 7, hitsOnly: false, author: '@FAST' }, 'published', 10)).data.map((v) => v.id)).toEqual(['threads:th-3']);
+
+    // 广告：A 家 3 条都比 B 家新；总共只取 2 条时 B 整组被挤掉，按竞品各取 1 条则两家都在；计数给各家总条数
+    const ad = (id: string, advertiser: string, started: Date) => ({ network: 'meta', ad_id: id, advertiser, page_id: 'p', domain: '', title: '', text: id, cta: '', landing_url: '', media_url: '', started_at: started, ended_at: new Date(0), active: 1, source_id: 's', raw: '{}', fetched_at: new Date() });
+    await db.insert('ugc_ads', [ad('a1', 'Alpha', new Date()), ad('a2', 'Alpha', new Date(Date.now() - H)), ad('a3', 'Alpha', new Date(Date.now() - 2 * H)), ad('b1', 'Beta', new Date(Date.now() - 300 * 24 * H))]);
+    const f = { activeOnly: false, days: 30, network: 'meta' };
+    const top2 = await query.ads(f, 2);
+    expect(top2.every((a) => a.advertiser === 'Alpha')).toBe(true);
+    const per = await query.ads(f, 100, 1);
+    expect(new Set(per.map((a) => a.advertiser)).size).toBe(per.length);   // 每家最多 1 条
+    expect(per.map((a) => a.ad_id)).toEqual(expect.arrayContaining(['a1', 'b1']));
+    const counts = await query.adCounts(f);
+    expect(counts.find((c) => c.advertiser === 'Alpha')?.total).toBe(3);
+    expect(counts.find((c) => c.advertiser === 'Beta')?.total).toBe(1);
+    const web = new MarketingController(query);
+    const webAds = await web.ads({ network: 'meta', per_advertiser: '1' });
+    expect(webAds.advertisers).toEqual(counts);
+
+    // 对标账号：页签计数不受 limit 截断；只有挂着待审批「开始跟踪」提案的候选带提案 id
+    await ugc.saveCreator({ platform: 'x', handle: 'cand-with', status: 'candidate', origin: 'discovered', hits_30d: 2 });
+    await ugc.saveCreator({ platform: 'x', handle: 'cand-without', status: 'candidate', origin: 'discovered', hits_30d: 1 });
+    const pid = await strategy.createProposal({ title: '开始跟踪对标账号 X @cand-with', reason: 'r', evidence: 'e',
+      changes: [{ key: 'sources', op: 'add', value: { type: 'ugc_creator', dataset: 'marketing_ugc', name: '营销对标 X @cand-with', params: { platform: 'x', handle: 'cand-with', origin: 'discovered' }, schedule: 'daily' } }] }, 'agent:ugc-review');
+    const all = await ugc.creators();
+    const byStatus = all.reduce<Record<string, number>>((m, c) => ({ ...m, [c.status]: (m[c.status] ?? 0) + 1 }), {});
+    const cr = await web.creators({ status: 'candidate', limit: '1' });
+    expect(cr.data).toHaveLength(1);
+    expect(cr.counts).toEqual(byStatus);
+    const full = await web.creators({ status: 'candidate' });
+    expect(full.data.find((c) => c.handle === 'cand-with')?.pending_proposal_id).toBe(pid);
+    expect(full.data.find((c) => c.handle === 'cand-without')?.pending_proposal_id).toBe('');
+    // 提案被拒后不再给入口
+    await strategy.decide(pid, 'reject', 'admin', 'no');
+    expect((await web.creators({ status: 'candidate' })).data.find((c) => c.handle === 'cand-with')?.pending_proposal_id).toBe('');
+  });
+
+  test('首页营销卡：精选超过 7 天没更新时不放旧亮点，标题如实说最近一份是哪天的', async () => {
+    const spy = jest.spyOn(ugc, 'latestPicks').mockResolvedValueOnce({ day: '2026-01-02', rows: [{ platform: 'x', external_id: '1', url: 'https://x.com/a/status/1', title: '', text: 't', hook_zh: '钩子', summary_zh: '' }] });
+    const [card] = (await mod.get(DatasetOverviewService).cards(false)).filter((c) => c.id === 'marketing_ugc');
+    spy.mockRestore();
+    expect(card.highlights).toEqual([]);
+    expect(card.headline).toBe('每日精选已超过 7 天没有更新，最近一份是 1 月 2 日');
   });
 });

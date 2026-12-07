@@ -1,7 +1,7 @@
 // 营销爆款数据集（marketing_ugc）的读接口。/v1/marketing 对外（按 Key 的数据集授权），/api/marketing 给雷达网页（办公网，与其他页面同样可见）。
 // 两边同一套查询与口径；字段说明见 /v1/docs。
 import { Controller, Get, NotFoundException, Param, Query, Res, UseFilters, UseGuards } from '@nestjs/common';
-import { CREATOR_STATUS, UGC_DISCOVERY, UGC_PLATFORMS } from '@medo-radar/shared';
+import { CREATOR_STATUS, UGC_DISCOVERY, UGC_PLATFORMS, type CreatorWebView } from '@medo-radar/shared';
 import type { Response } from 'express';
 import { ApiAuthGuard, Dataset } from '../open-api/auth.guard';
 import * as P from '../open-api/params';
@@ -16,7 +16,7 @@ function itemFilter(q: P.Q): UgcFilter {
   const minScore = score === undefined ? undefined : Number(score);
   if (minScore !== undefined && (!Number.isFinite(minScore) || minScore < 0 || minScore > 20)) throw new ApiProblem(400, 'invalid_param', 'min_score 要是 0～20 的数');
   return {
-    platform: P.oneOf(q, 'platform', UGC_PLATFORMS), discovery: P.oneOf(q, 'discovery', UGC_DISCOVERY), theme: P.str(q, 'theme', 80), words: P.words(q),
+    platform: P.oneOf(q, 'platform', UGC_PLATFORMS), discovery: P.oneOf(q, 'discovery', UGC_DISCOVERY), theme: P.str(q, 'theme', 80), author: P.str(q, 'author', 80), words: P.words(q),
     days: P.int(q, 'days', 7, 1, 30), hitsOnly: P.bool(q, 'hits_only') ?? true, replicable: P.bool(q, 'replicable'), minScore,
   };
 }
@@ -86,10 +86,21 @@ export class MarketingController {
     if (!data) throw new NotFoundException('没有这条内容');
     return { data };
   }
+  /** 网页多给两样：各状态人数 counts（页签用，不受 limit 截断），候选的待审批提案 id（有提案才给「去批准」入口）。/v1 不给提案 id。 */
   @Get('creators')
-  async creators(@Query() q: P.Q) { return { data: await this.q.creators({ status: P.oneOf(q, 'status', CREATOR_STATUS), platform: P.oneOf(q, 'platform', UGC_PLATFORMS) }, P.limit(q, 200)) }; }
+  async creators(@Query() q: P.Q): Promise<{ data: CreatorWebView[]; counts: Record<string, number> }> {
+    const platform = P.oneOf(q, 'platform', UGC_PLATFORMS);
+    const [list, counts, props] = await Promise.all([this.q.creators({ status: P.oneOf(q, 'status', CREATOR_STATUS), platform }, P.limit(q, 200)), this.q.creatorCounts(platform), this.q.pendingCreatorProposals()]);
+    return { data: list.map((c) => ({ ...c, pending_proposal_id: c.status === 'candidate' ? props.get(`${c.platform}:${c.handle}`) ?? '' : '' })), counts };
+  }
+  /** per_advertiser：每个竞品最多几条；advertisers 是各竞品符合条件的总条数，网页据此说明有没有截断。 */
   @Get('ads')
-  async ads(@Query() q: P.Q) { return { data: await this.q.ads(adFilter(q), P.limit(q, 100)) }; }
+  async ads(@Query() q: P.Q) {
+    const f = adFilter(q);
+    const per = q.per_advertiser === undefined ? undefined : P.int(q, 'per_advertiser', 12, 1, 100);
+    const [data, advertisers] = await Promise.all([this.q.ads(f, P.limit(q, 100), per), this.q.adCounts(f)]);
+    return { data, advertisers };
+  }
   @Get('picks')
   picks(@Query() q: P.Q) { return this.q.picks(P.str(q, 'day', 10)); }
 }

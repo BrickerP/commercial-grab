@@ -1,6 +1,6 @@
 // 营销爆款数据集的读：/v1/marketing 与网页的 /api/marketing 共用。返回原文全文、最新互动数、营销标签和 UGC 分；字段是白名单，不返回平台原始 JSON。
 import { Injectable } from '@nestjs/common';
-import { effectiveEngagement, ugcScore, velocityOf, type CreatorView, type UgcAdView, type UgcItemView, type UgcItemDetailView, type UgcPickView, type UgcSnapshotView } from '@medo-radar/shared';
+import { effectiveEngagement, ugcScore, velocityOf, type CreatorView, type UgcAdView, type UgcItemView, type UgcItemDetailView, type UgcPickView, type UgcSnapshotView, type UgcTrend } from '@medo-radar/shared';
 import { type Row } from '../clickhouse/clickhouse.service';
 import { esc } from '../common/util';
 import { ApiProblem } from '../open-api/problem';
@@ -9,12 +9,18 @@ import { mediaUrlsOf } from './normalize';
 import { ADS_STALE_DAYS } from './ugc-collect.service';
 import { UgcStore, isoOf, metricsOf } from './ugc.store';
 
-export type UgcFilter = { platform?: string; discovery?: string; theme?: string; words?: string[]; days: number; hitsOnly: boolean; replicable?: boolean; minScore?: number };
+export type UgcFilter = { platform?: string; discovery?: string; theme?: string; author?: string; words?: string[]; days: number; hitsOnly: boolean; replicable?: boolean; minScore?: number };
 export const UGC_SORTS = ['score', 'engagement', 'velocity', 'published'] as const;
 export type UgcSort = (typeof UGC_SORTS)[number];
 
 /** ugc_items 的列：多表 JOIN 里 i.* 会带上表前缀，逐列起别名 */
 const ITEM_COLS = ['platform', 'external_id', 'url', 'author', 'author_id', 'author_name', 'author_followers', 'title', 'text', 'lang', 'published_at', 'metrics', 'source_id', 'discovery', 'query', 'parent_id', 'fetched_at'];
+/** 最近两次快照的互动量（和 velocity 同一口径）；不足两次为 null */
+export function trendOf(snaps: UgcSnapshotView[] | undefined): UgcTrend | null {
+  if (!snaps || snaps.length < 2) return null;
+  const a = snaps[snaps.length - 2], b = snaps[snaps.length - 1];
+  return { from: { at: a.at, engagement: effectiveEngagement(a.metrics) }, to: { at: b.at, engagement: effectiveEngagement(b.metrics) } };
+}
 const isChanges = (v: Record<string, unknown>) => typeof v.t === 'string' && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(v.t) && typeof v.p === 'string' && typeof v.e === 'string';
 
 @Injectable()
@@ -74,13 +80,20 @@ export class UgcQueryService {
     const where = [`published_at >= now() - INTERVAL ${Math.trunc(f.days)} DAY`];
     if (f.platform) where.push(`platform = '${esc(f.platform)}'`);
     if (f.discovery) where.push(`discovery = '${esc(f.discovery)}'`);
+    // 入库时账号名已转小写（normalize 的 handle），这里只把参数也转小写，列上不套函数
+    if (f.author) where.push(`author = '${esc(f.author.toLowerCase().replace(/^@/, ''))}'`);
     for (const w of f.words ?? []) where.push(`(positionCaseInsensitiveUTF8(text, '${esc(w)}') > 0 OR positionCaseInsensitiveUTF8(title, '${esc(w)}') > 0)`);
     const itemsWhere = where.join(' AND ');
     // 爆款、主题、能否做同款都是标签上的条件，在库里关联时筛（没标签的行标签列是空值：主题对不上、能否做同款算 0）
     const labelWhere = [f.hitsOnly ? `l.external_id != ''` : '', f.theme ? `l.theme = '${esc(f.theme.toLowerCase())}'` : '', f.replicable !== undefined ? `l.replicable = ${f.replicable ? 1 : 0}` : ''].filter(Boolean).join(' AND ');
     const rows = await this.wide(itemsWhere, { text: false, labelWhere });
     const vel = sort === 'score' || sort === 'velocity' || f.minScore !== undefined ? await this.velocities(rows.map((r) => ({ platform: String(r.platform), external_id: String(r.external_id) })), itemsWhere) : new Map();
-    let views = rows.map((r) => this.view(r, vel.get(`${r.platform}:${r.external_id}`)?.v ?? 0));
+    const withTrend = sort === 'score' || sort === 'velocity';
+    let views = rows.map((r) => {
+      const v = vel.get(`${r.platform}:${r.external_id}`);
+      const out = this.view(r, v?.v ?? 0);
+      return withTrend ? { ...out, trend: trendOf(v?.snaps) } : out;
+    });
     if (f.minScore !== undefined) views = views.filter((v) => v.score >= f.minScore!);
     const key: Record<UgcSort, (v: UgcItemView) => number> = { score: (v) => v.score, engagement: (v) => v.engagement, velocity: (v) => v.velocity, published: (v) => Date.parse(v.published_at) || 0 };
     views.sort((a, b) => key[sort](b) - key[sort](a) || a.id.localeCompare(b.id));
@@ -130,12 +143,48 @@ export class UgcQueryService {
     }));
   }
 
-  async ads(f: { advertiser?: string; network?: string; activeOnly: boolean; days: number }, limit: number): Promise<UgcAdView[]> {
+  /** 对标账号各状态的人数（网页页签用；列表截断不影响计数）。 */
+  async creatorCounts(platform?: string): Promise<Record<string, number>> {
+    const out: Record<string, number> = {};
+    for (const c of await this.ugc.creators(platform ? `platform = '${esc(platform)}'` : '')) out[c.status] = (out[c.status] ?? 0) + 1;
+    return out;
+  }
+
+  /**
+   * 待审批的「开始跟踪对标账号」提案：键是 平台:账号，值是提案 id。网页的候选行据此决定给不给「去批准」入口。
+   * 只认 changes 里加 ugc_creator 源的提案，按提案自己的最新状态（proposals 表按 updated_at 取最新一行）判断。
+   */
+  async pendingCreatorProposals(): Promise<Map<string, string>> {
+    const rows = await this.ugc.db.query<Row>(`SELECT proposal_id, argMax(status, updated_at) AS st, argMax(changes, updated_at) AS ch
+      FROM ${this.d}.proposals GROUP BY proposal_id HAVING st = 'pending' AND position(ch, 'ugc_creator') > 0 ORDER BY min(created_at)`);
+    const out = new Map<string, string>();
+    for (const r of rows) {
+      let changes: { op?: string; value?: { type?: string; params?: { platform?: string; handle?: string } } }[] = [];
+      try { changes = JSON.parse(String(r.ch || '[]')); } catch { continue; }
+      for (const c of changes) {
+        const v = c.value;
+        if (c.op === 'add' && v?.type === 'ugc_creator' && v.params?.platform && v.params.handle) out.set(`${v.params.platform}:${String(v.params.handle).toLowerCase().replace(/^@/, '')}`, String(r.proposal_id));
+      }
+    }
+    return out;
+  }
+
+  private adWhere(f: { advertiser?: string; network?: string; activeOnly: boolean; days: number }): string {
     const where = [`fetched_at >= now() - INTERVAL ${Math.trunc(f.days)} DAY`];
     if (f.advertiser) where.push(`lower(advertiser) = '${esc(f.advertiser.toLowerCase())}'`);
     if (f.network) where.push(`network = '${esc(f.network)}'`);
     if (f.activeOnly) where.push(`active = 1 AND fetched_at >= now() - INTERVAL ${ADS_STALE_DAYS} DAY`);
-    const rows = await this.ugc.db.query<Row>(`SELECT * FROM ${this.d}.ugc_ads FINAL WHERE ${where.join(' AND ')} ORDER BY started_at DESC, ad_id LIMIT ${Math.trunc(limit)}`);
+    return where.join(' AND ');
+  }
+  /** 各竞品符合条件的广告条数（网页按竞品分组时说明「共几条、显示了几条」）。 */
+  async adCounts(f: { advertiser?: string; network?: string; activeOnly: boolean; days: number }): Promise<{ advertiser: string; total: number }[]> {
+    const rows = await this.ugc.db.query<Row>(`SELECT advertiser, count() AS n FROM ${this.d}.ugc_ads FINAL WHERE ${this.adWhere(f)} GROUP BY advertiser ORDER BY n DESC, advertiser`);
+    return rows.map((r) => ({ advertiser: String(r.advertiser), total: Number(r.n) || 0 }));
+  }
+  /** perAdvertiser：每个竞品最多取几条（按首次投放从新到旧），投放早的竞品不会被别家挤出去。 */
+  async ads(f: { advertiser?: string; network?: string; activeOnly: boolean; days: number }, limit: number, perAdvertiser?: number): Promise<UgcAdView[]> {
+    const by = perAdvertiser ? ` LIMIT ${Math.trunc(perAdvertiser)} BY advertiser` : '';
+    const rows = await this.ugc.db.query<Row>(`SELECT * FROM ${this.d}.ugc_ads FINAL WHERE ${this.adWhere(f)} ORDER BY started_at DESC, ad_id${by} LIMIT ${Math.trunc(limit)}`);
     return rows.map((r) => ({ network: String(r.network), ad_id: String(r.ad_id), advertiser: String(r.advertiser), page_id: String(r.page_id), domain: String(r.domain), text: String(r.text), title: String(r.title),
       cta: String(r.cta), landing_url: String(r.landing_url), media_url: String(r.media_url), started_at: isoOf(r.started_at), ended_at: isoOf(r.ended_at), active: adActive(Number(r.active) === 1, isoOf(r.fetched_at)), fetched_at: isoOf(r.fetched_at) }));
   }

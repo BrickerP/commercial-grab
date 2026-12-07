@@ -1,5 +1,7 @@
 // MeDo 雷达 前端数据层：所有请求走同源 /api，写接口带 cookie。类型与枚举来自 @medo-radar/shared。
+import type { CreatorWebView, UgcAdView, UgcItemView, UgcPickView } from '@medo-radar/shared';
 import type { ApiKeyView, ApiScope, AuditReport, Brief, Budget, Change, DatasetCard, DatasetId, OpenDatasetId, Feedback, FeedbackKind, Highlight, Mention, Product, Proposal, QualityDrift, Report, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Task, Topic, Track, WeeklyDoc, WeeklyMeta } from '@medo-radar/shared';
+export type { CreatorWebView, UgcAdView, UgcItemView, UgcPickView };
 export type { Track, SourceHealth, SourceState, Brief, Budget, DatasetCard, DatasetId, OpenDatasetId, Change, Feedback, FeedbackKind, Highlight, Mention, Product, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic, WeeklyDoc, WeeklyMeta };
 
 export class ApiError extends Error { status: number; constructor(status: number, msg: string) { super(msg); this.status = status; } }
@@ -64,8 +66,14 @@ export const api = {
   revokeApiKey: (keyId: string) => post<{ data: ApiKeyView }>(`/api/admin/api-keys/${encodeURIComponent(keyId)}/revoke`),
   updateTopic: (b: { topic_id: string; title?: string; status?: string; status_reason?: string; description?: string; merge_into?: string }) => post<{ ok: boolean; topic: Topic }>('/api/admin/topics', b),
   runTask: (kind: string, params: Record<string, unknown> = {}) => post<{ run_id: string; output: unknown }>('/api/admin/tasks/run', { kind, params }),
+  // 营销爆款（marketing_ugc）：与 /v1/marketing 同口径，办公网可见
+  ugcItems: (p: Record<string, unknown>) => call<{ data: UgcItemView[]; next_cursor: string | null }>(`/api/marketing/items?${qs(p)}`),
+  ugcPicks: (day = '') => call<{ day: string | null; data: UgcPickView[]; days: string[] }>(`/api/marketing/picks?${qs({ day })}`),
+  ugcCreators: (p: Record<string, unknown> = {}) => call<{ data: CreatorWebView[]; counts: Record<string, number> }>(`/api/marketing/creators?${qs(p)}`),
+  ugcAds: (p: Record<string, unknown> = {}) => call<{ data: UgcAdView[]; advertisers: { advertiser: string; total: number }[] }>(`/api/marketing/ads?${qs(p)}`),
 };
 
+export { CREATOR_STATUS, CREATOR_STATUS_LABEL, UGC_DISCOVERY, UGC_PLATFORMS, UGC_PLATFORM_LABEL, UGC_RISKS, ugcAnchor } from '@medo-radar/shared';
 export { autoHighlights, parseBriefStats, HOME_TOPICS, HOME_TOPIC_MIN_PEOPLE, SOURCE_HEALTH, SOURCE_HEALTH_LABEL, SOURCE_PROVIDER, FEEDBACK_KINDS, LANDSCAPE_SIGNALS, MODULES, TRACKS, TRACK_HINT, TRACK_LABEL, PLATFORM_LABEL, SENTIMENT_LABEL, SOURCE_TYPE_LABEL, SOURCE_TYPES, SIGNAL_TYPES, TOPIC_KINDS, TOPIC_STATUS, TASK_KINDS } from '@medo-radar/shared';
 /** 信号色的 CSS 变量名（热力格、要点圆点用 color-mix 调深浅） */
 export const SIGNAL_VAR: Record<string, string> = {

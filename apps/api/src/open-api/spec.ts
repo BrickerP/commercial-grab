@@ -58,6 +58,8 @@ const UGC_ITEM = {
     metrics: { type: 'object', description: 'likes / comments / reposts / quotes / shares / saves / bookmarks / views，各平台给多少有多少' },
     engagement: { type: 'number', description: '互动量：点赞 + 评论 + 收藏 + 2×(转发 + 引用 + 分享)；平台不给互动只给播放时取播放的 1%' },
     velocity: { type: 'number', description: '最近两次快照之间每小时新增互动，没有两次快照时为 0' },
+    trend: { type: ['object', 'null'], description: '只在列表按 score / velocity 排序时返回：最近两次快照的互动量（与 velocity 同一口径），不足两次快照为 null', properties: {
+      from: { type: 'object', properties: { at: { type: 'string', format: 'date-time' }, engagement: { type: 'number' } } }, to: { type: 'object', properties: { at: { type: 'string', format: 'date-time' }, engagement: { type: 'number' } } } } },
     score: { type: 'number', description: 'UGC 分：互动量级 + 互动率 + 超出作者基线的倍数 + 增速，越高越值得看（0～约 15）' }, fetched_at: { type: 'string', format: 'date-time' },
     label: { type: ['object', 'null'], properties: {
       format: en(UGC_FORMATS), hook: { type: 'string' }, hook_zh: { type: 'string' }, theme: { type: 'string', description: '英文小写主题短语，跨条聚合用' },
@@ -120,7 +122,7 @@ op('get', '/v1/weekly/{doc_id}', { tag: '报告', summary: '一份周报（正�
 op('get', '/v1/marketing/items', {
   tag: '营销', summary: '营销爆款内容列表（完整原文）',
   description: '默认只给爆款：同平台近 7 天互动前 30%，或超过作者基线 3 倍，这些条目打过营销标签。hits_only=false 时也给没进爆款的条目（label 为 null）。排序在服务端按 UGC 分算，用 next_cursor 翻页，最多翻到第 5000 条；要全量同步用 /v1/marketing/items/changes。',
-  params: [q('platform', '平台', en(UGC_PLATFORMS)), q('discovery', '怎么发现的', en(UGC_DISCOVERY)), q('theme', '营销标签的主题短语（英文小写，精确匹配）'),
+  params: [q('platform', '平台', en(UGC_PLATFORMS)), q('discovery', '怎么发现的', en(UGC_DISCOVERY)), q('theme', '营销标签的主题短语（英文小写，精确匹配）'), q('author', '作者账号（handle，不分大小写，可带 @）'),
     q('q', '关键词，可重复，全部命中（在原文和标题里找）', { type: 'array', items: { type: 'string' } }), UGC_DAYS,
     q('hits_only', '只要爆款（打过营销标签的）', { type: 'boolean', default: true }), q('replicable', '只要能 / 不能用 MeDo 做同款的', { type: 'boolean' }),
     q('min_score', 'UGC 分下限', { type: 'number', minimum: 0, maximum: 20 }), q('sort', '排序：score UGC 分 / engagement 互动量 / velocity 增速 / published 发布时间', { ...en(['score', 'engagement', 'velocity', 'published']), default: 'score' }),

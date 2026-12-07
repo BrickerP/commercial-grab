@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { MessageSquarePlus } from 'lucide-react';
-import { useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { FeedbackDialog } from '../components/FeedbackDialog';
 import { Markdown } from '../components/Markdown';
 import { Empty, ErrorBox, Loading, Modal, Page, Section, Select, Stat, Tabs } from '../components/ui';
@@ -282,7 +282,7 @@ function ChangeLine({ c, s }: { c: Change; s: StrategyView }) {
     </li>
   );
 }
-function ProposalCard({ p, s, admin }: { p: Proposal; s: StrategyView; admin: boolean }) {
+function ProposalCard({ p, s, admin, target = false }: { p: Proposal; s: StrategyView; admin: boolean; target?: boolean }) {
   const qc = useQueryClient();
   const [note, setNote] = useState('');
   const [open, setOpen] = useState(p.status === 'pending');
@@ -290,7 +290,8 @@ function ProposalCard({ p, s, admin }: { p: Proposal; s: StrategyView; admin: bo
   const STATUS: Record<string, string> = { pending: '待审批', approved: '已批准', rejected: '已拒绝' };
   const auto = p.status === 'approved' && p.decided_by.startsWith('agent:');   // 收紧且可回滚的改动由复盘 Agent 自己落地
   return (
-    <li className="card p-5">
+    // id 供营销「对标账号」页的「去批准跟踪」深链：/strategy/proposals#proposal-<id>
+    <li id={`proposal-${p.proposal_id}`} className={`card scroll-mt-20 p-5 ${target ? 'ring-2 ring-accent/50' : ''}`}>
       <div className="flex flex-wrap items-center gap-2">
         <span className={`text-xs font-medium ${p.status === 'pending' ? 'text-warning' : p.status === 'approved' ? 'text-success' : 'text-fg-quaternary'}`}>{STATUS[p.status]}</span>
         <span className="text-xs text-fg-tertiary">{p.created_by === 'agent:review' ? '复盘 Agent' : p.created_by} · {fmtDateTime(p.created_at)}</span>
@@ -382,6 +383,11 @@ function ProposalsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
   const q = useQuery({ queryKey: ['proposals'], queryFn: () => api.proposals() });
   const items = q.data?.items ?? [];
   const pending = items.filter((p) => p.status === 'pending'), done = items.filter((p) => p.status !== 'pending');
+  const loc = useLocation();
+  const target = loc.hash.startsWith('#proposal-') ? loc.hash.slice('#proposal-'.length) : '';
+  useEffect(() => {
+    if (target && q.data) document.getElementById(`proposal-${target}`)?.scrollIntoView({ block: 'start' });
+  }, [target, q.data]);
   return (
     <div className="space-y-5">
       {q.data?.last_review && <Section title="上一次复盘怎么说" kicker={`复盘 Agent · ${fmtDateTime(q.data.last_review.at)}`}><Markdown text={q.data.last_review.assessment} /></Section>}
@@ -390,7 +396,7 @@ function ProposalsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
       {q.error && <ErrorBox error={q.error} />}
       <div>
         <h3 className="mb-3 text-lg font-semibold">待审批（{pending.length}）</h3>
-        {q.isLoading ? <Loading /> : pending.length ? <ul className="space-y-3">{pending.map((p) => <ProposalCard key={p.proposal_id} p={p} s={s} admin={admin} />)}</ul> : <Empty text="没有待审批的提案" hint="复盘 Agent 每天早上跑一次；也可以在任务页手动跑「策略复盘」" />}
+        {q.isLoading ? <Loading /> : pending.length ? <ul className="space-y-3">{pending.map((p) => <ProposalCard key={p.proposal_id} p={p} s={s} admin={admin} target={p.proposal_id === target} />)}</ul> : <Empty text="没有待审批的提案" hint="复盘 Agent 每天早上跑一次；也可以在任务页手动跑「策略复盘」" />}
       </div>
       {done.length > 0 && <div><h3 className="mb-3 text-lg font-semibold">历史</h3><ul className="space-y-3">{done.map((p) => <ProposalCard key={p.proposal_id} p={p} s={s} admin={admin} />)}</ul></div>}
     </div>

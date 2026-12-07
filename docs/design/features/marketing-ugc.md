@@ -23,7 +23,7 @@ DDL 在 `apps/api/ddl/010_marketing_ugc.sql`，不写 `mentions`：同一条帖�
 | `ugc_ads` | 竞品广告（Meta 广告库、Google 广告透明度中心），每次见到都重写一行，`fetched_at` 就是最近一次见到的时间 |
 | `ugc_picks` | 每日精选，按北京时间的日期一天一份 |
 
-平台标识与互动数的统一键见 `UGC_PLATFORMS`、`UGC_METRIC_KEYS`。各端点字段名不同（`likeCount` / `likes` / `like_count`、TikTok 备用端点的 `statistics.digg_count`），统一在 `apps/api/src/marketing/normalize.ts` 归一；Instagram 与 Threads 的 ScrapeCreators id 带「_作者 id」后缀，归一成媒体 id，两家抓到的同一条才能去重。
+平台标识与互动数的统一键见 `UGC_PLATFORMS`、`UGC_METRIC_KEYS`。各端点字段名不同（`likeCount` / `likes` / `like_count`、TikTok 备用端点的 `statistics.digg_count`），统一在 `apps/api/src/marketing/normalize.ts` 归一；Instagram 与 Threads 的 ScrapeCreators id 带「_作者 id」后缀，归一成媒体 id，两家抓到的同一条才能去重。TikTok 返回的视频地址带分享追踪参数（`u_code`、`sharer_language`、`share_item_id` 等），入库前只留 `@账号/video/id` 路径（`cleanTikTokUrl`）；2026-12-07 之前入库的旧链接不回填，原样保留。
 
 ## 发现
 
@@ -106,8 +106,9 @@ DDL 在 `apps/api/ddl/010_marketing_ugc.sql`，不写 `mentions`：同一条帖�
 ## 接口与网页
 
 - 对外：`/v1/marketing/items`、`/v1/marketing/items/changes`、`/v1/marketing/items/{platform}/{external_id}`、`/v1/marketing/creators`、`/v1/marketing/ads`、`/v1/marketing/picks`，标 `@Dataset('marketing_ugc')`（`apps/api/src/marketing/marketing.controller.ts`），细节见 `docs/design/features/open-api.md`。返回完整原文；字段是白名单（原文、标题、链接、作者公开名与粉丝数、互动数、标签），单条详情另加历次快照与媒体链接（`mediaUrlsOf` 从原始 JSON 里挑图、视频、封面，不要作者头像与被引用帖的），不返回平台原始 JSON，不含邮箱、电话等联系方式。列表的爆款、主题、能否做同款在库里关联标签时筛，正文只取当页。
-- 网页：`/api/marketing/*` 同口径（办公网可见，与其他页面一样不需要登录），给后续的营销页面用；页面本身还没做。
-- 首页总览的营销卡（`DatasetOverviewService.marketing`）：「今日」「近 7 天」与产品情报同一个时间窗（`periodOf`），条数按发布时间数 `ugc_items`，「爆款」是其中打了营销标签的；亮点是最近一份每日精选（精选日起 7 天内，`PICKS_FRESH_DAYS`）的前 5 条，标题写精选日期；管理员另看本月营销花费与待打标的爆款数。内容流不含营销数据（`STREAM_DATASETS`）。
+- 列表另有作者筛选（`author`，账号名不分大小写，可带 `@`），对标账号页的「看 TA 的爆款」用它；按 UGC 分或增速排序时，每条带 `trend`：最近两次快照的时间与有效互动量（和 `velocity` 同一口径，不足两次快照为 `null`），上升最快页用它做前后对比。网页接口另给两样：`/api/marketing/creators` 返回各状态人数 `counts` 和候选的待审批提案 id `pending_proposal_id`；`/api/marketing/ads` 可按 `per_advertiser` 每家取几条，并返回各家符合条件的总条数 `advertisers`。
+- 网页：`/api/marketing/*` 同口径（办公网可见，与其他页面一样不需要登录）。营销组五个页面（每日精选、爆款榜、上升最快、对标账号、竞品广告）都是只读，页面说明见 `docs/design/features/web-console.md`「页面」。
+- 首页总览的营销卡（`DatasetOverviewService.marketing`）：「今日」「近 7 天」与产品情报同一个时间窗（`periodOf`），条数按发布时间数 `ugc_items`，「爆款」是其中打了营销标签的；亮点是最近一份每日精选（精选日起 7 天内，`PICKS_FRESH_DAYS`）的前 5 条，标题写精选日期，点进去是网页每日精选里的那一条（`to`），原文链接也带着（`url`）；管理员另看本月营销花费与待打标的爆款数。内容流不含营销数据（`STREAM_DATASETS`）。
 
 ## 上线设置
 

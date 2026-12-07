@@ -363,8 +363,8 @@ export type Task = {
   cost_usd: number; tokens_in: number; tokens_out: number; started_at: string; finished_at: string | null;
 };
 export type Report = { report_type: 'daily' | 'weekly'; period_start: string; period_end: string; summary_md: string; stats: string; built_at: string };
-/** AI 写的要点：一句结论 + 指向输入里真实存在的话题或原文（不在输入里的引用会被丢弃） */
-export type Highlight = { text: string; signal: string; topic_id?: string; url?: string };
+/** 要点：一句结论 + 指向输入里真实存在的话题或原文（AI 写的要点里，不在输入里的引用会被丢弃）。to 是站内页面（例如营销每日精选里的某一条），优先于 url（原文，新窗口打开）。 */
+export type Highlight = { text: string; signal: string; topic_id?: string; to?: string; url?: string };
 /** 总览卡上的一段统计：和简报页同一期（start、end 是含头含尾的 UTC 日期），条数按发布时间算。 */
 export type DatasetPeriodCount = { label: string; start: string; end: string; total: number; useful: number };
 /**

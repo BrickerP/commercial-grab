@@ -1,7 +1,7 @@
 // 首页「数据底座总览」：每个已开放的数据集一张卡（规模、采集是否健康、亮点）。
 // 每个数据集的卡怎么算写在 builders 里，按 OpenDatasetId 做键：开放新数据集却没写它的构建函数，编译就过不了。
 import { Injectable } from '@nestjs/common';
-import { autoHighlights, DATASETS, parseBriefStats, PROMPT_VERSION, SOURCE_HEALTH, UGC_PLATFORM_LABEL, type DatasetCard, type UgcPlatform, type DatasetId, type DatasetPeriodCount, type Highlight, type OpenDatasetId } from '@medo-radar/shared';
+import { autoHighlights, DATASETS, parseBriefStats, PROMPT_VERSION, SOURCE_HEALTH, UGC_PLATFORM_LABEL, ugcAnchor, type DatasetCard, type UgcPlatform, type DatasetId, type DatasetPeriodCount, type Highlight, type OpenDatasetId } from '@medo-radar/shared';
 import { DigestService, periodOf } from '../digest/digest.service';
 import { UgcCurateService } from '../marketing/ugc-curate.service';
 import { UgcStore } from '../marketing/ugc.store';
@@ -17,6 +17,8 @@ export const PICKS_FRESH_DAYS = 7;
 const day = (d: Date) => d.toISOString().slice(0, 10);
 
 type Builder = (admin: boolean) => Promise<DatasetCard>;
+
+const md = (d: string) => `${Number(d.slice(5, 7))} 月 ${Number(d.slice(8, 10))} 日`;
 
 @Injectable()
 export class DatasetOverviewService {
@@ -81,14 +83,16 @@ export class DatasetOverviewService {
     const fresh = picks.day && Date.now() - Date.parse(picks.day + 'T00:00:00+08:00') < PICKS_FRESH_DAYS * 86400_000;
     const highlights: Highlight[] = fresh ? picks.rows.map((it) => {
       const what = it.hook_zh || it.summary_zh || it.title || it.text;
-      return { text: `${UGC_PLATFORM_LABEL[it.platform as UgcPlatform] ?? it.platform} · ${what.replace(/\s+/g, ' ').slice(0, 80)}`, signal: '', url: it.url };
+      // 点进去是网页「每日精选」里的那一条（to），原文链接也带着
+      return { text: `${UGC_PLATFORM_LABEL[it.platform as UgcPlatform] ?? it.platform} · ${what.replace(/\s+/g, ' ').slice(0, 80)}`, signal: '', to: `/marketing?day=${picks.day}#${ugcAnchor(it.platform, it.external_id)}`, url: it.url };
     }) : [];
     return {
       id: meta.id, name: meta.name, description: meta.description, day: count(pd, cd), week: count(pw, cw), useful_label: '爆款',
       last_collect_at: last?.finished_at ?? null, sources,
       unlabeled: admin ? (await this.ugcCurate.pending()).todo.length : null,
       month_spend_usd: admin ? Math.round((await this.store.monthSpend({ dataset: 'marketing_ugc' })) * 100) / 100 : null,
-      headline: fresh ? `每日精选 · ${Number(picks.day!.slice(5, 7))} 月 ${Number(picks.day!.slice(8, 10))} 日（北京时间）` : '', highlights,
+      // 精选有，但超过 PICKS_FRESH_DAYS 没更新：不放旧亮点，标题如实说最近一份是哪天的
+      headline: !picks.day ? '' : fresh ? `每日精选 · ${md(picks.day)}（北京时间）` : `每日精选已超过 ${PICKS_FRESH_DAYS} 天没有更新，最近一份是 ${md(picks.day)}`, highlights,
     };
   }
 }

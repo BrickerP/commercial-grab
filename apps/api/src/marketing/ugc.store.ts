@@ -125,17 +125,17 @@ export class UgcStore {
    * 最近一份每日精选的前 limit 条，带原文链接与营销标签里的钩子、概括。首页总览用；
    * 不经 UgcQueryService：那边依赖 /v1 的游标工具，首页的控制器再引它会成循环引用。
    */
-  async latestPicks(limit: number): Promise<{ day: string | null; rows: { platform: string; url: string; title: string; text: string; hook_zh: string; summary_zh: string }[] }> {
+  async latestPicks(limit: number): Promise<{ day: string | null; rows: { platform: string; external_id: string; url: string; title: string; text: string; hook_zh: string; summary_zh: string }[] }> {
     const [last] = await this.db.query<{ day: string }>(`SELECT toString(max(day)) AS day FROM ${this.d}.ugc_picks FINAL WHERE external_id != ''`);
     const day = last && last.day && last.day !== '1970-01-01' ? String(last.day) : null;
     if (!day) return { day: null, rows: [] };
     const rows = await this.db.query<Row>(`
-      SELECT p.rank AS rank, i.platform AS platform, i.url AS url, i.title AS title, i.text AS text, l.hook_zh AS hook_zh, l.summary_zh AS summary_zh
+      SELECT p.rank AS rank, i.platform AS platform, i.external_id AS external_id, i.url AS url, i.title AS title, i.text AS text, l.hook_zh AS hook_zh, l.summary_zh AS summary_zh
       FROM (SELECT rank, platform, external_id FROM ${this.d}.ugc_picks FINAL WHERE day = '${esc(day)}' AND external_id != '' ORDER BY rank LIMIT ${Math.trunc(limit)}) AS p
       INNER JOIN (SELECT platform, external_id, url, title, text FROM ${this.d}.ugc_items FINAL) AS i ON i.platform = p.platform AND i.external_id = p.external_id
       LEFT JOIN ${this.labelsSql()} AS l ON l.platform = p.platform AND l.external_id = p.external_id
       ORDER BY rank SETTINGS join_use_nulls = 0`);
-    return { day, rows: rows.map((r) => ({ platform: String(r.platform), url: String(r.url), title: String(r.title), text: String(r.text), hook_zh: String(r.hook_zh ?? ''), summary_zh: String(r.summary_zh ?? '') })) };
+    return { day, rows: rows.map((r) => ({ platform: String(r.platform), external_id: String(r.external_id), url: String(r.url), title: String(r.title), text: String(r.text), hook_zh: String(r.hook_zh ?? ''), summary_zh: String(r.summary_zh ?? '') })) };
   }
 
   // ---------- 对标账号 ----------

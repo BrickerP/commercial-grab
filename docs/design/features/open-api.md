@@ -43,7 +43,7 @@ status: active
 | `GET /v1/reports`、`GET /v1/weekly`、`GET /v1/weekly/{doc_id}` | 日报、近 7 天简报、周报 |
 | `GET /v1/sources`、`GET /v1/status` | 信息源与健康；最近一次采集、待打标条数、采集资金是否偏低 |
 | `GET /v1/me`、`GET /v1/datasets` | 当前 Key 的身份与限额；数据集 |
-| `GET /v1/marketing/items` | 营销爆款列表（完整原文、营销标签、UGC 分），按平台、发现方式、主题短语、能否做同款、关键词、近几天（最多 30 天）筛，按 UGC 分 / 互动量 / 增速 / 发布时间排；默认只给爆款 |
+| `GET /v1/marketing/items` | 营销爆款列表（完整原文、营销标签、UGC 分），按平台、发现方式、主题短语、作者、能否做同款、关键词、近几天（最多 30 天）筛，按 UGC 分 / 互动量 / 增速 / 发布时间排；默认只给爆款。按 UGC 分或增速排时每条带 `trend`（最近两次快照的互动量，与 `velocity` 同一口径） |
 | `GET /v1/marketing/items/changes` | 营销标签的增量拉取（下一节） |
 | `GET /v1/marketing/items/{platform}/{external_id}` | 一条营销内容：字段同列表，另加历次互动快照与媒体链接（图片、视频、封面）；不返回平台原始返回，不含邮箱、电话等联系方式 |
 | `GET /v1/marketing/creators`、`GET /v1/marketing/ads`、`GET /v1/marketing/picks` | 对标账号（候选 / 跟踪 / 降频 / 移除）；竞品广告（`active` 是在投：最近一次见到时标为在投、且近 15 天两轮抓取内还见到过）；每日精选（按北京时间日期存档） |

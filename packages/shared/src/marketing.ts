@@ -148,15 +148,23 @@ export type UgcItemView = {
   discovery: UgcDiscovery; query: string; source_id: string; parent_id: string;
   /** 最新一次快照的互动数 */
   metrics: Record<string, number>; engagement: number; velocity: number; score: number; fetched_at: string;
+  /** 列表按 UGC 分或增速排序时带上：最近两次快照的互动量（与 velocity 同一口径）；不足两次快照为 null。其余情况不带这个字段 */
+  trend?: UgcTrend | null;
   label: null | { format: string; hook: string; hook_zh: string; theme: string; replicable: boolean; replicate_how: string; risk: string; fit_platforms: string[]; summary_zh: string; labeled_at: string };
 };
 export type UgcSnapshotView = { at: string; age_hours: number; metrics: Record<string, number> };
 /** 单条详情：字段白名单，不返回平台原始 JSON（里面可能有作者的邮箱、电话、外链等联系方式）；媒体只给图片 / 视频 / 封面链接。 */
 export type UgcItemDetailView = UgcItemView & { snapshots: UgcSnapshotView[]; media: string[] };
+/** 最近两次快照的互动量（与 velocity 同一口径），给「上升最快」看前后对比；不足两次快照时为 null。 */
+export type UgcTrend = { from: { at: string; engagement: number }; to: { at: string; engagement: number } };
+/** 网页里一条营销内容的锚点 id（总览亮点、精选定位用）。 */
+export const ugcAnchor = (platform: string, externalId: string) => `ugc-${platform}-${externalId.replace(/[^A-Za-z0-9_-]/g, '_')}`;
 export type CreatorView = {
   platform: string; handle: string; display_name: string; followers: number; category: string; status: CreatorStatus; origin: string;
   baseline: number; hits_30d: number; last_hit_at: string; first_seen: string; note: string; updated_at: string;
 };
+/** 网页的对标账号：候选有待审批的「开始跟踪」提案时带提案 id，否则为空串。 */
+export type CreatorWebView = CreatorView & { pending_proposal_id: string };
 export type UgcAdView = {
   network: string; ad_id: string; advertiser: string; page_id: string; domain: string; text: string; title: string; cta: string;
   landing_url: string; media_url: string; started_at: string; ended_at: string; active: boolean; fetched_at: string;

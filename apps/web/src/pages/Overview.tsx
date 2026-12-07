@@ -10,10 +10,10 @@ import { fmtUsd, timeAgo } from '../lib/format';
 /** 每个已开放的数据集从总览点进去先看哪一页、还能去哪几页。按 OpenDatasetId 做键：开放新数据集却没写入口，编译就过不了。 */
 /** to 以 /v1 开头的是服务端页面（接口文档、JSON），用普通链接整页打开，不走前端路由 */
 type EntryLink = { to: string; label: string };
-const ENTRY: Record<OpenDatasetId, { main: EntryLink; more: EntryLink[] }> = {
+/** empty：这一期还没有要点时的说明和该去哪看（不写就是「去看完整内容」指向主入口） */
+const ENTRY: Record<OpenDatasetId, { main: EntryLink; more: EntryLink[]; empty?: { text: string; link: EntryLink } }> = {
   product_intel: { main: { to: '/brief', label: '看简报' }, more: [{ to: '/topics', label: '需求与话题' }, { to: '/blockers', label: '卡点' }, { to: '/timeline', label: '产品动态' }, { to: '/weekly', label: '周报' }] },
-  // 营销页面还没做：先指向接口文档里的营销一节和每日精选的数据
-  marketing_ugc: { main: { to: '/v1/docs#tag-营销', label: '看营销数据接口' }, more: [{ to: '/v1/marketing/picks', label: '今日精选（JSON）' }] },
+  marketing_ugc: { main: { to: '/marketing', label: '看每日精选' }, more: [{ to: '/marketing/hits', label: '爆款榜' }, { to: '/marketing/rising', label: '上升最快' }, { to: '/marketing/creators', label: '对标账号' }, { to: '/marketing/ads', label: '竞品广告' }], empty: { text: '每日精选每天北京时间 07:50 生成，首份在采集满一天后出现', link: { to: '/marketing/hits', label: '先看爆款榜' } } },
 };
 const isServer = (to: string) => to.startsWith('/v1');
 function EntryButton({ e }: { e: EntryLink }) {
@@ -23,6 +23,14 @@ function EntryButton({ e }: { e: EntryLink }) {
 function EntryMore({ e }: { e: EntryLink }) {
   if (!isServer(e.to)) return <MoreLink to={e.to}>{e.label}</MoreLink>;
   return <a href={e.to} className="inline-flex h-8 items-center rounded-lg px-2 text-sm text-fg-tertiary transition-colors hover:bg-button-ghost-hover hover:text-fg-primary">{e.label}<span aria-hidden="true" className="ml-1">→</span></a>;
+}
+/** stale：有过内容但这一期没有（标题已说明是哪天的），这时只给入口，不再说「还没生成」 */
+function EmptyHighlights({ entry, stale }: { entry: (typeof ENTRY)[OpenDatasetId]; stale: boolean }) {
+  const link = stale ? { to: entry.main.to, label: '去看最近一份' } : entry.empty?.link ?? { to: entry.main.to, label: '去看完整内容' };
+  return (
+    <p className="mt-2 text-sm text-fg-tertiary">{stale ? '这一期没有新的要点' : entry.empty?.text ?? '这一期还没有要点'}，
+      {isServer(link.to) ? <a href={link.to} className="text-fg-link">{link.label}</a> : <Link to={link.to} className="text-fg-link">{link.label}</Link>}。</p>
+  );
 }
 const md = (d: string) => `${Number(d.slice(5, 7))} 月 ${Number(d.slice(8, 10))} 日`;
 const span = (p: DatasetCard['day']) => (p.start === p.end ? md(p.start) : `${md(p.start)} – ${md(p.end)}`);
@@ -77,7 +85,7 @@ function DatasetSection({ d, admin }: { d: DatasetCard; admin: boolean }) {
         {d.headline && <p className="mt-2 text-base font-medium leading-snug text-balance">{d.headline}</p>}
         {d.highlights.length
           ? <ol className="mt-2 space-y-0.5">{d.highlights.map((h, i) => <HighlightRow key={i} h={h} i={i} />)}</ol>
-          : <p className="mt-2 text-sm text-fg-tertiary">这一期还没有要点，{isServer(entry.main.to) ? <a href={entry.main.to} className="text-fg-link">去看完整内容</a> : <Link to={entry.main.to} className="text-fg-link">去看完整内容</Link>}。</p>}
+          : <EmptyHighlights entry={entry} stale={Boolean(d.headline)} />}
       </div>
     </section>
   );

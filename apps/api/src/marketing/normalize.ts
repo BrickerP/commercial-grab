@@ -99,6 +99,13 @@ function xItem(it: Record<string, any>): UgcPost {
     isReply: Boolean(it.isReply || it.isRetweet || it.inReplyToId), raw: it,
   };
 }
+/** TikTok 返回的视频地址带分享追踪参数（u_code、sharer_language、share_item_id 等，可能对应分享人）：只留 @账号/video/id 的路径。 */
+export function cleanTikTokUrl(u: string): string {
+  try {
+    const x = new URL(u);
+    return /(^|\.)tiktok\.com$/.test(x.hostname) ? `${x.origin}${x.pathname}` : u;
+  } catch { return u; }
+}
 function tiktokItem(it: Record<string, any>): UgcPost {
   // AnyAPI 是扁平字段；ScrapeCreators 的作者是对象、互动数在 statistics 里
   const a = it.author && typeof it.author === 'object' ? it.author : null;
@@ -106,7 +113,7 @@ function tiktokItem(it: Record<string, any>): UgcPost {
   const h = handle(a ? a.unique_id : (it.author ?? it.authorHandle));
   const id = str(it.id ?? it.aweme_id);
   return {
-    platform: 'tiktok', external_id: id, url: str(it.url) || (h ? `https://www.tiktok.com/@${h}/video/${id}` : ''),
+    platform: 'tiktok', external_id: id, url: cleanTikTokUrl(str(it.url)) || (h ? `https://www.tiktok.com/@${h}/video/${id}` : ''),
     author: h, author_id: str(it.authorUserId ?? a?.uid), author_name: str(it.authorName ?? a?.nickname), followers: num(it.authorFollowers ?? a?.follower_count), title: '', text: str(it.caption ?? it.desc), lang: str(it.desc_language),
     published_at: fromUnix(it.createdUtc ?? it.create_time),
     metrics: metrics({ views: st.views ?? st.play_count, likes: st.likes ?? st.digg_count, comments: st.comments ?? st.comment_count, shares: st.shares ?? st.share_count, saves: st.saves ?? st.collect_count }),
