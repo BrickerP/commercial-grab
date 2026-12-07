@@ -39,7 +39,7 @@ MeDo 雷达是 MeDo 的外部公开数据底座：统一从公开渠道采集内
 - **提交与 CR**：只走 CR（`git push origin HEAD:refs/for/master`），不直推 master；标题以 `MIAODA-178209 MeDo 雷达：` 开头；暂存用 `git add -- <路径>` 白名单。评审人由负责人指定，不自动添加；推送后回读 `globalReviewers`。细节见 `docs/reference/collaboration.md`。
 - **个人规则**：仓库根目录若有 `CLAUDE.local.md`（`AGENTS.local.md` 是指向它的软链），开工前一并读取。它只放维护者本机的授权、账号与环境，不入库，不能放宽本文件的硬边界。
 - 根因修复，不打补丁、不写兼容层；不为想象出来的情况加锁、重试和兜底，加之前说得出正常使用中怎么触发。
-- **图标**：网页图标统一用 Kubai Icons（`kubai-icons-react`，不锁版本），不引入 Lucide 等其他图标库；找图标与用法见 `docs/design/modules/index.md`「apps/web」。
+- **图标**：网页图标统一用 Kubai Icons 的线条风格（`kubai-icons-react/line`，不锁版本），不引入 Lucide 等其他图标库；找图标与用法见 `docs/design/modules/index.md`「apps/web」。
 - 按风险做最小充分验证；交付时如实说明改了什么、验证了什么、没覆盖什么。
 - **知识库自己迭代**：被纠正、踩到一类坑、做完一件事时，把下一个 Agent 该知道的写进它会读到的那份文档（先找已有的那一处改，不另起一份），能写成检查的写成检查。执行计划和验证流水账不进本仓库（`docs/CLAUDE.md`「过程与事实分开」）。
 

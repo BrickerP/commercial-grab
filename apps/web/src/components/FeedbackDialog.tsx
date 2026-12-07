@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { CircleCheck } from 'kubai-icons-react';
+import { CircleCheck } from 'kubai-icons-react/line';
 import { useState } from 'react';
 import { api, FEEDBACK_KINDS, type FeedbackKind } from '../lib/api';
 import { Modal } from './ui';
@@ -7,7 +7,7 @@ import { Modal } from './ui';
 const HINT: Record<FeedbackKind, { placeholder: string; url: string }> = {
   信息源: { placeholder: '例如：r/nocode 里常有人对比各家 AI 建站工具，值得每天看', url: '社区、账号或订阅源的链接（选填）' },
   领域方向: { placeholder: '例如：AI Agent 平台（Dify、Coze）也在抢同一批用户，可以一起看', url: '一篇能说明这个方向的文章（选填）' },
-  产品: { placeholder: '例如：Anything 最近增长很快，建议加入竞品名单', url: '产品官网（选填）' },
+  产品: { placeholder: '例如：某个应用生成产品最近增长很快，建议加入竞品名单', url: '产品官网（选填）' },
   其他: { placeholder: '想让雷达多看什么、少看什么，或者哪里不好用', url: '相关链接（选填）' },
 };
 

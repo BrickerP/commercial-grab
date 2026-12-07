@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Activity, Appearance, Database, FileText, Flame, Key, Lightbulb, ListChecks, Megaphone, Menu, MessageSquarePlus, MessagesSquare, Moon, Newspaper, Rss, Sliders, Sparkles, Sun, TrendingUp, TriangleAlert, Users, type KubaiIconComponent } from 'kubai-icons-react';
-import { X } from 'kubai-icons-react/line';
+import { Activity, Appearance, Database, FileText, Flame, Key, Lightbulb, ListChecks, Megaphone, Menu, MessageCircleQuestion, MessageSquarePlus, Moon, Newspaper, Rss, Sliders, Sparkles, Sun, TrendingUp, TriangleAlert, Users, X, type KubaiIconComponent } from 'kubai-icons-react/line';
 import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { AdminMenu } from './components/AdminMenu';
@@ -29,7 +28,7 @@ const NAV_GROUPS: { id: string; label: string; items: NavItem[] }[] = [
     { to: '/marketing/rising', label: '上升最快', short: '上升', icon: TrendingUp },
     { to: '/marketing/creators', label: '对标账号', short: '对标', icon: Users },
     { to: '/marketing/ads', label: '竞品广告', short: '广告', icon: Megaphone },
-    { to: '/marketing/opportunities', label: '机会帖', short: '机会帖', icon: MessagesSquare },
+    { to: '/marketing/opportunities', label: '机会帖', short: '机会帖', icon: MessageCircleQuestion },
   ] },
   { id: 'platform', label: '数据平台', items: [
     { to: '/', label: '数据集总览', short: '总览', icon: Database },
@@ -73,7 +72,7 @@ function MoreMenu({ admin }: { admin: boolean }) {
     <div ref={box} className="contents">
       <button ref={btn} type="button" aria-expanded={open} aria-controls={open ? 'more-menu' : undefined} aria-current={inMore ? 'page' : undefined} onClick={() => setOpenAt(open ? null : loc.pathname)}
         className={`flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] ${inMore ? 'font-semibold' : 'font-medium'} ${open || inMore ? 'text-fg-primary' : 'text-fg-tertiary'}`}>
-        {open ? <X size={20} strokeWidth={2} aria-hidden="true" /> : <Menu size={20} aria-hidden="true" />}更多
+        {open ? <X size={20} strokeWidth={2} aria-hidden="true" /> : <Menu size={20} strokeWidth={inMore ? 2.2 : 1.8} aria-hidden="true" />}更多
       </button>
       {open && (
         <div id="more-menu" className="fixed inset-x-2 bottom-[calc(3.5rem+env(safe-area-inset-bottom)+0.5rem)] z-40 max-h-[70dvh] overflow-y-auto overscroll-contain rounded-2xl border border-border-l1 bg-surface-elevated p-2 shadow-[var(--shadow-pop)]">
@@ -82,7 +81,7 @@ function MoreMenu({ admin }: { admin: boolean }) {
               <div className="kicker px-3 pb-1 pt-1.5" id={`more-${g.id}`}>{g.label}</div>
               <ul aria-labelledby={`more-${g.id}`} className="grid grid-cols-2 gap-0.5">
                 {g.items.map((n) => (
-                  <li key={n.to}><NavLink to={n.to} end={n.end ?? n.to === '/'} onClick={() => setOpenAt(null)} className={({ isActive }) => `nav-link ${isActive ? 'bg-button-secondary text-fg-primary' : 'text-fg-secondary'}`}><n.icon size={18} aria-hidden="true" className="shrink-0" />{n.label}</NavLink></li>
+                  <li key={n.to}><NavLink to={n.to} end={n.end ?? n.to === '/'} onClick={() => setOpenAt(null)} className={({ isActive }) => `nav-link ${isActive ? 'bg-button-secondary text-fg-primary' : 'text-fg-secondary'}`}><n.icon size={18} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />{n.label}</NavLink></li>
                 ))}
               </ul>
             </div>
@@ -107,7 +106,7 @@ function ThemeButton() {
   const { theme, cycle } = useTheme();
   const Icon = theme === 'auto' ? Appearance : theme === 'light' ? Sun : Moon;
   const name = theme === 'auto' ? '跟随系统' : theme === 'light' ? '浅色' : '深色';
-  return <button type="button" className="btn-icon" onClick={cycle} aria-label={`切换主题（当前${name}）`} title={`主题：${name}`}><Icon size={17} /></button>;
+  return <button type="button" className="btn-icon" onClick={cycle} aria-label={`切换主题（当前${name}）`} title={`主题：${name}`}><Icon size={17} strokeWidth={1.8} /></button>;
 }
 
 export default function App() {
@@ -134,7 +133,7 @@ export default function App() {
             <div key={g.id} className="mt-3 first:mt-0">
               <div className="kicker px-3 pb-1.5 pt-1" id={`nav-${g.id}`}>{g.label}</div>
               <ul aria-labelledby={`nav-${g.id}`} className="flex flex-col gap-0.5">
-                {g.items.map((n) => <li key={n.to}><NavLink to={n.to} end={n.end ?? n.to === '/'} className={side}><n.icon size={18} aria-hidden="true" className="shrink-0" />{n.label}</NavLink></li>)}
+                {g.items.map((n) => <li key={n.to}><NavLink to={n.to} end={n.end ?? n.to === '/'} className={side}><n.icon size={18} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />{n.label}</NavLink></li>)}
               </ul>
             </div>
           ))}
@@ -155,7 +154,7 @@ export default function App() {
       <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-border-l1 bg-surface-base/85 px-3 backdrop-blur-md md:hidden">
         <NavLink to="/" className="flex items-center gap-2" aria-label="MeDo 雷达 首页"><LogoMark size={28} /><span className="text-[15px] font-semibold tracking-tight">MeDo 雷达</span></NavLink>
         <span className="flex items-center">
-          <button type="button" className="btn-icon" onClick={() => setFeedback(true)} aria-label="提建议"><MessageSquarePlus size={18} /></button>
+          <button type="button" className="btn-icon" onClick={() => setFeedback(true)} aria-label="提建议"><MessageSquarePlus size={18} strokeWidth={1.8} /></button>
           <ThemeButton />
           <AdminMenu pending={pending} placement="down" />
         </span>
@@ -169,7 +168,7 @@ export default function App() {
       <nav aria-label="主导航" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-border-l1 bg-surface-base/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden">
         {TAB_BAR.map((to) => allItems(Boolean(user)).find((n) => n.to === to)!).map((n) => (
           <NavLink key={n.to} to={n.to} end={n.to === '/'} className={({ isActive }) => `flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] ${isActive ? 'font-semibold text-fg-primary' : 'font-medium text-fg-tertiary'}`}>
-            <n.icon size={20} aria-hidden="true" />{n.short}
+            {({ isActive }) => <><n.icon size={20} strokeWidth={isActive ? 2.2 : 1.8} aria-hidden="true" />{n.short}</>}
           </NavLink>
         ))}
         <MoreMenu admin={Boolean(user)} />

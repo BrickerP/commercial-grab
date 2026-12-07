@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { Inbox, Key, KeyRound, ListChecks, LogOut, MessageSquare } from 'kubai-icons-react';
+import { Inbox, Key, KeyRound, ListChecks, LogOut, MessageSquare } from 'kubai-icons-react/line';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../lib/api';
@@ -29,7 +29,7 @@ export function AdminMenu({ pending = 0, placement = 'up' }: { pending?: number;
     <div className="relative" ref={box}>
       <button type="button" className="btn-icon relative" aria-label={user ? `管理员菜单（已登录 ${user}）` : '管理员登录'} aria-expanded={user ? open : undefined} aria-haspopup={user ? 'menu' : 'dialog'} title={user ? '管理员' : '管理员登录'}
         onClick={() => (user ? setOpen(!open) : setLogin(true))}>
-        <KeyRound size={17} />
+        <KeyRound size={17} strokeWidth={1.8} />
         {user && <span className={`absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-2 ring-surface-base ${pending ? 'bg-accent' : 'bg-success'}`} aria-hidden="true" />}
       </button>
       {open && user && (

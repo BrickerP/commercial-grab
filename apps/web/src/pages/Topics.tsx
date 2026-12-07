@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Lightbulb } from 'kubai-icons-react';
+import { Lightbulb } from 'kubai-icons-react/line';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Delta, Empty, ErrorBox, Loading, Page, Select, Sparkline, StatusBadge, Tabs } from '../components/ui';
 import { useAuth } from '../lib/auth';

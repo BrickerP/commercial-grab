@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { MessageSquarePlus } from 'kubai-icons-react';
+import { MessageSquarePlus } from 'kubai-icons-react/line';
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { FeedbackDialog } from '../components/FeedbackDialog';

@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { FileDown, FileText, Image, RotateCw } from 'kubai-icons-react';
+import { FileDown, FileText, Image, RotateCw } from 'kubai-icons-react/line';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { WEEKLY_CSS, weeklyArticle } from '@medo-radar/shared';

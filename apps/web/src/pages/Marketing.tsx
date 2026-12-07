@@ -1,6 +1,5 @@
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { Flame, Megaphone, MessagesSquare, Sparkles, TrendingUp, Users } from 'kubai-icons-react';
-import { ChevronLeft, ChevronRight, X } from 'kubai-icons-react/line';
+import { ChevronLeft, ChevronRight, Flame, Megaphone, MessageCircleQuestion, Sparkles, TrendingUp, Users, X } from 'kubai-icons-react/line';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useSearchParams } from 'react-router-dom';
 import { TrendLine, UgcCard } from '../components/UgcCard';
@@ -17,7 +16,7 @@ const PAGES = [
   { to: '/marketing/rising', label: '上升最快', icon: TrendingUp },
   { to: '/marketing/creators', label: '对标账号', icon: Users },
   { to: '/marketing/ads', label: '竞品广告', icon: Megaphone },
-  { to: '/marketing/opportunities', label: '机会帖', icon: MessagesSquare },
+  { to: '/marketing/opportunities', label: '机会帖', icon: MessageCircleQuestion },
 ];
 function MarketingTabs() {
   return (
