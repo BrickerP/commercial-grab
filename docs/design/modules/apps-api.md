@@ -23,7 +23,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 | `apps/api/src/tasks` | 调度器、四个定时入口（hourly、daily、morning、reddit）与单步任务分派（`pipeline.service.ts`）、任务记录、费用归集（`task-context.ts`） |
 | `apps/api/src/llm` | 模型调用：各服务商适配器（`providers.ts`）；按链调用、重试与熔断、结构化输出、思考档位（`llm.service.ts`） |
 | `apps/api/src/mentions` | 内容入库与读取（`store.service.ts`）、规范化 |
-| `apps/api/src/analytics` | 概览、内容流、信源效果、冒头的产品与社区、步骤级报错 |
+| `apps/api/src/analytics` | 概览、内容流、信源效果、冒头的产品与社区、步骤级报错；首页数据集总览（`dataset-overview.service.ts`） |
 | `apps/api/src/http` | 网页用的公开与管理员控制器、会话、周报接口、SPA 兜底（`/v1` 下未知路径返回 problem 404） |
 | `apps/api/src/open-api` | 对外 API：鉴权与限流（`auth.guard.ts`）、Key（`keys.service.ts`）、读接口（`v1.service.ts`）、只读 SQL（`sql.service.ts`）、OpenAPI 描述与文档页（`spec.ts`）、调用日志 |
 | `apps/api/src/feedback` | 访客建议 |
@@ -55,10 +55,10 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 | 改打标或话题逻辑 | `apps/api/src/labeling/labeling.service.ts`、`apps/api/src/topics/topics.service.ts` | 提示词与评测（`docs/reference/prompts-and-evals.md`） |
 | 加一个定时任务或任务种类 | `TASK_KINDS` 与 `apps/api/src/tasks/pipeline.service.ts` | `docs/design/core/architecture.md`「定时」 |
 | 加 `/v1` 接口 | `apps/api/src/open-api/v1.service.ts` 写查询，`apps/api/src/open-api/v1.controller.ts` 加路由，`apps/api/src/open-api/spec.ts` 补描述 | `apps/api/test/open-api.test.ts`、`docs/design/features/open-api.md`「改接口时」 |
-| 开放一个新数据集 | `packages/shared/src/datasets.ts` 的定义与日预算项；自己的原始内容表与标签表（`apps/api/ddl/`）、采集任务种类、`/v1` 控制器（标 `@Dataset`） | `docs/design/core/architecture.md`「数据集」、`docs/design/features/open-api.md`、出厂预算加日预算项 |
+| 开放一个新数据集 | `packages/shared/src/datasets.ts` 的定义与日预算项；自己的原始内容表与标签表（`apps/api/ddl/`）、采集任务种类、`/v1` 控制器（标 `@Dataset`） | `docs/design/core/architecture.md`「数据集」、`docs/design/features/open-api.md`、出厂预算加日预算项；首页总览的构建函数（`apps/api/src/analytics/dataset-overview.service.ts`）与网页入口（`docs/design/modules/index.md`「apps/web」） |
 | 加表或列 | `apps/api/ddl/` 新增一个编号文件，幂等 | `docs/design/core/architecture.md`「数据表」；只读账号要不要授权 |
 | 改预算默认值 | `apps/api/src/strategy/defaults.ts` 的 `DEFAULT_BUDGET` | 已有环境不自动跟随，线上在策略中心「预算」页改 |
-| 改首页门槛、价值分、自动采纳等阈值 | `packages/shared/src/index.ts` 里的常量 | 随发版生效，策略中心改不了；同时改引用它的设计文档 |
+| 改简报页门槛、价值分、自动采纳等阈值 | `packages/shared/src/index.ts` 里的常量 | 随发版生效，策略中心改不了；同时改引用它的设计文档 |
 | 往出厂名单加源或产品 | `apps/api/src/strategy/defaults.ts`：`DEFAULT_SOURCES` 前段的 id 按位置计数，只能往末尾加；新源写进按批次的列表并登记进 `SEED_BATCHES`（新批次 id） | 新批次 id 在已有环境启动时补一次；标了 `products: true` 的批次会把人删掉的产品也补回来，规则见 `docs/design/features/collection.md`「出厂名单」 |
 
 测试：`pnpm test`（全部）或 `pnpm --filter api test -- test/open-api.test.ts`（单个文件），细节见 `docs/reference/development.md`「测试」。

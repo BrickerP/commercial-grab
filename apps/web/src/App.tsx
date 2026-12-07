@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
-import { Activity, AlertTriangle, FileText, Lightbulb, MessageSquarePlus, Moon, Newspaper, Rss, SlidersHorizontal, Sun, SunMoon, type LucideIcon } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Activity, AlertTriangle, Database, FileText, KeySquare, Lightbulb, ListChecks, Menu, MessageSquarePlus, Moon, Newspaper, Rss, SlidersHorizontal, Sun, SunMoon, X, type LucideIcon } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { AdminMenu } from './components/AdminMenu';
 import { FeedbackDialog } from './components/FeedbackDialog';
@@ -8,15 +8,81 @@ import { LogoMark } from './components/Logo';
 import { api } from './lib/api';
 import { useAuth } from './lib/auth';
 
-const NAV: { to: string; label: string; short: string; icon: LucideIcon }[] = [
-  { to: '/', label: '简报', short: '简报', icon: Newspaper },
-  { to: '/weekly', label: '周报', short: '周报', icon: FileText },
-  { to: '/topics', label: '需求与话题', short: '需求', icon: Lightbulb },
-  { to: '/blockers', label: '卡点', short: '卡点', icon: AlertTriangle },
-  { to: '/timeline', label: '产品动态', short: '动态', icon: Activity },
-  { to: '/stream', label: '内容流', short: '内容', icon: Rss },
-  { to: '/strategy', label: '策略中心', short: '策略', icon: SlidersHorizontal },
+type NavItem = { to: string; label: string; short: string; icon: LucideIcon; admin?: boolean };
+/**
+ * 侧栏按用途分组：产品情报（读者每天看的）、营销（营销数据集的页面，开放后再加条目）、数据平台（底座本身：数据集、原始内容、策略、接口与任务）。
+ * 组里没有条目就不渲染，不放占位；admin 条目只对管理员显示（管理员菜单里也有）。
+ */
+const NAV_GROUPS: { id: string; label: string; items: NavItem[] }[] = [
+  { id: 'intel', label: '产品情报', items: [
+    { to: '/brief', label: '简报', short: '简报', icon: Newspaper },
+    { to: '/topics', label: '需求与话题', short: '需求', icon: Lightbulb },
+    { to: '/blockers', label: '卡点', short: '卡点', icon: AlertTriangle },
+    { to: '/timeline', label: '产品动态', short: '动态', icon: Activity },
+    { to: '/weekly', label: '周报', short: '周报', icon: FileText },
+  ] },
+  { id: 'marketing', label: '营销', items: [] },
+  { id: 'platform', label: '数据平台', items: [
+    { to: '/', label: '数据集总览', short: '总览', icon: Database },
+    { to: '/stream', label: '内容流', short: '内容', icon: Rss },
+    { to: '/strategy', label: '策略中心', short: '策略', icon: SlidersHorizontal },
+    { to: '/api-keys', label: 'API 密钥', short: '密钥', icon: KeySquare, admin: true },
+    { to: '/tasks', label: '任务与费用', short: '任务', icon: ListChecks, admin: true },
+  ] },
 ];
+/** 手机底栏常驻的几项，其余收进「更多」 */
+const TAB_BAR = ['/', '/brief', '/topics', '/weekly'];
+
+function visibleGroups(admin: boolean) {
+  return NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter((n) => admin || !n.admin) })).filter((g) => g.items.length > 0);
+}
+const allItems = (admin: boolean) => visibleGroups(admin).flatMap((g) => g.items);
+
+/** path 属于某个导航项：完全相同，或是它下面的子页面（/topics/xx、/weekly/w-…）。总览 / 只认自己。 */
+const under = (path: string, to: string) => (to === '/' ? path === '/' : path === to || path.startsWith(`${to}/`));
+
+/**
+ * 手机「更多」：按组列出全部页面。点链接、按 Esc（焦点还给按钮）或点外面都会关上；
+ * 打开状态记的是打开时所在的路径，换了页面自然就是关着的，不用在 effect 里重置。
+ */
+function MoreMenu({ admin }: { admin: boolean }) {
+  const loc = useLocation();
+  const [openAt, setOpenAt] = useState<string | null>(null);
+  const open = openAt === loc.pathname;
+  const box = useRef<HTMLDivElement>(null);
+  const btn = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpenAt(null); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { setOpenAt(null); btn.current?.focus(); } };
+    document.addEventListener('pointerdown', onDown); document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('pointerdown', onDown); document.removeEventListener('keydown', onKey); };
+  }, [open]);
+  // 底栏常驻项（含它们的子页面）由那一格自己高亮，「更多」只在其余页面高亮
+  const inMore = !TAB_BAR.some((t) => under(loc.pathname, t)) && allItems(admin).some((n) => under(loc.pathname, n.to));
+  return (
+    <div ref={box} className="contents">
+      <button ref={btn} type="button" aria-expanded={open} aria-controls={open ? 'more-menu' : undefined} onClick={() => setOpenAt(open ? null : loc.pathname)}
+        className={`flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${open || inMore ? 'text-fg-primary' : 'text-fg-tertiary'}`}>
+        {open ? <X size={20} strokeWidth={2} aria-hidden="true" /> : <Menu size={20} strokeWidth={inMore ? 2.2 : 1.8} aria-hidden="true" />}更多
+      </button>
+      {open && (
+        <div id="more-menu" className="fixed inset-x-2 bottom-[calc(3.5rem+env(safe-area-inset-bottom)+0.5rem)] z-40 max-h-[70dvh] overflow-y-auto overscroll-contain rounded-2xl border border-border-l1 bg-surface-elevated p-2 shadow-[var(--shadow-pop)]">
+          {visibleGroups(admin).map((g) => (
+            <div key={g.id} className="py-1">
+              <div className="kicker px-3 pb-1 pt-1.5" id={`more-${g.id}`}>{g.label}</div>
+              <ul aria-labelledby={`more-${g.id}`} className="grid grid-cols-2 gap-0.5">
+                {g.items.map((n) => (
+                  <li key={n.to}><NavLink to={n.to} end={n.to === '/'} onClick={() => setOpenAt(null)} className={({ isActive }) => `nav-link ${isActive ? 'bg-button-secondary text-fg-primary' : 'text-fg-secondary'}`}><n.icon size={18} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />{n.label}</NavLink></li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function useTheme() {
   const [theme, setTheme] = useState<string>(() => { try { return localStorage.getItem('radar-theme') || 'auto'; } catch { return 'auto'; } });
@@ -52,17 +118,19 @@ export default function App() {
       <aside className="sticky top-0 hidden h-dvh flex-col border-r border-border-l1 bg-surface-inset/60 md:flex">
         <NavLink to="/" className="mx-3 mt-4 flex items-center gap-2.5 rounded-xl px-2 py-1.5" aria-label="MeDo 雷达 首页">
           <LogoMark size={32} />
-          <span className="leading-tight"><span className="block text-[15px] font-semibold tracking-tight">MeDo 雷达</span><span className="block text-xs text-fg-tertiary">Agent 产品领域情报</span></span>
+          <span className="leading-tight"><span className="block text-[15px] font-semibold tracking-tight">MeDo 雷达</span><span className="block text-xs text-fg-tertiary">外部公开数据底座</span></span>
         </NavLink>
-        <nav aria-label="主导航" className="mt-5 flex flex-col gap-0.5 px-3">
-          {NAV.map((n, i) => (
-            <div key={n.to}>
-              {i === NAV.length - 1 && <div className="mx-3 my-2 h-px bg-border-l1" />}
-              <NavLink to={n.to} end={n.to === '/'} className={side}><n.icon size={18} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />{n.label}</NavLink>
+        <nav aria-label="主导航" className="mt-4 min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+          {visibleGroups(Boolean(user)).map((g) => (
+            <div key={g.id} className="mt-3 first:mt-0">
+              <div className="kicker px-3 pb-1.5 pt-1" id={`nav-${g.id}`}>{g.label}</div>
+              <ul aria-labelledby={`nav-${g.id}`} className="flex flex-col gap-0.5">
+                {g.items.map((n) => <li key={n.to}><NavLink to={n.to} end={n.to === '/'} className={side}><n.icon size={18} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />{n.label}</NavLink></li>)}
+              </ul>
             </div>
           ))}
         </nav>
-        <div className="mt-auto px-3 pb-4">
+        <div className="shrink-0 px-3 pb-4">
           <button type="button" onClick={() => setFeedback(true)} className="card card-hover group w-full p-3.5 text-left">
             <span className="flex items-center gap-2 text-sm font-medium"><MessageSquarePlus size={16} className="text-accent" aria-hidden="true" />告诉雷达还该看什么</span>
             <span className="mt-1 block text-xs leading-relaxed text-fg-tertiary">好的社区、账号、产品或新方向，雷达会自己评估要不要加进来</span>
@@ -89,12 +157,13 @@ export default function App() {
       </main>
 
       {/* 手机：底部标签栏 */}
-      <nav aria-label="主导航" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-7 border-t border-border-l1 bg-surface-base/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden">
-        {NAV.map((n) => (
+      <nav aria-label="主导航" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-border-l1 bg-surface-base/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden">
+        {TAB_BAR.map((to) => allItems(Boolean(user)).find((n) => n.to === to)!).map((n) => (
           <NavLink key={n.to} to={n.to} end={n.to === '/'} className={({ isActive }) => `flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${isActive ? 'text-fg-primary' : 'text-fg-tertiary'}`}>
             {({ isActive }) => <><n.icon size={20} strokeWidth={isActive ? 2.2 : 1.8} aria-hidden="true" />{n.short}</>}
           </NavLink>
         ))}
+        <MoreMenu admin={Boolean(user)} />
       </nav>
 
       {feedback && <FeedbackDialog onClose={() => setFeedback(false)} />}

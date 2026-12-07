@@ -359,6 +359,21 @@ export type Task = {
 export type Report = { report_type: 'daily' | 'weekly'; period_start: string; period_end: string; summary_md: string; stats: string; built_at: string };
 /** AI 写的要点：一句结论 + 指向输入里真实存在的话题或原文（不在输入里的引用会被丢弃） */
 export type Highlight = { text: string; signal: string; topic_id?: string; url?: string };
+/** 总览卡上的一段统计：和简报页同一期（start、end 是含头含尾的 UTC 日期），条数按发布时间算。 */
+export type DatasetPeriodCount = { label: string; start: string; end: string; total: number; useful: number };
+/**
+ * 首页「数据底座总览」的一张卡：一个已开放的数据集。产品情报的「今日」「近 7 天」和简报页同一期、同一个数，
+ * 当期报告已生成时取报告里的数，否则实时统计；待打标与本月花费只对管理员返回，访客拿到 null。
+ * 亮点是这个数据集最值得先看的几条（产品情报取当期近 7 天简报的要点，没有就按简报页的规则自动摘取）。
+ */
+export type DatasetCard = {
+  id: DatasetId; name: string; description: string;
+  day: DatasetPeriodCount; week: DatasetPeriodCount;
+  last_collect_at: string | null;
+  sources: Record<SourceHealth, number> & { total: number };
+  unlabeled: number | null; month_spend_usd: number | null;
+  headline: string; highlights: Highlight[];
+};
 /** 简报的结构化部分（reports.stats JSON）。v3 新增的字段都是可选的，旧报告照常显示。 */
 export type Brief = {
   headline: string;
@@ -378,6 +393,24 @@ export type Brief = {
   newcomers?: { name: string; title: string; summary: string; url: string; dt: string; track: Track; sources: number }[];
   medo: { summary: string; url: string; sentiment: string }[];
 };
+/** 报告里存的 stats 是 Brief 形状（有 topics 与 counts）才用；旧格式或坏 JSON 返回 null，调用方退回实时统计。 */
+export function parseBriefStats(raw: string | undefined): Brief | null {
+  try {
+    const v = JSON.parse(raw || '{}') as Partial<Brief>;
+    return Array.isArray(v.topics) && v.counts && typeof v.counts === 'object' ? { headline: '', events: [], learnables: [], medo: [], ...v } as Brief : null;
+  } catch { return null; }
+}
+/**
+ * 没有 AI 要点（旧报告 / 还没生成）时，从结构化数据里摘最重要的几条，保证头部永远有一眼能看的结论。
+ * 和 AI 要点同一个次序：动态在前，新产品与做法其次，不放用户反馈。简报页与首页总览共用。
+ */
+export function autoHighlights(b: Pick<Brief, 'events' | 'learnables' | 'newcomers'>): Highlight[] {
+  const out: Highlight[] = b.events.slice(0, 3).map((e) => ({ text: e.title, signal: e.signal || '产品动作', url: e.url }));
+  const n = b.newcomers?.[0];
+  if (n && !out.some((h) => h.url === n.url)) { out.push({ text: `新产品 ${n.name}：${n.title}`, signal: '产品动作', url: n.url }); }   // 新产品最好的那条可能已经在前三条动态里
+  if (b.learnables[0]) { out.push({ text: `值得学：${b.learnables[0].title}`, signal: '可学做法', url: b.learnables[0].url }); }
+  return out.slice(0, 5);
+}
 /** 质检结果：热点里「只读标题会误解原文」的疑似条目，管理员可以一键采纳改写。 */
 export type AuditSuspect = { id: string; platform: string; external_id: string; url: string; topic: string; problem: string; fix: string; source_role: string };
 export type AuditReport = { at: string; checked: number; suspects: AuditSuspect[] };

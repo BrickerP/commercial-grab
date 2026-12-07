@@ -5,7 +5,7 @@ import { MentionCard } from '../components/MentionCard';
 import { Empty, ErrorBox, Loading, Page, Select } from '../components/ui';
 import { api, MODULES, PLATFORM_LABEL, SIGNAL_TYPES } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { useProductLabel, useProducts, useSources } from '../lib/products';
+import { useOpenDatasets, useProductLabel, useProducts, useSources } from '../lib/products';
 
 const PAGE = 30;
 const md = (day: string) => `${Number(day.slice(5, 7))} 月 ${Number(day.slice(8, 10))} 日`;
@@ -15,9 +15,10 @@ export function Stream() {
   const { user } = useAuth();
   const { products } = useProducts();
   const label = useProductLabel();
+  const datasets = useOpenDatasets();
   const mode = sp.get('mode') || 'useful';
   const start = sp.get('start') || '', end = sp.get('end') || '';
-  const f = { days: sp.get('days') || '7', start, end, product: sp.get('product') || '', platform: sp.get('platform') || '', signal_type: sp.get('signal') || '', module: sp.get('module') || '', source_id: sp.get('source') || '', q: sp.get('q') || '', order: sp.get('order') || 'published_at',
+  const f = { dataset: sp.get('dataset') || '', days: sp.get('days') || '7', start, end, product: sp.get('product') || '', platform: sp.get('platform') || '', signal_type: sp.get('signal') || '', module: sp.get('module') || '', source_id: sp.get('source') || '', q: sp.get('q') || '', order: sp.get('order') || 'published_at',
     relevant_only: mode !== 'all', useful_only: mode === 'useful' };
   const { sources } = useSources(Boolean(f.source_id));
   const set = (k: string, v: string) => { const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); if (k === 'days') { n.delete('start'); n.delete('end'); } setSp(n, { replace: true }); };
@@ -41,6 +42,8 @@ export function Stream() {
       <form className="card rise mb-4 p-3" role="search" onSubmit={(e) => e.preventDefault()}>
         <div className="flex flex-wrap items-center gap-2">
           <input className="input w-full sm:w-60" type="search" placeholder="搜原文、摘要或话题，回车搜索" aria-label="搜索内容" defaultValue={f.q} key={f.q} onKeyDown={(e) => { if (e.key === 'Enter') set('q', (e.target as HTMLInputElement).value.trim()); }} />
+          {/* 只开放了一个数据集时不显示：选项只有一个的筛选器没有意义。第一个是默认值，不写进地址 */}
+          {datasets.length > 1 && <Select label="数据集" value={f.dataset || datasets[0].id} onChange={(v) => set('dataset', v === datasets[0].id ? '' : v)} options={datasets.map((d) => ({ value: d.id, label: d.name }))} />}
           <Select label="范围" value={mode} onChange={(v) => set('mode', v)} options={[{ value: 'useful', label: '只看有用' }, { value: 'relevant', label: '全部相关' }, { value: 'all', label: '全部抓取' }]} />
           {!(start && end) && <Select label="时间" value={f.days} onChange={(v) => set('days', v)} options={[{ value: '1', label: '24 小时' }, { value: '7', label: '7 天' }, { value: '30', label: '30 天' }, { value: '365', label: '一年' }]} />}
           <Select label="产品" value={f.product} onChange={(v) => set('product', v)} options={[{ value: '', label: '全部产品' }, ...products.map((p) => ({ value: p.name, label: p.label })), { value: 'industry', label: '领域整体' }]} />

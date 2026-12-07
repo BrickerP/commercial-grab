@@ -6,6 +6,11 @@ export function useProducts() {
   const q = useQuery({ queryKey: ['meta'], queryFn: api.meta, staleTime: 10 * 60_000 });
   return { products: q.data?.products ?? [], loading: q.isLoading };
 }
+/** 已开放的数据集（内容流的「数据集」筛选用），和产品名单同一次请求。 */
+export function useOpenDatasets() {
+  const q = useQuery({ queryKey: ['meta'], queryFn: api.meta, staleTime: 10 * 60_000 });
+  return q.data?.datasets ?? [];
+}
 /** 信息源列表只有内容流的「按源筛选」和策略中心要用，按需拉。 */
 export function useSources(enabled = true) {
   const q = useQuery({ queryKey: ['strategy'], queryFn: api.strategy, staleTime: 5 * 60_000, enabled });

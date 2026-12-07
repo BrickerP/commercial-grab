@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AnalyticsService } from './analytics/analytics.service';
+import { DatasetOverviewService } from './analytics/dataset-overview.service';
 import { ClickHouseModule } from './clickhouse/clickhouse.module';
 import { GlasserService } from './collectors/glasser';
 import { FreeSourcesService } from './collectors/free-sources.service';
@@ -38,7 +39,7 @@ import { WeeklyService } from './weekly/weekly.service';
 
 export const CORE_PROVIDERS = [TaskContext, StrategyService, StoreService, AnalyticsService, LlmService, LabelingService, TopicsService, DigestService, ReviewService,
   GlasserService, XService, FreeSourcesService, RedditService, SourceStateService, TasksService, PipelineService, SessionService, AdminSessionGuard, FeedbackService, EvalService, WeeklyService,
-  ApiKeysService, RequestLogService, V1Service, SqlService];
+  ApiKeysService, RequestLogService, V1Service, SqlService, DatasetOverviewService];
 
 const scheduler = loadConfig().MEDO_RADAR_SCHEDULER && process.env.NODE_ENV !== 'test';
 

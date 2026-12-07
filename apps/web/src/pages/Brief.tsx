@@ -1,10 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
-import { ArrowUpRight, ChevronDown, Sparkles } from 'lucide-react';
+import { ChevronDown, Sparkles } from 'lucide-react';
 import { useState, type CSSProperties } from 'react';
 import { Link } from 'react-router-dom';
+import { HighlightRow } from '../components/Highlights';
 import { Markdown } from '../components/Markdown';
 import { Distribution, Empty, ErrorBox, Loading, MoreLink, NewBadge, Page, Section, SignalDot, Tabs } from '../components/ui';
-import { api, HOME_TOPICS, HOME_TOPIC_MIN_PEOPLE, LANDSCAPE_SIGNALS, SIGNAL_VAR, TRACKS, TRACK_HINT, TRACK_LABEL, type Brief as BriefT, type BriefView, type Highlight, type Track } from '../lib/api';
+import { api, autoHighlights, HOME_TOPICS, HOME_TOPIC_MIN_PEOPLE, parseBriefStats, LANDSCAPE_SIGNALS, SIGNAL_VAR, TRACKS, TRACK_HINT, TRACK_LABEL, type Brief as BriefT, type BriefView, type Track } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDateTime, fmtUsd, spaced } from '../lib/format';
 import { useProductLabel, useProductTrack } from '../lib/products';
@@ -15,43 +16,12 @@ const SHORT: Record<string, string> = { 产品动作: '动作', 可学做法: '�
 const WEEKDAY = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const md = (day: string) => `${Number(day.slice(5, 7))} 月 ${Number(day.slice(8, 10))} 日`;
 const weekday = (day: string) => WEEKDAY[new Date(day + 'T00:00:00Z').getUTCDay()];
-/** 带上本期日期范围跳到内容流：首页数字点进去看到的就是这些条目 */
+/** 带上本期日期范围跳到内容流：简报里的数字点进去看到的就是这些条目 */
 const streamHref = (p: Period, extra: Record<string, string>) => `/stream?${new URLSearchParams({ start: p.start, end: p.end, ...extra }).toString()}`;
 
-function parseBrief(raw: string | undefined): BriefT | null {
-  try {
-    const v = JSON.parse(raw || '{}') as Partial<BriefT>;
-    return Array.isArray(v.topics) && v.counts && typeof v.counts === 'object' ? { headline: '', events: [], learnables: [], medo: [], ...v } as BriefT : null;
-  } catch { return null; }
-}
-
-/** 报告里没有 AI 要点（旧报告 / 还没生成）时，从结构化数据里摘最重要的几条，保证头部永远有一眼能看的结论。和 AI 要点同一个次序：动态在前，新产品与做法其次，不放用户反馈。 */
-function autoHighlights(b: BriefT): Highlight[] {
-  const out: Highlight[] = b.events.slice(0, 3).map((e) => ({ text: e.title, signal: e.signal || '产品动作', url: e.url }));
-  const n = b.newcomers?.[0];
-  if (n && !out.some((h) => h.url === n.url)) out.push({ text: `新产品 ${n.name}：${n.title}`, signal: '产品动作', url: n.url });   // 新产品最好的那条可能已经在前三条动态里
-  if (b.learnables[0]) out.push({ text: `值得学：${b.learnables[0].title}`, signal: '可学做法', url: b.learnables[0].url });
-  return out.slice(0, 5);
-}
-
-/** 首页的用户反馈：只放多人在说的话题，每类前几条。单人单条的在话题页里看。 */
+/** 简报页的用户反馈：只放多人在说的话题，每类前几条。单人单条的在话题页里看。 */
 const homeTopics = (topics: BriefT['topics'], kind: '需求' | '卡点', track: Track | '') =>
   topics.filter((t) => t.kind === kind && (t.people ?? 0) >= HOME_TOPIC_MIN_PEOPLE && (!track || t.track === track)).slice(0, HOME_TOPICS);
-
-function HighlightRow({ h, i }: { h: Highlight; i: number }) {
-  const inner = (
-    <>
-      <span className="w-6 shrink-0 pt-px text-sm font-medium tabular-nums text-fg-quaternary">{String(i + 1).padStart(2, '0')}</span>
-      <SignalDot value={h.signal} className="mt-2" />
-      <span className="min-w-0 flex-1 text-[15px] leading-relaxed text-fg-primary sm:text-base">{h.text}</span>
-      {(h.topic_id || h.url) && <ArrowUpRight size={16} className="mt-1 shrink-0 text-fg-quaternary transition-colors group-hover:text-fg-primary" aria-hidden="true" />}
-    </>
-  );
-  const cls = 'group -mx-2 flex items-start gap-3 rounded-lg px-2 py-2.5 transition-colors';
-  if (h.topic_id) return <li><Link to={`/topics/${h.topic_id}`} className={`${cls} hover:bg-button-ghost-hover`}>{inner}</Link></li>;
-  if (h.url) return <li><a href={h.url} target="_blank" rel="noopener noreferrer" className={`${cls} hover:bg-button-ghost-hover`}>{inner}</a></li>;
-  return <li className={cls}>{inner}</li>;
-}
 
 function Hero({ b, d, fromReport, type }: { b: BriefT; d: BriefView; fromReport: boolean; type: 'daily' | 'weekly' }) {
   const [open, setOpen] = useState(false);
@@ -178,7 +148,7 @@ function TrackTag({ track }: { track?: Track }) {
   return <span className="ml-2 inline-block shrink-0 rounded border border-border-l1 px-1.5 py-0.5 align-middle text-[11px] font-normal text-fg-tertiary">{TRACK_LABEL[track]}</span>;
 }
 
-/** 赛道筛选条：数字是本期这条赛道在首页露出的条数。选中后下面所有板块只看这条赛道。 */
+/** 赛道筛选条：数字是本期这条赛道在简报页露出的条数。选中后下面所有板块只看这条赛道。 */
 function TrackBar({ b, value, onChange }: { b: BriefT; value: Track | ''; onChange: (t: Track | '') => void }) {
   const count = (t: Track) => [...b.events, ...b.learnables, ...(b.newcomers ?? [])].filter((x) => x.track === t).length + homeTopics(b.topics, '需求', t).length + homeTopics(b.topics, '卡点', t).length;
   const items: { value: Track | ''; label: string; n?: number; hint?: string }[] = [{ value: '', label: '全部赛道' }, ...TRACKS.map((t) => ({ value: t, label: TRACK_LABEL[t], n: count(t), hint: TRACK_HINT[t] }))];
@@ -248,7 +218,7 @@ function EventRow({ e }: { e: BriefT['events'][number] }) {
 }
 
 /**
- * 各赛道在发生什么：首页第一块，通栏。看全部赛道时按赛道分小段（每段几条，哪条赛道都占不满版面），宽屏排两列；筛到单条赛道后平铺。
+ * 各赛道在发生什么：简报页第一块，通栏。看全部赛道时按赛道分小段（每段几条，哪条赛道都占不满版面），宽屏排两列；筛到单条赛道后平铺。
  * 每条的写法见 EventRow。旧报告的条目没有赛道，归在最后一段。
  */
 function Events({ items, grouped }: { items: BriefT['events']; grouped: boolean }) {
@@ -267,7 +237,7 @@ function Events({ items, grouped }: { items: BriefT['events']; grouped: boolean 
   );
 }
 
-/** 新产品：主角不在产品名单里的发布与上新，首页第二块。被几个不同来源提到写在后面，来源越多越值得去看一眼。 */
+/** 新产品：主角不在产品名单里的发布与上新，简报页第二块。被几个不同来源提到写在后面，来源越多越值得去看一眼。 */
 function Newcomers({ items, showTrack }: { items: NonNullable<BriefT['newcomers']>; showTrack: boolean }) {
   if (!items.length) return null;
   return (
@@ -300,10 +270,10 @@ export function Brief() {
   const label = useProductLabel();
   const d = q.data;
   // 报告的 stats 只有是 Brief 形状（有 topics 与 counts）且属于当期才用；否则退回实时统计
-  const stats = d?.report && d.report.period_start === d.period.start ? parseBrief(d.report.stats) : null;
+  const stats = d?.report && d.report.period_start === d.period.start ? parseBriefStats(d.report.stats) : null;
   const fromReport = Boolean(stats);
   // 报告只存了生成那一刻的结构；全景表等新字段报告里没有时用实时统计补上。
-  // 事件与做法由代码排序、不经过模型，一律用实时的：质检采纳的标题改写、人工改的来源要立刻反映到首页，不等下一份报告
+  // 事件与做法由代码排序、不经过模型，一律用实时的：质检采纳的标题改写、人工改的来源要立刻反映到简报页，不等下一份报告
   // 话题也用实时的：赛道是后加的字段，旧报告里的话题没有，用实时统计才能按赛道筛
   const b: BriefT | undefined = d ? (stats ? { ...d.live, ...stats, topics: d.live.topics, events: d.live.events, learnables: d.live.learnables, newcomers: d.live.newcomers, landscape: d.live.landscape ?? stats.landscape, modules: stats.modules ?? d.live.modules, counts: { ...d.live.counts, ...stats.counts, signals: stats.counts.signals ?? d.live.counts.signals } } : d.live) : undefined;
   const inTrack = <T extends { track?: Track }>(xs: T[]) => (track ? xs.filter((x) => x.track === track) : xs);

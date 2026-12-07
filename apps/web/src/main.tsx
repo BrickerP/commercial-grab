@@ -6,7 +6,7 @@ import App from './App';
 import { RouteError } from './components/RouteError';
 import '@fontsource-variable/inter';
 import './index.css';
-import { Brief } from './pages/Brief';
+import { Overview } from './pages/Overview';
 
 // 发版后旧标签页加载不到上一版的分块：自动刷新一次拿新版本（用 sessionStorage 防止死循环）
 window.addEventListener('vite:preloadError', (e) => {
@@ -22,7 +22,8 @@ window.addEventListener('load', () => { setTimeout(() => { try { sessionStorage.
 const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000, retry: 1, refetchOnWindowFocus: false } } });
 const router = createBrowserRouter([
   { path: '/', element: <App />, errorElement: <RouteError />, children: [
-    { index: true, element: <Brief /> },
+    { index: true, element: <Overview /> },
+    { path: 'brief', lazy: () => import('./pages/Brief').then((m) => ({ Component: m.Brief })) },
     { path: 'weekly', lazy: () => import('./pages/Weekly').then((m) => ({ Component: m.Weekly })) },
     { path: 'weekly/:docId', lazy: () => import('./pages/Weekly').then((m) => ({ Component: m.Weekly })) },
     { path: 'topics', lazy: () => import('./pages/Topics').then((m) => ({ Component: () => <m.Topics /> })) },

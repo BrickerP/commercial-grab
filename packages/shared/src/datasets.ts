@@ -20,6 +20,8 @@ export const DATASETS = [
   },
 ] as const;
 export type DatasetId = (typeof DATASETS)[number]['id'];
+/** 已开放的数据集：把某个数据集的 open 改成 true 后，按它做键的映射（总览的构建函数、网页入口）缺了就编译不过 */
+export type OpenDatasetId = Extract<(typeof DATASETS)[number], { open: true }>['id'];
 /** 元组类型，可以直接交给 z.enum */
 export const DATASET_IDS = DATASETS.map((d) => d.id) as [DatasetId, ...DatasetId[]];
 export const isDatasetId = (x: unknown): x is DatasetId => (DATASET_IDS as readonly unknown[]).includes(x);

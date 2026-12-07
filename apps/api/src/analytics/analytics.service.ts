@@ -84,6 +84,17 @@ export class AnalyticsService {
       LIMIT ${Math.trunc(o.limit ?? 50)} OFFSET ${Math.trunc(o.offset ?? 0)}`);
   }
 
+  /** 几段时间内各自发布的内容条数与其中判为有用的条数，一条 SQL 算完（首页总览卡用，口径同 overview 的 total / useful）。 */
+  async volumes(ranges: Range[]): Promise<{ total: number; useful: number }[]> {
+    if (!ranges.length) { return []; }
+    const inRange = (r: Range) => `m.published_at >= '${chDateTime(r.start)}' AND m.published_at < '${chDateTime(r.end)}'`;
+    const cols = ranges.map((r, i) => `countIf(${inRange(r)}) AS t${i}, countIf(${inRange(r)} AND v.useful = 1) AS u${i}`).join(', ');
+    const row = await this.db.queryOne<Row>(`SELECT ${cols} FROM ${this.d}.mentions AS m
+      LEFT JOIN ${this.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
+      WHERE ${ranges.map((r) => `(${inRange(r)})`).join(' OR ')}`);
+    return ranges.map((_, i) => ({ total: Number(row[`t${i}`] ?? 0), useful: Number(row[`u${i}`] ?? 0) }));
+  }
+
   async overview(r: Range, brand = ''): Promise<Overview> {
     const d = this.d;
     const rangeSql = `m.published_at >= '${chDateTime(r.start)}' AND m.published_at < '${chDateTime(r.end)}'`;

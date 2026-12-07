@@ -12,6 +12,7 @@ import { rangeOf } from '../src/http/public.controller';
 import { TasksService } from '../src/tasks/tasks.service';
 import { SourceStateService } from '../src/sources/source-state.service';
 import { StrategyService, toDate } from '../src/strategy/strategy.service';
+import { periodOf } from '../src/digest/digest.service';
 import { AUTO_NARROW_MIN_LABELED, queryFilters, rawClauses } from '@medo-radar/shared';
 import { label, mention } from '../src/mentions/types';
 import { PROMPT_VERSION } from '../src/labeling/labeling.service';
@@ -203,6 +204,39 @@ test('topics: cluster via task, list, detail, update, merge', async () => {
   expect((await request(srv()).get('/api/topics?kind=卡点')).body.items.map((t: any) => [t.topic_id, t.mention_count])).toEqual([['tmp3', 3]]);
 });
 
+test('首页总览（没有当期报告）：上一期报告的要点不拿来用，按简报页规则从实时数据摘；条数和简报页实时统计一致；信源按健康状态分别计数', async () => {
+  const pw = periodOf('weekly');
+  const db = app.get(ClickHouseService);
+  const old = { headline: '上一期的标题', highlights: [{ text: '上一期的要点', signal: '产品动作', url: 'https://old.example/x' }], counts: { total: 999, relevant: 1, useful: 1, cost_usd: 0, sources: 1 }, topics: [], events: [], learnables: [], medo: [] };
+  await db.insert('reports', [{ report_type: 'weekly', period_start: pw.prev.start.toISOString().slice(0, 10), period_end: new Date(pw.prev.end.getTime() - 1).toISOString().slice(0, 10), summary_md: 'old', stats: JSON.stringify(old), ku_doc_url: '' }]);
+  const ids = (await app.get(StrategyService).sources('product_intel')).map((x) => x.id);
+  await db.insert('source_stats', [['healthy', ids[0]], ['degraded', ids[1]], ['degraded', ids[2]], ['failed', ids[3]]].map(([health, source_id]) => ({ source_id, health })));
+  (app.get(SourceStateService) as unknown as { cache?: unknown }).cache = undefined;   // 状态有 30 秒进程内缓存
+  const pi = (await request(srv()).get('/api/datasets')).body.items[0];
+  const live = (await request(srv()).get('/api/brief?type=weekly')).body;
+  expect(live.report.period_start).not.toBe(live.period.start);   // 简报接口照样返回它，简报页按期次判断后不用
+  expect(pi.headline).toBe('');
+  expect(JSON.stringify(pi.highlights)).not.toContain('上一期');
+  expect(pi.week).toMatchObject({ label: '近 7 天', start: live.period.start, end: live.period.end, total: live.live.counts.total, useful: live.live.counts.useful });
+  expect(pi.week.total).not.toBe(999);
+  expect(pi.sources).toEqual({ total: ids.length, healthy: 1, degraded: 2, failed: 1, unknown: ids.length - 4 });
+});
+
+test('总览的时间窗与简报一致：近 7 天截至今天 UTC 零点，今天发布的、8 天前发布的都不算', async () => {
+  const pw = periodOf('weekly');
+  const analytics = app.get(AnalyticsService);
+  const [before] = await analytics.volumes([pw.range]);
+  const at = (ms: number) => new Date(ms);
+  await app.get(StoreService).upsertMentions([
+    mention({ platform: 'x', external_id: 'win-today', text: 'today', published_at: at(pw.range.end.getTime() + 60_000) }),
+    mention({ platform: 'x', external_id: 'win-old', text: 'eight days ago', published_at: at(pw.range.start.getTime() - 60_000) }),
+    mention({ platform: 'x', external_id: 'win-in', text: 'inside', published_at: at(pw.range.end.getTime() - 60_000) }),
+  ]);
+  const [after, day] = await analytics.volumes([pw.range, periodOf('daily').range]);
+  expect(after.total - before.total).toBe(1);   // 只有 win-in
+  expect(day.total).toBeGreaterThanOrEqual(1);   // win-in 落在「今日」（昨天那一个 UTC 日）里
+});
+
 test('brief and digest', async () => {
   const b0 = (await request(srv()).get('/api/brief')).body;
   expect(b0.report).toBeNull(); expect(b0.live.counts).toMatchObject({ relevant: 2, useful: 2 });
@@ -245,6 +279,25 @@ test('brief and digest', async () => {
   await role('pro1', 'promo', { followers: 90_000, likes: 500 }, '第三方推广 D');
   const titles = (await request(srv()).get('/api/brief')).body.live.events.filter((e: any) => e.product === 'replit').map((e: any) => e.title);
   expect(titles.sort()).toEqual(['Replit 官方发布 A', '大 V 说 Replit 做了 C']);
+});
+
+test('首页总览（当期报告已生成）：「今日」「近 7 天」与简报页头部是同一个数；要点取当期报告；花费与待打标只给管理员', async () => {
+  const visitor = (await request(srv()).get('/api/datasets')).body.items;
+  expect(visitor.map((d: any) => d.id)).toEqual(['product_intel']);   // 营销与需求帖还没开放，不出卡
+  const pi = visitor[0];
+  expect(pi).toMatchObject({ name: 'Agent 领域产品情报', unlabeled: null, month_spend_usd: null, headline: 'h' });   // 上一个用例生成了当期近 7 天简报
+  expect(pi.highlights).toEqual([{ text: '编的', signal: '产品动作' }]);
+  for (const [type, card] of [['weekly', pi.week], ['daily', pi.day]] as const) {
+    const b = (await request(srv()).get(`/api/brief?type=${type}`)).body;
+    const counts = JSON.parse(b.report.stats).counts;
+    expect(card).toMatchObject({ label: b.period.label, start: b.period.start, end: b.period.end, total: counts.total, useful: counts.useful });
+  }
+  const admin = (await request(srv()).get('/api/datasets').set('Cookie', cookie)).body.items[0];
+  expect(admin.month_spend_usd).toBeGreaterThanOrEqual(0.15); expect(typeof admin.unlabeled).toBe('number');
+  // 内容流的数据集选项来自 meta；没有内容流的数据集直接 400
+  expect((await request(srv()).get('/api/meta')).body.datasets).toEqual([{ id: 'product_intel', name: 'Agent 领域产品情报' }]);
+  expect((await request(srv()).get('/api/mentions?dataset=marketing_ugc')).status).toBe(400);
+  expect((await request(srv()).get('/api/mentions?dataset=product_intel&days=7')).status).toBe(200);
 });
 
 test('质检：抽查热点标题与原文是否相符，官方来源不送检，疑似条目给出改写建议', async () => {
