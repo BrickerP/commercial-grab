@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Copy, MessagesSquare } from 'kubai-icons-react';
-import { Check, X } from 'kubai-icons-react/line';
+import { Check, Copy, MessageCircleQuestion, X } from 'kubai-icons-react/line';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Empty, ErrorBox, Loading, Select, Tabs } from '../components/ui';
@@ -127,7 +126,7 @@ export function Opportunities() {
         )}
       </form>
       {q.error ? <ErrorBox error={q.error} /> : q.isLoading ? <div className="card p-6"><Loading lines={6} /></div> : !items.length ? (
-        <Empty icon={<MessagesSquare size={18} />} text={`${DAYS.find((d) => d.value === days)?.label}${community ? `在 r/${community} ` : ''}没有${what}`}
+        <Empty icon={<MessageCircleQuestion size={18} />} text={`${DAYS.find((d) => d.value === days)?.label}${community ? `在 r/${community} ` : ''}没有${what}`}
           hint={filtered ? '放宽时间范围、换一个视图或去掉版块筛选试试。' : '每天北京时间 15:20 与 22:20 各采一轮（Reddit 版块内搜索）并判定，合格帖一天约 1～2 条；上线第一轮会回看近 30 天，可以先切到「全部合格」看存量。'} />
       ) : (
         <>

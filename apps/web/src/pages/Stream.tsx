@@ -1,6 +1,5 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
-import { Rss } from 'kubai-icons-react';
-import { X } from 'kubai-icons-react/line';
+import { Rss, X } from 'kubai-icons-react/line';
 import { useSearchParams } from 'react-router-dom';
 import { MentionCard } from '../components/MentionCard';
 import { Empty, ErrorBox, Loading, Page, Select } from '../components/ui';

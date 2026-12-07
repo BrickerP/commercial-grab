@@ -41,7 +41,7 @@ export function MentionCard({ m, admin, compact = false, productLabel }: { m: Me
         </div>
       )}
       <footer className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-tertiary">
-        <span>{platformName(m.platform)}{m.community ? ` · ${m.community}` : ''}</span>
+        <span className="min-w-0 max-w-full break-all">{platformName(m.platform)}{m.community ? ` · ${m.community}` : ''}</span>
         {m.author && <span className="max-w-40 truncate">{m.author}</span>}
         <time dateTime={m.published_at}>{timeAgo(m.published_at)}</time>
         {eng && <span>{eng}</span>}

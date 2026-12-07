@@ -1,5 +1,4 @@
-import { Copy, TrendingDown, TrendingUp } from 'kubai-icons-react';
-import { Check } from 'kubai-icons-react/line';
+import { Check, Copy, TrendingDown, TrendingUp } from 'kubai-icons-react/line';
 import { useState, type ReactNode } from 'react';
 import { ugcAnchor, type UgcItemView } from '../lib/api';
 import { timeAgo } from '../lib/format';

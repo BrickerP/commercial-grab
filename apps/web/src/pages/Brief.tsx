@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Sparkles } from 'kubai-icons-react';
-import { ChevronDown } from 'kubai-icons-react/line';
+import { ChevronDown, Sparkles } from 'kubai-icons-react/line';
 import { useState, type CSSProperties } from 'react';
 import { Link } from 'react-router-dom';
 import { HighlightRow } from '../components/Highlights';
