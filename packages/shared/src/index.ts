@@ -1,5 +1,6 @@
 // 前后端共用的枚举、类型与校验。后端 zod 校验入参，前端拿类型。
 import { z } from 'zod';
+import { DATASET_IDS, type DatasetId } from './datasets';
 
 // ---------- 枚举 ----------
 /** 信号类型：一条内容「是什么」。前五类会归并成话题。 */
@@ -58,6 +59,15 @@ export type StrategyKey = (typeof STRATEGY_KEYS)[number];
 export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'weekly', 'review', 'audit'] as const;
 export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'weekly_report', 'review', 'audit', 'source_state', 'seed_defaults', 'recluster', 'source_test', 'pipeline'] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
+/**
+ * 任务属于哪个数据集：模型费用按它记到 usage.dataset。'' = 平台级任务（重算信源状态、补出厂名单、试抓），不调模型。
+ * 新数据集的任务另起种类，不复用这些：这些任务的逻辑只针对产品情报。
+ */
+export const TASK_DATASET: Record<TaskKind, DatasetId | ''> = {
+  collect_hourly: 'product_intel', collect_daily: 'product_intel', collect_reddit: 'product_intel', label: 'product_intel', cluster: 'product_intel', consolidate: 'product_intel',
+  digest: 'product_intel', weekly_digest: 'product_intel', weekly_report: 'product_intel', review: 'product_intel', audit: 'product_intel', recluster: 'product_intel', pipeline: 'product_intel',
+  source_state: '', seed_defaults: '', source_test: '',
+};
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
   enrich: 'enrich_v5', cluster: 'cluster_v4', consolidate: 'consolidate_v3', merge_check: 'merge_check_v1', digest: 'digest_v6', weekly: 'weekly_v1', review: 'review_v9', audit: 'audit_v1',
@@ -130,6 +140,8 @@ export const HIGHLIGHTS_MIN = 3;
 export type Product = { name: string; label: string; is_own: boolean; enabled: boolean; track: Track; aliases: string[]; website: string; note: string };
 export type Source = {
   id: string; type: SourceType; name: string; enabled: boolean;
+  /** 属于哪个数据集：决定由哪条流水线采集、内容进哪张表、花哪份预算。早于数据集的策略快照里没有，读取时按产品情报补上 */
+  dataset: DatasetId;
   /** 类型相关参数：x_search.query / x_account.handle / reddit_subreddit.subreddit / reddit_keyword.keyword / hn_query.query / feed.url / changelog.url */
   params: Record<string, string>;
   product: string;            // 归属产品 slug；'' = 领域
@@ -265,6 +277,7 @@ export function autoApplyRule(changes: Change[], ctx: AutoApplyCtx): { rule: str
       return { rule: '加产品', why: `名单加入 ${String(v.label || name)}` };
     }
     if (c.key !== 'sources') return null;
+    if (v.dataset !== undefined && v.dataset !== 'product_intel') return null;       // 复盘 Agent 只管产品情报的源
     const type = String(v.type ?? '') as SourceType;
     if (!(SOURCE_TYPES as readonly string[]).includes(type)) return null;
     if (v.enabled === false) return null;                                             // 加一个不启用的源没有意义，多半是写错
@@ -439,6 +452,7 @@ export const TopicUpdateSchema = z.object({
 });
 export const ProposalDecisionSchema = z.object({ proposal_id: z.string().min(1), decision: z.enum(['approve', 'reject']), note: z.string().max(500).default('') });
 export const RunTaskSchema = z.object({ kind: z.enum(TASK_KINDS), params: z.record(z.string(), z.unknown()).default({}) });
-export const SourceTestSchema = z.object({ source: z.object({ type: z.enum(SOURCE_TYPES), params: z.record(z.string(), z.string()), cap: z.number().int().min(1).max(50).default(10) }) });
+export const SourceTestSchema = z.object({ source: z.object({ type: z.enum(SOURCE_TYPES), dataset: z.enum(DATASET_IDS).default('product_intel'), params: z.record(z.string(), z.string()), cap: z.number().int().min(1).max(50).default(10) }) });
 export * from './weekly';
+export * from './datasets';
 export * from './open-api';

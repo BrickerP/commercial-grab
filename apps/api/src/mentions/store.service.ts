@@ -1,5 +1,6 @@
 // 提及入库（去重）、状态游标、用量记账、标签写入与待打标读取。所有采集器都只通过这里写库。
 import { Injectable } from '@nestjs/common';
+import type { DatasetId } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { chDate, esc } from '../common/util';
 import { TaskContext } from '../tasks/task-context';
@@ -44,25 +45,33 @@ export class StoreService {
     return [ms.length, rows.length];
   }
 
-  /** 采集记账：provider 是计费方（glasser / free / llm），source 是动作名，source_id 指向策略里的信息源。 */
-  /** usage 表排序键是 (dt, provider, source, brand, run_id)，同一轮里多个源要各自带唯一 run_id（`${run}:${source_id}`），否则 ReplacingMergeTree 合并后只剩一行、费用静默偏小。 */
-  async recordUsage(provider: string, source: string, brand: string, records: number, newRecords: number, runId: string, costUsd: number, sourceId = '', tokens: [number, number] = [0, 0]): Promise<void> {
-    await this.db.insert('usage', [{ dt: chDate(new Date()), provider, source, brand, records, new_records: newRecords, cost_usd: Math.round(costUsd * 1e5) / 1e5, run_id: runId, source_id: sourceId, tokens_in: tokens[0], tokens_out: tokens[1] }]);
-    if (provider !== 'llm') this.ctx.addCost(costUsd);
+  /**
+   * 采集与模型记账：provider 是计费方（glasser / free / llm），source 是动作名，sourceId 指向策略里的信息源，dataset 是花在哪个数据集上
+   * （各数据集的日预算各算各的；'' = 不属于某个数据集的平台级任务）。
+   * usage 表排序键是 (dt, provider, source, brand, run_id)，同一轮里多个源要各自带唯一 runId（`${run}:${source_id}`），否则 ReplacingMergeTree 合并后只剩一行、费用静默偏小。
+   * dataset 不在排序键里，所以 runId 还必须跨数据集唯一（源 id 全局唯一，采集用 `${run}:${source_id}` 即满足）。
+   */
+  async recordUsage(u: { provider: string; source: string; brand: string; records: number; newRecords: number; runId: string; costUsd: number; dataset: DatasetId | ''; sourceId?: string; tokens?: [number, number] }): Promise<void> {
+    const tokens = u.tokens ?? [0, 0];
+    await this.db.insert('usage', [{ dt: chDate(new Date()), provider: u.provider, source: u.source, brand: u.brand, records: u.records, new_records: u.newRecords, cost_usd: Math.round(u.costUsd * 1e5) / 1e5,
+      run_id: u.runId, source_id: u.sourceId ?? '', tokens_in: tokens[0], tokens_out: tokens[1], dataset: u.dataset }]);
+    if (u.provider !== 'llm') this.ctx.addCost(u.costUsd);
   }
 
-  async monthSpend(provider?: string, month?: string): Promise<number> {
-    const ym = (month ?? new Date().toISOString().slice(0, 7)).replace('-', '');
+  /** 当月花费。不带 dataset 是全平台合计（月度总预算 monthly_cap_usd 看它）。 */
+  async monthSpend(opts: { provider?: string; month?: string; dataset?: DatasetId } = {}): Promise<number> {
+    const ym = (opts.month ?? new Date().toISOString().slice(0, 7)).replace('-', '');
     let where = `toYYYYMM(dt) = ${ym}`;
-    if (provider) where += ` AND provider = '${esc(provider)}'`;
+    if (opts.provider) where += ` AND provider = '${esc(opts.provider)}'`;
+    if (opts.dataset) where += ` AND dataset = '${esc(opts.dataset)}'`;
     const rows = await this.db.query<{ s: number | string | null }>(`SELECT sum(cost_usd) AS s FROM ${this.d}.usage WHERE ${where}`);
     return rows.length ? Number(rows[0].s ?? 0) : 0;
   }
 
-  /** 今天（UTC）某个计费方已经花了多少；exceptBrand 用来把自家产品的花费排除在外（当日预算只约束竞品与领域）。 */
-  async daySpend(provider: string, exceptBrand = ''): Promise<number> {
+  /** 今天（UTC）某个数据集在某个计费方上已经花了多少；exceptBrand 用来把自家产品的花费排除在外（当日预算只约束竞品与领域）。 */
+  async daySpend(provider: string, dataset: DatasetId, exceptBrand = ''): Promise<number> {
     const not = exceptBrand ? ` AND brand != '${esc(exceptBrand)}'` : '';
-    const rows = await this.db.query<{ s: number | string | null }>(`SELECT sum(cost_usd) AS s FROM ${this.d}.usage WHERE dt = today() AND provider = '${esc(provider)}'${not}`);
+    const rows = await this.db.query<{ s: number | string | null }>(`SELECT sum(cost_usd) AS s FROM ${this.d}.usage WHERE dt = today() AND provider = '${esc(provider)}' AND dataset = '${esc(dataset)}'${not}`);
     return rows.length ? Number(rows[0].s ?? 0) : 0;
   }
 

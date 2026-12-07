@@ -38,15 +38,23 @@ test('upsert dedup, unlabeled, state, usage', async () => {
   await store.setState('x_cursor', 'medo', { since_id: '9' });
   expect(await store.getState<{ since_id: string }>('x_cursor', 'medo', { since_id: '' })).toEqual({ since_id: '9' });
 
-  await store.recordUsage('glasser', 'x_search', 'medo', 10, 8, 'run1', 0.05);
-  await store.recordUsage('glasser', 'reddit_posts', 'lovable', 100, 90, 'run2', 0.15);
+  await store.recordUsage({ provider: 'glasser', source: 'x_search', brand: 'medo', records: 10, newRecords: 8, runId: 'run1', costUsd: 0.05, dataset: 'product_intel' });
+  await store.recordUsage({ provider: 'glasser', source: 'reddit_posts', brand: 'lovable', records: 100, newRecords: 90, runId: 'run2', costUsd: 0.15, dataset: 'product_intel' });
   expect(await store.monthSpend()).toBeCloseTo(0.2, 6);
-  expect(await store.monthSpend('glasser')).toBeCloseTo(0.2, 6);
+  expect(await store.monthSpend({ provider: 'glasser' })).toBeCloseTo(0.2, 6);
   // usage 排序键是 (dt, provider, source, brand, run_id)：同一轮多个源必须各带唯一 run_id，否则合并后只剩一行
-  await store.recordUsage('free', 'hn_query', '', 5, 5, 'runX:hn_query-001', 0.01, 'hn_query-001');
-  await store.recordUsage('free', 'hn_query', '', 7, 7, 'runX:hn_query-002', 0.02, 'hn_query-002');
+  await store.recordUsage({ provider: 'free', source: 'hn_query', brand: '', records: 5, newRecords: 5, runId: 'runX:hn_query-001', costUsd: 0.01, sourceId: 'hn_query-001', dataset: 'product_intel' });
+  await store.recordUsage({ provider: 'free', source: 'hn_query', brand: '', records: 7, newRecords: 7, runId: 'runX:hn_query-002', costUsd: 0.02, sourceId: 'hn_query-002', dataset: 'product_intel' });
   await db.command(`OPTIMIZE TABLE ${db.database}.usage FINAL`);
-  expect(await store.monthSpend('free')).toBeCloseTo(0.03, 6);
+  expect(await store.monthSpend({ provider: 'free' })).toBeCloseTo(0.03, 6);
+
+  // 费用按数据集记：各数据集的日预算各算各的，月度总预算看全平台合计
+  await store.recordUsage({ provider: 'glasser', source: 'tiktok_search', brand: '', records: 20, newRecords: 20, runId: 'mkt:1', costUsd: 0.4, sourceId: 'mkt-1', dataset: 'marketing_ugc' });
+  expect(await store.daySpend('glasser', 'product_intel')).toBeCloseTo(0.2, 6);
+  expect(await store.daySpend('glasser', 'product_intel', 'medo')).toBeCloseTo(0.15, 6);
+  expect(await store.daySpend('glasser', 'marketing_ugc')).toBeCloseTo(0.4, 6);
+  expect(await store.monthSpend({ dataset: 'product_intel' })).toBeCloseTo(0.23, 6);
+  expect(await store.monthSpend()).toBeCloseTo(0.63, 6);
 });
 
 test('normalize sources', () => {
@@ -68,7 +76,7 @@ test('pages: first crawl skips undated entries, later crawls pick up new ones', 
   let html = '<html><body><h2>Custom domains launched</h2><p>Bind your own domain.</p><h2>Team workspaces</h2><p>Invite teammates.</p></body></html>';
   const atom = `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><id>a1</id><title>v1.2 released</title><link href="https://x/1"/><updated>${new Date(Date.now() - 86400_000).toISOString()}</updated><summary>fix</summary></entry></feed>`;
   const fetcher = async (url: string) => ({ ok: true, status: 200, text: async () => (url.includes('feed') ? atom : html), json: async () => ({}) });
-  const src = (id: string, type: 'changelog' | 'feed', url: string) => ({ id, type, name: id, enabled: true, product: 'lovable', params: { url }, cap: 10, schedule: 'daily' as const, note: '', added_by: '', added_at: '' });
+  const src = (id: string, type: 'changelog' | 'feed', url: string) => ({ id, type, name: id, enabled: true, dataset: 'product_intel' as const, product: 'lovable', params: { url }, cap: 10, schedule: 'daily' as const, note: '', added_by: '', added_at: '' });
   const first = await free.runPages([src('changelog-1', 'changelog', 'https://example.com/changelog'), src('feed-1', 'feed', 'https://example.com/feed')], fetcher) as any;
   // HTML 更新页的条目没有日期：首次只记为已见，不入库；Atom 自带日期照常收
   expect(first.sources['changelog-1']).toMatchObject({ entries: 2, new: 0, baseline: true });
@@ -85,7 +93,7 @@ test('pages: 相对链接入库前补全，预发布条目不入库也不占每�
   const items = ['v2.0.0-canary.1', 'v2.0.0-canary.2', 'v2.0.0-canary.3', 'v1.9.0'].map((t, i) => `<entry><id>r${i}</id><title>${t}</title><link href="/releases/${i}"/><updated>${new Date(Date.now() - 3600_000).toISOString()}</updated></entry>`).join('');
   const atom = `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">${items}</feed>`;
   const fetcher = async () => ({ ok: true, status: 200, text: async () => atom, json: async () => ({}) });
-  const src = { id: 'feed-rel', type: 'feed' as const, name: 'rel', enabled: true, product: 'lovable', params: { url: 'https://github.com/acme/app/releases.atom' }, cap: 1, schedule: 'daily' as const, note: '', added_by: '', added_at: '' };
+  const src = { id: 'feed-rel', type: 'feed' as const, name: 'rel', enabled: true, dataset: 'product_intel' as const, product: 'lovable', params: { url: 'https://github.com/acme/app/releases.atom' }, cap: 1, schedule: 'daily' as const, note: '', added_by: '', added_at: '' };
   await free.runPages([src], fetcher);
   const rows = await db.query<{ title: string; url: string }>(`SELECT title, url FROM ${db.database}.mentions WHERE source_id = 'feed-rel'`);
   // 上限 1：三个 canary 先被剔掉，正式版拿到这个名额
@@ -96,7 +104,7 @@ test('pages: 页面重定向过时，相对链接按最终地址补全，条目 
   const free = mod.get(FreeSourcesService);
   const html = '<html><body><h2><a href="./updates/firewall">Firewall rules</a></h2><p>x</p><h2><a href="#ai-search">AI search ranking</a></h2><p>y</p></body></html>';
   const fetcher = async () => ({ ok: true, status: 200, url: 'https://www.framer.com/updates', text: async () => html, json: async () => ({}) });
-  const src = { id: 'changelog-redir', type: 'changelog' as const, name: 'r', enabled: true, product: 'framer', params: { url: 'https://www.framer.com/updates/' }, cap: 10, schedule: 'daily' as const, note: '', added_by: '', added_at: '' };
+  const src = { id: 'changelog-redir', type: 'changelog' as const, name: 'r', enabled: true, dataset: 'product_intel' as const, product: 'framer', params: { url: 'https://www.framer.com/updates/' }, cap: 10, schedule: 'daily' as const, note: '', added_by: '', added_at: '' };
   const got = await free.sample(src, 10, fetcher);
   // 线上 framer 的真实写法：页面 /updates/ 308 到 /updates，条目链接写成 ./updates/xxx
   expect(got.map((m) => m.url)).toEqual(['https://www.framer.com/updates/firewall', 'https://www.framer.com/updates#ai-search']);

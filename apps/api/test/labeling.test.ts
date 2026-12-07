@@ -167,7 +167,7 @@ test('更新页与订阅源里的预发布 / 子包版本直接记规则标签�
 });
 
 test('xQuery adds retweet / reply filters', () => {
-  const s = { id: 's', type: 'x_search', name: '', enabled: true, params: { query: '(bolt.new OR @boltdotnew)' }, product: 'bolt', cap: 60, schedule: 'daily', note: '', added_by: '', added_at: '' } as const;
+  const s = { id: 's', type: 'x_search', name: '', enabled: true, dataset: 'product_intel', params: { query: '(bolt.new OR @boltdotnew)' }, product: 'bolt', cap: 60, schedule: 'daily', note: '', added_by: '', added_at: '' } as const;
   expect(xQuery(s, false)).toBe('((bolt.new OR @boltdotnew)) -is:retweet -is:reply');
   expect(xQuery(s, true)).toBe('((bolt.new OR @boltdotnew)) -is:retweet');
   // 源查询整体裹括号：不裹的话追加的过滤器只绑最后一个 OR 分支
@@ -279,6 +279,8 @@ describe('低风险提案自动落地的判据', () => {
     // 自动加的源不许自带上限和频率；页面与订阅源只认公网 https 域名（线索可能来自匿名访客建议）
     const feedAdd = (v: Record<string, unknown>) => rule([{ key: 'sources', op: 'add', value: { type: 'feed', name: 'f', params: { url: 'https://example.com/feed' }, ...v } }]);
     expect(feedAdd({ cap: 0, schedule: 'daily' })).toBe('加免费源');
+    expect(feedAdd({ dataset: 'product_intel' })).toBe('加免费源');
+    expect(feedAdd({ dataset: 'marketing_ugc' })).toBe(null);   // 复盘只管产品情报的源
     expect(feedAdd({ cap: 1000 })).toBe(null);
     expect(feedAdd({ schedule: 'hourly' })).toBe(null);
     for (const url of ['http://example.com/feed', 'https://10.0.0.5/feed', 'https://localhost/feed', 'https://metabase/feed', 'https://svc.cluster.local/feed', 'https://foo.internal/x', 'https://user:pw@example.com/feed', 'https://example.com:8443/feed', 'not a url', ''])
@@ -386,11 +388,11 @@ describe('db-backed', () => {
     await expect(st.createProposal({ title: 'bad', reason: '', evidence: '', changes: [{ key: 'sources', op: 'remove', id: 'nope' }] }, 'agent:review')).rejects.toThrow('没有 nope');
     const d = await st.decide(pid, 'approve', 'u', 'ok');
     expect(d).toEqual({ status: 'approved', version: 3 });
-    expect((await st.sources()).some((x) => x.params.subreddit === 'SaaS')).toBe(false);
-    expect((await st.sources(false)).find((x) => x.params.subreddit === 'SaaS')?.enabled).toBe(false);
+    expect((await st.sources('product_intel')).some((x) => x.params.subreddit === 'SaaS')).toBe(false);
+    expect((await st.sources('product_intel', false)).find((x) => x.params.subreddit === 'SaaS')?.enabled).toBe(false);
     await expect(st.decide(pid, 'reject', 'u')).rejects.toThrow('已经是');
     expect(await st.rollback(1, 'u')).toBe(4);
-    expect((await st.budget()).monthly_cap_usd).toBe(45); expect((await st.sources()).some((x) => x.params.subreddit === 'SaaS')).toBe(true);
+    expect((await st.budget()).monthly_cap_usd).toBe(45); expect((await st.sources('product_intel')).some((x) => x.params.subreddit === 'SaaS')).toBe(true);
     expect((await st.proposals('approved')).map((p) => p.applied_version)).toEqual([3]);
     // 提示词覆盖必须保留占位符
     await expect(st.set('prompts', { enrich: 'no placeholder' }, 'u')).rejects.toThrow('{{PRODUCTS}}');
@@ -632,6 +634,9 @@ describe('db-backed', () => {
     expect([...new Set(rows.map((r) => [r.kind, r.task, r.effort, r.outcome].join('|')))]).toEqual(['cluster|cluster|high|ok', 'label|label|off|ok']);
     expect(rows[0].prompt_sha).toBe('faketest');
     expect(Number(rows[0].seq)).toBe(1);
+    // 模型费用按任务种类记到它的数据集：打标、归并都是产品情报
+    const usage = await db.query<{ source: string; dataset: string }>(`SELECT DISTINCT source, dataset FROM ${db.database}.usage WHERE provider = 'llm' AND source IN ('label', 'cluster') ORDER BY source`);
+    expect(usage).toEqual([{ source: 'cluster', dataset: 'product_intel' }, { source: 'label', dataset: 'product_intel' }]);
   });
 });
 

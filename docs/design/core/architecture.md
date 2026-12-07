@@ -6,7 +6,7 @@ status: active
 
 # 系统架构
 
-目录：运行拓扑 · 管线 · 定时 · 数据表 · 模型服务 · 网络与凭据 · 成本 · 决策记录
+目录：运行拓扑 · 数据集 · 管线 · 定时 · 数据表 · 模型服务 · 网络与凭据 · 成本 · 决策记录
 
 ## 运行拓扑
 
@@ -17,6 +17,24 @@ status: active
   - 办公网 `https://radar.dev.medo.dev`：没有单独的 DNS 记录，由 Route53 的 `*.dev.medo.dev` 通配别名指向 office NLB，网页与 `/v1` 都在这里，公司网络内免登录。
   - 公网 `https://radar-api.dev.medo.dev`：单独一条 A 别名记录指向 nginx-public 的 NLB，Ingress `medo-radar-api-public` 只转发 `/v1`，一律要 Key。
   - 清单在 `deploy/kubernetes.yaml`，发版方式见 `docs/reference/operations.md`「发版」。
+
+## 数据集
+
+数据集是一类数据的口径：抓什么、怎么判、给谁用。定义在 `packages/shared/src/datasets.ts` 的 `DATASETS`，信息源、预算、任务、对外接口的授权都按它分开。
+
+| 数据集 | 状态 | 原始内容表 | 说明 |
+| --- | --- | --- | --- |
+| `product_intel` 产品情报 | 已开放 | `mentions` | 本文其余各节讲的就是它：采集、打标、话题、简报、周报 |
+| `marketing_ugc` 营销爆款内容 | 已定义、未开放 | 未建 | 计划：各平台起量的内容、对标账号、竞品内容与广告，给营销选题用 |
+| `opportunities` 社区需求帖 | 已定义、未开放 | 未建 | 计划：社区里在找预约、询盘、客户门户这类应用的帖子 |
+
+- **信息源**：每个源有 `dataset` 字段（`Source.dataset`），早于数据集的策略快照读取时按 `product_intel` 补上（`withDatasetDefaults`，`apps/api/src/strategy/strategy.service.ts`）。读源必须指明数据集（`StrategyService.sources(dataset, …)`）；hourly、daily、reddit 三条流水线只采 `product_intel` 的源，别的数据集的源即使启用也不会被抓进 `mentions`。判断「是不是同一个源」时数据集也算在内：同一个账号在两个数据集里是两个源。
+- **内容表**：`mentions`、`labels`、`topics` 这一套表只装产品情报。别的数据集开放时另建原始内容表与标签表，不往 `mentions` 里写：同一条帖子可以同时属于两个数据集，而 `mentions` 按 `(platform, external_id)` 去重、改不了排序键，共用会让后写的数据集把先写的覆盖掉；产品情报的打标、话题、简报和 `/v1` 查询也因此不用加任何过滤。计划中的营销表是 `ugc_snapshots`（互动数快照）、`ugc_labels`（营销口径标签）、`creators`（对标账号，不存邮箱和电话），开放时再定结构。
+- **预算**：每个数据集一份付费采集日预算，对应策略预算里的哪一项见 `DATASET_DAILY_BUDGET_KEY`；预算分配器按数据集各分各的（`docs/design/features/collection.md`「付费额度」）。出厂预算里还没有的项读出来是 0，那个数据集的付费源分不到额度。`monthly_cap_usd` 仍是全平台合计的月度总闸门。
+- **费用**：`usage.dataset` 记每笔费用花在哪个数据集上；模型费用按任务种类归属（`TASK_DATASET`，`packages/shared/src/index.ts`），试抓的采集费用记到被试源的数据集；重算信源状态、补出厂名单这类平台级任务不调模型，记空。
+- **任务**：现有任务种类都属于产品情报或平台级。新数据集用自己的任务种类，不复用这些。
+- **复盘与自动停抓**：复盘 Agent、免费源自动停抓只看产品情报的源，它们的判据是按产品情报的「有用」写的。
+- **对外接口**：每个 `/v1` 接口标明读哪个数据集，Key 按数据集授权（`docs/design/features/open-api.md`「入口与鉴权」）；`/v1/datasets` 只列已开放的。
 
 ## 管线
 
@@ -56,7 +74,7 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 | `reports` / `reports_public` | 日报与近 7 天简报；`reports_public` 是去掉花费的视图 |
 | `weekly_reports` | 周报，每次改稿多一个版本（`docs/design/features/reports.md`「周报」） |
 | `strategy_versions` / `proposals` | 策略快照与提案（`docs/design/features/strategy.md`） |
-| `tasks` / `llm_calls` / `usage` | 任务运行、每次模型调用、按来源的费用 |
+| `tasks` / `llm_calls` / `usage` | 任务运行、每次模型调用、按来源与数据集的费用 |
 | `source_stats` | 信源运行状态，每天重算 |
 | `state` | 采集游标与各类小状态（下表） |
 | `feedback` | 访客建议，IP 只存带密钥的哈希 |
@@ -98,7 +116,8 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 ## 成本
 
 - **预算口径**：各项预算的默认值在 `apps/api/src/strategy/defaults.ts` 的 `DEFAULT_BUDGET`，线上以策略中心「预算」页为准；采集额度怎么分见 `docs/design/features/collection.md`「付费额度」。
-- **月度闸门**：当月花到 `competitor_stop_usd` 停竞品与领域的付费采集；花到 `monthly_cap_usd` 只留自家产品的采集，打标也停。
+- **月度闸门**：产品情报当月花到 `competitor_stop_usd` 停竞品与领域的付费采集；全平台合计花到 `monthly_cap_usd` 只留自家产品的采集，打标也停。
+- **日预算**：每个数据集一份（「数据集」一节）；产品情报的是 `glasser_daily_usd`，自家产品的源不占。
 - **采集**：X 与 Reddit 经 Glasser 按次扣费，以每次调用返回的 `charge_usd` 记账。
 - **模型**：主服务商 magpie 订阅制，费用记 0。兜底 DeepSeek V4.1 Flash 约 $0.15 / $0.60 每百万 token，缓存命中的输入 $0.003 每百万 token；峰值时段（UTC 周一至周五 01:00–04:00、06:00–10:00）单价 2 倍，daily 与 morning 都落在非峰值，记账按非峰值价。
 - **量级**（全部走兜底时，2026-10 实测）：打标 5249 条 $0.68、16 分钟；归并一轮 800 条约 $0.4、19 分钟；简报与复盘每次约 $0.01～0.03；重新清洗按有用内容条数算，约 1500 条时 $0.5、22 分钟，约 5900 条时要两小时左右。
@@ -114,3 +133,4 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 - 2026-10-23：本机评测只钉主服务商，不调 ZenMux：本机和线上是同一把 ZenMux Key，本机调用会在服务商后台显示成线上在调。
 - 2026-12-02：付费采集统一经 Glasser，一个账号、一把 Key、按次实收记账。
 - 2026-12-04：主服务商由不收费的 OpenAI 兼容中转（gpt-6.1-sol）换成 magpie 网关上的固定组 `group/deepseek-v4-1-flash`，ZenMux 兜底不变，中转整条去掉（适配器、`MEDO_RADAR_OPENAI_*`、`@ai-sdk/openai-compatible`）。主备同一个模型，所以思考档位不再按服务商分别翻译，打标与去重的口径回到 DeepSeek 一套。网关域名是个人域名，只放 Secret 与本机文件。
+- 2026-12-07：雷达按数据集组织，先占好营销爆款内容与社区需求帖两个数据集。新数据集另建原始内容表，不和产品情报共用 `mentions`：同一条帖子会同时属于两个数据集，共用一张按帖子去重的表会互相覆盖；各数据集的日预算分开，营销加源不挤占产品情报的额度。

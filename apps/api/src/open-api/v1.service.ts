@@ -4,7 +4,7 @@
 // - total 是话题全部时间、全部产品的累计。
 // - people 是有署名的不同作者数，不能跨话题相加；去重人数看 stats。
 import { Injectable } from '@nestjs/common';
-import { DATASETS, PROMPT_VERSION, SIGNAL_TYPES, TRACKS, type Product } from '@medo-radar/shared';
+import { PROMPT_VERSION, SIGNAL_TYPES, TRACKS, type DatasetId, type Product } from '@medo-radar/shared';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc } from '../common/util';
@@ -18,7 +18,8 @@ import { TasksService } from '../tasks/tasks.service';
 import { WeeklyService } from '../weekly/weekly.service';
 import { ApiProblem } from './problem';
 
-export const DATASET = DATASETS[0].id;
+/** 这个服务的接口读的都是产品情报（mentions、labels、topics 这一套表）。 */
+export const DATASET: DatasetId = 'product_intel';
 const lit = (v: unknown) => `'${esc(v)}'`;
 const since = (days: number, col = 'published_at') => `${col} >= now() - INTERVAL ${Math.trunc(days)} DAY`;
 const TEXT_MAX = 2000;
@@ -313,7 +314,7 @@ export class V1Service {
   async sources() {
     const s = await this.strategy.get();
     const st = await this.sourceState.states();
-    return { data: s.sources.map((x) => ({ id: x.id, type: x.type, name: x.name, enabled: x.enabled, product: x.product, schedule: x.schedule, params: x.params,
+    return { data: s.sources.filter((x) => x.dataset === DATASET).map((x) => ({ id: x.id, type: x.type, name: x.name, enabled: x.enabled, product: x.product, schedule: x.schedule, params: x.params,
       health: st[x.id]?.health ?? 'unknown', quality: st[x.id]?.quality ?? null, last_item_at: st[x.id]?.last_item_at ?? '' })) };
   }
 

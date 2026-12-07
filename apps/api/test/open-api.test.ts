@@ -73,6 +73,7 @@ test('key format and hashing', () => {
 test('admin issues, lists and revokes keys; plaintext only shown once', async () => {
   expect((await request(srv()).post('/api/admin/api-keys').send({ name: 'x', owner: 'y' })).status).toBe(401);
   expect((await request(srv()).post('/api/admin/api-keys').set('Cookie', cookie).send({ name: 'Bad Name', owner: 'y' })).status).toBe(400);
+  expect((await request(srv()).post('/api/admin/api-keys').set('Cookie', cookie).send({ name: 'typo', owner: 'y', datasets: ['marketing'] })).status).toBe(400);   // 没有这个数据集
   const r = await request(srv()).post('/api/admin/api-keys').set('Cookie', cookie).send({ name: 'growth-console', owner: '营销平台', note: '服务端调用' });
   expect(r.status).toBe(201);
   readKey = r.body.key;
@@ -140,8 +141,11 @@ test('revoked and expired keys stop working', async () => {
   expect((await request(srv()).post('/api/admin/api-keys/k-000000000000/revoke').set('Cookie', cookie)).status).toBe(404);
   const exp = await keys.create({ name: 'exp', owner: 'o', scopes: ['read'], datasets: ['*'], rate_per_min: 5, sql_per_min: 0, expires_days: 1, note: '' }, 't');
   expect(await keys.verify(exp.key, new Date(Date.now() + 2 * 86400_000))).toBeNull();
-  const ds = await keys.create({ name: 'other-ds', owner: 'o', scopes: ['read'], datasets: ['marketing'], rate_per_min: 5, sql_per_min: 0, expires_days: 0, note: '' }, 't');
+  const ds = await keys.create({ name: 'other-ds', owner: 'o', scopes: ['read'], datasets: ['opportunities'], rate_per_min: 5, sql_per_min: 0, expires_days: 0, note: '' }, 't');
   expect((await request(srv()).get('/v1/items').set('X-API-Key', ds.key)).body.code).toBe('dataset_forbidden');
+  // 不读数据的接口不按数据集拦：只有别的数据集权限的 Key 也能看自己是谁、有哪些数据集
+  expect((await request(srv()).get('/v1/me').set('X-API-Key', ds.key)).body).toMatchObject({ name: 'other-ds', datasets: ['opportunities'] });
+  expect((await request(srv()).get('/v1/datasets').set('X-API-Key', ds.key)).status).toBe(200);
 });
 
 test('per-key rate limit returns 429 with Retry-After', async () => {
@@ -263,7 +267,9 @@ test('topics, topic detail, products, summary, overview, sources, reports, statu
   expect((await get('/v1/weekly')).body.data).toEqual([]);
   expect((await get('/v1/weekly/bad')).status).toBe(400);
   expect((await get('/v1/status')).body).toMatchObject({ collection_funds_low: false });
-  expect((await get('/v1/datasets')).body.data[0].id).toBe('product_intel');
+  // 只列已开放的数据集，字段和开放前一样；占好 id 但还没开放的不出现
+  expect((await get('/v1/datasets')).body.data).toEqual([{ id: 'product_intel', name: 'Agent 领域产品情报', description: expect.stringContaining('Agent 产品') }]);
+  expect((await get('/v1')).body.datasets).toEqual(['product_intel']);
 });
 
 test('sql: macros, row cap, read-only checks, errors', async () => {

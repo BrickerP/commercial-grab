@@ -4,7 +4,7 @@ import { Body, Controller, Get, Header, HttpCode, Param, Post, Query, Req, Res, 
 import { DATASETS, SqlQuerySchema, type SqlQuery } from '@medo-radar/shared';
 import type { Response } from 'express';
 import { ZodPipe } from '../http/zod.pipe';
-import { ApiAuthGuard, Scope, type V1Request } from './auth.guard';
+import { ApiAuthGuard, Dataset, Scope, type V1Request } from './auth.guard';
 import { docsHtml, openApiSpec } from './spec';
 import * as P from './params';
 import { ApiProblem, ProblemFilter } from './problem';
@@ -14,7 +14,11 @@ import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 
 const rows = (res: Response, n: number) => { res.locals.rows = n; };
 
+/** 现有的 /v1 接口都是产品情报这个数据集的；以后开放的数据集用自己的路由前缀和控制器。 */
+const OPEN_DATASETS = DATASETS.filter((d) => d.open).map(({ id, name, description }) => ({ id, name, description }));
+
 @Controller('v1')
+@Dataset('product_intel')
 @UseGuards(ApiAuthGuard)
 @UseFilters(ProblemFilter)
 export class V1Controller {
@@ -22,7 +26,7 @@ export class V1Controller {
 
   @Get() @Scope('public')
   index() {
-    return { name: 'MeDo 雷达数据 API', version: '1', docs: '/v1/docs', openapi: '/v1/openapi.json', datasets: DATASETS.map((d) => d.id) };
+    return { name: 'MeDo 雷达数据 API', version: '1', docs: '/v1/docs', openapi: '/v1/openapi.json', datasets: OPEN_DATASETS.map((d) => d.id) };
   }
   @Get('openapi.json') @Scope('public')
   spec() { return openApiSpec(); }
@@ -30,13 +34,13 @@ export class V1Controller {
   docs() { return docsHtml(); }
 
   /** 我是谁：调用方名称、权限、限额（匿名时 anonymous = true）。 */
-  @Get('me')
+  @Get('me') @Dataset(null)
   me(@Req() req: V1Request) {
     const c = req.apiClient;
     return c ? { anonymous: false, key_id: c.key_id, name: c.name, scopes: c.scopes, datasets: c.datasets, rate_per_min: c.rate_per_min, sql_per_min: c.sql_per_min } : { anonymous: true, scopes: ['read'] };
   }
-  @Get('datasets')
-  datasets() { return { data: DATASETS }; }
+  @Get('datasets') @Dataset(null)
+  datasets() { return { data: OPEN_DATASETS }; }
   @Get('status')
   status() { return this.v1.status(); }
 

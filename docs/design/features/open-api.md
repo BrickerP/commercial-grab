@@ -14,7 +14,8 @@ status: active
 
 - 办公网 `https://radar.dev.medo.dev/v1`：读接口可以不带 Key（主机名列表 `MEDO_RADAR_OFFICE_HOSTS`）。
 - 公网 `https://radar-api.dev.medo.dev/v1`：一律要 Key。入口判断只看原始 `Host`，原因见 `docs/design/core/architecture.md`「网络与凭据」。
-- Key 放在 `Authorization: Bearer rdr_…` 或 `X-API-Key`。库里只存 sha256，明文只在发放时显示一次。权限分 `read`（全部读接口）与 `sql`（另加只读 SQL），并按数据集授权；现在只有一个数据集 `product_intel`。
+- Key 放在 `Authorization: Bearer rdr_…` 或 `X-API-Key`。库里只存 sha256，明文只在发放时显示一次。权限分 `read`（全部读接口）与 `sql`（另加只读 SQL），并按数据集授权（`*` 或数据集 id 的列表，未开放的数据集也可以预先授权，写错的 id 发不出 Key）。
+- 每个接口用 `@Dataset` 标明读哪个数据集（`apps/api/src/open-api/auth.guard.ts`）：控制器上标默认值，`/v1/me` 与 `/v1/datasets` 不读数据、标 `null`，任何 Key 都能调。没标的接口一律报错，不会悄悄对所有 Key 放开。现有接口都属于 `product_intel`，已开放的数据集只有它；`/v1/datasets` 与 OpenAPI 描述只列已开放的数据集。
 - Key 校验结果在进程内缓存 60 秒；网页上吊销或新建时清缓存，立即生效。无效 Key 每个 IP 每分钟最多试 30 次。
 
 ## 限额与错误
@@ -72,7 +73,7 @@ status: active
 - 已有的路径、参数和返回字段不删不改义，新增字段可以。
 - 同一个改动里改 `apps/api/src/open-api/spec.ts`；`apps/api/test/open-api.test.ts` 会核对每个路由都在描述里。
 - 同步 KU 接入指南；参数、返回字段、`{items}` / `{topics}` 的列或只读账号授权变化时，同步问雷达 Skill（`baidu/miaoda/miaoda-dev-skills` 的 `skills/medo-radar-ask/`，改 `bin/radar-ask` 与 `references/schema.md`）。
-- 新的数据口径另起数据集，不往 `product_intel` 里塞别的东西。
+- 新的数据口径另起数据集，不往 `product_intel` 里塞别的东西；新数据集的接口用自己的控制器与路由前缀，控制器上标它的 `@Dataset`。
 
 ## 决策记录
 

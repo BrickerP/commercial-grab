@@ -3,7 +3,7 @@
 // 预算规则：自家产品的源不限量（最多翻 OWN_MAX_PAGES 页）；其它源每轮最多翻「当日额度 / 每页条数」页（额度由预算分配器按真实新增量算，见 sources/source-rules）。
 // 当日 Glasser 花费到 glasser_daily_usd、或月度累计到 competitor_stop_usd / monthly_cap_usd 后只跑自家产品的源。费用按 Run 实收记账。
 import { Injectable } from '@nestjs/common';
-import { isBloggerSource, type Source } from '@medo-radar/shared';
+import { DATASET_DAILY_BUDGET_KEY, isBloggerSource, type Source } from '@medo-radar/shared';
 import { esc, newRunId } from '../common/util';
 import { fromXPost, xPostsFromAnyApi, xPostsFromScrapeCreators, type XPost } from '../mentions/normalize';
 import { StoreService } from '../mentions/store.service';
@@ -120,9 +120,9 @@ export class XService {
     const run = newRunId('x');
     const spent = await this.store.monthSpend();
     const cap = Number(b.monthly_cap_usd || 0);
-    const stop = spent >= Number(b.competitor_stop_usd) || (cap > 0 && spent >= cap);
-    const dayCap = Number(b.glasser_daily_usd || 0);
-    let daySpent = dayCap > 0 ? await this.store.daySpend('glasser', own) : 0;
+    const stop = (await this.store.monthSpend({ dataset: 'product_intel' })) >= Number(b.competitor_stop_usd) || (cap > 0 && spent >= cap);
+    const dayCap = Number(b[DATASET_DAILY_BUDGET_KEY.product_intel] || 0);
+    let daySpent = dayCap > 0 ? await this.store.daySpend('glasser', 'product_intel', own) : 0;
     const result: Record<string, any> = { run, sources: {}, month_spend_before: Math.round(spent * 1000) / 1000, competitors_stopped: stop };
     for (const s of sources.filter((x) => x.type === 'x_search' || x.type === 'x_account')) {
       const isOwn = Boolean(own) && s.product === own;
@@ -142,7 +142,7 @@ export class XService {
         const kind = s.type === 'x_account' && !isBloggerSource(s) ? 'official' : 'mention';
         const ms: Mention[] = keep.map((p) => ({ ...fromXPost(p, s.product, s.type === 'x_account' ? `@${handle}` : s.params.query, kind, run), source_id: s.id }));
         const [, nw] = await this.store.upsertMentions(ms);
-        await this.store.recordUsage('glasser', s.type, s.product, got.fetched, nw, `${run}:${s.id}`, got.charge, s.id);
+        await this.store.recordUsage({ provider: 'glasser', source: s.type, brand: s.product, records: got.fetched, newRecords: nw, runId: `${run}:${s.id}`, costUsd: got.charge, sourceId: s.id, dataset: s.dataset });
         if (!isOwn) daySpent += got.charge;
         // 游标只往前：已经过滤掉的转推、回复也算看过了。中途有页失败时不动游标：已拿到的这页和旧游标之间可能还有没翻到的帖子，下一轮重翻（按 id 去重，不会重复入库）
         const newest = got.posts.reduce<string | undefined>((m, p) => (newer(p.id, m) ? p.id : m), cursor.newest_id);
@@ -150,7 +150,7 @@ export class XService {
         result.sources[s.id] = { got: got.fetched, new: nw, via: got.via.join(','), ...(got.error ? { partial: got.error } : {}) };
       } catch (e) {
         const charge = Number((e as { charge?: number }).charge ?? 0);
-        if (charge > 0) { await this.store.recordUsage('glasser', s.type, s.product, 0, 0, `${run}:${s.id}`, charge, s.id); if (!isOwn) daySpent += charge; }
+        if (charge > 0) { await this.store.recordUsage({ provider: 'glasser', source: s.type, brand: s.product, records: 0, newRecords: 0, runId: `${run}:${s.id}`, costUsd: charge, sourceId: s.id, dataset: s.dataset }); if (!isOwn) daySpent += charge; }
         result.sources[s.id] = { error: (e as Error).message.slice(0, 200) }; result.failed = (result.failed ?? 0) + 1;
       }
     }

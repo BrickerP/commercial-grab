@@ -55,6 +55,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 | 改打标或话题逻辑 | `apps/api/src/labeling/labeling.service.ts`、`apps/api/src/topics/topics.service.ts` | 提示词与评测（`docs/reference/prompts-and-evals.md`） |
 | 加一个定时任务或任务种类 | `TASK_KINDS` 与 `apps/api/src/tasks/pipeline.service.ts` | `docs/design/core/architecture.md`「定时」 |
 | 加 `/v1` 接口 | `apps/api/src/open-api/v1.service.ts` 写查询，`apps/api/src/open-api/v1.controller.ts` 加路由，`apps/api/src/open-api/spec.ts` 补描述 | `apps/api/test/open-api.test.ts`、`docs/design/features/open-api.md`「改接口时」 |
+| 开放一个新数据集 | `packages/shared/src/datasets.ts` 的定义与日预算项；自己的原始内容表与标签表（`apps/api/ddl/`）、采集任务种类、`/v1` 控制器（标 `@Dataset`） | `docs/design/core/architecture.md`「数据集」、`docs/design/features/open-api.md`、出厂预算加日预算项 |
 | 加表或列 | `apps/api/ddl/` 新增一个编号文件，幂等 | `docs/design/core/architecture.md`「数据表」；只读账号要不要授权 |
 | 改预算默认值 | `apps/api/src/strategy/defaults.ts` 的 `DEFAULT_BUDGET` | 已有环境不自动跟随，线上在策略中心「预算」页改 |
 | 改首页门槛、价值分、自动采纳等阈值 | `packages/shared/src/index.ts` 里的常量 | 随发版生效，策略中心改不了；同时改引用它的设计文档 |

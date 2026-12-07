@@ -2,7 +2,7 @@
 // 2026-11-17 起 Reddit 的公开 RSS 全部 404，帖子与评论都只能走数据服务商。按次计费（一次约 25 条，约 $0.0004；ScrapeCreators 约 $0.0019），
 // 带赞数与评论数，所以评论可以按互动挑帖子。
 import { Injectable } from '@nestjs/common';
-import type { Source } from '@medo-radar/shared';
+import { DATASET_DAILY_BUDGET_KEY, type Source } from '@medo-radar/shared';
 import { esc, newRunId } from '../common/util';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { fromRedditComment, fromRedditPost, redditCommentsFrom, redditPostsFrom } from '../mentions/normalize';
@@ -50,8 +50,9 @@ export class RedditService {
     const own = (await this.strategy.ownProduct())?.name ?? '';
     const spent = await this.store.monthSpend();
     const cap = Number(b.monthly_cap_usd || 0);
-    const dayCap = Number(b.glasser_daily_usd || 0);
-    return { stop: spent >= Number(b.competitor_stop_usd) || (cap > 0 && spent >= cap), dayCap, daySpent: dayCap > 0 ? await this.store.daySpend('glasser', own) : 0, own };
+    const dayCap = Number(b[DATASET_DAILY_BUDGET_KEY.product_intel] || 0);
+    const stop = (await this.store.monthSpend({ dataset: 'product_intel' })) >= Number(b.competitor_stop_usd) || (cap > 0 && spent >= cap);
+    return { stop, dayCap, daySpent: dayCap > 0 ? await this.store.daySpend('glasser', 'product_intel', own) : 0, own };
   }
 
   /** 社区最新帖与关键词搜索：每个源一次请求，只收近 POST_MAX_AGE_DAYS 天、库里还没有的，最多 cap 条。 */
@@ -72,12 +73,12 @@ export class RedditService {
         const have = await this.store.existingKeys('reddit', recent.map((m) => m.external_id));
         const fresh = recent.filter((m) => !have.has(m.external_id)).sort((a, b) => b.published_at.getTime() - a.published_at.getTime()).slice(0, s.cap || POSTS_NEW_PER_RUN);
         const [, nw] = await this.store.upsertMentions(fresh);
-        await this.store.recordUsage('glasser', 'reddit_posts', s.product, posts.length, nw, `${run}:${s.id}`, r.charge, s.id);
+        await this.store.recordUsage({ provider: 'glasser', source: 'reddit_posts', brand: s.product, records: posts.length, newRecords: nw, runId: `${run}:${s.id}`, costUsd: r.charge, sourceId: s.id, dataset: s.dataset });
         if (!isOwn) g.daySpent += r.charge;
         res.sources[s.id] = { got: posts.length, new: nw, via: r.step.provider };
       } catch (e) {
         const charge = e instanceof ChainError ? e.charge : 0;
-        if (charge > 0) { await this.store.recordUsage('glasser', 'reddit_posts', s.product, 0, 0, `${run}:${s.id}`, charge, s.id); g.daySpent += charge; }
+        if (charge > 0) { await this.store.recordUsage({ provider: 'glasser', source: 'reddit_posts', brand: s.product, records: 0, newRecords: 0, runId: `${run}:${s.id}`, costUsd: charge, sourceId: s.id, dataset: s.dataset }); g.daySpent += charge; }
         res.sources[s.id] = { error: (e as Error).message.slice(0, 200) }; res.failed = (res.failed ?? 0) + 1;
       }
     }
@@ -96,7 +97,7 @@ export class RedditService {
     if (g.stop) return { posts: 0, skipped: 'budget' };
     const d = this.store.d;
     const subs = new Set<string>();
-    for (const s of await this.strategy.sources()) if (s.type === 'reddit_subreddit' && s.product) subs.add(sub(s.params.subreddit).toLowerCase());
+    for (const s of await this.strategy.sources('product_intel')) if (s.type === 'reddit_subreddit' && s.product) subs.add(sub(s.params.subreddit).toLowerCase());
     const subsSql = [...subs].sort().map((x) => `'${esc(x)}'`).join(',') || "''";
     const rows = await this.store.db.query<{ external_id: string; url: string; community: string; brand_hint: string; source_id: string }>(`
       SELECT m.external_id AS external_id, m.url AS url, m.community AS community, m.brand_hint AS brand_hint, m.source_id AS source_id, m.metrics['comments'] AS c
@@ -117,13 +118,13 @@ export class RedditService {
         const data = out.step.provider === 'anyapi' ? unwrap(out.run.output) : ((out.run.output ?? {}) as Record<string, any>);
         const ms: Mention[] = redditCommentsFrom(data, r.external_id).map((c) => fromRedditComment(c, r.community, r.brand_hint, run, r.source_id));
         const [got, nw] = await this.store.upsertMentions(ms);
-        await this.store.recordUsage('glasser', 'reddit_comments', r.brand_hint, got, nw, `${run}:${r.external_id}`, out.charge, r.source_id);
+        await this.store.recordUsage({ provider: 'glasser', source: 'reddit_comments', brand: r.brand_hint, records: got, newRecords: nw, runId: `${run}:${r.external_id}`, costUsd: out.charge, sourceId: r.source_id, dataset: 'product_intel' });
         await this.store.setState('reddit_comments_done', r.external_id, { via: out.step.provider, comments: got });
         g.daySpent += out.charge; res.cost += out.charge;
         res.posts++; res.got += got; res.new += nw;
       } catch (e) {
         const charge = e instanceof ChainError ? e.charge : 0;
-        if (charge > 0) { await this.store.recordUsage('glasser', 'reddit_comments', r.brand_hint, 0, 0, `${run}:${r.external_id}`, charge, r.source_id); g.daySpent += charge; }
+        if (charge > 0) { await this.store.recordUsage({ provider: 'glasser', source: 'reddit_comments', brand: r.brand_hint, records: 0, newRecords: 0, runId: `${run}:${r.external_id}`, costUsd: charge, sourceId: r.source_id, dataset: 'product_intel' }); g.daySpent += charge; }
         res.failed = (res.failed ?? 0) + 1; res.last_error = (e as Error).message.slice(0, 200);
       }
     }

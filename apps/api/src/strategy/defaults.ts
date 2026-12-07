@@ -127,7 +127,7 @@ export const AMBIGUOUS_NAMES = new Set(['today', 'instinct', 'poke', 'hark', 'am
 // 这一段的 id 由位置计数器生成，往中间插一条会让后续 id 整体错位，只能往末尾加；新增的源写到下面的 V4_SOURCES（id 由类型 + 关键参数生成）。
 let n = 0;
 const S = (type: SourceType, name: string, params: Record<string, string>, product = '', cap = 0, schedule: 'hourly' | 'daily' = 'daily'): Source =>
-  ({ id: `${type}-${String(++n).padStart(3, '0')}`, type, name, enabled: true, params, product, cap, schedule, note: '', added_by: 'system', added_at: '2026-09-17' });
+  ({ id: `${type}-${String(++n).padStart(3, '0')}`, type, name, enabled: true, dataset: 'product_intel', params, product, cap, schedule, note: '', added_by: 'system', added_at: '2026-09-17' });
 
 export const DEFAULT_SOURCES: Source[] = [
   // X：MeDo 每小时全抓；竞品与领域话题每天取最新 cap 条（X 不支持按互动过滤）
@@ -174,7 +174,7 @@ export const DEFAULT_SOURCES: Source[] = [
 // 地址与账号都在 2026-10-09 从线上集群试抓过：订阅源与页面返回 200 且有条目，X 官号能取到近 12 天的帖子。
 const slug = (s: string) => s.toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
 const N = (type: SourceType, key: string, name: string, params: Record<string, string>, product = ''): Source =>
-  ({ id: `${type}-${slug(key)}`, type, name, enabled: true, params, product, cap: 0, schedule: 'daily', note: '', added_by: 'system', added_at: '2026-10-09' });
+  ({ id: `${type}-${slug(key)}`, type, name, enabled: true, dataset: 'product_intel', params, product, cap: 0, schedule: 'daily', note: '', added_by: 'system', added_at: '2026-10-09' });
 const feed = (url: string, product = '', name = '') => N('feed', url, name || url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '').slice(0, 100), { url }, product);
 /** 有产品归属的官方博客订阅源：记成更新页类型，打标时算官方来源（订阅源类型的官方内容会被当成用户说法降权）。 */
 const blog = (url: string, product: string) => N('changelog', url, url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '').slice(0, 100), { url }, product);
@@ -214,7 +214,7 @@ export const BLOGGERS: { handle: string; name: string; group: '中文博主' | '
 ];
 /** id 以 x_blogger- 开头：打标按 id 前缀认官方来源（x_account-），博主不能落进去。 */
 export const BLOGGER_SOURCES: Source[] = BLOGGERS.map((b) => ({
-  id: `${BLOGGER_ID_PREFIX}${slug(b.handle)}`, type: 'x_account', name: `X 博主 @${b.handle}（${b.name}）`, enabled: true,
+  id: `${BLOGGER_ID_PREFIX}${slug(b.handle)}`, type: 'x_account', name: `X 博主 @${b.handle}（${b.name}）`, enabled: true, dataset: 'product_intel',
   params: { handle: b.handle, kind: 'blogger', display: b.name, group: b.group }, product: '', cap: 15, schedule: 'daily', note: b.about, added_by: 'system', added_at: '2026-11-18',
 }));
 

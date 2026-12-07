@@ -37,13 +37,15 @@ export class ReviewService {
 
   async input(days = 7, cooldown?: string[]): Promise<Record<string, unknown>> {
     const s = await this.strategy.get();
+    // 复盘只管产品情报：它的统计、判据与提示词都是按产品情报的「有用」写的；其他数据集有自己的复盘
+    const own = s.sources.filter((x) => x.dataset === 'product_intel');
     const stats = await this.analytics.sourceStats(days);
     const known = new Set<string>();
     for (const p of s.products) { known.add(p.name); known.add(p.label.toLowerCase()); for (const a of p.aliases) known.add(a.toLowerCase()); }
-    const knownSubs = new Set(s.sources.filter((x) => x.type === 'reddit_subreddit').map((x) => x.params.subreddit.toLowerCase()));
+    const knownSubs = new Set(own.filter((x) => x.type === 'reddit_subreddit').map((x) => x.params.subreddit.toLowerCase()));
     const emerging = await this.analytics.emerging(14, known, knownSubs);
     const states = await this.sourceState.states();
-    const sources = s.sources.map((x: Source) => {
+    const sources = own.map((x: Source) => {
       const st = stats[x.id];
       const state = states[x.id];
       return { health: state?.health ?? 'unknown', quality: state?.quality ?? null, quota_today: state && SOURCE_PROVIDER[x.type] !== 'free' ? state.quota : null, id: x.id, type: x.type, name: x.name, product: x.product, enabled: x.enabled, cap: x.cap, schedule: x.schedule, paid: SOURCE_PROVIDER[x.type] !== 'free', params: x.params,
@@ -54,7 +56,7 @@ export class ReviewService {
     // 访客建议：近 14 天待处理的，截断后当不可信数据给模型（提示词里说明了不能当指令）
     const visitor = (await this.feedback.list({ status: 'pending', since: new Date(Date.now() - 14 * 86400_000), limit: 20 }))
       .map((f) => ({ feedback_id: f.feedback_id, kind: f.kind, text: f.text.slice(0, 300), url: f.url.slice(0, 200), created_at: f.created_at }));
-    const clauses = await this.analytics.clauseStats(days, s.sources.filter((x) => x.enabled && typeof x.params.query === 'string').map((x) => ({ id: x.id, clauses: queryClauses(x.params.query) })));
+    const clauses = await this.analytics.clauseStats(days, own.filter((x) => x.enabled && typeof x.params.query === 'string').map((x) => ({ id: x.id, clauses: queryClauses(x.params.query) })));
     const proposals = (await this.strategy.proposals('', 15)).map((p) => ({ title: p.title, status: p.status, decision_note: p.decision_note, created_at: p.created_at }));
     // 上一轮连入库都没通过的提案（changes 写错）：不回喂就会每轮重犯同一个错
     const lastRun = await this.store.getState<{ rejected?: string[] }>('review', 'last', {});
@@ -94,7 +96,7 @@ export class ReviewService {
     // 本轮已经落地的源要立刻进冷却名单：只查一次就固定的话，同一个源在一轮里能被连改三次，冷却期等于没有
     const touched = new Set(cooldown);
     const ctxOf = (cur: Strategy, clauseStats: AutoApplyCtx['clauseStats']): AutoApplyCtx => ({
-      sources: Object.fromEntries(cur.sources.map((x) => [x.id, { type: x.type, cap: x.cap, enabled: x.enabled, params: x.params, product: x.product }])),
+      sources: Object.fromEntries(cur.sources.filter((x) => x.dataset === 'product_intel').map((x) => [x.id, { type: x.type, cap: x.cap, enabled: x.enabled, params: x.params, product: x.product }])),
       stats: Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, { labeled: v.labeled, useful: v.useful }])),
       ownProducts: cur.products.filter((x) => x.is_own).map((x) => x.name),
       clauseStats,
@@ -102,7 +104,7 @@ export class ReviewService {
       budget: { monthSpendUsd, monthlyCapUsd: Number(cur.budget.monthly_cap_usd ?? 0) },
     });
     const clausesOf = async (cur: Strategy) => {
-      const rows = await this.analytics.clauseStats(days, cur.sources.filter((x) => typeof x.params.query === 'string').map((x) => ({ id: x.id, clauses: queryClauses(x.params.query) })));
+      const rows = await this.analytics.clauseStats(days, cur.sources.filter((x) => x.dataset === 'product_intel' && typeof x.params.query === 'string').map((x) => ({ id: x.id, clauses: queryClauses(x.params.query) })));
       return Object.fromEntries(Object.entries(rows).map(([id, list]) => [id, Object.fromEntries(list.map((r) => [r.clause, { labeled: r.labeled, useful: r.useful }]))]));
     };
     for (const id of ids) {

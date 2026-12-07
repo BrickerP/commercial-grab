@@ -34,7 +34,7 @@ beforeAll(async () => {
     label({ platform: 'x', external_id: '10', relevant: true, useful: false, brand: 'medo', sentiment: 'positive', signal_type: '口碑', impact: 4, module: '部署与域名', summary_zh: '用户夸 MeDo 上线了自定义域名', model: 'm', prompt_version: PROMPT_VERSION }),
     label({ platform: 'reddit', external_id: 'r1', relevant: true, useful: true, why_useful: '具体故障', brand: 'lovable', products: ['lovable'], sentiment: 'negative', signal_type: '卡点', topic: '部署后页面白屏', impact: 6, module: '部署与域名', summary_zh: 'Lovable 部署后白屏', quote: 'deploy fails with white screen', quote_zh: '部署失败白屏', model: 'm', prompt_version: PROMPT_VERSION }),
   ]);
-  await store.recordUsage('glasser', 'reddit_posts', 'lovable', 100, 90, 'run', 0.15, 'reddit_subreddit-023');
+  await store.recordUsage({ provider: 'glasser', source: 'reddit_posts', brand: 'lovable', records: 100, newRecords: 90, runId: 'run', costUsd: 0.15, sourceId: 'reddit_subreddit-023', dataset: 'product_intel' });
 });
 afterAll(async () => { await app.get(ClickHouseService).command(`DROP DATABASE IF EXISTS ${DB}`); await app.close(); });
 const srv = () => app.getHttpServer();

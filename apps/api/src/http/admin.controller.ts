@@ -57,7 +57,7 @@ export class AdminController {
     try { return await this.strategy.preview(Array.isArray(body?.changes) ? body.changes : []); } catch (e) { throw new BadRequestException((e as Error).message); }
   }
   @Post('source-test') @HttpCode(200) @UseGuards(AdminSessionGuard)
-  async sourceTest(@Body(new ZodPipe(SourceTestSchema)) body: { source: { type: Source['type']; params: Record<string, string>; cap: number } }) {
+  async sourceTest(@Body(new ZodPipe(SourceTestSchema)) body: { source: { type: Source['type']; dataset: Source['dataset']; params: Record<string, string>; cap: number } }) {
     const s: Source = { id: 'test', name: 'test', enabled: true, product: '', schedule: 'daily', note: '', added_by: '', added_at: '', ...body.source };
     try {
       const items = await this.pipeline.sampleSource(s, body.source.cap);

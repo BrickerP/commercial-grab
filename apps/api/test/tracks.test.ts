@@ -130,6 +130,23 @@ describe('赛道改版', () => {
     expect((await strategy.versions(1))[0].reason).toContain('补齐出厂名单');
   });
 
+  test('数据集：早于数据集的策略快照读出来全是产品情报；同一个账号在两个数据集里是两个源', async () => {
+    const cur = await strategy.get();
+    // 模拟线上的旧快照：信息源上没有 dataset 字段
+    const legacy = { ...cur, sources: cur.sources.map(({ dataset: _drop, ...rest }) => rest) };
+    const v = Number((await strategy.versions(1))[0].version) + 1;
+    await store.db.insert('strategy_versions', [{ version: v, created_by: 'u', reason: '旧快照', changed_keys: ['sources'], snapshot: JSON.stringify(legacy), created_at: new Date() }]);
+    (strategy as unknown as { cache?: unknown }).cache = undefined;
+    const read = await strategy.get();
+    expect(read.sources.length).toBe(cur.sources.length);
+    expect(read.sources.every((s) => s.dataset === 'product_intel')).toBe(true);
+    // 营销里加一个和产品情报官号同名的账号：补齐出厂名单不把它当成产品情报已有的那个
+    const off = V4_SOURCES.find((s) => s.type === 'x_account' && s.params.handle === 'cognition')!;
+    expect(sourceKey({ ...off, dataset: 'marketing_ugc' })).not.toBe(sourceKey(off));
+    await strategy.setMany({ sources: [...read.sources.filter((s) => sourceKey(s) !== sourceKey(off)), { ...off, id: 'mkt-cognition', dataset: 'marketing_ugc' }] }, 'u', '营销也看 cognition');
+    expect((await strategy.seedDefaults('u', [off], false)).sources).toEqual([off.id]);
+  });
+
   test('启动时的自动补齐每个批次只做一次：之后人删掉的不会被加回来', async () => {
     const pipeline = mod.get(PipelineService);
     const cur = await strategy.get();

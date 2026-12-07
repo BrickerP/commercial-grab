@@ -2,7 +2,7 @@
 // 提案（proposals）：复盘 Agent 或人提出的改动，批准时通过 applyChanges 落成新版本。
 // Agent 只能自己批准 autoApplyRule 认下的几类低风险改动（见 review.service），其余一律等人批。
 import { Inject, Injectable } from '@nestjs/common';
-import { TRACKS, TRACK_LABEL, PROMPT_FILES, PROMPT_NAMES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type Change, type Product, type Proposal, type Source, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
+import { DATASET_IDS, TRACKS, TRACK_LABEL, PROMPT_FILES, PROMPT_NAMES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type DatasetId, type Change, type Product, type Proposal, type Source, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -20,6 +20,7 @@ export const ProductSchema = z.object({
 });
 export const SourceSchema = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,60}$/), type: z.enum(SOURCE_TYPES), name: z.string().min(1).max(120), enabled: z.boolean().default(true),
+  dataset: z.enum(DATASET_IDS).default('product_intel'),
   params: z.record(z.string(), z.string()).default({}), product: z.string().max(40).default(''), cap: z.number().int().min(0).max(1000).default(0),
   schedule: z.enum(['hourly', 'daily']).default('daily'), note: z.string().max(500).default(''), added_by: z.string().max(64).default(''), added_at: z.string().max(32).default(''),
 });
@@ -36,6 +37,11 @@ export function withTrackDefaults(products: Product[]): Product[] {
   });
 }
 
+/** 数据集是后加的字段：之前的策略快照里只有产品情报的源，读取时补上，不用改库也不用重存一版。 */
+export function withDatasetDefaults(sources: Source[]): Source[] {
+  return sources.map((s) => (s.dataset ? s : { ...s, dataset: 'product_intel' }));
+}
+
 /** 写入路径用：只给没写赛道的产品补出厂值；写了的原样交给 schema 校验（写错要报错，不能悄悄改成别的）。 */
 function fillTrack<T>(p: T): T {
   if (!p || typeof p !== 'object' || (p as { track?: unknown }).track) return p;
@@ -46,13 +52,15 @@ function fillTrack<T>(p: T): T {
  * 判断两个信息源是不是同一个：类型 + 规范化后的关键参数。
  * 采集器对写法是宽容的（@handle、r/社区、带不带 www 都认），所以这里也要抹平，否则同一个账号会被当成两个源各抓一遍。
  * 订阅源与更新页按地址比，不分类型：同一个地址登记成两种类型会各入库一份。
+ * 不同数据集里的同一个账号是两个源：产品情报看 Lovable 官号发了什么功能，营销看它哪条帖子起量，各抓各判。
  */
 export function sourceKey(s: Source): string {
   const v = (k: string) => String(s.params[k] ?? '').trim().toLowerCase();
-  if (s.type === 'x_account') return `x_account|${v('handle').replace(/^@/, '')}`;
-  if (s.type === 'reddit_subreddit') return `reddit_subreddit|${v('subreddit').replace(/^\/?r\//, '')}`;
-  if (s.type === 'feed' || s.type === 'changelog') return `url|${v('url').replace(/^https?:\/\/(www\.)?/, '').replace(/\/+$/, '')}`;
-  return `${s.type}|${Object.keys(s.params).sort().map((k) => v(k)).join('|')}`;
+  const ds = s.dataset;
+  if (s.type === 'x_account') return `${ds}|x_account|${v('handle').replace(/^@/, '')}`;
+  if (s.type === 'reddit_subreddit') return `${ds}|reddit_subreddit|${v('subreddit').replace(/^\/?r\//, '')}`;
+  if (s.type === 'feed' || s.type === 'changelog') return `${ds}|url|${v('url').replace(/^https?:\/\/(www\.)?/, '').replace(/\/+$/, '')}`;
+  return `${ds}|${s.type}|${Object.keys(s.params).sort().map((k) => v(k)).join('|')}`;
 }
 
 export function validateSource(s: Source): string | null {
@@ -85,13 +93,14 @@ export class StrategyService {
       await this.initOnce;
       return s;
     }
-    const s: Strategy = { products: withTrackDefaults(got.products), sources: got.sources, budget: knownBudget(got.budget), prompts: got.prompts ?? {} };
+    const s: Strategy = { products: withTrackDefaults(got.products), sources: withDatasetDefaults(got.sources), budget: knownBudget(got.budget), prompts: got.prompts ?? {} };
     this.cache = { at: Date.now(), s };
     return s;
   }
   async products(enabledOnly = true): Promise<Product[]> { const p = (await this.get()).products; return enabledOnly ? p.filter((x) => x.enabled) : p; }
-  async sources(enabledOnly = true, schedule?: 'hourly' | 'daily'): Promise<Source[]> {
-    let s = (await this.get()).sources;
+  /** 某个数据集的信息源。必须指明数据集：各数据集的源由各自的流水线采集，混在一起会把营销的源抓进产品情报的表。 */
+  async sources(dataset: DatasetId, enabledOnly = true, schedule?: 'hourly' | 'daily'): Promise<Source[]> {
+    let s = (await this.get()).sources.filter((x) => x.dataset === dataset);
     if (enabledOnly) s = s.filter((x) => x.enabled);
     if (schedule) s = s.filter((x) => (x.schedule || 'daily') === schedule);
     return s;

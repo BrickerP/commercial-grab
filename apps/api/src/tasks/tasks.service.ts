@@ -1,7 +1,7 @@
 // 任务记录：每次采集 / 打标 / 归并 / 简报 / 复盘一行 tasks，跑的时候 status=running，结束回填输出、耗时、费用与 token。
 // 同类任务不并行（进程内锁；线上单副本 Recreate，够用）。
 import { Injectable } from '@nestjs/common';
-import type { Task } from '@medo-radar/shared';
+import { TASK_DATASET, type Task, type TaskKind } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { chDate, esc, newRunId } from '../common/util';
 import { StoreService } from '../mentions/store.service';
@@ -17,6 +17,12 @@ export function withWarnings(output: unknown, s: RunState): unknown {
   const warnings = [...new Set(s.calls.filter((c) => c.warnings).map((c) => `${c.task}: ${c.warnings}`))].slice(0, 5);
   if (!warnings.length || !output || typeof output !== 'object' || Array.isArray(output)) return output;
   return { ...(output as Record<string, unknown>), llm_warnings: warnings };
+}
+
+/** 一轮任务的模型费用记一行 usage，记到任务所属的数据集。 */
+function llmUsage(kind: string, s: RunState) {
+  return { provider: 'llm', source: kind, brand: '', records: s.llm_calls, newRecords: 0, runId: s.runId, costUsd: s.llm_cost_usd,
+    tokens: [s.tokens_in, s.tokens_out] as [number, number], dataset: TASK_DATASET[kind as TaskKind] ?? '' };
 }
 
 @Injectable()
@@ -40,13 +46,13 @@ export class TasksService {
     const body = async () => {
       try {
         const output = await this.ctx.run(state, () => fn(state));
-        if (state.llm_calls) await this.store.recordUsage('llm', kind, '', state.llm_calls, 0, state.runId, state.llm_cost_usd, '', [state.tokens_in, state.tokens_out]);
+        if (state.llm_calls) await this.store.recordUsage(llmUsage(kind, state));
         await this.writeCalls(state);
         await this.write(state, 'done', trigger, input, withWarnings(output, state), '', started, new Date());
         return { run_id: state.runId, output, cost_usd: state.cost_usd, ms: Date.now() - started.getTime() };
       } catch (e) {
         const msg = `${(e as Error).name}: ${String((e as Error).message).slice(0, 1000)}`;
-        if (state.llm_calls) await this.store.recordUsage('llm', kind, '', state.llm_calls, 0, state.runId, state.llm_cost_usd, '', [state.tokens_in, state.tokens_out]).catch(() => undefined);
+        if (state.llm_calls) await this.store.recordUsage(llmUsage(kind, state)).catch(() => undefined);
         await this.writeCalls(state).catch(() => undefined);
         await this.write(state, 'failed', trigger, input, null, msg, started, new Date()).catch(() => undefined);
         throw e;

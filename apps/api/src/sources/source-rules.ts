@@ -46,7 +46,10 @@ export const SLOW_STOP_DAYS = 14;
 export const MAX_CADENCE_DAYS = 6;
 
 export type PaidSource = {
-  id: string; provider: string; own: boolean; unitPrice: number;
+  id: string;
+  /** 预算池：同一个池的源分同一份日预算。每个数据集一个池，各数据集的付费采集互不挤占 */
+  pool: string;
+  own: boolean; unitPrice: number;
   /** 一次请求最少要付几条的钱：Glasser 按页计费，额度不能比一页小 —— 小了就是付一页的钱只留几条。 */
   minBatch: number;
   /**
@@ -71,16 +74,17 @@ const median = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); retu
  * 预算不够时所有源按同一比例缩：缩完不足一次最小请求量的，改成隔几天抓一次（每次抓最小量），而不是让成本最低的源把预算拿光 ——
  * 拿不到额度的源就没有新样本，排名永远翻不了身。成本长期高于同类 3 倍的源先降频、再停抓。
  * 自家产品的源不限量、不占预算名额（预算只约束竞品与领域）。
+ * dailyBudget 按预算池给（池 → 当日美元），池里没配预算等于 0。
  */
 export function allocate(sources: PaidSource[], dailyBudget: Record<string, number>, today: string): Record<string, Allocation> {
   const out: Record<string, Allocation> = {};
-  const providers = [...new Set(sources.map((s) => s.provider))];
-  for (const provider of providers) {
-    const list = sources.filter((s) => s.provider === provider);
+  const pools = [...new Set(sources.map((s) => s.pool))];
+  for (const pool of pools) {
+    const list = sources.filter((s) => s.pool === pool);
     const cpu = (s: PaidSource): number | undefined => (s.labeled >= COST_MIN_LABELED ? (s.useful > 0 ? s.cost / s.useful : Infinity) : undefined);
     const known = list.filter((s) => !s.own && !s.pinned).map(cpu).filter((x): x is number => x !== undefined && Number.isFinite(x));
     const mid = median(known);
-    const budget = Math.max(0, Number(dailyBudget[provider] ?? 0));
+    const budget = Math.max(0, Number(dailyBudget[pool] ?? 0));
     const rest: { s: PaidSource; a: Allocation; want: number }[] = [];
     for (const s of list) {
       if (s.own) { out[s.id] = { quota: -1, cadence_days: 1, slow_since: '', note: '自家产品不限量' }; continue; }

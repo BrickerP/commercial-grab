@@ -133,7 +133,7 @@ export function openApiSpec(): Record<string, unknown> {
     openapi: '3.1.0',
     info: {
       title: 'MeDo 雷达数据 API', version: '1.0.0',
-      description: `MeDo 雷达的只读数据接口。数据集：${DATASETS.map((d) => `${d.id}（${d.name}）`).join('、')}。所有时间都是 UTC。`,
+      description: `MeDo 雷达的只读数据接口。数据集：${DATASETS.filter((d) => d.open).map((d) => `${d.id}（${d.name}）`).join('、')}。所有时间都是 UTC。`,
     },
     servers: [{ url: 'https://radar-api.dev.medo.dev', description: '公网，必须带 Key' }, { url: 'https://radar.dev.medo.dev', description: '办公网，读接口可匿名' }],
     tags: ['基础', '内容', '话题', '产品', '报告', 'SQL'].map((name) => ({ name })),

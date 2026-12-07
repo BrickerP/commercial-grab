@@ -2,7 +2,7 @@
 // 采集时读它决定「这一轮抓不抓、付费源抓多少条」。定义在策略里，这里不改策略 —— 唯一的例外是
 // 把长期没有产出的免费源停掉（一次策略改动，可回滚），省下打标的钱。
 import { Injectable, Logger } from '@nestjs/common';
-import { SOURCE_PROVIDER, isBloggerSource, type Change, type Source, type SourceHealth, type SourceState } from '@medo-radar/shared';
+import { DATASET_DAILY_BUDGET_KEY, DATASET_IDS, SOURCE_PROVIDER, isBloggerSource, type Change, type Source, type SourceHealth, type SourceState } from '@medo-radar/shared';
 import { AnalyticsService, sourceOutcomes } from '../analytics/analytics.service';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { StoreService } from '../mentions/store.service';
@@ -109,10 +109,12 @@ export class SourceStateService {
     });
 
     const paid: PaidSource[] = base.filter((b) => b.src.enabled && SOURCE_PROVIDER[b.src.type] !== 'free').map((b) => ({
-      id: b.src.id, provider: SOURCE_PROVIDER[b.src.type], own: Boolean(b.src.product) && own.has(b.src.product), unitPrice, minBatch: MIN_BATCH,
+      id: b.src.id, pool: b.src.dataset, own: Boolean(b.src.product) && own.has(b.src.product), unitPrice, minBatch: MIN_BATCH,
       itemsPerDay: b.itemsPerDay, labeled: b.st?.labeled ?? 0, useful: b.st?.useful ?? 0, cost: b.st?.cost ?? 0, manualCap: b.src.cap, failed: b.health === 'failed', pinned: isBloggerSource(b.src), slowSince: prev[b.src.id]?.slow_since || undefined,
     }));
-    const alloc = allocate(paid, { glasser: Number(s.budget.glasser_daily_usd ?? 0) }, now.toISOString().slice(0, 10));
+    // 每个数据集一份日预算，各分各的：营销加源不会挤掉产品情报的额度
+    const daily = Object.fromEntries(DATASET_IDS.map((ds) => [ds, Number(s.budget[DATASET_DAILY_BUDGET_KEY[ds]] ?? 0)]));
+    const alloc = allocate(paid, daily, now.toISOString().slice(0, 10));
 
     const rows = base.map((b) => {
       const a = alloc[b.src.id];
@@ -124,7 +126,8 @@ export class SourceStateService {
     if (rows.length) await this.db.insert('source_stats', rows);
     this.cache = undefined;
 
-    const muted = await this.muteLowValue(base.filter((b) => b.src.enabled && SOURCE_PROVIDER[b.src.type] === 'free' && !(b.src.product && own.has(b.src.product)) && b.src.type !== 'changelog').map((b) => b.src), now);
+    // 停低产出免费源看的是产品情报口径的「有用」（labels 表），只对产品情报的源做
+    const muted = await this.muteLowValue(base.filter((b) => b.src.dataset === 'product_intel' && b.src.enabled && SOURCE_PROVIDER[b.src.type] === 'free' && !(b.src.product && own.has(b.src.product)) && b.src.type !== 'changelog').map((b) => b.src), now);
     const count = (h: SourceHealth) => rows.filter((r) => r.health === h).length;
     const paidRows = rows.filter((r) => alloc[r.source_id]);
     return { sources: rows.length, healthy: count('healthy'), degraded: count('degraded'), failed: count('failed'), unknown: count('unknown'),

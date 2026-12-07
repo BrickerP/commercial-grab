@@ -101,7 +101,7 @@ export class PublicController {
     const own = s.products.find((p) => p.is_own)?.name ?? '';
     // 访客只看健康与质量：报错原文、花费、额度和额度说明（里面有预算信息）只给管理员
     return { source_states: admin ? states : Object.fromEntries(Object.entries(states).map(([k, v]) => [k, { ...v, cost_usd: 0, last_error: '', quota: -1, cadence_days: 1, slow_since: '', note: '' }])),
-      day_spend: admin ? { glasser: Math.round((await this.store.daySpend('glasser', own)) * 1000) / 1000 } : null,
+      day_spend: admin ? { glasser: Math.round((await this.store.daySpend('glasser', 'product_intel', own)) * 1000) / 1000 } : null,   // 页面上对照的是产品情报的日预算
       glasser_balance: admin ? await this.glasser.balance() : null,
       products: s.products, sources: s.sources, budget: admin ? s.budget : {}, prompts: await this.strategy.promptsView(), signal_types: SIGNAL_TYPES, prompt_version: PROMPT_VERSION,
       versions: (await this.strategy.versions(30)).map((v) => (admin ? v : { ...v, created_by: maskActor(v.created_by) })), source_stats: admin ? stats : Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, { ...v, cost: 0, cost_per_useful: undefined, last_error: v.last_error ? '（报错原文只对管理员显示）' : '' }])),

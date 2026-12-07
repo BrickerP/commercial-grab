@@ -95,7 +95,7 @@ describe('采集（库）', () => {
   let store: StoreService, strategy: StrategyService;
   beforeAll(async () => { mod = await coreModule('radar_test_glasser'); store = mod.get(StoreService); strategy = mod.get(StrategyService); });
   afterAll(async () => { await mod.close(); });
-  const byName = async (name: string) => (await strategy.sources(false)).find((s) => s.name === name)!;
+  const byName = async (name: string) => (await strategy.sources('product_intel', false)).find((s) => s.name === name)!;
 
   test('X 搜索：从最新一页往回翻，翻到游标就停；费用按实收记；竞品搜索不要回复', async () => {
     const x = mod.get(XService);
@@ -188,16 +188,42 @@ describe('采集（库）', () => {
     expect(Number(rows[0].cost_usd)).toBeCloseTo(0.0004, 6);
   });
 
+  test('别的数据集今天花得再多，也不占产品情报的当日预算', async () => {
+    const x = mod.get(XService);
+    const src = await byName('X · Lovable 提及');
+    await store.recordUsage({ provider: 'glasser', source: 'tiktok_search', brand: '', records: 0, newRecords: 0, runId: 'mkt-fill-day', costUsd: Number(DEFAULT_BUDGET.glasser_daily_usd) + 5, dataset: 'marketing_ugc' });
+    const r = await x.runSources([src], new FakeGlasser(() => anyapi({ items: [] }))) as any;
+    expect(r.sources[src.id]).toMatchObject({ got: 0 });
+  });
+
   test('今天竞品的 Glasser 花费到了当日预算：只跑自家产品的源（放在最后，后面的用例不受影响）', async () => {
     const x = mod.get(XService);
     const src = await byName('X · Lovable 提及');
-    await store.recordUsage('glasser', 'x_search', 'lovable', 0, 0, 'fill-day', Number(DEFAULT_BUDGET.glasser_daily_usd) + 0.1, src.id);
-    const own = (await strategy.sources()).find((s) => s.type === 'x_search' && s.product === 'medo')!;
+    await store.recordUsage({ provider: 'glasser', source: 'x_search', brand: 'lovable', records: 0, newRecords: 0, runId: 'fill-day', costUsd: Number(DEFAULT_BUDGET.glasser_daily_usd) + 0.1, sourceId: src.id, dataset: 'product_intel' });
+    const own = (await strategy.sources('product_intel')).find((s) => s.type === 'x_search' && s.product === 'medo')!;
     const r3 = await x.runSources([src, own], new FakeGlasser(() => anyapi({ items: [] }))) as any;
     expect(r3.sources[src.id]).toBe('skipped: daily budget');
     expect(r3.sources[own.id]).toMatchObject({ got: 0 });
     const r4 = await mod.get(RedditService).runPosts([await byName('r/lovable')], new FakeGlasser(() => anyapi({ posts: [] }))) as any;
     expect(Object.values(r4.sources)[0]).toBe('skipped: daily budget');
+  });
+
+  test('月度闸门：别的数据集花过 competitor_stop_usd 不停产品情报；全平台合计到 monthly_cap_usd 才停（放在最后：会把本月花费推过上限）', async () => {
+    const x = mod.get(XService);
+    const src = await byName('X · Lovable 提及');
+    // 前面的用例已经记过花费，闸门按当前花费现设：产品情报离停抓线还差 1，全平台离总闸还差 5
+    const piSpent = await store.monthSpend({ dataset: 'product_intel' });
+    const total = await store.monthSpend();
+    await strategy.set('budget', { ...(await strategy.budget()), competitor_stop_usd: piSpent + 1, monthly_cap_usd: total + 5 }, 'test');
+    const mkt = (runId: string, costUsd: number) => store.recordUsage({ provider: 'glasser', source: 'tiktok_search', brand: '', records: 0, newRecords: 0, runId, costUsd, dataset: 'marketing_ugc' });
+    // 营销花 2：全平台合计已超过产品情报的停抓线，但产品情报自己没到，不停
+    await mkt('mkt-month-1', 2);
+    expect(((await x.runSources([src], new FakeGlasser(() => anyapi({ items: [] })))) as any).competitors_stopped).toBe(false);
+    // 营销再花 4：全平台合计过了总闸，产品情报的竞品采集也停
+    await mkt('mkt-month-2', 4);
+    const r = await x.runSources([src], new FakeGlasser(() => anyapi({ items: [] }))) as any;
+    expect(r.competitors_stopped).toBe(true);
+    expect(r.sources[src.id]).toBe('skipped: budget');
   });
 
   test('预算只认现在有的项：旧服务商的键不再出现，也不许写进来', async () => {

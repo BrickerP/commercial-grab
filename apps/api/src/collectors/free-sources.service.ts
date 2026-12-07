@@ -205,7 +205,7 @@ export class FreeSourcesService {
       try {
         const ms = (await this.hnHits(s.params.query, f)).map((h) => ({ ...fromHn(h, s.product, s.params.query, run), source_id: s.id }));
         const [got, nw] = await this.store.upsertMentions(ms);
-        await this.store.recordUsage('free', 'hn', s.product, got, nw, `${run}:${s.id}`, 0, s.id);
+        await this.store.recordUsage({ provider: 'free', source: 'hn', brand: s.product, records: got, newRecords: nw, runId: `${run}:${s.id}`, costUsd: 0, sourceId: s.id, dataset: s.dataset });
         res.sources[s.id] = { got, new: nw };
       } catch (e) { res.sources[s.id] = { error: (e as Error).message.slice(0, 200) }; res.failed = (res.failed ?? 0) + 1; }
     }
@@ -224,7 +224,7 @@ export class FreeSourcesService {
       if (words.some((w) => blob.includes(w))) ms.push({ ...fromFeedEntry(e, 'producthunt', '', '', 'longform', run, 'producthunt'), source_id: source.id });
     }
     const [got, nw] = await this.store.upsertMentions(ms);
-    await this.store.recordUsage('free', 'producthunt', '', got, nw, `${run}:${source.id}`, 0, source.id);
+    await this.store.recordUsage({ provider: 'free', source: 'producthunt', brand: '', records: got, newRecords: nw, runId: `${run}:${source.id}`, costUsd: 0, sourceId: source.id, dataset: source.dataset });
     return { run, got, new: nw };
   }
 
@@ -262,7 +262,7 @@ export class FreeSourcesService {
         const prev = await this.store.getState<PageState | null>('page_seen', s.params.url, null);
         const page = await this.fetchPage(s, f, prev);
         if (!page) {
-          await this.store.recordUsage('free', s.type, s.product, 0, 0, `${run}:${s.id}`, 0, s.id);   // 记一行 0：信源状态靠它知道这个源最近成功跑过
+          await this.store.recordUsage({ provider: 'free', source: s.type, brand: s.product, records: 0, newRecords: 0, runId: `${run}:${s.id}`, costUsd: 0, sourceId: s.id, dataset: s.dataset });   // 记一行 0：信源状态靠它知道这个源最近成功跑过
           res.sources[s.id] = { entries: 0, new: 0, not_modified: true };
           continue;
         }
@@ -276,7 +276,7 @@ export class FreeSourcesService {
         const usable = entries.filter((e) => !isReleaseNoise(String(e.title ?? '')));
         const fresh = prev ? usable.filter((e) => !prevIds.has(String(e.id)) && !tooOld(e)).slice(0, s.cap || PAGE_NEW_PER_RUN) : usable.filter((e) => (e.published || e.updated) && !tooOld(e)).slice(0, s.cap || 10);
         const [got, nw] = await this.store.upsertMentions(this.toMentions(s, fresh, run));
-        await this.store.recordUsage('free', s.type, s.product, got, nw, `${run}:${s.id}`, 0, s.id);
+        await this.store.recordUsage({ provider: 'free', source: s.type, brand: s.product, records: got, newRecords: nw, runId: `${run}:${s.id}`, costUsd: 0, sourceId: s.id, dataset: s.dataset });
         await this.store.setState('page_seen', s.params.url, { ids: [...new Set([...ids, ...prevIds])].sort().slice(-3000), etag: page.etag, modified: page.modified });
         res.sources[s.id] = { entries: entries.length, new: nw, baseline: !prev };
       } catch (e) { res.sources[s.id] = { error: String((e as Error).message ?? e).slice(0, 200) }; res.failed = (res.failed ?? 0) + 1; }

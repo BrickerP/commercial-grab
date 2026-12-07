@@ -75,15 +75,26 @@ describe('信源健康与质量', () => {
 });
 
 describe('预算分配器', () => {
-  const src = (id: string, o: Partial<PaidSource> = {}): PaidSource => ({ id, provider: 'glasser', own: false, unitPrice: 0.005, minBatch: 10, itemsPerDay: 10, labeled: 100, useful: 30, cost: 0.5, manualCap: 0, failed: false, ...o });
+  const src = (id: string, o: Partial<PaidSource> = {}): PaidSource => ({ id, pool: 'glasser', own: false, unitPrice: 0.005, minBatch: 10, itemsPerDay: 10, labeled: 100, useful: 30, cost: 0.5, manualCap: 0, failed: false, ...o });
   const today = '2026-10-12';
 
   test('额度跟着真实新增量走，能涨也能落；不低于一次请求的最小计费量', () => {
-    const a = allocate([src('busy', { itemsPerDay: 20 }), src('quiet', { itemsPerDay: 1 }), src('bd', { provider: 'other', unitPrice: 0.0015, minBatch: 5, itemsPerDay: 1 })], { glasser: 10, other: 10 }, today);
+    const a = allocate([src('busy', { itemsPerDay: 20 }), src('quiet', { itemsPerDay: 1 }), src('bd', { pool: 'other', unitPrice: 0.0015, minBatch: 5, itemsPerDay: 1 })], { glasser: 10, other: 10 }, today);
     expect(a.busy.quota).toBe(28);    // 20 × 1.3 + 2
     expect(a.quiet.quota).toBe(10);   // 想要 4 条，但 X 一页最少按 10 条计费
     expect(a.bd.quota).toBe(5);
     expect(a.busy.cadence_days).toBe(1);
+  });
+
+  test('每个数据集一个预算池：营销的源再多也不挤占产品情报的额度，没配预算的池分不到额度', () => {
+    const pi = [src('pi1'), src('pi2')];
+    const alone = allocate(pi, { product_intel: 10 }, today);
+    const mkt = Array.from({ length: 40 }, (_, i) => src(`mkt${i}`, { pool: 'marketing_ugc', itemsPerDay: 200 }));
+    const mixed = allocate([...pi, ...mkt], { product_intel: 10, marketing_ugc: 0.5 }, today);
+    expect(mixed.pi1).toEqual(alone.pi1);
+    expect(mixed.pi2).toEqual(alone.pi2);
+    expect(mixed.mkt0.quota).toBeLessThan(Math.ceil(200 * 1.3) + 2);   // 营销池自己预算不够，按自己的比例缩
+    expect(allocate(mkt.slice(0, 1), { product_intel: 10 }, today).mkt0.quota).toBe(0);
   });
 
   test('自家产品不限量、不占预算；失效的源不给额度', () => {
@@ -144,14 +155,14 @@ describe('预算分配器', () => {
   });
 
   test('两个计费方各用各的预算', () => {
-    const a = allocate([src('x1'), src('bd1', { provider: 'other', unitPrice: 0.0015, minBatch: 5 })], { glasser: 0, other: 1 }, today);
+    const a = allocate([src('x1'), src('bd1', { pool: 'other', unitPrice: 0.0015, minBatch: 5 })], { glasser: 0, other: 1 }, today);
     expect(a.x1.quota).toBe(0);
     expect(a.bd1.quota).toBe(15);
   });
 
   test('按条计费的官号按真实发帖量估花费：发帖少的不会因为探索额度把预算占满', () => {
     // 50 个官号每天只发 1 条、样本不足（额度 10）：按额度估要 50 × 10 × 0.0015 = 0.75，超出 0.4 会全被缩；按发帖量估只要 0.3
-    const bd = (i: number, o: Partial<PaidSource> = {}) => src(`bd${i}`, { provider: 'other', unitPrice: 0.0015, minBatch: 5, itemsPerDay: 1, labeled: 5, perItemBilling: true, ...o });
+    const bd = (i: number, o: Partial<PaidSource> = {}) => src(`bd${i}`, { pool: 'other', unitPrice: 0.0015, minBatch: 5, itemsPerDay: 1, labeled: 5, perItemBilling: true, ...o });
     const a = allocate(Array.from({ length: 50 }, (_, i) => bd(i)), { other: 0.4 }, today);
     expect(a.bd0.quota).toBe(EXPLORE_QUOTA);
     expect(a.bd0.cadence_days).toBe(1);
@@ -208,7 +219,7 @@ describe('db-backed', () => {
     store = mod.get(StoreService); strategy = mod.get(StrategyService); state = mod.get(SourceStateService); tasks = mod.get(TasksService);
   });
   afterAll(async () => { await mod.close(); });
-  const byName = async (name: string) => (await strategy.sources(false)).find((s) => s.name === name)!;
+  const byName = async (name: string) => (await strategy.sources('product_intel', false)).find((s) => s.name === name)!;
 
   test('订阅源带条件请求：没变化时 304 不解析；一轮新条目有上限', async () => {
     const free = mod.get(FreeSourcesService);
@@ -248,12 +259,12 @@ describe('db-backed', () => {
     await store.upsertLabels(rs.map((m) => label({ platform: m.platform, external_id: m.external_id, relevant: false, brand: 'other', prompt_version: 'enrich_v4', model: 'rule/no-term' })));
     const out = await state.refresh();
     expect(out.muted).toEqual([feed.id]);
-    expect((await strategy.sources(false)).find((s) => s.id === feed.id)!.enabled).toBe(false);
-    expect((await strategy.sources(false)).find((s) => s.id === feed2.id)!.enabled).toBe(true);
+    expect((await strategy.sources('product_intel', false)).find((s) => s.id === feed.id)!.enabled).toBe(false);
+    expect((await strategy.sources('product_intel', false)).find((s) => s.id === feed2.id)!.enabled).toBe(true);
     // 人把它重新启用之后，再重算也不会又停掉
     await strategy.applyChanges([{ key: 'sources', op: 'update', id: feed.id, field: 'enabled', value: true }], 'u', '重新启用');
     expect((await state.refresh()).muted).toEqual([]);
-    expect((await strategy.sources(false)).find((s) => s.id === feed.id)!.enabled).toBe(true);
+    expect((await strategy.sources('product_intel', false)).find((s) => s.id === feed.id)!.enabled).toBe(true);
     // 重算出来的状态直接喂给采集计划：正常的源照常抓，付费源带上额度
     // 预算不够时付费源会被排成隔几天抓一次，轮到哪天由源 id 决定：挑一个两个源都轮到的日子，测试才不随日期变
     const st0 = await state.states();
@@ -270,7 +281,7 @@ describe('db-backed', () => {
     expect(st[search.id].health).toBe('unknown');                    // 被预算跳过不算成功也不算失败
     expect(st[search.id].quota).toBeGreaterThan(0);                  // 付费源拿到当日额度（glasser_daily_usd）
     expect(st[acct.id].quota).toBeGreaterThan(0);
-    const own = (await strategy.sources()).find((s) => s.type === 'x_search' && s.product === 'medo')!;
+    const own = (await strategy.sources('product_intel')).find((s) => s.type === 'x_search' && s.product === 'medo')!;
     expect(st[own.id].quota).toBe(-1);
 
     // 采集计划：失效的源平时跳过、周一试抓；额度 0 的付费源跳过；连续失败的隔天再试
@@ -301,10 +312,32 @@ describe('db-backed', () => {
     const x = mod.get(XService);
     const xRan: string[][] = [];
     (x as any).runSources = async (srcs: { id: string }[]) => { xRan.push(srcs.map((s) => s.id)); return { sources: Object.fromEntries(srcs.map((s) => [s.id, { got: 0, new: 0 }])) }; };
-    const all = await strategy.sources();
+    const all = await strategy.sources('product_intel');
     const ownAcct = all.find((s) => s.type === 'x_account' && s.product === 'medo')!, acct = await byName('X 官号 @v0'), search = await byName('X · Bolt 提及');
     const res = await pipeline.collectSources([ownAcct, acct, search]);
     expect(xRan).toEqual([[ownAcct.id, acct.id]]);                    // search 额度 0 被跳过
     expect((res.skipped as Record<string, string>)[search.id]).toBe('当日预算已分完');
+  });
+
+  test('别的数据集的源：不进产品情报的采集，额度从自己的预算池分，没配预算就是 0', async () => {
+    const pipeline = mod.get(PipelineService);
+    const x = mod.get(XService);
+    await pipeline.seedOnce();   // 下面的 runOne 会先补出厂名单，对照要在补齐之后取
+    await state.refresh();
+    const before = await state.states();
+    await strategy.applyChanges([{ key: 'sources', op: 'add', id: 'mkt-acct', value: { type: 'x_account', dataset: 'marketing_ugc', name: '对标账号 @someone', params: { handle: 'someone' } } }], 'u', '加一个营销源');
+    expect((await strategy.sources('product_intel')).some((s) => s.id === 'mkt-acct')).toBe(false);
+    expect((await strategy.sources('marketing_ugc')).map((s) => s.id)).toEqual(['mkt-acct']);
+    const xRan: string[][] = [];
+    (x as any).runSources = async (srcs: { id: string }[]) => { xRan.push(srcs.map((s) => s.id)); return { sources: {} }; };
+    await pipeline.runOne('collect_daily', 'u', { type: 'x_account', force: true });
+    expect(xRan.flat()).not.toContain('mkt-acct');
+    expect(xRan.flat().length).toBeGreaterThan(0);
+    await state.refresh();
+    const after = await state.states();
+    expect(after['mkt-acct'].quota).toBe(0);
+    // 产品情报的额度和加营销源之前一样
+    for (const s of await strategy.sources('product_intel')) expect([s.id, after[s.id]?.quota]).toEqual([s.id, before[s.id]?.quota]);
+    await strategy.applyChanges([{ key: 'sources', op: 'remove', id: 'mkt-acct' }], 'u', '删掉');
   });
 });

@@ -76,7 +76,7 @@ export class PipelineService {
   }
 
   async redditRun(comments: boolean, trigger = 'schedule'): Promise<Record<string, unknown>> {
-    return { collect: await this.step('collect_reddit', trigger, { comments }, async () => this.collectReddit(await this.strategy.sources(), comments)) };
+    return { collect: await this.step('collect_reddit', trigger, { comments }, async () => this.collectReddit(await this.strategy.sources('product_intel'), comments)) };
   }
 
   async hourly(trigger = 'schedule'): Promise<Record<string, unknown>> {
@@ -84,7 +84,7 @@ export class PipelineService {
     await this.syncLlmPrice();
     await this.seedOnce();   // 启动时没补成（库抖了一下）就在这里再试：打标要用上补齐后的名单；补过了只多读一次状态
     out.collect = await this.step('collect_hourly', trigger, {}, async () => {
-      const sources = await this.strategy.sources(true, 'hourly');
+      const sources = await this.strategy.sources('product_intel', true, 'hourly');
       return this.collectSources(sources);
     });
     out.label = await this.step('label', trigger, {}, () => this.labeling.labelPending());
@@ -97,7 +97,7 @@ export class PipelineService {
     await this.syncLlmPrice();
     await this.seedOnce();   // 启动时没补成（库抖了一下）就在这里再试：打标要用上补齐后的名单；补过了只多读一次状态
     out.collect = await this.step('collect_daily', trigger, {}, async () => {
-      const sources = await this.strategy.sources(true, 'daily');
+      const sources = await this.strategy.sources('product_intel', true, 'daily');
       return this.collectSources(sources);
     });
     out.label = await this.step('label', trigger, {}, () => this.labeling.labelPending());
@@ -129,14 +129,14 @@ export class PipelineService {
     await this.seedOnce();   // 启动时没补成（库抖了一下）就在这里再试：打标要用上补齐后的名单；补过了只多读一次状态
     const run = <T>(fn: () => Promise<T>) => this.tasks.run(kind, trigger, params, fn, opts);
     switch (kind) {
-      case 'collect_hourly': return run(async () => this.collectSources(await this.strategy.sources(true, 'hourly')));
+      case 'collect_hourly': return run(async () => this.collectSources(await this.strategy.sources('product_intel', true, 'hourly')));
       case 'collect_daily': return run(async () => {
-        const all = await this.strategy.sources(true, 'daily');
+        const all = await this.strategy.sources('product_intel', true, 'daily');
         const sources = params.source_id ? all.filter((s) => s.id === params.source_id) : params.type ? all.filter((s) => s.type === params.type) : all;
         return this.collectSources(sources, { force: Boolean(params.source_id || params.type || params.force) });
       });
       case 'collect_reddit': return run(async () => {
-        const all = await this.strategy.sources();
+        const all = await this.strategy.sources('product_intel');
         return this.collectReddit(params.source_id ? all.filter((s) => s.id === params.source_id) : all, Boolean(params.comments ?? true), { force: Boolean(params.source_id || params.force) });
       });
       case 'label': return run(() => (params.missed ? this.labeling.relabelMissed(params.days ? Number(params.days) : undefined) : this.labeling.labelPending(params.max_batches ? Number(params.max_batches) : undefined)));   // missed：把近几天模型漏判的补判一遍
@@ -181,7 +181,7 @@ export class PipelineService {
   async sampleSource(s: Source, cap = 10): Promise<Mention[]> {
     if (s.type === 'x_search' || s.type === 'x_account' || s.type === 'reddit_subreddit' || s.type === 'reddit_keyword') {
       const [items, charge] = s.type.startsWith('x_') ? await this.x.sample(s, cap) : await this.reddit.sample(s, cap);
-      await this.store.recordUsage('glasser', 'sample', s.product, items.length, 0, `sample-${Date.now().toString(36)}`, charge, '');
+      await this.store.recordUsage({ provider: 'glasser', source: 'sample', brand: s.product, records: items.length, newRecords: 0, runId: `sample-${Date.now().toString(36)}`, costUsd: charge, dataset: s.dataset });
       return items;
     }
     return this.free.sample(s, cap);

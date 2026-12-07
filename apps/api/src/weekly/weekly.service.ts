@@ -89,7 +89,7 @@ export class WeeklyService {
     // 博主：每位最多 6 条，先看有用的、影响大的
     const bloggers: Record<string, unknown>[] = [];
     const bloggerUrls = new Set<string>();
-    for (const s of (await this.strategy.sources(false)).filter(isBloggerSource)) {
+    for (const s of (await this.strategy.sources('product_intel', false)).filter(isBloggerSource)) {
       const rows = await this.analytics.mentionsQuery(range, { source_id: s.id, order: 'impact', limit: 12, relevant_only: true });
       const all = rows.map((r) => ({ r, useful: Number(r.useful) === 1 }));
       const posts = [...all.filter((x) => x.useful), ...all.filter((x) => !x.useful)].slice(0, 6).map(({ r, useful }) => {

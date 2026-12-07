@@ -29,7 +29,7 @@ describe('行业博主', () => {
   });
 
   test('预算分配：博主成本再高也不降频、不停抓；也不拉高「同类中位数」', () => {
-    const src = (id: string, o: Partial<PaidSource> = {}): PaidSource => ({ id, provider: 'glasser', own: false, unitPrice: 0.0015, minBatch: 5, perItemBilling: true, itemsPerDay: 5, labeled: 100, useful: 30, cost: 0.3, manualCap: 0, failed: false, ...o });
+    const src = (id: string, o: Partial<PaidSource> = {}): PaidSource => ({ id, pool: 'glasser', own: false, unitPrice: 0.0015, minBatch: 5, perItemBilling: true, itemsPerDay: 5, labeled: 100, useful: 30, cost: 0.3, manualCap: 0, failed: false, ...o });
     const today = '2026-11-18';
     const list = [src('a'), src('b'), src('c'), src('x_blogger-slow', { pinned: true, useful: 1, cost: 5, slowSince: '2026-10-01' })];
     const a = allocate(list, { glasser: 10 }, today);
@@ -63,8 +63,8 @@ describe('行业博主', () => {
 
     test('经 Glasser 抓博主：第一次回看 7 天、kind 是 mention、source_id 是博主源；官号回看 2 天、kind 是 official', async () => {
       const strategy = mod.get(StrategyService), x = mod.get(XService), store = mod.get(StoreService);
-      const dotey = (await strategy.sources(false)).find((s) => s.id === 'x_blogger-dotey')!;
-      const claude = (await strategy.sources(false)).find((s) => s.name === 'X 官号 @claudeai')!;
+      const dotey = (await strategy.sources('product_intel', false)).find((s) => s.id === 'x_blogger-dotey')!;
+      const claude = (await strategy.sources('product_intel', false)).find((s) => s.name === 'X 官号 @claudeai')!;
       const now = new Date('2026-11-18T01:00:00Z');
       const daysAgo = (d: number) => Math.floor((now.getTime() - d * 86400_000) / 1000);
       const tw = (id: string, handle: string, d: number) => ({ id, text: `post ${id}`, authorHandle: handle, authorId: 'u-' + handle, createdUtc: daysAgo(d), isReply: false, likes: 1 });
