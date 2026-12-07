@@ -17,7 +17,7 @@ DDL 在 `apps/api/ddl/011_opportunities.sql`，不写 `mentions` 与 `ugc_items`
 | 表 | 存什么 |
 | --- | --- |
 | `opp_items` | 帖子，`(platform, external_id)` 唯一，目前只有 Reddit。每次搜到都重写一行（`sampled_at` 是版本列），锁帖、归档、评论数是最近一次采样的状态；`first_seen_at` 与最先搜到它的短语 `query` 保留第一次的值。带采样时信息源上的版规口径 `reply_policy` |
-| `opp_labels` | 模型判定，一条只留最新一版（`judged_at` 是版本列）：是否合格、场景、发帖人类型、行业、地区线索、是否在问工具、疑似托帖、回复切入点（中文一句）、中文概括、提示词版本 |
+| `opp_labels` | 模型判定，一条只留最新一版（`judged_at` 是版本列）：是否合格、场景、发帖人类型、行业、地区线索、是否在问工具、疑似托帖、回复切入点（中文一句）、中文概括、提示词版本；`first_judged_at` 是第一次判定的时间，重判时沿用（周报按它算进哪一期），早于这个字段的旧判定为 0、按 `judged_at` 算 |
 
 `proposals` 同一个 DDL 加了 `dataset` 列（空串是早于它的旧提案），复盘回喂「最近提过什么」时在库里按它筛，只回喂产品情报自己的提案。
 

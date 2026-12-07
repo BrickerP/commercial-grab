@@ -17,6 +17,7 @@ status: active
 - **改内容就出新版本**：复制成 `<名字>_v<N+1>.md` 再改，`PROMPT_FILES` 指过去；旧文件保留，方便评测对比和回滚。
 - **换 `ugc_label` 版本**：近 7 天的营销爆款按新版重打营销标签（`docs/design/features/marketing-ugc.md`「爆款与营销标签」），量小，不影响产品情报。
 - **换 `opp_judge` 版本**：近 7 天的机会帖按新版重判（`docs/design/features/opportunities.md`「判定」）。
+- **换 `weekly`、`digest` 版本**：不重打任何标签，只影响之后生成的周报与简报；已存的周报不会自动重写，要重写某周用 `weekly_report` 任务带 `{week_start, force: true}`。周报没有黄金集，改版的 CR 附一份按新版本地生成的样稿说明变化。
 - **换 `enrich` 版本会触发重新打标**：标签上的 `prompt_version` 是重打游标，近 7 天（`RELABEL_DAYS`）发布的内容会按新版本重判。所以：
   - 名单（产品、信息源）要在换版前补齐，否则新产品的内容按旧名单落成「其他」且不再重打；
   - 重打完要跑一次 `recluster`，把不再有用的内容从话题里放掉；

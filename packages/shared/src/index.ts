@@ -77,7 +77,7 @@ export const TASK_DATASET: Record<TaskKind, DatasetId | ''> = {
 };
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
-  enrich: 'enrich_v5', cluster: 'cluster_v4', consolidate: 'consolidate_v3', merge_check: 'merge_check_v1', digest: 'digest_v6', weekly: 'weekly_v1', review: 'review_v9', audit: 'audit_v1',
+  enrich: 'enrich_v5', cluster: 'cluster_v4', consolidate: 'consolidate_v3', merge_check: 'merge_check_v1', digest: 'digest_v6', weekly: 'weekly_v2', review: 'review_v9', audit: 'audit_v1',
   ugc_label: 'ugc_label_v1', opp_judge: 'opp_judge_v1',
 };
 /** 打标标签上记的版本，同时充当重洗游标：换 enrich 文件即触发全量重新打标。 */

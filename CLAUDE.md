@@ -4,7 +4,13 @@
 
 ## 项目定位
 
-MeDo 雷达是 Agent 领域的情报采集器，也是团队的外部数据基建：每天从 X、Reddit、Hacker News、Product Hunt、各产品的更新页与博客、GitHub releases、Newsletter 与媒体抓公开内容，模型判断有没有用、属于哪个产品和信号类型，归并成话题，写成日报、近 7 天简报和周报；抓什么、怎么判、花多少钱都在带版本的策略里，复盘 Agent 每天提改法。另有营销爆款数据集：各平台正在起量的内容、对标账号、竞品广告与每日精选，给营销选题用。结果通过网页 `https://radar.dev.medo.dev` 和只读数据 API（`/v1`）给其他业务用。
+MeDo 雷达是 MeDo 的外部公开数据底座：统一从公开渠道采集内容，模型判断、归并后按数据集提供给团队和其他业务，重点是做营销 Agent 的数据底座。新的抓取需求由雷达统一接入，不各自买数据、写爬虫。三个数据集：
+
+- **产品情报**（`product_intel`）：Agent 领域的需求、卡点、各家产品动作和可学做法，来自 X、Reddit、Hacker News、Product Hunt、更新页与博客等；归并成话题，写成日报、近 7 天简报和周报。
+- **营销爆款**（`marketing_ugc`）：各平台正在起量的内容、对标账号、竞品广告与每日精选，给营销选题和营销 Agent 用。
+- **社区机会帖**（`opportunities`）：Reddit 上小商家要做预约 / 询盘页、客户门户这类东西的求助帖，附版规口径。
+
+抓什么、怎么判、花多少钱都在带版本的策略里，各数据集分开记预算；产品情报的复盘 Agent 每天提改法。结果通过网页 `https://radar.dev.medo.dev` 和只读数据 API（`/v1`）提供。
 
 - 产品口径（读者、信号类型、赛道、「有用」的判据）以 `docs/design/core/product.md` 为准。
 - iCode 仓库 `baidu/miaoda/medo-radar`，iCafe 卡 `MIAODA-178209`。
@@ -12,6 +18,7 @@ MeDo 雷达是 Agent 领域的情报采集器，也是团队的外部数据基�
 ## 当前阶段
 
 - 线上在跑：EKS `eks-sandbox-md-001` 命名空间 `metabase` 里一个 Deployment，数据在 ClickHouse Cloud 库 `medo_radar`。master 合入后 iPipe 流水线自动发版（`docs/reference/operations.md`「发版」）。
+- 三个数据集都已上线，网页与 `/v1` 都能读；营销爆款对标账号的人工种子名单还是空的，等负责人审过候选再入库（`docs/design/features/marketing-ugc.md`「对标账号」）。
 - 对外数据 API 已开放，现有调用方见 `docs/design/features/open-api.md`「Key」。接入方看的说明在 KU「MeDo 雷达数据平台：接入与共建指南」。
 - 文档写的是线上现在的样子。除代码与验证证据证明外，不得把规划能力写成已实现，不虚构命令、接口或部署事实。
 

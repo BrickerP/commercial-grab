@@ -1,6 +1,6 @@
 // 营销爆款数据集的读写：原始内容、快照、标签、对标账号、每日精选、竞品广告。表结构见 apps/api/ddl/010_marketing_ugc.sql。
 import { Injectable } from '@nestjs/common';
-import { effectiveEngagement, type CreatorStatus, type UgcDiscovery } from '@medo-radar/shared';
+import { effectiveEngagement, ugcScore, velocityOf, type CreatorStatus, type UgcDiscovery } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { clip, esc } from '../common/util';
 import type { UgcAd, UgcPost } from './normalize';
@@ -14,6 +14,17 @@ const asDate = (v: unknown): Date | undefined => {
 };
 export const isoOf = (v: unknown): string => asDate(v)?.toISOString() ?? '';
 export const metricsOf = (m: unknown): Record<string, number> => Object.fromEntries(Object.entries((m ?? {}) as Record<string, unknown>).map(([k, v]) => [k, Number(v) || 0]));
+
+/** 周报用的一条爆款：原文链接、营销标签和算好的 UGC 分。 */
+export type WeekHit = {
+  platform: string; external_id: string; url: string; author: string; author_name: string; published_at: string; metrics: Record<string, number>; engagement: number; score: number;
+  /** 作者是已跟踪的对标账号（状态 tracked 或 slowed） */
+  tracked: boolean;
+  format: string; hook_zh: string; theme: string; replicable: boolean; replicate_how: string; risk: string; summary_zh: string;
+};
+const utcSql = (d: Date) => `toDateTime64('${d.toISOString().slice(0, 23).replace('T', ' ')}', 3, 'UTC')`;
+/** 一行标签的首次打标时间：早于 first_labeled_at 字段的旧标签是 0，按它自己的 labeled_at 算。 */
+const FIRST_LABELED = `if(toUnixTimestamp64Milli(first_labeled_at) > 0, first_labeled_at, labeled_at)`;
 
 export type CreatorRow = {
   platform: string; handle: string; author_id: string; display_name: string; followers: number; category: string; status: CreatorStatus; origin: string;
@@ -105,8 +116,13 @@ export class UgcStore {
     return this.db.query<Row>(`SELECT platform, external_id, author, author_name, title, text, url, metrics FROM ${this.d}.ugc_items FINAL WHERE ${cond}`);
   }
 
-  async upsertLabels(rows: Record<string, unknown>[]): Promise<void> {
-    if (rows.length) await this.db.insert('ugc_labels', rows.map((r) => ({ ...r, labeled_at: new Date() })));
+  /** 写营销标签。first_labeled_at 是第一次打标的时间：重打（换提示词版本）时沿用库里的，周报靠它把每条爆款只算进一期。 */
+  async upsertLabels(rows: Record<string, unknown>[], now = new Date()): Promise<void> {
+    if (!rows.length) return;
+    const keys = rows.map((r) => `('${esc(String(r.platform))}', '${esc(String(r.external_id))}')`).join(',');
+    const first = new Map((await this.db.query<Row>(`SELECT platform, external_id, min(${FIRST_LABELED}) AS f FROM ${this.d}.ugc_labels WHERE (platform, external_id) IN (${keys}) GROUP BY platform, external_id`))
+      .map((r) => [`${r.platform}:${r.external_id}`, asDate(r.f)]));
+    await this.db.insert('ugc_labels', rows.map((r) => ({ ...r, labeled_at: now, first_labeled_at: first.get(`${r.platform}:${r.external_id}`) ?? now })));
   }
 
   /** 每个时间段（按发布时间，含头不含尾）的入库条数与其中进了爆款（有营销标签）的条数。首页总览用。 */
@@ -119,6 +135,45 @@ export class UgcStore {
       LEFT JOIN (SELECT DISTINCT platform, external_id FROM ${this.d}.ugc_labels) AS l ON l.platform = i.platform AND l.external_id = i.external_id
       SETTINGS join_use_nulls = 0`);
     return ranges.map((_, i) => ({ total: Number(row?.[`t${i}`]) || 0, useful: Number(row?.[`u${i}`]) || 0 }));
+  }
+
+  /**
+   * 一段时间内（含头不含尾）进了爆款的内容：总条数与按 UGC 分排的前 limit 条。周报用。
+   * 按首次打标时间算，不按发布时间：爆款要起量后才打标，上周末发、本周才打标的算本周；重打不改首次打标时间，不会再算进一期。
+   * 标签字段取最新一版。UGC 分和 /v1 列表同一口径：最新快照的互动数、作者基线、最近两次快照的增速。
+   */
+  async hitsIn(range: { start: Date; end: Date }, limit: number): Promise<{ total: number; top: WeekHit[] }> {
+    const d = this.d;
+    const where = `(platform, external_id) IN (SELECT platform, external_id FROM ${d}.ugc_labels GROUP BY platform, external_id
+      HAVING min(${FIRST_LABELED}) >= ${utcSql(range.start)} AND min(${FIRST_LABELED}) < ${utcSql(range.end)})`;
+    const rows = await this.db.query<Row>(`
+      SELECT i.platform AS platform, i.external_id AS external_id, i.url AS url, i.author AS author, i.author_name AS author_name, i.author_followers AS author_followers, i.published_at AS published_at,
+             i.metrics AS metrics, s.m AS latest, c.baseline AS baseline, c.status AS creator_status, l.format AS format, l.hook_zh AS hook_zh, l.theme AS theme, l.replicable AS replicable, l.replicate_how AS replicate_how, l.risk AS risk, l.summary_zh AS summary_zh
+      FROM (SELECT platform, external_id, url, author, author_name, author_followers, published_at, metrics FROM ${d}.ugc_items FINAL WHERE ${where}) AS i
+      INNER JOIN ${this.labelsSql()} AS l ON l.platform = i.platform AND l.external_id = i.external_id
+      LEFT JOIN ${this.latestSql()} AS s ON s.platform = i.platform AND s.external_id = i.external_id
+      LEFT JOIN (SELECT platform, handle, argMax(baseline, updated_at) AS baseline, argMax(status, updated_at) AS status FROM ${d}.creators GROUP BY platform, handle) AS c ON c.platform = i.platform AND c.handle = i.author
+      SETTINGS join_use_nulls = 0`);
+    if (!rows.length) return { total: 0, top: [] };
+    const snaps = new Map<string, { at: string; metrics: Record<string, number> }[]>();
+    for (const r of await this.db.query<Row>(`SELECT platform, external_id, taken_at, metrics FROM ${d}.ugc_snapshots FINAL
+      WHERE (platform, external_id) IN (SELECT platform, external_id FROM ${d}.ugc_items WHERE ${where}) ORDER BY taken_at`)) {
+      const k = `${r.platform}:${r.external_id}`;
+      snaps.set(k, [...(snaps.get(k) ?? []), { at: isoOf(r.taken_at), metrics: metricsOf(r.metrics) }]);
+    }
+    const hits: WeekHit[] = rows.map((r) => {
+      const latest = metricsOf(r.latest);
+      const metrics = Object.keys(latest).length ? latest : metricsOf(r.metrics);
+      const velocity = velocityOf(snaps.get(`${r.platform}:${r.external_id}`) ?? []);
+      return {
+        platform: String(r.platform), external_id: String(r.external_id), url: String(r.url), author: String(r.author), author_name: String(r.author_name), published_at: isoOf(r.published_at), metrics,
+        engagement: effectiveEngagement(metrics), score: Math.round(ugcScore({ metrics, followers: Number(r.author_followers) || 0, baseline: Number(r.baseline) || 0, velocity }) * 10) / 10,
+        tracked: ['tracked', 'slowed'].includes(String(r.creator_status ?? '')),
+        format: String(r.format), hook_zh: String(r.hook_zh), theme: String(r.theme), replicable: Number(r.replicable) === 1, replicate_how: String(r.replicate_how), risk: String(r.risk), summary_zh: String(r.summary_zh),
+      };
+    });
+    hits.sort((a, b) => b.score - a.score || b.engagement - a.engagement || `${a.platform}:${a.external_id}`.localeCompare(`${b.platform}:${b.external_id}`));
+    return { total: hits.length, top: hits.slice(0, Math.trunc(limit)) };
   }
 
   /**

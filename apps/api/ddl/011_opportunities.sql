@@ -50,3 +50,6 @@ SETTINGS index_granularity = 8192;
 
 -- 3. 提案属于哪个数据集：复盘回喂「最近提过什么」在库里按它筛。'' = 早于这个字段的旧提案
 ALTER TABLE medo_radar.proposals ADD COLUMN IF NOT EXISTS `dataset` LowCardinality(String) DEFAULT '' COMMENT '提案动的是哪个数据集；空 = 旧提案';
+
+-- 4. 首次判定时间：重判时沿用第一次的，周报按它把每条机会帖算进且只算进一期。0 = 早于这个字段的判定，按 judged_at 算
+ALTER TABLE medo_radar.opp_labels ADD COLUMN IF NOT EXISTS `first_judged_at` DateTime64(3, 'UTC') COMMENT '第一次判定的时间，重判不变；0 = 旧判定，按 judged_at';

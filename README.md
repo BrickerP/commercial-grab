@@ -1,6 +1,6 @@
 # medo-radar · MeDo 雷达
 
-Agent 领域的情报采集器，也是团队的外部数据基建。每天从 X、Reddit、Hacker News、Product Hunt、各产品的更新页与博客、GitHub releases、Newsletter 与媒体抓公开内容；模型判断有没有用、属于哪个产品和信号类型，再归并成话题，写成日报、近 7 天简报和周报。抓什么、怎么判、花多少钱都在带版本的策略里，复盘 Agent 每天提改法。
+MeDo 的外部公开数据底座，重点是做营销 Agent 的数据底座。统一从公开渠道采集内容，模型判断、归并后按数据集提供：产品情报（Agent 领域的需求、卡点、产品动作，写成日报、近 7 天简报和周报）、营销爆款（各平台起量的内容、对标账号、竞品广告、每日精选）、社区机会帖（Reddit 上小商家的建站求助帖）。抓什么、怎么判、花多少钱都在带版本的策略里，复盘 Agent 每天提改法。
 
 - 网页：`https://radar.dev.medo.dev`（办公网内免登录）
 - 只读数据 API：`https://radar-api.dev.medo.dev/v1`（要 Key），文档在 `/v1/docs`；接入说明见 KU「MeDo 雷达数据平台：接入与共建指南」

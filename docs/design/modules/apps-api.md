@@ -17,7 +17,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 | `apps/api/src/labeling` | 打标：规则预筛、重复折叠、模型两级判断、漏判补判 |
 | `apps/api/src/topics` | 话题归并、去重（`mergeGate`、`merge_check`）、重新清洗、统计重算、人工改名与合并 |
 | `apps/api/src/digest` | 日报与近 7 天简报 |
-| `apps/api/src/weekly` | 周报生成与入库前清理（`sanitize.ts`） |
+| `apps/api/src/weekly` | 周报生成与入库前清理（`sanitize.ts`）；「本周营销爆款」一栏经 `UgcStore.hitsIn`、`OppStore.qualifiedIn` 读营销与机会帖的表 |
 | `apps/api/src/review` | 复盘 Agent 与质检 |
 | `apps/api/src/strategy` | 策略版本、提案、出厂默认值（`defaults.ts`：信息源、产品、博主、营销主题词与广告源、预算；`ugc-creators.ts` 读营销对标账号批次 `ugc-creator-seeds.json`） |
 | `apps/api/src/tasks` | 调度器、定时入口（hourly、daily、morning、reddit、营销的 ugc 一组与机会帖的 opp）与单步任务分派（`pipeline.service.ts`）、任务记录、费用归集（`task-context.ts`） |
@@ -40,7 +40,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 ## 怎么工作
 
 - 调度器（`apps/api/src/tasks/scheduler.service.ts`）按时间调 `PipelineService` 的 `hourly` / `daily` / `morning` / `redditRun` 与营销的 `ugcRun` / `ugcSnapshot` / `ugcEvolve` / `ugcPicks`、机会帖的 `oppRun`；网页「任务与费用」和命令行 `cli run <kind>` 走 `runOne(kind, by, params)`。每个任务在 `TaskContext` 里跑，模型与采集费用记到这一轮。
-- 采集写 `mentions` → 打标读未判或需重打的内容写 `labels` → 归并读有用内容写 `topics` / `topic_assignments` → 简报、周报读标签与话题写 `reports` / `weekly_reports` → 复盘读统计写 `proposals`，自动采纳的写 `strategy_versions`。
+- 采集写 `mentions` → 打标读未判或需重打的内容写 `labels` → 归并读有用内容写 `topics` / `topic_assignments` → 简报、周报读标签与话题写 `reports` / `weekly_reports`（周报另读营销爆款与机会帖） → 复盘读统计写 `proposals`，自动采纳的写 `strategy_versions`。
 - 营销爆款另走一条：`UgcCollectService` 写 `ugc_items` / `ugc_snapshots` / `ugc_ads` → `UgcCurateService` 挑爆款写 `ugc_labels`、推进 `creators`、写提案与 `ugc_picks` → `UgcQueryService` 给 `/v1/marketing` 与 `/api/marketing` 读（`docs/design/features/marketing-ugc.md`）。
 - 社区机会帖：`OppService.collect` 写 `opp_items` → `OppService.judge` 写 `opp_labels` → `OppQueryService` 给 `/v1/opportunities` 与 `/api/opportunities` 读（`docs/design/features/opportunities.md`）。营销与机会帖的每次花钱都先过 `PurseService`（`apps/api/src/sources/purse.service.ts`）；模型调用的占位用 `TaskContext.releaseAfterUsage` 等模型费记账后再放，模型费为 0 的批次马上放。
 - 网页 API 从 `AnalyticsService` 读，`/v1` 从 `V1Service` 读，两边读取时都合并 `label_overrides`（管理员改标签的写入在 `apps/api/src/http/admin.controller.ts`）。

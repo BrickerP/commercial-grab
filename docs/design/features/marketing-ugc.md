@@ -18,7 +18,7 @@ DDL 在 `apps/api/ddl/010_marketing_ugc.sql`，不写 `mentions`：同一条帖�
 | --- | --- |
 | `ugc_items` | 原文，一条帖子 / 视频一行，`(platform, external_id)` 唯一；第一次发现时写入，带发现方式 `discovery`、命中的主题词或账号 `query`、原始 JSON。不按发布时间分区：发布时间会被单条回抓改写，跨分区的新版本 `FINAL` 去不了重 |
 | `ugc_snapshots` | 互动数快照，每次搜索重新返回、对标账号回抓、定点回抓各记一行，带发布后第几小时 `age_hours` |
-| `ugc_labels` | 营销标签（形式、钩子、主题短语、能否做同款与思路、版权风险、适合平台、中文概括）。排序键是 `(platform, external_id)`，每条只保留最新一版；`prompt_version` 记是哪一版提示词打的，换版本后重打会覆盖旧标签 |
+| `ugc_labels` | 营销标签（形式、钩子、主题短语、能否做同款与思路、版权风险、适合平台、中文概括）。排序键是 `(platform, external_id)`，每条只保留最新一版；`prompt_version` 记是哪一版提示词打的，换版本后重打会覆盖旧标签；`first_labeled_at` 是第一次打标的时间，重打时沿用（周报按它算进哪一期），早于这个字段的旧标签为 0、按 `labeled_at` 算 |
 | `creators` | 对标账号：平台、handle、显示名、粉丝、状态、来源、基线、近 30 天命中次数、最近一次转为跟踪的时间。不存邮箱、电话 |
 | `ugc_ads` | 竞品广告（Meta 广告库、Google 广告透明度中心），每次见到都重写一行，`fetched_at` 就是最近一次见到的时间 |
 | `ugc_picks` | 每日精选，按北京时间的日期一天一份 |

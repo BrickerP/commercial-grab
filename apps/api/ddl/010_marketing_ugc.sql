@@ -128,3 +128,6 @@ CREATE TABLE IF NOT EXISTS medo_radar.ugc_ads
 ENGINE = {{ENGINE}}(fetched_at)
 ORDER BY (network, ad_id)
 SETTINGS index_granularity = 8192;
+
+-- 7. 首次打标时间：换提示词重打时沿用第一次的，周报按它把每条爆款算进且只算进一期。0 = 早于这个字段的标签，按 labeled_at 算
+ALTER TABLE medo_radar.ugc_labels ADD COLUMN IF NOT EXISTS `first_labeled_at` DateTime64(3, 'UTC') COMMENT '第一次打营销标签的时间，重打不变；0 = 旧标签，按 labeled_at';
