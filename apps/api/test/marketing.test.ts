@@ -184,13 +184,19 @@ describe('Glasser 大输出', () => {
 });
 
 describe('出厂名单与源校验', () => {
-  test('营销出厂源都能过校验、id 不重复；对标账号名单默认为空', () => {
+  test('营销出厂源都能过校验、id 不重复；对标账号起步名单只在自己的批次里、也能过校验', () => {
     const batch = SEED_BATCHES.find((b) => b.id === UGC_SEED_BATCH)!;
     expect(batch.sources.length).toBe(UGC_THEME_SOURCES.length + UGC_AD_SOURCES.length);
     for (const s of batch.sources) expect([s.id, validateSource(s)]).toEqual([s.id, null]);
     expect(new Set(batch.sources.map((s) => s.id)).size).toBe(batch.sources.length);
     expect(batch.sources.every((s) => s.dataset === 'marketing_ugc' && s.id.length <= 61 && /^[a-z0-9][a-z0-9_-]*$/.test(s.id))).toBe(true);
-    expect(SEED_BATCHES.some((b) => b.sources.some((s) => s.type === 'ugc_creator'))).toBe(false);
+    const creators = SEED_BATCHES.filter((b) => b.sources.some((s) => s.type === 'ugc_creator'));
+    expect(creators.map((b) => b.id)).toEqual(['2026-12-creators-1']);
+    const cs = creators[0].sources;
+    expect(cs.length).toBeGreaterThan(100);
+    for (const s of cs) expect([s.id, validateSource(s)]).toEqual([s.id, null]);
+    expect(new Set(cs.map((s) => s.id)).size).toBe(cs.length);
+    expect(cs.every((s) => s.type === 'ugc_creator' && s.dataset === 'marketing_ugc' && s.enabled && s.params.platform === 'x' && s.params.origin === 'seed')).toBe(true);
     // 月上限按数据集各算各的：monthly_cap_usd 是产品情报的（线上已存的 45 不用改），营销另有自己的月上限
     expect(DEFAULT_BUDGET).toMatchObject({ marketing_ugc_daily_usd: 1, marketing_ugc_monthly_usd: 30, monthly_cap_usd: 45 });
   });

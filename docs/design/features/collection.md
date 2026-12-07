@@ -20,7 +20,7 @@ status: active
 | `reddit_subreddit` / `reddit_keyword` | Glasser | 按次 | 社区按最新排序抓帖子，关键词按精确短语搜近一周；只收 3 天内，每源每轮的新帖上限是源上的 `cap`（没设时用 `POSTS_NEW_PER_RUN`，`apps/api/src/collectors/reddit.service.ts`）。评论只抓近 3 天、已判有用（或还没打标但所在社区挂了产品）、发出 6 小时以上、至少 3 条评论的帖子，每天最多 `reddit_comment_posts_per_day` 个 |
 | `x_account` | Glasser | 按次 | 官号时间线，从最新一页往回翻到上次抓到的那条；只收本人原创与自己的串推，置顶不算。自家产品的官号每小时抓 |
 | `x_search` | Glasser | 按次 | 关键词搜索（最新优先，每页 20 条），只给自家品牌与应用生成赛道的直接竞品 |
-| `x_account`（博主） | Glasser | 按次 | 行业博主的个人账号：id 以 `x_blogger-` 开头、参数 `kind = blogger`，名单是 `apps/api/src/strategy/defaults.ts` 的 `BLOGGERS`。帖子是个人观点，不算官方来源；预算分配器不对他们降频停抓，复盘的自动规则也不碰；第一次抓回看 7 天。周报的「博主观点」读的就是这批人 |
+| `x_account`（博主） | Glasser | 按次 | 行业博主的个人账号：id 以 `x_blogger-` 开头、参数 `kind = blogger`，名单是 `apps/api/src/strategy/defaults.ts` 的 `BLOGGERS`（2026-11 第一批）与 `BLOGGERS_2`（2026-12-08 第二批，各家产品与模型的负责人、一线工程师和长期写实测的开发者）。帖子是个人观点，不算官方来源；预算分配器不对他们降频停抓，复盘的自动规则也不碰；第一次抓回看 7 天。周报的「博主观点」读的就是这批人 |
 | `ugc_search` / `ugc_creator` / `ugc_ads` | Glasser | 按次 | 营销爆款数据集的主题搜索、对标账号、竞品广告，只能放在 `marketing_ugc`，由营销采集任务跑（`docs/design/features/marketing-ugc.md`「发现」） |
 | `opp_search` | Glasser | 按次 | 社区机会帖：一个 Reddit 版块 + 一组搜索短语 + 版规口径，只能放在 `opportunities`，由机会帖采集任务跑（`docs/design/features/opportunities.md`「信息源与版规口径」） |
 

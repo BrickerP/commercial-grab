@@ -1,6 +1,6 @@
 import type { TestingModule } from '@nestjs/testing';
 import { BLOGGER_ID_PREFIX, autoApplyRule, isBloggerSource, type AutoApplyCtx, type Source } from '@medo-radar/shared';
-import { BLOGGERS, BLOGGER_SOURCES, DEFAULT_SOURCES } from '../src/strategy/defaults';
+import { BLOGGERS, BLOGGERS_2, BLOGGER_SOURCES, BLOGGER_SOURCES_2, DEFAULT_SOURCES, OFFICIAL_X_2, SEED_BATCHES } from '../src/strategy/defaults';
 import { StrategyService, sourceKey } from '../src/strategy/strategy.service';
 import { isOfficialSource, packItems } from '../src/labeling/labeling.service';
 import { allocate, type PaidSource } from '../src/sources/source-rules';
@@ -19,6 +19,22 @@ describe('行业博主', () => {
     expect(BLOGGER_SOURCES.filter((s) => official.has(sourceKey(s)))).toEqual([]);
     // 你点名的三位：宝玉、向阳乔木、歸藏
     for (const h of ['dotey', 'vista8', 'op7418']) expect(BLOGGER_SOURCES.map((s) => s.params.handle)).toContain(h);
+  });
+
+  test('第二批：同样的博主口径，和第一批、已有官号都不重复；新加的竞品官号是官方来源且各有产品', () => {
+    expect(BLOGGER_SOURCES_2).toHaveLength(BLOGGERS_2.length);
+    expect(BLOGGER_SOURCES_2.every((s) => s.id.startsWith(BLOGGER_ID_PREFIX) && s.type === 'x_account' && s.product === '' && s.params.kind === 'blogger')).toBe(true);
+    const ids = [...BLOGGER_SOURCES, ...BLOGGER_SOURCES_2].map((s) => s.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    const handles = [...BLOGGER_SOURCES, ...BLOGGER_SOURCES_2].map((s) => String(s.params.handle).toLowerCase());
+    expect(new Set(handles).size).toBe(handles.length);
+    const official = new Set(DEFAULT_SOURCES.map(sourceKey));
+    expect(BLOGGER_SOURCES_2.filter((s) => official.has(sourceKey(s)))).toEqual([]);
+    expect(OFFICIAL_X_2.filter((s) => official.has(sourceKey(s)))).toEqual([]);
+    expect(OFFICIAL_X_2.every((s) => s.id.startsWith('x_account-') && s.product && !isBloggerSource(s))).toBe(true);
+    // 关停中的 Anything 不进任何名单
+    const all = SEED_BATCHES.flatMap((b) => b.sources).map((s) => String(s.params.handle ?? '').toLowerCase());
+    expect(all).not.toContain('anything');
   });
 
   test('博主不是官方来源：打标认官方看 id 前缀，x_blogger- 不能落进 x_account-', () => {
@@ -55,7 +71,7 @@ describe('行业博主', () => {
       expect((await strategy.get()).sources.some((s) => isBloggerSource(s))).toBe(false);
       await pipeline.seedOnce();
       const added = (await strategy.get()).sources.filter(isBloggerSource);
-      expect(added.map((s) => s.id).sort()).toEqual(BLOGGER_SOURCES.map((s) => s.id).sort());
+      expect(added.map((s) => s.id).sort()).toEqual([...BLOGGER_SOURCES, ...BLOGGER_SOURCES_2].map((s) => s.id).sort());
       await strategy.setMany({ sources: (await strategy.get()).sources.filter((s) => s.id !== 'x_blogger-levelsio') }, 'u', '人删了一位');
       await pipeline.seedOnce();
       expect((await strategy.get()).sources.some((s) => s.id === 'x_blogger-levelsio')).toBe(false);

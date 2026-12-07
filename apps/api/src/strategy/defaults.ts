@@ -196,7 +196,8 @@ export const BLOGGER_SEED_BATCH = '2026-11-bloggers';
  * 名单取自内部「大佬说」关注名单，再挑出在 Agent 产品、应用生成与 AI 编程上持续有产出的人；公司掌门与评论员（马斯克、Marcus 等）内容多与产品无关，不放。
  * 周报的「博主观点」就是这批人。每人每天几条，经 Glasser 按页计费，一个月不到一美元。
  */
-export const BLOGGERS: { handle: string; name: string; group: '中文博主' | '英文实践派'; about: string }[] = [
+type Blogger = { handle: string; name: string; group: '中文博主' | '英文实践派'; about: string };
+export const BLOGGERS: Blogger[] = [
   { handle: 'dotey', name: '宝玉', group: '中文博主', about: '翻译与解读海外 AI 动态，Prompt 与 Agent 实践' },
   { handle: 'vista8', name: '向阳乔木', group: '中文博主', about: 'AI 产品体验与小工具实践' },
   { handle: 'op7418', name: '歸藏', group: '中文博主', about: 'AI 产品评测与新模型 / 新产品速递' },
@@ -213,11 +214,81 @@ export const BLOGGERS: { handle: string; name: string; group: '中文博主' | '
   { handle: 'hwchase17', name: 'Harrison Chase', group: '英文实践派', about: 'LangChain，Agent 框架与最佳实践' },
   { handle: 'garrytan', name: 'Garry Tan', group: '英文实践派', about: 'YC 总裁，AI 创业与应用生成趋势' },
 ];
-/** id 以 x_blogger- 开头：打标按 id 前缀认官方来源（x_account-），博主不能落进去。 */
-export const BLOGGER_SOURCES: Source[] = BLOGGERS.map((b) => ({
+const bloggerSources = (list: Blogger[], addedAt: string): Source[] => list.map((b) => ({
   id: `${BLOGGER_ID_PREFIX}${slug(b.handle)}`, type: 'x_account', name: `X 博主 @${b.handle}（${b.name}）`, enabled: true, dataset: 'product_intel',
-  params: { handle: b.handle, kind: 'blogger', display: b.name, group: b.group }, product: '', cap: 15, schedule: 'daily', note: b.about, added_by: 'system', added_at: '2026-11-18',
+  params: { handle: b.handle, kind: 'blogger', display: b.name, group: b.group }, product: '', cap: 15, schedule: 'daily', note: b.about, added_by: 'system', added_at: addedAt,
 }));
+/** id 以 x_blogger- 开头：打标按 id 前缀认官方来源（x_account-），博主不能落进去。 */
+export const BLOGGER_SOURCES: Source[] = bloggerSources(BLOGGERS, '2026-11-18');
+
+/** 第二批行业博主的批次号（2026-12-08）。 */
+export const BLOGGER_SEED_BATCH_2 = '2026-12-bloggers';
+
+/**
+ * 第二批行业博主（2026-12-08）：按近 30 天原创帖的互动量与发帖频率筛出、负责人审过的 X 账号里，用途是产品情报的个人账号。
+ * 多是各家产品与模型的负责人和一线工程师（产品动作第一手），以及长期写实测与观点的开发者；规则同第一批。
+ */
+export const BLOGGERS_2: Blogger[] = [
+  { handle: 'antonosika', name: 'Anton Osika', group: '英文实践派', about: 'Lovable CEO，应用生成头号竞品的产品动作' },
+  { handle: 'thsottiaux', name: 'Tibo', group: '英文实践派', about: 'Codex 负责人，额度与产品动作第一手' },
+  { handle: 'bcherny', name: 'Boris Cherny', group: '英文实践派', about: 'Claude Code 负责人，产品动作第一手' },
+  { handle: '_mohansolo', name: 'Varun Mohan', group: '英文实践派', about: 'Antigravity 负责人，增长数据与产品动作' },
+  { handle: 'kevinhou22', name: 'Kevin Hou', group: '英文实践派', about: 'Antigravity 产品工程负责人' },
+  { handle: 'mitchellh', name: 'Mitchell Hashimoto', group: '英文实践派', about: '知名开发者，开发工具与 Agent 观点' },
+  { handle: 'ryolu_', name: 'Ryo Lu', group: '英文实践派', about: 'Cursor 设计负责人，常谈「人人能做软件」' },
+  { handle: 'OfficialLoganK', name: 'Logan Kilpatrick', group: '英文实践派', about: 'Gemini / AI Studio 负责人，模型发布第一手' },
+  { handle: 'leerob', name: 'Lee Robinson', group: '英文实践派', about: '前 Cursor / Vercel，产品观点' },
+  { handle: 'steipete', name: 'Peter Steinberger', group: '英文实践派', about: 'OpenClaw 作者，Agent 工具' },
+  { handle: 'trq212', name: 'Thariq', group: '英文实践派', about: '前 Claude Code、现 OpenAI，行业动态' },
+  { handle: 'addyosmani', name: 'Addy Osmani', group: '英文实践派', about: 'Claude Code 团队，工程实践' },
+  { handle: 'lydiahallie', name: 'Lydia Hallie', group: '英文实践派', about: 'Claude Code 团队，额度与界面变化' },
+  { handle: 'mattpocockuk', name: 'Matt Pocock', group: '英文实践派', about: '开发者教育，Agent 工作流' },
+  { handle: 'theo', name: 'Theo', group: '英文实践派', about: '开发者 YouTuber（t3.gg），观点帖互动高' },
+  { handle: 'osanseviero', name: 'Omar Sanseviero', group: '英文实践派', about: 'Gemini / Gemma 团队' },
+  { handle: 'Steve_Yegge', name: 'Steve Yegge', group: '英文实践派', about: 'Agent 编程长期观点' },
+  { handle: 'ArtificialAnlys', name: 'Artificial Analysis', group: '英文实践派', about: '独立模型评测，发布对比数据' },
+  { handle: 'adamwathan', name: 'Adam Wathan', group: '英文实践派', about: 'Tailwind 作者，前端与 AI 编码' },
+  { handle: 'rasbt', name: 'Sebastian Raschka', group: '英文实践派', about: 'LLM 研究与科普' },
+  { handle: 'emollick', name: 'Ethan Mollick', group: '英文实践派', about: 'AI 研究者，使用观察' },
+  { handle: '_philschmid', name: 'Philipp Schmid', group: '英文实践派', about: 'Gemini API / Agent 实践' },
+  { handle: 'dhh', name: 'DHH', group: '英文实践派', about: 'Rails 作者，AI 观点' },
+  { handle: 'goodside', name: 'Riley Goodside', group: '英文实践派', about: '提示词与模型行为' },
+  { handle: 'stephenhaney', name: 'Stephen Haney', group: '英文实践派', about: 'Paper（设计工具）CEO' },
+  { handle: 'testingcatalog', name: 'TestingCatalog', group: '英文实践派', about: 'AI 产品泄露与灰度追踪' },
+  { handle: 'tobi', name: 'Tobi Lütke', group: '英文实践派', about: 'Shopify CEO，亲自用新模型做项目' },
+  { handle: 'ThePrimeagen', name: 'ThePrimeagen', group: '英文实践派', about: '开发者 YouTuber，AI 编码观点' },
+  { handle: 'romainhuet', name: 'Romain Huet', group: '英文实践派', about: 'OpenAI 开发者体验负责人' },
+  { handle: 'jayair', name: 'Jay', group: '英文实践派', about: 'opencode CEO' },
+  { handle: 'omarsar0', name: 'elvis', group: '英文实践派', about: '论文与 Agent 研究解读' },
+  { handle: 'mikeyk', name: 'Mike Krieger', group: '英文实践派', about: 'Anthropic Labs' },
+  { handle: 'mattshumer_', name: 'Matt Shumer', group: '英文实践派', about: 'Agent 观点' },
+  { handle: 'thisisgrantlee', name: 'Grant Lee', group: '英文实践派', about: 'Gamma 联创，模型排行榜' },
+  { handle: 'jsngr', name: 'Jordan Singer', group: '英文实践派', about: 'Mainframe CEO，前 Figma' },
+  { handle: 'legit_api', name: 'Legit', group: '英文实践派', about: 'AI 泄露与新闻' },
+  { handle: '_akhaliq', name: 'AK', group: '英文实践派', about: '论文与模型发布' },
+  { handle: 'DerekNee', name: 'Derek Nee', group: '英文实践派', about: 'Flowith CEO' },
+  { handle: 'btibor91', name: 'Tibor Blaho', group: '英文实践派', about: '新模型日常实测' },
+  { handle: 'Dimillian', name: 'Thomas Ricouard', group: '英文实践派', about: 'Codex 开发者体验' },
+  { handle: 'Khazix0918', name: '数字生命卡兹克', group: '中文博主', about: '中文 AI 头部创作者' },
+  { handle: 'Barret_China', name: 'Barret李靖', group: '中文博主', about: '中文 AI 工程' },
+  { handle: 'HiTw93', name: 'Tw93', group: '中文博主', about: '独立开源工具' },
+  { handle: 'lifesinger', name: '玉伯', group: '中文博主', about: '中文产品与 AI' },
+  { handle: 'yetone', name: 'yetone', group: '中文博主', about: 'avante.nvim 作者' },
+  { handle: 'DIYgod', name: 'DIYgod', group: '中文博主', about: 'RSSHub 作者' },
+  { handle: 'Jason_Young1231', name: 'Jason Young', group: '中文博主', about: 'CC Switch 作者' },
+  { handle: 'tianyi', name: 'Tianyi Cui', group: '中文博主', about: 'DeepSeek 产品，中文第一手' },
+  { handle: 'karminski3', name: 'karminski-牙医', group: '中文博主', about: '模型与硬件实测' },
+  { handle: 'goocarlos', name: 'Luyu Zhang', group: '中文博主', about: 'Dify 创始人' },
+  { handle: 'chenchengpro', name: '陈成', group: '中文博主', about: 'Qoder 工程，umijs 作者' },
+  { handle: '9hills', name: '九原客', group: '中文博主', about: 'AI coding 模式与反模式' },
+  { handle: 'CuiMao', name: 'CuiMao', group: '中文博主', about: '本地 AI 实践' },
+  { handle: 'jiayuan_jy', name: 'Jiayuan Zhang', group: '中文博主', about: 'Multica 创始人' },
+];
+export const BLOGGER_SOURCES_2: Source[] = bloggerSources(BLOGGERS_2, '2026-12-08');
+
+/** 同一批审过的名单里、雷达还没跟的竞品官号：按官方来源抓（产品动作）。 */
+export const OFFICIAL_X_2: Source[] = ([['figma', 'figma-make'], ['framer', 'framer'], ['bubble', 'bubble'], ['rork', 'rork']] as const)
+  .map(([h, p]) => ({ ...N('x_account', h, `X 官号 @${h}`, { handle: h }, p), added_at: '2026-12-08' }));
 
 export const V4_SOURCES: Source[] = [
   // X 官号（经 Glasser 按账号抓时间线，游标是已入库的最新帖子 id）
@@ -349,10 +420,11 @@ export const OPP_SOURCES: Source[] = [
   oppSource('smallbusinesscanada', 'no_reply', '试采（未实测）：先只读；分配器按单条合格成本降频、停抓，转正由负责人决定', { trial: '1' }),
 ];
 
-/** 出厂名单的全部批次，按顺序各补一次。2026-10 是 Agent 全赛道的产品与信息源；2026-11-bloggers 只补行业博主；2026-12 起是营销与机会帖的源。 */
+/** 出厂名单的全部批次，按顺序各补一次。2026-10 是 Agent 全赛道的产品与信息源；2026-11-bloggers 与 2026-12-bloggers 补行业博主（后者另带 4 个竞品官号）；其余 2026-12 批次是营销与机会帖的源。 */
 export const SEED_BATCHES: { id: string; sources: Source[]; products: boolean }[] = [
   { id: SEED_BATCH, sources: V4_SOURCES, products: true },
   { id: BLOGGER_SEED_BATCH, sources: BLOGGER_SOURCES, products: false },
+  { id: BLOGGER_SEED_BATCH_2, sources: [...BLOGGER_SOURCES_2, ...OFFICIAL_X_2], products: false },
   { id: UGC_SEED_BATCH, sources: [...UGC_THEME_SOURCES, ...UGC_AD_SOURCES], products: false },
   ...UGC_CREATOR_BATCHES,
   { id: OPP_SEED_BATCH, sources: OPP_SOURCES, products: false },
