@@ -6,7 +6,7 @@ import { OPP_REQUESTERS, OPP_SCENARIOS, PROMPT_FILES, isReplyPolicy, oppQueries,
 import { z } from 'zod';
 import { ChainError, GlasserService, runChain, type GlasserApi, type Step } from '../collectors/glasser';
 import { type Row } from '../clickhouse/clickhouse.service';
-import { newRunId } from '../common/util';
+import { firstOf, newRunId } from '../common/util';
 import { LlmService } from '../llm/llm.service';
 import { isoOf } from '../marketing/ugc.store';
 import { StoreService } from '../mentions/store.service';
@@ -164,7 +164,7 @@ export class OppService {
         // 这一批没花钱（订阅制模型记 0）就马上放占位：没有要等着记进 usage 的费用，留到收尾只会让一轮里占位越积越多，把日预算白白占满
         if (r.usage.cost_usd === 0) held.pop()?.();
         const want = new Set(batch.map((b) => `reddit:${b.external_id}`));
-        const rows: OppLabel[] = r.value.items.filter((x) => want.has(x.id)).map((x) => ({
+        const rows: OppLabel[] = r.value.items.filter(firstOf(want)).map((x) => ({
           platform: 'reddit', external_id: x.id.slice('reddit:'.length), qualified: x.qualified && x.requester_type !== 'vendor' ? 1 : 0, scenario: x.scenario, requester_type: x.requester_type,
           industry: x.industry, region_hint: x.region_hint, asks_for_tool: x.asks_for_tool ? 1 : 0, suspected_planted: x.suspected_planted ? 1 : 0,
           reply_angle_zh: x.reply_angle_zh, summary_zh: x.summary_zh, model: r.usage.model, prompt_version: version,

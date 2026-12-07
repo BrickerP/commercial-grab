@@ -49,3 +49,9 @@ export function stripTags(s: string): string {
 export function daysAgo(n: number, from = new Date()): Date {
   return new Date(from.getTime() - n * 86400_000);
 }
+
+/** 模型批量返回的过滤器：只留这一批要的 id，同一个 id 返回多次只留第一条（重复会让「判了几条、漏了几条」算错）。 */
+export function firstOf<T extends { id: string }>(want: ReadonlySet<string>): (x: T) => boolean {
+  const got = new Set<string>();
+  return (x) => { if (!want.has(x.id) || got.has(x.id)) return false; got.add(x.id); return true; };
+}

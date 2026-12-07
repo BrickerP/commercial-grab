@@ -6,6 +6,7 @@ import {
   type Change, type CreatorStatus, type UgcPlatform,
 } from '@medo-radar/shared';
 import { z } from 'zod';
+import { firstOf } from '../common/util';
 import { LlmService } from '../llm/llm.service';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
@@ -104,7 +105,7 @@ export class UgcCurateService {
         const r = await this.llm.object(UgcLabelSchema, system, packUgc(items), { maxOutputTokens: ugcLabelTokens(batch.length), task: 'ugc_label', thinking: 'off' });
         if (r.usage.cost_usd === 0) held.pop()?.();   // 没花钱就马上放占位，见 OppService.judge
         const want = new Set(batch.map((b) => `${b.platform}:${b.external_id}`));
-        const out = r.value.items.filter((x) => want.has(x.id)).map((x) => {
+        const out = r.value.items.filter(firstOf(want)).map((x) => {
           const [platform, ...rest] = x.id.split(':');
           const { id: _id, ...fields } = x;
           return { platform, external_id: rest.join(':'), ...fields, replicable: x.replicable ? 1 : 0, model: r.usage.model, prompt_version: version };

@@ -312,6 +312,18 @@ describe('采集、判定与对外接口', () => {
     }
   });
 
+  test('模型把同一条返回两次：只记一次，判了几条、漏了几条照实算', async () => {
+    await app.get(OppStore).saveItems([0, 1].map((i) => ({ external_id: `dd${i}`, community: 'nocode', url: `https://www.reddit.com/r/nocode/comments/dd${i}/x/`, title: 'Booking app for my studio', text: 'help',
+      author: 'a', published_at: new Date(), comments: 0, locked: false, archived: false })), { source_id: 'opp_search-nocode', reply_policy: 'can_mention_tool', query: 'booking app', run: 't' });
+    const orig = llm.handler;
+    llm.handler = (system, user) => { const r = orig(system, user) as { items: unknown[] }; return { items: [...r.items, ...r.items.slice(0, 1)] }; };
+    try {
+      const r = await opp.judge() as any;
+      expect(r.judged).toBe(r.todo);
+      expect(r.missed).toBe(0);
+    } finally { llm.handler = orig; }
+  });
+
   test('花费闸门：回补被拦下不记成已回补；当天与当月各自封顶；判定也停；只看机会帖自己的花费（放在最后）', async () => {
     await store.setState('opp', 'backfill', {});
     const spent = await store.daySpend('', 'opportunities');
