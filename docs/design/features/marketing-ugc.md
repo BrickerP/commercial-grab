@@ -84,7 +84,7 @@ DDL 在 `apps/api/ddl/010_marketing_ugc.sql`，不写 `mentions`：同一条帖�
 ## 预算与费用
 
 - 营销自己的日预算 `marketing_ugc_daily_usd`（出厂 1 美元）与月上限 `marketing_ugc_monthly_usd`（出厂 30 美元），只看营销自己的花费（`usage.dataset = marketing_ugc`，Glasser 与模型合计）。产品情报的月上限是 `monthly_cap_usd`（45 美元），两边各算各的：营销花多少都不停产品情报，产品情报到了上限也不停营销（`DATASET_MONTHLY_BUDGET_KEY`）。默认值在 `DEFAULT_BUDGET`。
-- 闸门在每次调用前检查（`UgcCollectService.reserve`，委托按数据集通用的 `PurseService`）：先在进程里占一份额度（`CALL_RESERVE_USD`，打标每批 `UGC_LABEL_RESERVE_USD`），再重查 `usage` 里营销当天与当月的实际花费、加上其他在途调用的占位，到了日预算或月上限就不放行，这一类后面的调用记成跳过；记完账才放掉占位：Glasser 调用记完 `usage` 就放，打标的占位要等任务结束把模型费写进 `usage` 后才放（`TaskContext.releaseAfterUsage`）。命令行任务与评测 `--fetch` 在另一个进程，只按已记账的花费判。采集、快照、候选基线、打标共用这一份，同时跑也不会都按同一个旧余额放行。营销没有「自家产品不限量」的源。每次调用记一行 `usage`（`dataset = marketing_ugc`、`source_id`、抓回与新入库条数），信源状态按它算每天新增量。
+- 闸门在每次调用前检查（`UgcCollectService.reserve`，委托按数据集通用的 `PurseService`）：先在进程里占一份额度（`CALL_RESERVE_USD`，打标每批 `UGC_LABEL_RESERVE_USD`），再重查 `usage` 里营销当天与当月的实际花费、加上其他在途调用的占位，到了日预算或月上限就不放行，这一类后面的调用记成跳过；记完账才放掉占位：Glasser 调用记完 `usage` 就放，打标的占位要等任务结束把模型费写进 `usage` 后才放（`TaskContext.releaseAfterUsage`），这一批模型费是 0（订阅制模型）就马上放，免得一轮里占位越积越多把日预算白白占满。命令行任务与评测 `--fetch` 在另一个进程，只按已记账的花费判。采集、快照、候选基线、打标共用这一份，同时跑也不会都按同一个旧余额放行。营销没有「自家产品不限量」的源。每次调用记一行 `usage`（`dataset = marketing_ugc`、`source_id`、抓回与新入库条数），信源状态按它算每天新增量。
 - **估算**（2026-12-07 按实测单价，条数是估算）：出厂 47 个主题源，X 每页约 $0.0004、TikTok 约 $0.0005、其余平台约 $0.001～0.004，一轮约 $0.05，X 每天两轮，合计约 $0.07/天。快照每条约 $0.0005，按每天 300～500 条估约 $0.15～0.25/天（每轮最多 `SNAPSHOT_MAX` 条）。对标账号见上节，100～300 个约 $0.04～0.3/天。候选基线约 $0.03/天，广告每周一次约 $0.01。合计约 $0.3～0.7/天、$9～20/月，在 30 美元的月上限以内；日预算 1 美元留了突击搜索和起步阶段的余量。模型费用走 magpie 记 0，兜底时每批约 $0.002。
 
 ## 定时与任务

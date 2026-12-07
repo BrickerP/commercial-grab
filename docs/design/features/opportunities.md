@@ -64,7 +64,7 @@ DDL 在 `apps/api/ddl/011_opportunities.sql`，不写 `mentions` 与 `ugc_items`
 ## 预算与费用
 
 - 日预算 `opportunities_daily_usd`（出厂 0.10 美元）与月上限 `opportunities_monthly_usd`（出厂 3 美元），只看机会帖自己的花费（`usage.dataset = opportunities`，Glasser 与模型合计）。默认值在 `DEFAULT_BUDGET`。
-- 闸门是按数据集通用的 `PurseService`（`apps/api/src/sources/purse.service.ts`，营销也改用它）：每次 Glasser 调用前先在进程里占 `CALL_RESERVE_USD`、每批判定占 $0.01（兜底每次约 $0.002，一批最坏试 3 次，留了余量），再重查当天与当月的实际花费加上在途占位，到了就不放行，这一类后面的调用记成跳过。Glasser 的占位记完账就放；模型调用的占位要等任务结束把模型费写进 `usage` 之后才放（`TaskContext.releaseAfterUsage`），不然下一批会按还没记账的余额放行。命令行任务与评测的 `--fetch` 在另一个进程里，只按已记账的花费判。
+- 闸门是按数据集通用的 `PurseService`（`apps/api/src/sources/purse.service.ts`，营销也改用它）：每次 Glasser 调用前先在进程里占 `CALL_RESERVE_USD`、每批判定占 $0.01（兜底每次约 $0.002，一批最坏试 3 次，留了余量），再重查当天与当月的实际花费加上在途占位，到了就不放行，这一类后面的调用记成跳过。Glasser 的占位记完账就放；模型调用的占位要等任务结束把模型费写进 `usage` 之后才放（`TaskContext.releaseAfterUsage`），不然下一批会按还没记账的余额放行；这一批模型费是 0（订阅制模型）就马上放，没有要等的账，留着只会让一轮判定被自己的占位顶到日预算（2026-12-07 首轮回补判到第 8 批就停在 $0.10）。命令行任务与评测的 `--fetch` 在另一个进程里，只按已记账的花费判。
 - **估算**（2026-12-07 按营销实测的 Reddit 单价约 $0.00034～0.0004 / 次）：7 个版块 × 10 个短语 = 70 次一轮，约 $0.03；每天两轮约 $0.05，一个月约 $1.5，在日 0.10、月 3 美元以内。第一次回看 30 天是同样 70 次，约 $0.03，只做一次。模型走 magpie 记 0，兜底时每批约 $0.002。合格帖按调研估一天 1～2 条。
 
 ## 定时与任务

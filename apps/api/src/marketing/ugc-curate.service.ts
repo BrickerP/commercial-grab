@@ -102,6 +102,7 @@ export class UgcCurateService {
         const batch = todo.slice(i, i + UGC_LABEL_BATCH);
         const items = await this.ugc.items(batch);
         const r = await this.llm.object(UgcLabelSchema, system, packUgc(items), { maxOutputTokens: ugcLabelTokens(batch.length), task: 'ugc_label', thinking: 'off' });
+        if (r.usage.cost_usd === 0) held.pop()?.();   // 没花钱就马上放占位，见 OppService.judge
         const want = new Set(batch.map((b) => `${b.platform}:${b.external_id}`));
         const out = r.value.items.filter((x) => want.has(x.id)).map((x) => {
           const [platform, ...rest] = x.id.split(':');

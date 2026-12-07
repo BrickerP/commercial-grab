@@ -42,7 +42,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 - 调度器（`apps/api/src/tasks/scheduler.service.ts`）按时间调 `PipelineService` 的 `hourly` / `daily` / `morning` / `redditRun` 与营销的 `ugcRun` / `ugcSnapshot` / `ugcEvolve` / `ugcPicks`、机会帖的 `oppRun`；网页「任务与费用」和命令行 `cli run <kind>` 走 `runOne(kind, by, params)`。每个任务在 `TaskContext` 里跑，模型与采集费用记到这一轮。
 - 采集写 `mentions` → 打标读未判或需重打的内容写 `labels` → 归并读有用内容写 `topics` / `topic_assignments` → 简报、周报读标签与话题写 `reports` / `weekly_reports` → 复盘读统计写 `proposals`，自动采纳的写 `strategy_versions`。
 - 营销爆款另走一条：`UgcCollectService` 写 `ugc_items` / `ugc_snapshots` / `ugc_ads` → `UgcCurateService` 挑爆款写 `ugc_labels`、推进 `creators`、写提案与 `ugc_picks` → `UgcQueryService` 给 `/v1/marketing` 与 `/api/marketing` 读（`docs/design/features/marketing-ugc.md`）。
-- 社区机会帖：`OppService.collect` 写 `opp_items` → `OppService.judge` 写 `opp_labels` → `OppQueryService` 给 `/v1/opportunities` 与 `/api/opportunities` 读（`docs/design/features/opportunities.md`）。营销与机会帖的每次花钱都先过 `PurseService`（`apps/api/src/sources/purse.service.ts`）；模型调用的占位用 `TaskContext.releaseAfterUsage` 等模型费记账后再放。
+- 社区机会帖：`OppService.collect` 写 `opp_items` → `OppService.judge` 写 `opp_labels` → `OppQueryService` 给 `/v1/opportunities` 与 `/api/opportunities` 读（`docs/design/features/opportunities.md`）。营销与机会帖的每次花钱都先过 `PurseService`（`apps/api/src/sources/purse.service.ts`）；模型调用的占位用 `TaskContext.releaseAfterUsage` 等模型费记账后再放，模型费为 0 的批次马上放。
 - 网页 API 从 `AnalyticsService` 读，`/v1` 从 `V1Service` 读，两边读取时都合并 `label_overrides`（管理员改标签的写入在 `apps/api/src/http/admin.controller.ts`）。
 
 ## 上下游

@@ -25,6 +25,8 @@ export class FakeLlm implements LlmApi {
   calls: { system: string; user: string; opts: LlmOpts }[] = [];
   ctx?: TaskContext;
   price = { in_per_1m: 0.15, out_per_1m: 0.6, cache_in_per_1m: 0.003 };
+  /** 每次调用报的模型费；设成 0 模拟订阅制（不按量收费）的模型。 */
+  callCost = 0.00005;
   cost(tokensIn: number, tokensOut: number, cachedIn = 0): number {
     const cached = Math.min(Math.max(cachedIn, 0), tokensIn);
     const usd = ((tokensIn - cached) * this.price.in_per_1m + cached * this.price.cache_in_per_1m + tokensOut * this.price.out_per_1m) / 1e6;
@@ -33,7 +35,7 @@ export class FakeLlm implements LlmApi {
   constructor(public handler: (system: string, user: string) => unknown) {}
   async object<T>(schema: z.ZodType<T>, system: string, user: string, opts: LlmOpts = {}): Promise<LlmResult<T>> {
     this.calls.push({ system, user, opts });
-    const usage = { model: 'fake', tokens_in: 100, cached_in: 0, tokens_out: 50, reasoning_out: 0, cost_usd: 0.00005, ms: 1 };
+    const usage = { model: 'fake', tokens_in: 100, cached_in: 0, tokens_out: 50, reasoning_out: 0, cost_usd: this.callCost, ms: 1 };
     this.ctx?.addCall({ ...usage, task: opts.task ?? 'fake', effort: opts.thinking ?? 'off', attempt: 1, outcome: 'ok', prompt_sha: 'faketest', warnings: '', error: '' });
     return { value: schema.parse(this.handler(system, user)), usage };
   }

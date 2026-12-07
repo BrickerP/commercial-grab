@@ -147,7 +147,7 @@ export class OppService {
   }
 
   /**
-   * 判定：还没判的（或旧版提示词判的、还在 7 天内的）帖子送模型。每批先向机会帖花费闸门占额度，占位等模型费记进 usage（任务收尾）再放。
+   * 判定：还没判的（或旧版提示词判的、还在 7 天内的）帖子送模型。每批先向机会帖花费闸门占额度，占位等模型费记进 usage（任务收尾）再放；这批模型费是 0 就马上放。
    * 一批的返回一条都对不上就抛错：任务记失败、这一轮停下，不带着坏掉的提示词或模型把整轮跑空。
    */
   async judge(maxBatches = OPP_JUDGE_MAX_BATCHES, now = new Date()): Promise<Record<string, unknown>> {
@@ -161,6 +161,8 @@ export class OppService {
         try { held.push(await this.purse.reserve('opportunities', OPP_JUDGE_RESERVE_USD)); } catch (e) { if (e instanceof BudgetStop) { stopped = e.message; break; } throw e; }
         const batch = todo.slice(i, i + OPP_JUDGE_BATCH);
         const r = await this.llm.object(OppJudgeSchema, system, packOpps(batch, now.getTime()), { maxOutputTokens: oppJudgeTokens(batch.length), task: 'opp_judge', thinking: 'off' });
+        // 这一批没花钱（订阅制模型记 0）就马上放占位：没有要等着记进 usage 的费用，留到收尾只会让一轮里占位越积越多，把日预算白白占满
+        if (r.usage.cost_usd === 0) held.pop()?.();
         const want = new Set(batch.map((b) => `reddit:${b.external_id}`));
         const rows: OppLabel[] = r.value.items.filter((x) => want.has(x.id)).map((x) => ({
           platform: 'reddit', external_id: x.id.slice('reddit:'.length), qualified: x.qualified && x.requester_type !== 'vendor' ? 1 : 0, scenario: x.scenario, requester_type: x.requester_type,
