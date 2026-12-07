@@ -1,6 +1,6 @@
 // /api/* 公开读接口 + 访客建议。花费、预算、任务记录只给管理员：公开接口按会话裁掉这些字段，任务与费用在 /api/admin 下。
 import { BadRequestException, Body, Controller, Get, HttpCode, HttpException, HttpStatus, NotFoundException, Param, Post, Query, Req } from '@nestjs/common';
-import { DATASETS, FeedbackSchema, PROMPT_VERSION, SIGNAL_TYPES, TOPIC_KINDS, type FeedbackKind } from '@medo-radar/shared';
+import { DATASETS, STREAM_DATASETS, FeedbackSchema, PROMPT_VERSION, SIGNAL_TYPES, TOPIC_KINDS, type FeedbackKind } from '@medo-radar/shared';
 import type { Request } from 'express';
 import { RateLimiter } from '../common/rate-limit';
 import { GlasserService } from '../collectors/glasser';
@@ -44,8 +44,8 @@ export class PublicController {
 
   @Get('mentions')
   async mentions(@Query() q: Record<string, string>) {
-    // 内容流现在只有产品情报的内容表；别的数据集开放时在这里接它自己的表
-    if (q.dataset && q.dataset !== 'product_intel') { throw new BadRequestException(`数据集 ${q.dataset} 没有内容流`); }
+    // 内容流只接 STREAM_DATASETS 的内容表（现在只有产品情报）；营销爆款的原文走 /api/marketing
+    if (q.dataset && !(STREAM_DATASETS as readonly string[]).includes(q.dataset)) { throw new BadRequestException(`数据集 ${q.dataset} 没有内容流`); }
     return { items: await this.analytics.mentionsQuery(rangeOf(num(q.days, 7), q.start, q.end), {
       brand: q.brand, product: q.product, platform: q.platform, signal_type: q.signal_type, source_id: q.source_id, topic_id: q.topic_id, q: q.q, kind: q.kind, module: q.module,
       relevant_only: bool(q.relevant_only, true), useful_only: bool(q.useful_only, false), order: q.order ?? 'published_at', limit: clampInt(q.limit, 50, 1, 200), offset: clampInt(q.offset, 0, 0, 100_000) }) };
@@ -72,7 +72,7 @@ export class PublicController {
   async meta() {
     const s = await this.strategy.get();
     return { products: s.products.filter((p) => p.enabled).map((p) => ({ name: p.name, label: p.label, is_own: p.is_own, website: p.website, track: p.track })), signal_types: SIGNAL_TYPES,
-      datasets: DATASETS.filter((d) => d.open).map((d) => ({ id: d.id, name: d.name })) };
+      datasets: DATASETS.filter((d) => d.open).map((d) => ({ id: d.id, name: d.name, stream: (STREAM_DATASETS as readonly string[]).includes(d.id) })) };
   }
 
   /** 首页「数据底座总览」：每个已开放数据集一张卡。待打标与本月花费只给管理员。 */
@@ -116,7 +116,7 @@ export class PublicController {
       glasser_balance: admin ? await this.glasser.balance() : null,
       products: s.products, sources: s.sources, budget: admin ? s.budget : {}, prompts: await this.strategy.promptsView(), signal_types: SIGNAL_TYPES, prompt_version: PROMPT_VERSION,
       versions: (await this.strategy.versions(30)).map((v) => (admin ? v : { ...v, created_by: maskActor(v.created_by) })), source_stats: admin ? stats : Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, { ...v, cost: 0, cost_per_useful: undefined, last_error: v.last_error ? '（报错原文只对管理员显示）' : '' }])),
-      month_spend: admin ? Math.round((await this.store.monthSpend()) * 100) / 100 : 0,
+      month_spend: admin ? Math.round((await this.store.monthSpend({ dataset: 'product_intel' })) * 100) / 100 : 0,   // 页面上对照的是产品情报的月上限与停止线
       pipeline_errors: admin ? (await this.analytics.pipelineErrors(7)).filter((e) => e.failing_now) : [] };
   }
   @Get('strategy/versions/:v')

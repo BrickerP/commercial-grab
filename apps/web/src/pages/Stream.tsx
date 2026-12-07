@@ -5,7 +5,7 @@ import { MentionCard } from '../components/MentionCard';
 import { Empty, ErrorBox, Loading, Page, Select } from '../components/ui';
 import { api, MODULES, PLATFORM_LABEL, SIGNAL_TYPES } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { useOpenDatasets, useProductLabel, useProducts, useSources } from '../lib/products';
+import { useStreamDatasets, useProductLabel, useProducts, useSources } from '../lib/products';
 
 const PAGE = 30;
 const md = (day: string) => `${Number(day.slice(5, 7))} 月 ${Number(day.slice(8, 10))} 日`;
@@ -15,7 +15,7 @@ export function Stream() {
   const { user } = useAuth();
   const { products } = useProducts();
   const label = useProductLabel();
-  const datasets = useOpenDatasets();
+  const datasets = useStreamDatasets();
   const mode = sp.get('mode') || 'useful';
   const start = sp.get('start') || '', end = sp.get('end') || '';
   const f = { dataset: sp.get('dataset') || '', days: sp.get('days') || '7', start, end, product: sp.get('product') || '', platform: sp.get('platform') || '', signal_type: sp.get('signal') || '', module: sp.get('module') || '', source_id: sp.get('source') || '', q: sp.get('q') || '', order: sp.get('order') || 'published_at',

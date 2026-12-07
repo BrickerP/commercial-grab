@@ -2,7 +2,7 @@
 // 规则预筛：正文和标题都不含任何产品别名 / 领域词的 Reddit / YouTube / 订阅源记录不送模型，直接记一条 relevant=0 的规则标签，省钱。
 // 重复折叠：订阅源之间同一篇文章（同链接或同标题）只让模型判一次，其余记规则标签。
 import { Injectable } from '@nestjs/common';
-import { BLOGGER_ID_PREFIX, MODULES, PROMPT_VERSION, SENTIMENTS, SIGNAL_TYPES, SOURCE_ROLES, TOPIC_KINDS, TRACKS, reachScore, trackOf, type Track } from '@medo-radar/shared';
+import { BLOGGER_ID_PREFIX, DATASET_MONTHLY_BUDGET_KEY, MODULES, PROMPT_VERSION, SENTIMENTS, SIGNAL_TYPES, SOURCE_ROLES, TOPIC_KINDS, TRACKS, reachScore, trackOf, type Track } from '@medo-radar/shared';
 import { z } from 'zod';
 import type { Row } from '../clickhouse/clickhouse.service';
 import { LlmService } from '../llm/llm.service';
@@ -271,8 +271,9 @@ export class LabelingService {
     const batch = Number(b.label_batch || 10), max = maxBatches ?? Number(b.label_max_batches_per_run || 160), conc = Math.max(1, Math.min(8, Number(b.label_concurrency || 1)));
     const gap = Math.max(0, Number(b.label_gap_ms ?? 2000));
     const stats = { batches: 0, labeled: 0, relevant: 0, useful: 0, tokens_in: 0, tokens_out: 0, cost_usd: 0, retried: 0, missed: 0, errors: [] as string[] };
-    const cap = Number(b.monthly_cap_usd || 0);
-    if (cap > 0 && (await this.store.monthSpend()) >= cap) return { ...stats, skipped: 'budget', remaining: await this.store.unlabeledCount(PROMPT_VERSION) };
+    // 产品情报打标只看产品情报自己的月上限与当月花费
+    const cap = Number(b[DATASET_MONTHLY_BUDGET_KEY.product_intel] || 0);
+    if (cap > 0 && (await this.store.monthSpend({ dataset: 'product_intel' })) >= cap) return { ...stats, skipped: 'budget', remaining: await this.store.unlabeledCount(PROMPT_VERSION) };
     while (stats.batches < max && stats.errors.length < 3) {
       if (stats.batches > 0 && gap) await this.sleep(gap);
       const want = Math.min(conc, max - stats.batches);

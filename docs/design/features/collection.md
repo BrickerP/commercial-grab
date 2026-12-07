@@ -21,6 +21,7 @@ status: active
 | `x_account` | Glasser | 按次 | 官号时间线，从最新一页往回翻到上次抓到的那条；只收本人原创与自己的串推，置顶不算。自家产品的官号每小时抓 |
 | `x_search` | Glasser | 按次 | 关键词搜索（最新优先，每页 20 条），只给自家品牌与应用生成赛道的直接竞品 |
 | `x_account`（博主） | Glasser | 按次 | 行业博主的个人账号：id 以 `x_blogger-` 开头、参数 `kind = blogger`，名单是 `apps/api/src/strategy/defaults.ts` 的 `BLOGGERS`。帖子是个人观点，不算官方来源；预算分配器不对他们降频停抓，复盘的自动规则也不碰；第一次抓回看 7 天。周报的「博主观点」读的就是这批人 |
+| `ugc_search` / `ugc_creator` / `ugc_ads` | Glasser | 按次 | 营销爆款数据集的主题搜索、对标账号、竞品广告，只能放在 `marketing_ugc`，由营销采集任务跑（`docs/design/features/marketing-ugc.md`「发现」） |
 
 没有自己社区的产品（Personal Agent 赛道的大多数）靠官号、官方更新页和 Google News 关键词订阅覆盖。
 
@@ -28,7 +29,8 @@ status: active
 
 - 付费源全部经 Glasser，一个账号一把 Key（Secret 里的 `MEDO_GLASSER_API_KEY`），客户端在 `apps/api/src/collectors/glasser.ts`。
 - 每个动作先走 AnyAPI，失败或没有结果再换 ScrapeCreators（`runChain`）。请求超时、轮询出错这类「可能已经扣费」的错误不换下一家，整条链停下，避免同一批数据付两次钱。
-- 请求必须带显式 User-Agent（否则被 Cloudflare 1010 拦）和 `Idempotency-Key`；200 是同步结果，202 要按 Run id 轮询；被拒（余额不足、没有端点权限、参数不合法）不产生 Run、不扣钱。AnyAPI 的结果包两层（`output.output.data`）。
+- 请求必须带显式 User-Agent（否则被 Cloudflare 1010 拦）和 `Idempotency-Key`；200 是同步结果，202 要按 Run id 轮询；被拒（余额不足、没有端点权限、参数不合法）不产生 Run、不扣钱。AnyAPI 的结果包两层（`output.output.data`）。Run 状态是大写（`COMPLETED`）。
+- 输出大于约 1MB 时 `output` 为空，结果在 `response_file` 的链接里，客户端按链接取回（`GlasserClient.withFile`）。链接来自服务商返回，按不可信处理：Key 只发给 Glasser 自己的域名，且不跟重定向；其他链接（预签名的存储地址）只收 https、不带 Key、不跟重定向，域名解析到内网、回环或元数据地址的拒绝（复用 `safe-fetch.ts`）；响应体限 `FILE_MAX_BYTES`（30 MB），取不回按失败算。
 - 每次调用按返回的 `charge_usd` 记账。余额缓存 5 分钟，低于 `glasser_low_balance_usd` 时策略中心预算页标红，`/v1/status` 的 `collection_funds_low` 为 true。
 - Glasser 里的 Bright Data 端点只能按单个链接取详情，不用于发现内容。
 
@@ -56,7 +58,7 @@ status: active
 
 - 每个付费源当日需要量 = 近 7 天日均新入库 × 1.3 + 2；新源或打标样本不足 20 条时至少给 10 条探索额度；不低于一次请求的最小量（20 条）。
 - 每个数据集一个预算池，各分各的（`docs/design/core/architecture.md`「数据集」）；下面讲的是一个池里怎么分。
-- 当日预算（产品情报是 `glasser_daily_usd`）按 `glasser_price_per_item` 折成条数分给付费源，不够时所有源按同一比例缩；缩完不足最小量的改成隔几天抓一次，最长 6 天，再长就给 0 并写明原因。不让成本最低的源把预算拿光：拿不到额度的源没有新样本，排名永远翻不了身。
+- 当日预算（产品情报是 `glasser_daily_usd`，营销是 `marketing_ugc_daily_usd`）按 `glasser_price_per_item` 折成条数分给付费源，不够时所有源按同一比例缩；缩完不足最小量的改成隔几天抓一次，最长 6 天，再长就给 0 并写明原因。不让成本最低的源把预算拿光：拿不到额度的源没有新样本，排名永远翻不了身。
 - 每条有用内容的成本高于同类中位数 3 倍的源（打标 20 条以上）先降到每 3 天一次，14 天没有改善就停抓。
 - 自家产品的源不限量、不占预算。人工设的 `cap` 仍然生效，取两者较小值。
 - 采集时再封一次顶：当日花到预算就不再触发（只算本数据集当天的花费，`StoreService.daySpend`）；月度闸门见 `docs/design/core/architecture.md`「成本」。

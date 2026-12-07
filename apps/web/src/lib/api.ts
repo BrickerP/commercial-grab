@@ -29,7 +29,7 @@ export type StrategyView = {
   /** 采集步骤级的报错（不属于任何单个源），只对管理员返回 */
   pipeline_errors?: { step: string; failed_runs: number; last_error: string; last_error_at: string; failing_now: boolean }[];
 };
-export type MetaView = { products: { name: string; label: string; is_own: boolean; website: string; track: Track }[]; signal_types: readonly string[]; /** 已开放的数据集 */ datasets: { id: DatasetId; name: string }[] };
+export type MetaView = { products: { name: string; label: string; is_own: boolean; website: string; track: Track }[]; signal_types: readonly string[]; /** 已开放的数据集；stream = 内容流能看它 */ datasets: { id: DatasetId; name: string; stream: boolean }[] };
 export type BriefView = { report: Report | null; live: Brief; period: { start: string; end: string; label: string }; updated_at: string | null; unlabeled: number };
 export type UsageView = { month: string; total_cost: number; llm_cost: number; by_source: { provider: string; source: string; source_id: string; records: number; new_records: number; cost: number }[]; daily: { dt: string; provider: string; cost: number; records: number }[]; budget: Budget };
 

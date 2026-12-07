@@ -8,9 +8,22 @@ import { useAuth } from '../lib/auth';
 import { fmtUsd, timeAgo } from '../lib/format';
 
 /** 每个已开放的数据集从总览点进去先看哪一页、还能去哪几页。按 OpenDatasetId 做键：开放新数据集却没写入口，编译就过不了。 */
-const ENTRY: Record<OpenDatasetId, { main: { to: string; label: string }; more: { to: string; label: string }[] }> = {
+/** to 以 /v1 开头的是服务端页面（接口文档、JSON），用普通链接整页打开，不走前端路由 */
+type EntryLink = { to: string; label: string };
+const ENTRY: Record<OpenDatasetId, { main: EntryLink; more: EntryLink[] }> = {
   product_intel: { main: { to: '/brief', label: '看简报' }, more: [{ to: '/topics', label: '需求与话题' }, { to: '/blockers', label: '卡点' }, { to: '/timeline', label: '产品动态' }, { to: '/weekly', label: '周报' }] },
+  // 营销页面还没做：先指向接口文档里的营销一节和每日精选的数据
+  marketing_ugc: { main: { to: '/v1/docs#tag-营销', label: '看营销数据接口' }, more: [{ to: '/v1/marketing/picks', label: '今日精选（JSON）' }] },
 };
+const isServer = (to: string) => to.startsWith('/v1');
+function EntryButton({ e }: { e: EntryLink }) {
+  const inner = <>{e.label}<ArrowUpRight size={16} aria-hidden="true" /></>;
+  return isServer(e.to) ? <a href={e.to} className="btn-secondary shrink-0">{inner}</a> : <Link to={e.to} className="btn-secondary shrink-0">{inner}</Link>;
+}
+function EntryMore({ e }: { e: EntryLink }) {
+  if (!isServer(e.to)) return <MoreLink to={e.to}>{e.label}</MoreLink>;
+  return <a href={e.to} className="inline-flex h-8 items-center rounded-lg px-2 text-sm text-fg-tertiary transition-colors hover:bg-button-ghost-hover hover:text-fg-primary">{e.label}<span aria-hidden="true" className="ml-1">→</span></a>;
+}
 const md = (d: string) => `${Number(d.slice(5, 7))} 月 ${Number(d.slice(8, 10))} 日`;
 const span = (p: DatasetCard['day']) => (p.start === p.end ? md(p.start) : `${md(p.start)} – ${md(p.end)}`);
 /** 健康状态的颜色只是辅助，文字里总带着状态名 */
@@ -46,11 +59,11 @@ function DatasetSection({ d, admin }: { d: DatasetCard; admin: boolean }) {
             <h2 id={hid} className="text-lg font-semibold tracking-tight">{d.name}</h2>
             <p className="mt-1 text-sm leading-relaxed text-fg-secondary">{d.description}</p>
           </div>
-          <Link to={entry.main.to} className="btn-secondary shrink-0">{entry.main.label}<ArrowUpRight size={16} aria-hidden="true" /></Link>
+          <EntryButton e={entry.main} />
         </div>
         {/* 「今日」「近 7 天」和简报页是同一期、同一个数 */}
         <dl className={`mt-5 grid grid-cols-2 gap-x-6 gap-y-4 ${admin ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}`}>
-          {[d.day, d.week].map((p) => <Figure key={p.label} label={`${p.label} · ${span(p)}`} value={String(p.total)} sub={`有用 ${p.useful}`} />)}
+          {[d.day, d.week].map((p) => <Figure key={p.label} label={`${p.label} · ${span(p)}`} value={String(p.total)} sub={`${d.useful_label} ${p.useful}`} />)}
           <Figure label="最近一次采集" value={d.last_collect_at ? timeAgo(d.last_collect_at) : '还没有'} />
           {admin && d.month_spend_usd !== null && <Figure label="本月花费" value={fmtUsd(d.month_spend_usd)} sub={d.unlabeled ? `${d.unlabeled} 条待打标` : undefined} />}
         </dl>
@@ -59,12 +72,12 @@ function DatasetSection({ d, admin }: { d: DatasetCard; admin: boolean }) {
       <div className="border-t border-border-l1 bg-surface-inset/50 px-5 py-4 sm:px-7">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h3 className="text-sm font-semibold text-fg-secondary">{d.week.label}最值得先看的</h3>
-          <span className="flex flex-wrap">{entry.more.map((m) => <MoreLink key={m.to} to={m.to}>{m.label}</MoreLink>)}</span>
+          <span className="flex flex-wrap">{entry.more.map((m) => <EntryMore key={m.to} e={m} />)}</span>
         </div>
         {d.headline && <p className="mt-2 text-base font-medium leading-snug text-balance">{d.headline}</p>}
         {d.highlights.length
           ? <ol className="mt-2 space-y-0.5">{d.highlights.map((h, i) => <HighlightRow key={i} h={h} i={i} />)}</ol>
-          : <p className="mt-2 text-sm text-fg-tertiary">这一期还没有要点，<Link to={entry.main.to} className="text-fg-link">去看完整内容</Link>。</p>}
+          : <p className="mt-2 text-sm text-fg-tertiary">这一期还没有要点，{isServer(entry.main.to) ? <a href={entry.main.to} className="text-fg-link">去看完整内容</a> : <Link to={entry.main.to} className="text-fg-link">去看完整内容</Link>}。</p>}
       </div>
     </section>
   );

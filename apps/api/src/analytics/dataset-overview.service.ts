@@ -1,8 +1,10 @@
 // 首页「数据底座总览」：每个已开放的数据集一张卡（规模、采集是否健康、亮点）。
 // 每个数据集的卡怎么算写在 builders 里，按 OpenDatasetId 做键：开放新数据集却没写它的构建函数，编译就过不了。
 import { Injectable } from '@nestjs/common';
-import { autoHighlights, DATASETS, parseBriefStats, PROMPT_VERSION, SOURCE_HEALTH, type DatasetCard, type DatasetId, type DatasetPeriodCount, type Highlight, type OpenDatasetId } from '@medo-radar/shared';
+import { autoHighlights, DATASETS, parseBriefStats, PROMPT_VERSION, SOURCE_HEALTH, UGC_PLATFORM_LABEL, type DatasetCard, type UgcPlatform, type DatasetId, type DatasetPeriodCount, type Highlight, type OpenDatasetId } from '@medo-radar/shared';
 import { DigestService, periodOf } from '../digest/digest.service';
+import { UgcCurateService } from '../marketing/ugc-curate.service';
+import { UgcStore } from '../marketing/ugc.store';
 import { StoreService } from '../mentions/store.service';
 import { SourceStateService } from '../sources/source-state.service';
 import { StrategyService } from '../strategy/strategy.service';
@@ -10,16 +12,19 @@ import { TasksService } from '../tasks/tasks.service';
 import { AnalyticsService } from './analytics.service';
 
 const HIGHLIGHTS = 5;
+/** 营销卡的亮点用最近一份每日精选，精选日（北京时间）起 7 天内才算新，再老的不放首页 */
+export const PICKS_FRESH_DAYS = 7;
 const day = (d: Date) => d.toISOString().slice(0, 10);
 
 type Builder = (admin: boolean) => Promise<DatasetCard>;
 
 @Injectable()
 export class DatasetOverviewService {
-  private readonly builders: Record<OpenDatasetId, Builder> = { product_intel: (admin) => this.productIntel(admin) };
+  private readonly builders: Record<OpenDatasetId, Builder> = { product_intel: (admin) => this.productIntel(admin), marketing_ugc: (admin) => this.marketing(admin) };
 
   constructor(private readonly analytics: AnalyticsService, private readonly strategy: StrategyService, private readonly sourceState: SourceStateService,
-    private readonly tasks: TasksService, private readonly store: StoreService, private readonly digest: DigestService) {}
+    private readonly tasks: TasksService, private readonly store: StoreService, private readonly digest: DigestService,
+    private readonly ugc: UgcStore, private readonly ugcCurate: UgcCurateService) {}
 
   async cards(admin: boolean): Promise<DatasetCard[]> {
     const out: DatasetCard[] = [];
@@ -55,10 +60,35 @@ export class DatasetOverviewService {
     if (!highlights.length) { highlights = autoHighlights((await this.digest.brief('weekly')).brief); }
     const lastCollect = runs.map((t) => t?.finished_at).filter((x): x is string => Boolean(x)).sort().pop() ?? null;
     return {
-      id: meta.id, name: meta.name, description: meta.description, day: count(pd, live[0], dStats), week: count(pw, live[1], wStats), last_collect_at: lastCollect, sources,
+      id: meta.id, name: meta.name, description: meta.description, day: count(pd, live[0], dStats), week: count(pw, live[1], wStats), useful_label: '有用', last_collect_at: lastCollect, sources,
       unlabeled: admin ? await this.store.unlabeledCount(PROMPT_VERSION) : null,
       month_spend_usd: admin ? Math.round((await this.store.monthSpend({ dataset: 'product_intel' })) * 100) / 100 : null,
       headline: wStats?.headline ?? '', highlights: highlights.slice(0, HIGHLIGHTS),
+    };
+  }
+
+  /**
+   * 营销爆款：「今日」「近 7 天」用和产品情报同一个时间窗（periodOf），条数按发布时间算 ugc_items 入库的条数，「爆款」是其中打了营销标签的条数。
+   * 亮点取最近一份每日精选（7 天内）的前 5 条；待打标是已算爆款、还没打营销标签的条数。
+   */
+  private async marketing(admin: boolean): Promise<DatasetCard> {
+    const meta = DATASETS.find((d) => d.id === 'marketing_ugc')!;
+    const pd = periodOf('daily'), pw = periodOf('weekly');
+    const [[cd, cw], sources, last, picks] = await Promise.all([
+      this.ugc.periodCounts([pd.range, pw.range]), this.sourceHealth('marketing_ugc'), this.tasks.lastDone('ugc_collect'), this.ugc.latestPicks(HIGHLIGHTS),
+    ]);
+    const count = (p: typeof pd, v: { total: number; useful: number }): DatasetPeriodCount => ({ label: p.label, start: day(p.range.start), end: day(new Date(p.range.end.getTime() - 1)), ...v });
+    const fresh = picks.day && Date.now() - Date.parse(picks.day + 'T00:00:00+08:00') < PICKS_FRESH_DAYS * 86400_000;
+    const highlights: Highlight[] = fresh ? picks.rows.map((it) => {
+      const what = it.hook_zh || it.summary_zh || it.title || it.text;
+      return { text: `${UGC_PLATFORM_LABEL[it.platform as UgcPlatform] ?? it.platform} · ${what.replace(/\s+/g, ' ').slice(0, 80)}`, signal: '', url: it.url };
+    }) : [];
+    return {
+      id: meta.id, name: meta.name, description: meta.description, day: count(pd, cd), week: count(pw, cw), useful_label: '爆款',
+      last_collect_at: last?.finished_at ?? null, sources,
+      unlabeled: admin ? (await this.ugcCurate.pending()).todo.length : null,
+      month_spend_usd: admin ? Math.round((await this.store.monthSpend({ dataset: 'marketing_ugc' })) * 100) / 100 : null,
+      headline: fresh ? `每日精选 · ${Number(picks.day!.slice(5, 7))} 月 ${Number(picks.day!.slice(8, 10))} 日（北京时间）` : '', highlights,
     };
   }
 }

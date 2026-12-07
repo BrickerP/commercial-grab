@@ -3,14 +3,14 @@
 // 把长期没有产出的免费源停掉（一次策略改动，可回滚），省下打标的钱。
 import { Injectable, Logger } from '@nestjs/common';
 import { DATASET_DAILY_BUDGET_KEY, DATASET_IDS, SOURCE_PROVIDER, isBloggerSource, type Change, type Source, type SourceHealth, type SourceState } from '@medo-radar/shared';
-import { AnalyticsService, sourceOutcomes } from '../analytics/analytics.service';
+import { AnalyticsService, COLLECT_KINDS, sourceOutcomes } from '../analytics/analytics.service';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { DEGRADED_AFTER_FAILURES, allocate, dueToday, healthOf, qualityOf, type PaidSource } from './source-rules';
 
 /** 发布型的源：自己会持续出内容，长期没有新内容说明停更或换了地址。搜索型的源没结果是正常的。 */
-const PUBLISHER_TYPES = new Set(['feed', 'changelog', 'producthunt', 'x_account']);
+const PUBLISHER_TYPES = new Set(['feed', 'changelog', 'producthunt', 'x_account', 'ugc_creator']);
 /** 免费源判过这么多条、有用率还低于这个比例，就停掉：它不花采集费，但每条都要花钱打标 */
 export const MUTE_MIN_LABELED = 20;
 export const MUTE_USEFUL_RATE = 0.05;
@@ -88,7 +88,10 @@ export class SourceStateService {
     const d = this.d;
     const perDay = new Map((await this.db.query<Row>(`SELECT source_id, sum(new_records) / 7 AS n FROM ${d}.usage WHERE provider != 'llm' AND source != 'sample' AND ran_at >= now() - INTERVAL 7 DAY AND source_id != '' GROUP BY source_id`))
       .map((r) => [String(r.source_id), Number(r.n)]));
-    const lastItem = new Map((await this.db.query<Row>(`SELECT source_id, max(published_at) AS t FROM ${d}.mentions WHERE fetched_at >= now() - INTERVAL 90 DAY AND source_id != '' GROUP BY source_id`))
+    // 营销源的内容在 ugc_items：两张表各取各的源（id 不重叠）
+    const lastItem = new Map((await this.db.query<Row>(`SELECT source_id, max(published_at) AS t FROM (
+        SELECT source_id, published_at FROM ${d}.mentions WHERE fetched_at >= now() - INTERVAL 90 DAY AND source_id != ''
+        UNION ALL SELECT source_id, published_at FROM ${d}.ugc_items WHERE fetched_at >= now() - INTERVAL 90 DAY AND source_id != '') GROUP BY source_id`))
       .map((r) => [String(r.source_id), asDate(r.t)]));
     const runs = await this.runLog(STATS_WINDOW_DAYS + FAILED_LOOKBACK_EXTRA);
     const own = new Set(s.products.filter((p) => p.is_own).map((p) => p.name));
@@ -110,7 +113,7 @@ export class SourceStateService {
 
     const paid: PaidSource[] = base.filter((b) => b.src.enabled && SOURCE_PROVIDER[b.src.type] !== 'free').map((b) => ({
       id: b.src.id, pool: b.src.dataset, own: Boolean(b.src.product) && own.has(b.src.product), unitPrice, minBatch: MIN_BATCH,
-      itemsPerDay: b.itemsPerDay, labeled: b.st?.labeled ?? 0, useful: b.st?.useful ?? 0, cost: b.st?.cost ?? 0, manualCap: b.src.cap, failed: b.health === 'failed', pinned: isBloggerSource(b.src), slowSince: prev[b.src.id]?.slow_since || undefined,
+      itemsPerDay: b.itemsPerDay, labeled: b.st?.labeled ?? 0, useful: b.st?.useful ?? 0, cost: b.st?.cost ?? 0, manualCap: b.src.cap, failed: b.health === 'failed', pinned: isBloggerSource(b.src) || b.src.type === 'ugc_creator', slowSince: prev[b.src.id]?.slow_since || undefined,
     }));
     // 每个数据集一份日预算，各分各的：营销加源不会挤掉产品情报的额度
     const daily = Object.fromEntries(DATASET_IDS.map((ds) => [ds, Number(s.budget[DATASET_DAILY_BUDGET_KEY[ds]] ?? 0)]));
@@ -168,7 +171,7 @@ export class SourceStateService {
   /** 从采集任务的输出里还原每个源最近的成败：连续失败了几轮、从哪一轮开始、最近一次成功是什么时候。 */
   private async runLog(days: number): Promise<Map<string, { lastOkAt?: Date; consecutiveFailures: number; failingSince?: Date; lastError: string; sawOk: boolean }>> {
     const runs = await this.db.query<Row>(`SELECT argMax(output, updated_at) AS output, min(started_at) AS started FROM ${this.d}.tasks
-      WHERE kind IN ('collect_hourly', 'collect_daily', 'collect_reddit') AND started_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY run_id ORDER BY started`);
+      WHERE kind IN (${COLLECT_KINDS}) AND started_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY run_id ORDER BY started`);
     const out = new Map<string, { lastOkAt?: Date; consecutiveFailures: number; failingSince?: Date; lastError: string; sawOk: boolean }>();
     for (const r of runs) {
       let o: unknown;

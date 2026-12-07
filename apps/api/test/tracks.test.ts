@@ -154,7 +154,7 @@ describe('赛道改版', () => {
     const first = await pipeline.seedOnce() as Record<string, { products: string[] }>;
     expect(first['2026-10'].products).toEqual(['hark']);
     await strategy.setMany({ products: (await strategy.get()).products.filter((p) => p.name !== 'hark') }, 'u', '人把 hark 删了');
-    expect(await pipeline.seedOnce()).toEqual({ '2026-10': { skipped: 'already seeded' }, '2026-11-bloggers': { skipped: 'already seeded' } });
+    expect(await pipeline.seedOnce()).toEqual({ '2026-10': { skipped: 'already seeded' }, '2026-11-bloggers': { skipped: 'already seeded' }, '2026-12-marketing': { skipped: 'already seeded' } });
     expect((await strategy.get()).products.some((p) => p.name === 'hark')).toBe(false);
   });
 

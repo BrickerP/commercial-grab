@@ -2,7 +2,7 @@
 // 提案（proposals）：复盘 Agent 或人提出的改动，批准时通过 applyChanges 落成新版本。
 // Agent 只能自己批准 autoApplyRule 认下的几类低风险改动（见 review.service），其余一律等人批。
 import { Inject, Injectable } from '@nestjs/common';
-import { DATASET_IDS, TRACKS, TRACK_LABEL, PROMPT_FILES, PROMPT_NAMES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type DatasetId, type Change, type Product, type Proposal, type Source, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
+import { DATASET_IDS, TRACKS, TRACK_LABEL, PROMPT_FILES, UGC_CREATOR_PLATFORMS, UGC_PLATFORMS, isUgcPlatform, PROMPT_NAMES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type DatasetId, type Change, type Product, type Proposal, type Source, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -24,7 +24,9 @@ export const SourceSchema = z.object({
   params: z.record(z.string(), z.string()).default({}), product: z.string().max(40).default(''), cap: z.number().int().min(0).max(1000).default(0),
   schedule: z.enum(['hourly', 'daily']).default('daily'), note: z.string().max(500).default(''), added_by: z.string().max(64).default(''), added_at: z.string().max(32).default(''),
 });
-const REQUIRED_PARAM: Record<string, string | null> = { x_search: 'query', x_account: 'handle', reddit_subreddit: 'subreddit', reddit_keyword: 'keyword', hn_query: 'query', feed: 'url', changelog: 'url', producthunt: null };
+const REQUIRED_PARAM: Record<string, string | null> = { x_search: 'query', x_account: 'handle', reddit_subreddit: 'subreddit', reddit_keyword: 'keyword', hn_query: 'query', feed: 'url', changelog: 'url', producthunt: null,
+  ugc_search: 'query', ugc_creator: 'handle', ugc_ads: 'network' };
+const UGC_TYPES = new Set(['ugc_search', 'ugc_creator', 'ugc_ads']);
 /**
  * 赛道是后加的字段：存量策略的快照里没有（只有更早的 tier：竞品 / 相邻 / 参考），按出厂值补上；
  * 出厂值里也没有的，参考类归 Coding Agent（当时的参考类都是编码工具），其余归应用生成。不用改库也不用人工重存一次。
@@ -67,6 +69,15 @@ export function validateSource(s: Source): string | null {
   const p = REQUIRED_PARAM[s.type];
   if (p && !s.params[p]) return `${s.type} 需要参数 ${p}`;
   if ((s.type === 'feed' || s.type === 'changelog') && !/^https?:\/\//.test(s.params.url)) return 'url 必须以 http(s):// 开头';
+  // 营销的三类源只有营销采集会跑，挂到别的数据集上没人抓
+  if (UGC_TYPES.has(s.type) && s.dataset !== 'marketing_ugc') return `${s.type} 类型的源只能放在 marketing_ugc 数据集`;
+  if (s.type === 'ugc_search' && !isUgcPlatform(s.params.platform)) return `platform 只能是 ${UGC_PLATFORMS.join(' / ')}`;
+  if (s.type === 'ugc_creator' && !(UGC_CREATOR_PLATFORMS as readonly string[]).includes(s.params.platform)) return `对标账号的 platform 只能是 ${UGC_CREATOR_PLATFORMS.join(' / ')}`;
+  if (s.type === 'ugc_ads') {
+    if (s.params.network === 'meta' && !/^\d{5,20}$/.test(s.params.page_id ?? '')) return 'Meta 广告源需要数字 page_id（按公司名查会撞同名品牌）';
+    if (s.params.network === 'google' && !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(s.params.domain ?? '')) return 'Google 广告源需要 domain（如 lovable.dev）';
+    if (s.params.network !== 'meta' && s.params.network !== 'google') return 'network 只能是 meta / google';
+  }
   return null;
 }
 

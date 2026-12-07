@@ -46,7 +46,8 @@ export const SENTIMENTS = ['positive', 'negative', 'neutral', 'mixed'] as const;
 export const MODULES = ['生成质量', '部署与域名', '数据库与后端', '集成与接口', '计费与额度', '编辑与协作', '移动端', '模型与能力', '设计与界面', '其他'] as const;
 export const TOPIC_STATUS = ['待评估', '已确认', '已排期', '已上线', '不做'] as const;
 export const LABEL_OVERRIDE_FIELDS = ['relevant', 'useful', 'brand', 'sentiment', 'signal_type', 'module', 'topic', 'source_role'] as const;
-export const SOURCE_TYPES = ['x_search', 'x_account', 'reddit_subreddit', 'reddit_keyword', 'hn_query', 'feed', 'changelog', 'producthunt'] as const;
+/** ugc_ 开头的三类属于营销爆款数据集：主题搜索（params.platform + query）、对标账号（platform + handle）、竞品广告（network + page_id / domain）。 */
+export const SOURCE_TYPES = ['x_search', 'x_account', 'reddit_subreddit', 'reddit_keyword', 'hn_query', 'feed', 'changelog', 'producthunt', 'ugc_search', 'ugc_creator', 'ugc_ads'] as const;
 export type SourceType = (typeof SOURCE_TYPES)[number];
 /**
  * 行业博主：个人账号，不是产品官号。类型仍是 x_account（抓取方式一样），但 id 以 x_blogger- 开头：
@@ -56,8 +57,9 @@ export const BLOGGER_ID_PREFIX = 'x_blogger-';
 export const isBloggerSource = (s: { id?: string; params?: Record<string, string> }): boolean => String(s.id ?? '').startsWith(BLOGGER_ID_PREFIX) || s.params?.kind === 'blogger';
 export const STRATEGY_KEYS = ['products', 'sources', 'budget', 'prompts'] as const;
 export type StrategyKey = (typeof STRATEGY_KEYS)[number];
-export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'weekly', 'review', 'audit'] as const;
-export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'weekly_report', 'review', 'audit', 'source_state', 'seed_defaults', 'recluster', 'source_test', 'pipeline'] as const;
+export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'weekly', 'review', 'audit', 'ugc_label'] as const;
+export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'weekly_report', 'review', 'audit', 'source_state', 'seed_defaults', 'recluster', 'source_test', 'pipeline',
+  'ugc_collect', 'ugc_snapshot', 'ugc_label', 'ugc_creators', 'ugc_picks'] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
 /**
  * 任务属于哪个数据集：模型费用按它记到 usage.dataset。'' = 平台级任务（重算信源状态、补出厂名单、试抓），不调模型。
@@ -67,10 +69,12 @@ export const TASK_DATASET: Record<TaskKind, DatasetId | ''> = {
   collect_hourly: 'product_intel', collect_daily: 'product_intel', collect_reddit: 'product_intel', label: 'product_intel', cluster: 'product_intel', consolidate: 'product_intel',
   digest: 'product_intel', weekly_digest: 'product_intel', weekly_report: 'product_intel', review: 'product_intel', audit: 'product_intel', recluster: 'product_intel', pipeline: 'product_intel',
   source_state: '', seed_defaults: '', source_test: '',
+  ugc_collect: 'marketing_ugc', ugc_snapshot: 'marketing_ugc', ugc_label: 'marketing_ugc', ugc_creators: 'marketing_ugc', ugc_picks: 'marketing_ugc',
 };
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
   enrich: 'enrich_v5', cluster: 'cluster_v4', consolidate: 'consolidate_v3', merge_check: 'merge_check_v1', digest: 'digest_v6', weekly: 'weekly_v1', review: 'review_v9', audit: 'audit_v1',
+  ugc_label: 'ugc_label_v1',
 };
 /** 打标标签上记的版本，同时充当重洗游标：换 enrich 文件即触发全量重新打标。 */
 export const PROMPT_VERSION = PROMPT_FILES.enrich;
@@ -87,10 +91,12 @@ export const PLATFORM_LABEL: Record<string, string> = {
 export const SENTIMENT_LABEL: Record<string, string> = { positive: '正面', negative: '负面', neutral: '中性', mixed: '褒贬不一' };
 export const SOURCE_TYPE_LABEL: Record<SourceType, string> = {
   x_search: 'X 搜索', x_account: 'X 账号', reddit_subreddit: 'Reddit 社区', reddit_keyword: 'Reddit 关键词', hn_query: 'Hacker News 搜索', feed: 'RSS / Atom', changelog: '更新日志页', producthunt: 'Product Hunt',
+  ugc_search: '营销 · 主题搜索', ugc_creator: '营销 · 对标账号', ugc_ads: '营销 · 竞品广告',
 };
 /** 计费方：X 与 Reddit 都经 Glasser（按次实收），其余是免费直连。 */
 export const SOURCE_PROVIDER: Record<SourceType, 'glasser' | 'free'> = {
   x_search: 'glasser', x_account: 'glasser', reddit_subreddit: 'glasser', reddit_keyword: 'glasser', hn_query: 'free', feed: 'free', changelog: 'free', producthunt: 'free',
+  ugc_search: 'glasser', ugc_creator: 'glasser', ugc_ads: 'glasser',
 };
 /** 自动采纳时可以直接加的付费源：按账号 / 社区抓，单次几分之一美分、量有上界。X 关键词搜索的量没有上界，留给人。 */
 export const AUTO_ADD_PAID_TYPES: readonly SourceType[] = ['x_account', 'reddit_subreddit', 'reddit_keyword'];
@@ -369,6 +375,8 @@ export type DatasetPeriodCount = { label: string; start: string; end: string; to
 export type DatasetCard = {
   id: DatasetId; name: string; description: string;
   day: DatasetPeriodCount; week: DatasetPeriodCount;
+  /** useful 这个数在该数据集里叫什么：产品情报是「有用」，营销爆款是「爆款」 */
+  useful_label: string;
   last_collect_at: string | null;
   sources: Record<SourceHealth, number> & { total: number };
   unlabeled: number | null; month_spend_usd: number | null;
@@ -489,3 +497,4 @@ export const SourceTestSchema = z.object({ source: z.object({ type: z.enum(SOURC
 export * from './weekly';
 export * from './datasets';
 export * from './open-api';
+export * from './marketing';

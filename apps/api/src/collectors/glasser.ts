@@ -5,13 +5,18 @@
 // - 每次请求都要带 Idempotency-Key：同一个 key 重发只会拿回原来的 Run，不会再扣一次钱。
 // - status 是 COMPLETED 不代表成功：服务商返回非 2xx 时也是 COMPLETED，错误体在 provider_response.error 里；FAILED 的 Run 也可能有费用。
 // - 费用以 charge_usd 为准（字符串）；ScrapeCreators 空结果照收，AnyAPI 多数空结果不收。
+// - 状态是全大写（QUEUED / RUNNING / COMPLETED / FAILED）。
+// - 输出大于约 1MB 时 output 为 null，结果在 response_file 的下载链接里（2026-12-07 抓 apify 列表时遇到），要按链接取回。
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
+import { assertPublicUrl, readCapped, type Resolver } from '../common/safe-fetch';
 import { APP_CONFIG, type AppConfig } from '../config/config';
 
 const BASE = 'https://api.glasser.ai';
 const UA = 'medo-radar/1.0 (+https://medo.dev; internal product research)';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** 大输出文件的体积上限，超过按「取回失败」处理（一页搜索 / 时间线通常几百 KB） */
+export const FILE_MAX_BYTES = 30 * 1024 * 1024;
 
 export type GlasserRun = {
   id: string; provider: string; endpoint: string; status: string;
@@ -22,6 +27,8 @@ export type GlasserRun = {
   /** 本次实收（美元） */
   charge: number;
   error: string;
+  /** 输出太大时放在这个下载链接里，output 为 null */
+  responseFile?: string;
 };
 
 export interface GlasserApi {
@@ -41,11 +48,13 @@ function toRun(d: Record<string, any>): GlasserRun {
   return {
     id: String(d.id ?? ''), provider: String(d.provider ?? ''), endpoint: String(d.endpoint ?? ''), status: String(d.status ?? ''),
     output: d.output ?? null, http, charge: Number(d.charge_usd ?? 0) || 0, error: failure || providerError,
+    responseFile: String(d.response_file?.url ?? d.response_file?.download_url ?? '') || undefined,
   };
 }
 
 export class GlasserClient implements GlasserApi {
-  constructor(private readonly key: string, private readonly fetcher: typeof fetch = fetch) {
+  /** resolve：取回大输出前解析外部链接的域名用（测试里替换成固定结果）；不给就走系统 DNS。 */
+  constructor(private readonly key: string, private readonly fetcher: typeof fetch = fetch, private readonly resolve?: Resolver) {
     if (!key) throw new GlasserError('缺 MEDO_GLASSER_API_KEY');
   }
   private headers(extra: Record<string, string> = {}) {
@@ -65,10 +74,29 @@ export class GlasserClient implements GlasserApi {
     }
     let d: Record<string, any> = {};
     try { d = JSON.parse(text); } catch { /* 下面按状态码报错 */ }
-    if (r.status === 200) return toRun(d);
-    if (r.status === 202) return this.poll(String(d.id ?? ''));
+    if (r.status === 200) return this.withFile(toRun(d));
+    if (r.status === 202) return this.withFile(await this.poll(String(d.id ?? '')));
     // 拒绝（余额不足、Key 没有这个端点的权限、参数不合法）不产生 Run、不扣钱
     throw new GlasserError(`Glasser ${r.status}: ${String(d.message ?? d.error ?? text).slice(0, 200)}`);
+  }
+  /**
+   * 大输出不内联：按 response_file 的链接取回，放回 output。取不回来时 output 仍为 null，runOk 会判失败。
+   * 链接来自服务商返回，按不可信处理：Glasser 自己的域名带 Key、不跟重定向（跟了 Key 会被带到别处）；
+   * 其他链接（预签名的存储地址）只收 https、不带 Key、不跟重定向，域名解析到内网 / 回环 / 元数据地址的拒绝；响应体限 FILE_MAX_BYTES。
+   */
+  private async withFile(run: GlasserRun): Promise<GlasserRun> {
+    if (run.output !== null || !run.responseFile || run.status !== 'COMPLETED') return run;
+    try {
+      const url = new URL(run.responseFile, BASE);
+      const own = url.origin === new URL(BASE).origin;
+      if (!own) {
+        if (url.protocol !== 'https:') throw new Error('外部链接只收 https');
+        await assertPublicUrl(url.toString(), this.resolve);
+      }
+      const r = await this.fetcher(url.toString(), { headers: own ? this.headers() : { 'User-Agent': UA, Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(120_000) });
+      if (!r.ok) return { ...run, error: `取回大输出失败 ${r.status}` };
+      return { ...run, output: JSON.parse(await readCapped(r, FILE_MAX_BYTES)) };
+    } catch (e) { return { ...run, error: `取回大输出失败：${(e as Error).message}`.slice(0, 200) }; }
   }
   private async poll(id: string): Promise<GlasserRun> {
     if (!id) throw new GlasserError('Glasser 202 没有返回 Run id');

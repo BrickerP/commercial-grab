@@ -12,6 +12,7 @@ import { ApiKeysService, newSecret, sha256 } from '../src/open-api/keys.service'
 import { RequestLogService } from '../src/open-api/request-log.service';
 import { checkSql, explain } from '../src/open-api/sql.service';
 import { specRoutes } from '../src/open-api/spec';
+import { V1MarketingController } from '../src/marketing/marketing.controller';
 import { V1Controller } from '../src/open-api/v1.controller';
 import { V1Service, decodeCursor, encodeCursor, isOffsetCursor } from '../src/open-api/v1.service';
 
@@ -146,6 +147,19 @@ test('revoked and expired keys stop working', async () => {
   // 不读数据的接口不按数据集拦：只有别的数据集权限的 Key 也能看自己是谁、有哪些数据集
   expect((await request(srv()).get('/v1/me').set('X-API-Key', ds.key)).body).toMatchObject({ name: 'other-ds', datasets: ['opportunities'] });
   expect((await request(srv()).get('/v1/datasets').set('X-API-Key', ds.key)).status).toBe(200);
+  // 营销数据集：只授权产品情报的 Key 读不了，* 的 Key 自动能读；办公网匿名可读（数据集已开放）
+  const pi = await keys.create({ name: 'pi-only', owner: 'o', scopes: ['read'], datasets: ['product_intel'], rate_per_min: 5, sql_per_min: 0, expires_days: 0, note: '' }, 't');
+  const denied = await request(srv()).get('/v1/marketing/items').set('X-API-Key', pi.key);
+  expect([denied.status, denied.body.code]).toEqual([403, 'dataset_forbidden']);
+  expect((await request(srv()).get('/v1/items').set('X-API-Key', pi.key)).status).toBe(200);
+  const mk = await keys.create({ name: 'mkt-only', owner: 'o', scopes: ['read'], datasets: ['marketing_ugc'], rate_per_min: 5, sql_per_min: 0, expires_days: 0, note: '' }, 't');
+  expect((await request(srv()).get('/v1/marketing/picks').set('X-API-Key', mk.key)).status).toBe(200);
+  expect((await request(srv()).get('/v1/items').set('X-API-Key', mk.key)).body.code).toBe('dataset_forbidden');
+  expect((await request(srv()).get('/v1/marketing/creators').set('X-API-Key', exp.key)).status).toBe(200);   // 授权 * 的 Key
+  expect((await request(srv()).get('/v1/marketing/items').set('Host', OFFICE)).status).toBe(200);
+  expect((await request(srv()).get('/v1/marketing/items?platform=reddit').set('X-API-Key', exp.key)).body.code).toBe('invalid_param');
+  expect((await request(srv()).get('/v1/marketing/items/x/nope').set('X-API-Key', exp.key)).body.code).toBe('not_found');
+  expect((await request(srv()).get('/api/marketing/items?days=99')).status).toBe(400);
 });
 
 test('per-key rate limit returns 429 with Retry-After', async () => {
@@ -268,8 +282,9 @@ test('topics, topic detail, products, summary, overview, sources, reports, statu
   expect((await get('/v1/weekly/bad')).status).toBe(400);
   expect((await get('/v1/status')).body).toMatchObject({ collection_funds_low: false });
   // 只列已开放的数据集，字段和开放前一样；占好 id 但还没开放的不出现
-  expect((await get('/v1/datasets')).body.data).toEqual([{ id: 'product_intel', name: 'Agent 领域产品情报', description: expect.stringContaining('Agent 产品') }]);
-  expect((await get('/v1')).body.datasets).toEqual(['product_intel']);
+  expect((await get('/v1/datasets')).body.data).toEqual([{ id: 'product_intel', name: 'Agent 领域产品情报', description: expect.stringContaining('Agent 产品') },
+    { id: 'marketing_ugc', name: '营销爆款内容', description: expect.stringContaining('起量') }]);
+  expect((await get('/v1')).body.datasets).toEqual(['product_intel', 'marketing_ugc']);
 });
 
 test('sql: macros, row cap, read-only checks, errors', async () => {
@@ -326,12 +341,14 @@ test('invalid keys are rate limited per IP before hitting the database', async (
 });
 
 test('OpenAPI spec covers every /v1 route', () => {
-  const proto = V1Controller.prototype as unknown as Record<string, unknown>;
-  const routes = Object.getOwnPropertyNames(proto).filter((n) => n !== 'constructor' && Reflect.getMetadata(PATH_METADATA, proto[n] as object) !== undefined).map((n) => {
-    const p = String(Reflect.getMetadata(PATH_METADATA, proto[n] as object));
-    const m = RequestMethod[Reflect.getMetadata(METHOD_METADATA, proto[n] as object) as number];
-    return `${m} /v1${p === '/' ? '' : `/${p.replace(/^\//, '')}`}`;
+  const routes = ([[V1Controller, '/v1'], [V1MarketingController, '/v1/marketing']] as const).flatMap(([ctl, base]) => {
+    const proto = ctl.prototype as unknown as Record<string, unknown>;
+    return Object.getOwnPropertyNames(proto).filter((n) => n !== 'constructor' && Reflect.getMetadata(PATH_METADATA, proto[n] as object) !== undefined).map((n) => {
+      const p = String(Reflect.getMetadata(PATH_METADATA, proto[n] as object));
+      const m = RequestMethod[Reflect.getMetadata(METHOD_METADATA, proto[n] as object) as number];
+      return `${m} ${base}${p === '/' ? '' : `/${p.replace(/^\//, '')}`}`;
+    });
   });
-  expect(routes.length).toBeGreaterThan(15);
+  expect(routes.length).toBeGreaterThan(20);
   expect(routes.sort()).toEqual(specRoutes().sort());
 });

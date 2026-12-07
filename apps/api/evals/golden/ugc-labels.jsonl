@@ -1,0 +1,28 @@
+// 营销标签黄金集：只存键、公开地址与期望结果，正文运行时从 ugc_items 取，库里没有时 --fetch 经 Glasser 单条回抓（不入库）。format 为 null 的不计形式准确率。
+{"id": "x:2129636402480767025", "url": "https://x.com/ScyanYT/status/2129636402480767025", "format": null, "replicable": false, "risk": "ip", "note": "游戏 IP 的翻车视频，做不了同款"}
+{"id": "x:2129370119604482364", "url": "https://x.com/tokifyi/status/2129370119604482364", "format": "新闻", "replicable": false, "risk": "none", "note": "融资与关停新闻"}
+{"id": "x:2129716759653744832", "url": "https://x.com/coah80/status/2129716759653744832", "format": "梗与段子", "replicable": false, "risk": "none", "note": "一句话吐槽"}
+{"id": "x:2129639445418881390", "url": "https://x.com/QuinnQwerty/status/2129639445418881390", "format": "梗与段子", "replicable": false, "risk": "none", "note": "节日梗"}
+{"id": "x:2129833494998368347", "url": "https://x.com/thecureforblur/status/2129833494998368347", "format": "小游戏", "replicable": true, "risk": "none", "note": "跑酷小游戏改成学语言"}
+{"id": "x:2128785861496180926", "url": "https://x.com/Kei23656004/status/2128785861496180926", "format": null, "replicable": true, "risk": "ip", "note": "体育联盟选秀小游戏：能做，但联盟与球队是商标"}
+{"id": "x:2129439960235454910", "url": "https://x.com/vamsibatchuk/status/2129439960235454910", "format": "观点", "replicable": false, "risk": "none", "note": "造新词的观点帖"}
+{"id": "tiktok:7715837965095800095", "url": "https://www.tiktok.com/@straytyyams/video/7715837965095800095", "format": null, "replicable": false, "risk": "brand", "note": "仿一款动画应用出安卓 / Windows 版"}
+{"id": "tiktok:7713980108930960692", "url": "https://www.tiktok.com/@lincolndev/video/7713980108930960692", "format": null, "replicable": false, "risk": "none", "note": "招关注的经验分享"}
+{"id": "tiktok:7716058159185530119", "url": "https://www.tiktok.com/@yatesvids/video/7716058159185530119", "format": null, "replicable": false, "risk": "none", "note": "网站合规提醒"}
+{"id": "youtube:OtcBaPBcCJA", "url": "https://www.youtube.com/watch?v=OtcBaPBcCJA", "format": "工具演示", "replicable": false, "risk": "none", "note": "Agent 产品更新解读"}
+{"id": "youtube:zXMKrbXx77U", "url": "https://www.youtube.com/watch?v=zXMKrbXx77U", "format": "观点", "replicable": false, "risk": "none", "note": "安全风险观点短视频"}
+{"id": "instagram:4045191340495348546", "url": "https://www.instagram.com/reel/DgjaBeCtiNC/", "format": "小游戏", "replicable": true, "risk": "none", "note": "手机当手柄的俯视角赛车小游戏"}
+{"id": "instagram:3958722803717004703", "url": "https://www.instagram.com/p/DbwNWpvyl2f/", "format": "互动网页", "replicable": true, "risk": "none", "note": "给朋友做电子礼物的网页工坊"}
+{"id": "instagram:4039409482126668460", "url": "https://www.instagram.com/reel/DgO3YW0gTKs/", "format": "互动网页", "replicable": true, "risk": "none", "note": "锦鲤池个人主页"}
+{"id": "instagram:4045715229474798877", "url": "https://www.instagram.com/reel/DglRJDrO70d/", "format": "工具演示", "replicable": true, "risk": "none", "note": "新模型做交互实验的演示，同款是可玩的交互页"}
+{"id": "instagram:4046130614585803739", "url": "https://www.instagram.com/reel/DgmvltNOEPb/", "format": null, "replicable": false, "risk": "ip", "note": "按小说原著重建影视角色形象"}
+{"id": "instagram:4045688718907843763", "url": "https://www.instagram.com/reel/DglLHRyTqSz/", "format": null, "replicable": false, "risk": "real_person", "note": "AI 生成真人 CEO 的发布会视频"}
+{"id": "instagram:4044952619099660088", "url": "https://www.instagram.com/reel/DgijvnauJ84/", "format": "梗与段子", "replicable": false, "risk": "none", "note": "AI 乱改代码的吐槽"}
+{"id": "x:2129098993800212919", "url": "https://x.com/tetumemo/status/2129098993800212919", "format": "互动网页", "replicable": true, "risk": "none", "note": "鼠标悬停会高亮关联的交互式 ER 图"}
+{"id": "x:2129013877262160210", "url": "https://x.com/Mamozziee/status/2129013877262160210", "format": null, "replicable": false, "risk": "ip", "note": "仿 GTA 6 被 DMCA 的段子"}
+{"id": "x:2129131162056675564", "url": "https://x.com/miniii_codes/status/2129131162056675564", "format": "观点", "replicable": false, "risk": "none", "note": "批评 vibe coding 带来虚假自信"}
+{"id": "x:2128833754059997408", "url": "https://x.com/mardehaym/status/2128833754059997408", "format": "观点", "replicable": false, "risk": "none", "note": "劝企业别自己 vibe code ERP / CRM"}
+{"id": "x:2129850798209200236", "url": "https://x.com/ArloAINews/status/2129850798209200236", "format": "新闻", "replicable": false, "risk": "none", "note": "应用生成公司关停的新闻"}
+{"id": "tiktok:7714534662785305870", "url": "https://www.tiktok.com/@itsmithinks/video/7714534662785305870", "format": null, "replicable": true, "risk": "none", "note": "自己做的生活事务看板，同款是个人仪表盘网页"}
+{"id": "tiktok:7715425848240770312", "url": "https://www.tiktok.com/@nusantara.technology/video/7715425848240770312", "format": "新闻", "replicable": false, "risk": "none", "note": "AI 建站项目数据泄露的研究报道"}
+{"id": "youtube:FxQ5TK94ttg", "url": "https://www.youtube.com/watch?v=FxQ5TK94ttg", "format": "对比测评", "replicable": false, "risk": "none", "note": "本地模型与云端模型写代码的对比"}

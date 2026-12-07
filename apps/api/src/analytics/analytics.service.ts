@@ -151,10 +151,16 @@ export class AnalyticsService {
     const l = await this.db.query<Row>(`SELECT m.source_id AS source_id, count() AS labeled, countIf(v.relevant = 1) AS relevant, countIf(v.useful = 1) AS useful
       FROM ${d}.mentions AS m INNER JOIN ${this.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
       WHERE m.fetched_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY source_id`);
+    // 营销源：入库的都算「判过」（发现阶段已按热度门槛筛过），进了爆款（打了营销标签）的算「有用」—— 预算分配按「每条爆款的成本」给营销源排序
+    const g = await this.db.query<Row>(`SELECT i.sid AS source_id, count() AS labeled, countIf(l.external_id != '') AS useful
+      FROM (SELECT platform, external_id, any(source_id) AS sid FROM ${d}.ugc_items WHERE fetched_at >= now() - INTERVAL ${Math.trunc(days)} DAY AND source_id != '' GROUP BY platform, external_id) AS i
+      LEFT JOIN (SELECT DISTINCT platform, external_id FROM ${d}.ugc_labels) AS l ON l.platform = i.platform AND l.external_id = i.external_id
+      GROUP BY source_id SETTINGS join_use_nulls = 0`);
     const out: Record<string, SourceStat> = {};
     const at = (id: string) => (out[id] ??= { source_id: id, records: 0, new_records: 0, labeled: 0, relevant: 0, useful: 0, cost: 0, last_run: '' });
     for (const r of u) { const s = at(String(r.source_id)); s.records = Number(r.records); s.new_records = Number(r.new_records); s.cost = Math.round(Number(r.cost) * 1e4) / 1e4; s.last_run = String(r.last_run); }
     for (const r of l) { const s = at(String(r.source_id)); s.labeled = Number(r.labeled); s.relevant = Number(r.relevant); s.useful = Number(r.useful); }
+    for (const r of g) { const s = at(String(r.source_id)); s.labeled = Number(r.labeled); s.relevant = Number(r.labeled); s.useful = Number(r.useful); }
     for (const s of Object.values(out)) {
       if (s.records > 0) s.new_ratio = Math.round((s.new_records / s.records) * 100) / 100;
       if (s.useful > 0) s.cost_per_useful = Math.round((s.cost / s.useful) * 1e4) / 1e4;
@@ -162,7 +168,7 @@ export class AnalyticsService {
     }
     // 失败的源不记用量，只写在采集任务的输出里（{x|pages|…: {sources: {id: {error}}}}）：汇总出来，否则源断了在统计里只是一片空白
     const runs = await this.db.query<Row>(`SELECT argMax(output, updated_at) AS output, min(started_at) AS started FROM ${d}.tasks
-      WHERE kind IN ('collect_hourly', 'collect_daily', 'collect_reddit') AND started_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY run_id ORDER BY started`);
+      WHERE kind IN (${COLLECT_KINDS}) AND started_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY run_id ORDER BY started`);
     for (const r of runs) {
       let o: unknown;
       try { o = JSON.parse(String(r.output || '{}')); } catch { continue; }
@@ -293,6 +299,9 @@ export function stepErrors(o: unknown): [string, string][] {
  * 采集任务输出里每个源这一轮的成败：[源 id, 报错 | null（成功）]。
  * 因预算或额度被跳过的（值是字符串）不算成功也不算失败。
  */
+/** 输出里带每个源成败（{…: {sources: {id: {error?}}}}）的采集任务。 */
+export const COLLECT_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 'ugc_collect'].map((k) => `'${k}'`).join(', ');
+
 export function sourceOutcomes(o: unknown, out: [string, string | null][] = []): [string, string | null][] {
   if (!o || typeof o !== 'object') return out;
   const srcs = (o as Record<string, unknown>).sources;

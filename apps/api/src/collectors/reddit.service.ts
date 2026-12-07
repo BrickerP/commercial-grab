@@ -2,7 +2,7 @@
 // 2026-11-17 起 Reddit 的公开 RSS 全部 404，帖子与评论都只能走数据服务商。按次计费（一次约 25 条，约 $0.0004；ScrapeCreators 约 $0.0019），
 // 带赞数与评论数，所以评论可以按互动挑帖子。
 import { Injectable } from '@nestjs/common';
-import { DATASET_DAILY_BUDGET_KEY, type Source } from '@medo-radar/shared';
+import { DATASET_DAILY_BUDGET_KEY, DATASET_MONTHLY_BUDGET_KEY, type Source } from '@medo-radar/shared';
 import { esc, newRunId } from '../common/util';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { fromRedditComment, fromRedditPost, redditCommentsFrom, redditPostsFrom } from '../mentions/normalize';
@@ -48,10 +48,11 @@ export class RedditService {
   private async budgetStop(): Promise<{ stop: boolean; dayCap: number; daySpent: number; own: string }> {
     const b = await this.strategy.budget();
     const own = (await this.strategy.ownProduct())?.name ?? '';
-    const spent = await this.store.monthSpend();
-    const cap = Number(b.monthly_cap_usd || 0);
+    // 月度闸门只看产品情报自己的当月花费（含模型费）
+    const spent = await this.store.monthSpend({ dataset: 'product_intel' });
+    const cap = Number(b[DATASET_MONTHLY_BUDGET_KEY.product_intel] || 0);
     const dayCap = Number(b[DATASET_DAILY_BUDGET_KEY.product_intel] || 0);
-    const stop = (await this.store.monthSpend({ dataset: 'product_intel' })) >= Number(b.competitor_stop_usd) || (cap > 0 && spent >= cap);
+    const stop = spent >= Number(b.competitor_stop_usd) || (cap > 0 && spent >= cap);
     return { stop, dayCap, daySpent: dayCap > 0 ? await this.store.daySpend('glasser', 'product_intel', own) : 0, own };
   }
 

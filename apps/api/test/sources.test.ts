@@ -325,9 +325,10 @@ describe('db-backed', () => {
     await pipeline.seedOnce();   // 下面的 runOne 会先补出厂名单，对照要在补齐之后取
     await state.refresh();
     const before = await state.states();
+    await strategy.set('budget', { ...(await strategy.budget()), marketing_ugc_daily_usd: 0 }, 'u');   // 营销池不给钱：这个数据集的源都是 0
     await strategy.applyChanges([{ key: 'sources', op: 'add', id: 'mkt-acct', value: { type: 'x_account', dataset: 'marketing_ugc', name: '对标账号 @someone', params: { handle: 'someone' } } }], 'u', '加一个营销源');
     expect((await strategy.sources('product_intel')).some((s) => s.id === 'mkt-acct')).toBe(false);
-    expect((await strategy.sources('marketing_ugc')).map((s) => s.id)).toEqual(['mkt-acct']);
+    expect((await strategy.sources('marketing_ugc')).map((s) => s.id)).toContain('mkt-acct');
     const xRan: string[][] = [];
     (x as any).runSources = async (srcs: { id: string }[]) => { xRan.push(srcs.map((s) => s.id)); return { sources: {} }; };
     await pipeline.runOne('collect_daily', 'u', { type: 'x_account', force: true });

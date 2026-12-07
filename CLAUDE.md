@@ -4,7 +4,7 @@
 
 ## 项目定位
 
-MeDo 雷达是 Agent 领域的情报采集器，也是团队的外部数据基建：每天从 X、Reddit、Hacker News、Product Hunt、各产品的更新页与博客、GitHub releases、Newsletter 与媒体抓公开内容，模型判断有没有用、属于哪个产品和信号类型，归并成话题，写成日报、近 7 天简报和周报；抓什么、怎么判、花多少钱都在带版本的策略里，复盘 Agent 每天提改法。结果通过网页 `https://radar.dev.medo.dev` 和只读数据 API（`/v1`）给其他业务用。
+MeDo 雷达是 Agent 领域的情报采集器，也是团队的外部数据基建：每天从 X、Reddit、Hacker News、Product Hunt、各产品的更新页与博客、GitHub releases、Newsletter 与媒体抓公开内容，模型判断有没有用、属于哪个产品和信号类型，归并成话题，写成日报、近 7 天简报和周报；抓什么、怎么判、花多少钱都在带版本的策略里，复盘 Agent 每天提改法。另有营销爆款数据集：各平台正在起量的内容、对标账号、竞品广告与每日精选，给营销选题用。结果通过网页 `https://radar.dev.medo.dev` 和只读数据 API（`/v1`）给其他业务用。
 
 - 产品口径（读者、信号类型、赛道、「有用」的判据）以 `docs/design/core/product.md` 为准。
 - iCode 仓库 `baidu/miaoda/medo-radar`，iCafe 卡 `MIAODA-178209`。
@@ -51,7 +51,7 @@ MeDo 雷达是 Agent 领域的情报采集器，也是团队的外部数据基�
 ## 文档路由
 
 - **产品与架构**：产品口径、信号类型、赛道 `docs/design/core/product.md`；进程与数据流、定时、数据表、模型服务、部署拓扑与网络边界、成本 `docs/design/core/architecture.md`。
-- **各功能**：信息源、Glasser 采集、信源状态与付费额度 `docs/design/features/collection.md`；打标、话题归并与去重、质检 `docs/design/features/labeling-and-topics.md`；策略、提案与自进化 `docs/design/features/strategy.md`；日报、简报、周报与 KU / 如流分发 `docs/design/features/reports.md`；网页、管理员与访客建议 `docs/design/features/web-console.md`；对外数据 API 与 Key `docs/design/features/open-api.md`。
+- **各功能**：信息源、Glasser 采集、信源状态与付费额度 `docs/design/features/collection.md`；打标、话题归并与去重、质检 `docs/design/features/labeling-and-topics.md`；策略、提案与自进化 `docs/design/features/strategy.md`；日报、简报、周报与 KU / 如流分发 `docs/design/features/reports.md`；网页、管理员与访客建议 `docs/design/features/web-console.md`；对外数据 API 与 Key `docs/design/features/open-api.md`；营销爆款数据集（发现、爆款、对标账号、竞品广告、每日精选）`docs/design/features/marketing-ugc.md`。
 - **代码**：各目录的档案与改它从哪下手 `docs/design/modules/index.md`。
 - **开发与协作**：本地环境、命令、测试与代码规范 `docs/reference/development.md`；提示词版本与评测 `docs/reference/prompts-and-evals.md`；提交、CR、审查与交付 `docs/reference/collaboration.md`。
 - **运维**：发版与回滚、Secret、线上跑任务、查库、改线上数据、排障 `docs/reference/operations.md`。

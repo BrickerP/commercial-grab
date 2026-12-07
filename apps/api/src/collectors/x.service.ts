@@ -1,9 +1,9 @@
 // X：经 Glasser 抓。x_search = 关键词搜索（AnyAPI twitter.search，按最新排序）；x_account = 官号 / 博主时间线（AnyAPI twitter.user_posts，ScrapeCreators 备用）。
 // 两类都按页计费（一页约 20 条，单价约 $0.0005），没有 since_id 参数，所以游标是「已入库的最新帖子 id」：从最新一页往回翻，翻到不比游标新的帖子就停。
 // 预算规则：自家产品的源不限量（最多翻 OWN_MAX_PAGES 页）；其它源每轮最多翻「当日额度 / 每页条数」页（额度由预算分配器按真实新增量算，见 sources/source-rules）。
-// 当日 Glasser 花费到 glasser_daily_usd、或月度累计到 competitor_stop_usd / monthly_cap_usd 后只跑自家产品的源。费用按 Run 实收记账。
+// 当日 Glasser 花费到 glasser_daily_usd、或产品情报当月累计到 competitor_stop_usd / monthly_cap_usd 后只跑自家产品的源。费用按 Run 实收记账。
 import { Injectable } from '@nestjs/common';
-import { DATASET_DAILY_BUDGET_KEY, isBloggerSource, type Source } from '@medo-radar/shared';
+import { DATASET_DAILY_BUDGET_KEY, DATASET_MONTHLY_BUDGET_KEY, isBloggerSource, type Source } from '@medo-radar/shared';
 import { esc, newRunId } from '../common/util';
 import { fromXPost, xPostsFromAnyApi, xPostsFromScrapeCreators, type XPost } from '../mentions/normalize';
 import { StoreService } from '../mentions/store.service';
@@ -118,9 +118,10 @@ export class XService {
     const b = await this.strategy.budget();
     const own = (await this.strategy.ownProduct())?.name ?? '';
     const run = newRunId('x');
-    const spent = await this.store.monthSpend();
-    const cap = Number(b.monthly_cap_usd || 0);
-    const stop = (await this.store.monthSpend({ dataset: 'product_intel' })) >= Number(b.competitor_stop_usd) || (cap > 0 && spent >= cap);
+    // 月度闸门只看产品情报自己的当月花费（含模型费）：营销等别的数据集花多少都不挤占这里
+    const spent = await this.store.monthSpend({ dataset: 'product_intel' });
+    const cap = Number(b[DATASET_MONTHLY_BUDGET_KEY.product_intel] || 0);
+    const stop = spent >= Number(b.competitor_stop_usd) || (cap > 0 && spent >= cap);
     const dayCap = Number(b[DATASET_DAILY_BUDGET_KEY.product_intel] || 0);
     let daySpent = dayCap > 0 ? await this.store.daySpend('glasser', 'product_intel', own) : 0;
     const result: Record<string, any> = { run, sources: {}, month_spend_before: Math.round(spent * 1000) / 1000, competitors_stopped: stop };

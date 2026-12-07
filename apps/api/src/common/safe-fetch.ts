@@ -43,3 +43,21 @@ export async function safeFetch(url: string, init: { headers?: Record<string, st
   }
   throw new Error('重定向次数过多');
 }
+
+/** 读响应体，超过 maxBytes 就中止并报错：先看 Content-Length，再边读边数（服务端可能不给或给假的长度）。 */
+export async function readCapped(r: Response, maxBytes: number): Promise<string> {
+  const declared = Number(r.headers.get('content-length') ?? '');
+  if (Number.isFinite(declared) && declared > maxBytes) { await r.body?.cancel().catch(() => undefined); throw new Error(`响应体 ${declared} 字节，超过上限 ${maxBytes}`); }
+  if (!r.body) return '';
+  const reader = r.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) { await reader.cancel().catch(() => undefined); throw new Error(`响应体超过上限 ${maxBytes} 字节`); }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}

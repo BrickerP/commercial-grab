@@ -58,7 +58,7 @@ export class StoreService {
     if (u.provider !== 'llm') this.ctx.addCost(u.costUsd);
   }
 
-  /** 当月花费。不带 dataset 是全平台合计（月度总预算 monthly_cap_usd 看它）。 */
+  /** 当月花费。月度闸门按数据集各看各的（带 dataset）；不带 dataset 是全平台合计，只用于展示。 */
   async monthSpend(opts: { provider?: string; month?: string; dataset?: DatasetId } = {}): Promise<number> {
     const ym = (opts.month ?? new Date().toISOString().slice(0, 7)).replace('-', '');
     let where = `toYYYYMM(dt) = ${ym}`;
@@ -71,7 +71,8 @@ export class StoreService {
   /** 今天（UTC）某个数据集在某个计费方上已经花了多少；exceptBrand 用来把自家产品的花费排除在外（当日预算只约束竞品与领域）。 */
   async daySpend(provider: string, dataset: DatasetId, exceptBrand = ''): Promise<number> {
     const not = exceptBrand ? ` AND brand != '${esc(exceptBrand)}'` : '';
-    const rows = await this.db.query<{ s: number | string | null }>(`SELECT sum(cost_usd) AS s FROM ${this.d}.usage WHERE dt = today() AND provider = '${esc(provider)}' AND dataset = '${esc(dataset)}'${not}`);
+    const by = provider ? ` AND provider = '${esc(provider)}'` : '';   // provider 给空串：这个数据集各计费方合计
+    const rows = await this.db.query<{ s: number | string | null }>(`SELECT sum(cost_usd) AS s FROM ${this.d}.usage WHERE dt = today()${by} AND dataset = '${esc(dataset)}'${not}`);
     return rows.length ? Number(rows[0].s ?? 0) : 0;
   }
 

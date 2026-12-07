@@ -25,6 +25,11 @@ import { SqlService } from './open-api/sql.service';
 import { V1Controller } from './open-api/v1.controller';
 import { V1Service } from './open-api/v1.service';
 import { LabelingService } from './labeling/labeling.service';
+import { MarketingController, V1MarketingController } from './marketing/marketing.controller';
+import { UgcCollectService } from './marketing/ugc-collect.service';
+import { UgcCurateService } from './marketing/ugc-curate.service';
+import { UgcQueryService } from './marketing/ugc-query.service';
+import { UgcStore } from './marketing/ugc.store';
 import { LlmService } from './llm/llm.service';
 import { StoreService } from './mentions/store.service';
 import { ReviewService } from './review/review.service';
@@ -39,14 +44,14 @@ import { WeeklyService } from './weekly/weekly.service';
 
 export const CORE_PROVIDERS = [TaskContext, StrategyService, StoreService, AnalyticsService, LlmService, LabelingService, TopicsService, DigestService, ReviewService,
   GlasserService, XService, FreeSourcesService, RedditService, SourceStateService, TasksService, PipelineService, SessionService, AdminSessionGuard, FeedbackService, EvalService, WeeklyService,
-  ApiKeysService, RequestLogService, V1Service, SqlService, DatasetOverviewService];
+  ApiKeysService, RequestLogService, V1Service, SqlService, DatasetOverviewService, UgcStore, UgcCollectService, UgcCurateService, UgcQueryService];
 
 const scheduler = loadConfig().MEDO_RADAR_SCHEDULER && process.env.NODE_ENV !== 'test';
 
 /** HTTP 应用：控制器顺序决定路由优先级，SPA 兜底放最后。定时任务只在这里注册。 */
 @Module({
   imports: [AppConfigModule, ClickHouseModule],
-  controllers: [V1Controller, PublicController, AdminController, AdminApiKeysController, WeeklyController, WeeklyAdminController, SpaController],
+  controllers: [V1MarketingController, V1Controller, PublicController, MarketingController, AdminController, AdminApiKeysController, WeeklyController, WeeklyAdminController, SpaController],
   providers: [...CORE_PROVIDERS, ApiAuthGuard, ...(scheduler ? [SchedulerService] : [])],
 })
 export class AppModule {}

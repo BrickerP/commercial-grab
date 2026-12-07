@@ -4,7 +4,8 @@
 // 每轮采集先问信源状态（sources/source-state.service）：失效的源跳过、付费源按当日额度抓。
 // reddit：Reddit 经 Glasser 抓帖子（每天两轮），晚上那一轮顺带抓已判有用帖子的评论；单独成任务，入库后由下一轮 hourly 打标。
 // morning：打标 + 归并 + 话题去重 + 日报 + 近 7 天简报 + 复盘 + 重算信源状态与当日额度。
-import { PROMPT_VERSION } from '@medo-radar/shared';
+// ugc*：营销爆款数据集（marketing_ugc），与产品情报各自一套源、预算和标签，见 docs/design/features/marketing-ugc.md。
+import { PROMPT_VERSION, UGC_PLATFORMS, type UgcPlatform } from '@medo-radar/shared';
 import { Injectable, Logger } from '@nestjs/common';
 import type { Source } from '@medo-radar/shared';
 import { FreeSourcesService } from '../collectors/free-sources.service';
@@ -13,9 +14,11 @@ import { XService } from '../collectors/x.service';
 import { DigestService } from '../digest/digest.service';
 import { LabelingService } from '../labeling/labeling.service';
 import { LlmService } from '../llm/llm.service';
+import { UgcCollectService } from '../marketing/ugc-collect.service';
+import { UgcCurateService } from '../marketing/ugc-curate.service';
 import { StoreService } from '../mentions/store.service';
 import { SEED_BATCHES } from '../strategy/defaults';
-import type { Mention } from '../mentions/types';
+import { mention, type Mention } from '../mentions/types';
 import { ReviewService } from '../review/review.service';
 import { SourceStateService } from '../sources/source-state.service';
 import { StrategyService } from '../strategy/strategy.service';
@@ -27,7 +30,8 @@ import { TasksService } from './tasks.service';
 export class PipelineService {
   private readonly log = new Logger('pipeline');
   constructor(private readonly tasks: TasksService, private readonly strategy: StrategyService, private readonly x: XService, private readonly free: FreeSourcesService, private readonly reddit: RedditService,
-    private readonly labeling: LabelingService, private readonly topics: TopicsService, private readonly digest: DigestService, private readonly review: ReviewService, private readonly llm: LlmService, private readonly store: StoreService, private readonly sourceState: SourceStateService, private readonly weekly: WeeklyService) {}
+    private readonly labeling: LabelingService, private readonly topics: TopicsService, private readonly digest: DigestService, private readonly review: ReviewService, private readonly llm: LlmService, private readonly store: StoreService, private readonly sourceState: SourceStateService, private readonly weekly: WeeklyService,
+    private readonly ugcCollect: UgcCollectService, private readonly ugcCurate: UgcCurateService) {}
 
   private async step<T>(kind: string, trigger: string, input: unknown, fn: () => Promise<T>): Promise<T | { error: string }> {
     try { return (await this.tasks.run(kind, trigger, input, fn)).output; } catch (e) { this.log.warn(`${kind} 失败: ${(e as Error).message}`); return { error: String((e as Error).message).slice(0, 300) }; }
@@ -122,6 +126,31 @@ export class PipelineService {
     return out;
   }
 
+  /** 营销爆款一轮：采集（platforms 给了只跑这些平台的主题搜索与突击）→ 挑爆款打营销标签。 */
+  async ugcRun(platforms?: UgcPlatform[], trigger = 'schedule'): Promise<Record<string, unknown>> {
+    await this.syncLlmPrice();
+    await this.seedOnce();
+    return {
+      collect: await this.step('ugc_collect', trigger, { platforms }, () => this.ugcCollect.collect({ platforms })),
+      label: await this.step('ugc_label', trigger, {}, () => this.ugcCurate.label()),
+    };
+  }
+  async ugcSnapshot(trigger = 'schedule'): Promise<Record<string, unknown>> {
+    return { snapshot: await this.step('ugc_snapshot', trigger, {}, () => this.ugcCollect.snapshots()) };
+  }
+  /** 对标账号与主题的自我进化：候选、基线、收紧、提案。放在当天第一轮采集打标之后。 */
+  async ugcEvolve(trigger = 'schedule'): Promise<Record<string, unknown>> {
+    return { creators: await this.step('ugc_creators', trigger, {}, async () => ({ creators: await this.ugcCurate.creators(), themes: await this.ugcCurate.themes() })) };
+  }
+  /** 每日精选（UTC 23:50，北京 07:50，9 点前可用）：先把还没打的爆款打完再选。 */
+  async ugcPicks(trigger = 'schedule'): Promise<Record<string, unknown>> {
+    await this.syncLlmPrice();
+    return {
+      label: await this.step('ugc_label', trigger, {}, () => this.ugcCurate.label()),
+      picks: await this.step('ugc_picks', trigger, {}, () => this.ugcCurate.picks()),
+    };
+  }
+
   /** 手动跑单步。 */
   async runOne(kind: string, by: string, params: Record<string, unknown> = {}, opts: { detached?: boolean } = {}): Promise<{ run_id: string; output: unknown; detached?: boolean }> {
     const trigger = `manual:${by}`;
@@ -164,6 +193,14 @@ export class PipelineService {
       case 'seed_defaults': return run(() => this.strategy.seedDefaults(by, SEED_BATCHES.flatMap((b) => b.sources)));
       case 'audit': return run(() => this.review.audit(params.days ? Number(params.days) : 2, params.sample ? Math.min(60, Number(params.sample)) : 20));
       case 'pipeline': return run(async () => ({ label: await this.labeling.labelPending(), cluster: await this.topics.clusterPending() }));
+      case 'ugc_collect': return run(() => {
+        const platforms = typeof params.platform === 'string' && (UGC_PLATFORMS as readonly string[]).includes(params.platform) ? [params.platform as UgcPlatform] : undefined;
+        return this.ugcCollect.collect({ platforms, force: true });
+      });
+      case 'ugc_snapshot': return run(() => this.ugcCollect.snapshots());
+      case 'ugc_label': return run(() => this.ugcCurate.label(params.max_batches ? Number(params.max_batches) : undefined));
+      case 'ugc_creators': return run(async () => ({ creators: await this.ugcCurate.creators(), themes: await this.ugcCurate.themes() }));
+      case 'ugc_picks': return run(() => this.ugcCurate.picks());
       default: throw new Error(`未知任务 ${kind}`);
     }
   }
@@ -177,8 +214,13 @@ export class PipelineService {
     }
   }
 
-  /** 试抓一个信息源（不写库）。X 与 Reddit 经 Glasser，花费记到 usage（source 固定 sample）；其余类型试抓不花钱。 */
+  /** 试抓一个信息源（不写库）。X、Reddit 与营销源经 Glasser，花费记到 usage（source 固定 sample）；其余类型试抓不花钱。 */
   async sampleSource(s: Source, cap = 10): Promise<Mention[]> {
+    if (s.type === 'ugc_search' || s.type === 'ugc_creator') {
+      return (await this.ugcCollect.sample(s, cap)).map((p) => mention({ platform: p.platform, external_id: p.external_id, title: p.title, text: p.text, url: p.url, author: p.author,
+        published_at: p.published_at ?? new Date(0), metrics: p.metrics as Record<string, number> }));
+    }
+    if (s.type === 'ugc_ads') throw new Error('竞品广告源不支持试抓：保存后手动运行 ugc_collect 看结果');
     if (s.type === 'x_search' || s.type === 'x_account' || s.type === 'reddit_subreddit' || s.type === 'reddit_keyword') {
       const [items, charge] = s.type.startsWith('x_') ? await this.x.sample(s, cap) : await this.reddit.sample(s, cap);
       await this.store.recordUsage({ provider: 'glasser', source: 'sample', brand: s.product, records: items.length, newRecords: 0, runId: `sample-${Date.now().toString(36)}`, costUsd: charge, dataset: s.dataset });

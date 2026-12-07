@@ -27,7 +27,7 @@ status: active
 
 ## packages/shared
 
-- 四份源码：`packages/shared/src/datasets.ts`（数据集定义与各数据集的日预算项）、`packages/shared/src/index.ts`（枚举、API 类型、zod 入参 schema、`PROMPT_FILES`、简报页门槛常量、`reachScore` / `valueScore` / `trackOf` / `autoApplyRule` 等纯函数）、`packages/shared/src/open-api.ts`（对外 API 的权限、数据集与限额默认值）、`packages/shared/src/weekly.ts`（周报版式与样式）。
+- 五份源码：`packages/shared/src/datasets.ts`（数据集定义与各数据集的日预算项）、`packages/shared/src/marketing.ts`（营销爆款的枚举、爆款判定、UGC 分、对标账号升降级等纯规则）、`packages/shared/src/index.ts`（枚举、API 类型、zod 入参 schema、`PROMPT_FILES`、简报页门槛常量、`reachScore` / `valueScore` / `trackOf` / `autoApplyRule` 等纯函数）、`packages/shared/src/open-api.ts`（对外 API 的权限、数据集与限额默认值）、`packages/shared/src/weekly.ts`（周报版式与样式）。
 - api 与 web 的类型检查引用它的 `dist`，改了先 `pnpm --filter @medo-radar/shared build`。
 - 规则函数是纯函数，测试写在 `apps/api/test/` 里（例如 `apps/api/test/sources.test.ts`）。改了阈值同时改引用它的设计文档。
 

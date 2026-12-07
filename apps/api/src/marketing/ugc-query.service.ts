@@ -1,0 +1,165 @@
+// 营销爆款数据集的读：/v1/marketing 与网页的 /api/marketing 共用。返回原文全文、最新互动数、营销标签和 UGC 分；字段是白名单，不返回平台原始 JSON。
+import { Injectable } from '@nestjs/common';
+import { effectiveEngagement, ugcScore, velocityOf, type CreatorView, type UgcAdView, type UgcItemView, type UgcItemDetailView, type UgcPickView, type UgcSnapshotView } from '@medo-radar/shared';
+import { type Row } from '../clickhouse/clickhouse.service';
+import { esc } from '../common/util';
+import { ApiProblem } from '../open-api/problem';
+import { decodeCursor, encodeCursor, isOffsetCursor } from '../open-api/v1.service';
+import { mediaUrlsOf } from './normalize';
+import { ADS_STALE_DAYS } from './ugc-collect.service';
+import { UgcStore, isoOf, metricsOf } from './ugc.store';
+
+export type UgcFilter = { platform?: string; discovery?: string; theme?: string; words?: string[]; days: number; hitsOnly: boolean; replicable?: boolean; minScore?: number };
+export const UGC_SORTS = ['score', 'engagement', 'velocity', 'published'] as const;
+export type UgcSort = (typeof UGC_SORTS)[number];
+
+/** ugc_items 的列：多表 JOIN 里 i.* 会带上表前缀，逐列起别名 */
+const ITEM_COLS = ['platform', 'external_id', 'url', 'author', 'author_id', 'author_name', 'author_followers', 'title', 'text', 'lang', 'published_at', 'metrics', 'source_id', 'discovery', 'query', 'parent_id', 'fetched_at'];
+const isChanges = (v: Record<string, unknown>) => typeof v.t === 'string' && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(v.t) && typeof v.p === 'string' && typeof v.e === 'string';
+
+@Injectable()
+export class UgcQueryService {
+  constructor(private readonly ugc: UgcStore) {}
+  private get d() { return this.ugc.d; }
+
+  /**
+   * 条目宽表：原文 + 最新快照 + 营销标签 + 作者基线。where 作用在 ugc_items 上，labelWhere 作用在关联后的标签上（l.*，没标签的行各列是空值）。
+   * text：列表先不取正文（几千条的正文很大），排好序后只给当页补；raw（平台原始 JSON）只有单条详情拿来挑媒体链接，不对外返回。
+   */
+  private async wide(where: string, opts: { text?: boolean; raw?: boolean; labelWhere?: string } = {}): Promise<Row[]> {
+    const d = this.d;
+    const cols = [...ITEM_COLS.filter((c) => opts.text !== false || c !== 'text'), ...(opts.raw ? ['raw'] : [])];
+    return this.ugc.db.query<Row>(`
+      SELECT ${cols.map((c) => `i.${c} AS ${c}`).join(', ')}, s.m AS latest, l.format AS l_format, l.hook AS l_hook, l.hook_zh AS l_hook_zh, l.theme AS l_theme, l.replicable AS l_replicable, l.replicate_how AS l_replicate_how,
+             l.risk AS l_risk, l.fit_platforms AS l_fit, l.summary_zh AS l_summary, l.labeled_last AS l_at, l.external_id != '' AS l_has, c.baseline AS baseline
+      FROM (SELECT ${cols.join(', ')} FROM ${d}.ugc_items FINAL WHERE ${where}) AS i
+      LEFT JOIN ${this.ugc.latestSql()} AS s ON s.platform = i.platform AND s.external_id = i.external_id
+      LEFT JOIN ${this.ugc.labelsSql()} AS l ON l.platform = i.platform AND l.external_id = i.external_id
+      LEFT JOIN (SELECT platform, handle, argMax(baseline, updated_at) AS baseline FROM ${d}.creators GROUP BY platform, handle) AS c ON c.platform = i.platform AND c.handle = i.author
+      ${opts.labelWhere ? `WHERE ${opts.labelWhere}` : ''}
+      SETTINGS join_use_nulls = 0`);
+  }
+  /** 快照与增速。keys 是少量主键（单条、精选）；列表一次可能几千条，传 itemsWhere 让库里用子查询关联，不把主键拼进 SQL（会超过 max_query_size）。 */
+  private async velocities(keys: { platform: string; external_id: string }[], itemsWhere?: string): Promise<Map<string, { v: number; snaps: UgcSnapshotView[] }>> {
+    if (!keys.length) return new Map();
+    const cond = itemsWhere !== undefined
+      ? `(platform, external_id) IN (SELECT platform, external_id FROM ${this.d}.ugc_items WHERE ${itemsWhere})`
+      : keys.map((k) => `(platform = '${esc(k.platform)}' AND external_id = '${esc(k.external_id)}')`).join(' OR ');
+    const rows = await this.ugc.db.query<Row>(`SELECT platform, external_id, taken_at, age_hours, metrics FROM ${this.d}.ugc_snapshots FINAL WHERE ${cond} ORDER BY taken_at`);
+    const m = new Map<string, UgcSnapshotView[]>();
+    for (const r of rows) {
+      const k = `${r.platform}:${r.external_id}`;
+      m.set(k, [...(m.get(k) ?? []), { at: isoOf(r.taken_at), age_hours: Number(r.age_hours) || 0, metrics: metricsOf(r.metrics) }]);
+    }
+    return new Map([...m].map(([k, snaps]) => [k, { v: velocityOf(snaps), snaps }]));
+  }
+  private view(r: Row, velocity: number): UgcItemView {
+    const metrics = Object.keys(metricsOf(r.latest)).length ? metricsOf(r.latest) : metricsOf(r.metrics);
+    const has = Number(r.l_has) === 1;
+    return {
+      id: `${r.platform}:${r.external_id}`, dataset: 'marketing_ugc', platform: String(r.platform), external_id: String(r.external_id), url: String(r.url),
+      author: String(r.author), author_name: String(r.author_name), author_followers: Number(r.author_followers) || 0, title: String(r.title), text: String(r.text ?? ''), lang: String(r.lang),
+      published_at: isoOf(r.published_at), discovery: String(r.discovery) as UgcItemView['discovery'], query: String(r.query), source_id: String(r.source_id), parent_id: String(r.parent_id),
+      metrics, engagement: effectiveEngagement(metrics), velocity: Math.round(velocity * 10) / 10,
+      score: ugcScore({ metrics, followers: Number(r.author_followers) || 0, baseline: Number(r.baseline) || 0, velocity }), fetched_at: isoOf(r.fetched_at),
+      label: has ? { format: String(r.l_format), hook: String(r.l_hook), hook_zh: String(r.l_hook_zh), theme: String(r.l_theme), replicable: Number(r.l_replicable) === 1, replicate_how: String(r.l_replicate_how),
+        risk: String(r.l_risk), fit_platforms: (r.l_fit as string[]) ?? [], summary_zh: String(r.l_summary), labeled_at: isoOf(r.l_at) } : null,
+    };
+  }
+
+  /** 条目列表：近 days 天发布的，默认只要爆款（打过营销标签的）。排序在代码里算（UGC 分要用快照算增速），所以 days 最多 30。 */
+  async list(f: UgcFilter, sort: UgcSort, limit: number, cursor?: string): Promise<{ data: UgcItemView[]; next_cursor: string | null }> {
+    const off = decodeCursor<{ o: number }>(cursor, isOffsetCursor)?.o ?? 0;
+    if (off > 5_000) throw new ApiProblem(400, 'cursor_too_deep', '翻页太深：缩小时间范围或加筛选条件，或者改用 /v1/marketing/items/changes 增量拉取');
+    const where = [`published_at >= now() - INTERVAL ${Math.trunc(f.days)} DAY`];
+    if (f.platform) where.push(`platform = '${esc(f.platform)}'`);
+    if (f.discovery) where.push(`discovery = '${esc(f.discovery)}'`);
+    for (const w of f.words ?? []) where.push(`(positionCaseInsensitiveUTF8(text, '${esc(w)}') > 0 OR positionCaseInsensitiveUTF8(title, '${esc(w)}') > 0)`);
+    const itemsWhere = where.join(' AND ');
+    // 爆款、主题、能否做同款都是标签上的条件，在库里关联时筛（没标签的行标签列是空值：主题对不上、能否做同款算 0）
+    const labelWhere = [f.hitsOnly ? `l.external_id != ''` : '', f.theme ? `l.theme = '${esc(f.theme.toLowerCase())}'` : '', f.replicable !== undefined ? `l.replicable = ${f.replicable ? 1 : 0}` : ''].filter(Boolean).join(' AND ');
+    const rows = await this.wide(itemsWhere, { text: false, labelWhere });
+    const vel = sort === 'score' || sort === 'velocity' || f.minScore !== undefined ? await this.velocities(rows.map((r) => ({ platform: String(r.platform), external_id: String(r.external_id) })), itemsWhere) : new Map();
+    let views = rows.map((r) => this.view(r, vel.get(`${r.platform}:${r.external_id}`)?.v ?? 0));
+    if (f.minScore !== undefined) views = views.filter((v) => v.score >= f.minScore!);
+    const key: Record<UgcSort, (v: UgcItemView) => number> = { score: (v) => v.score, engagement: (v) => v.engagement, velocity: (v) => v.velocity, published: (v) => Date.parse(v.published_at) || 0 };
+    views.sort((a, b) => key[sort](b) - key[sort](a) || a.id.localeCompare(b.id));
+    const page = views.slice(off, off + limit);
+    if (page.length) {
+      const texts = new Map((await this.ugc.db.query<Row>(`SELECT platform, external_id, text FROM ${this.d}.ugc_items FINAL WHERE ${page.map((v) => `(platform = '${esc(v.platform)}' AND external_id = '${esc(v.external_id)}')`).join(' OR ')}`))
+        .map((r) => [`${r.platform}:${r.external_id}`, String(r.text ?? '')]));
+      for (const v of page) v.text = texts.get(v.id) ?? '';
+    }
+    return { data: page, next_cursor: off + limit < views.length ? encodeCursor({ o: off + limit }) : null };
+  }
+
+  /** 一条的详情：原文、标签、历次快照与媒体链接。字段同列表（白名单），不返回平台原始 JSON。 */
+  async item(platform: string, externalId: string): Promise<UgcItemDetailView | null> {
+    const rows = await this.wide(`platform = '${esc(platform)}' AND external_id = '${esc(externalId)}'`, { raw: true });
+    if (!rows.length) return null;
+    const vel = await this.velocities([{ platform, external_id: externalId }]);
+    const v = vel.get(`${platform}:${externalId}`);
+    return { ...this.view(rows[0], v?.v ?? 0), snapshots: v?.snaps ?? [], media: mediaUrlsOf(String(rows[0].raw ?? '')) };
+  }
+
+  /** 增量拉取：按营销标签的写入时间，游标 (labeled_at, platform, external_id)。只给爆款；互动数变化不进增量，要最新互动看单条或列表。 */
+  async changes(cursor: string | undefined, since: string | undefined, limit: number): Promise<{ data: UgcItemView[]; next_cursor: string | null; has_more: boolean }> {
+    const c = decodeCursor<{ t: string; p: string; e: string }>(cursor, isChanges);
+    let cond = `labeled_last <= now64(3) - INTERVAL 5 SECOND`;
+    if (c) cond += ` AND (labeled_last, platform, external_id) > (toDateTime64('${c.t.replace('T', ' ').replace('Z', '')}', 3, 'UTC'), '${esc(c.p)}', '${esc(c.e)}')`;
+    else if (since) {
+      if (!/^\d{4}-\d\d-\d\d(T[\d:.]+Z?)?$/.test(since)) throw new ApiProblem(400, 'invalid_param', 'since 写 UTC 日期或时间，例如 2026-12-01 或 2026-12-01T08:00:00Z');
+      cond += ` AND labeled_last >= parseDateTime64BestEffort('${esc(since)}', 3, 'UTC')`;
+    }
+    const keys = await this.ugc.db.query<Row>(`SELECT platform, external_id, labeled_last FROM ${this.ugc.labelsSql()} WHERE ${cond} ORDER BY labeled_last, platform, external_id LIMIT ${Math.trunc(limit) + 1}`);
+    const more = keys.length > limit;
+    const page = keys.slice(0, limit);
+    if (!page.length) return { data: [], next_cursor: cursor ?? null, has_more: false };
+    const rows = await this.wide(page.map((k) => `(platform = '${esc(k.platform)}' AND external_id = '${esc(k.external_id)}')`).join(' OR '));
+    const byKey = new Map(rows.map((r) => [`${r.platform}:${r.external_id}`, r]));
+    const data = page.map((k) => byKey.get(`${k.platform}:${k.external_id}`)).filter((r): r is Row => Boolean(r)).map((r) => this.view(r, 0));
+    const last = page[page.length - 1];
+    return { data, next_cursor: encodeCursor({ t: isoOf(last.labeled_last), p: String(last.platform), e: String(last.external_id) }), has_more: more };
+  }
+
+  async creators(f: { status?: string; platform?: string }, limit: number): Promise<CreatorView[]> {
+    const where = [f.status ? `status_ = '${esc(f.status)}'` : '', f.platform ? `platform = '${esc(f.platform)}'` : ''].filter(Boolean).join(' AND ');
+    return (await this.ugc.creators(where)).sort((a, b) => b.hits_30d - a.hits_30d || b.followers - a.followers).slice(0, limit).map((c) => ({
+      platform: c.platform, handle: c.handle, display_name: c.display_name, followers: c.followers, category: c.category, status: c.status, origin: c.origin,
+      baseline: Math.round(c.baseline * 10) / 10, hits_30d: c.hits_30d, last_hit_at: c.last_hit_at, first_seen: c.first_seen, note: c.note, updated_at: c.updated_at,
+    }));
+  }
+
+  async ads(f: { advertiser?: string; network?: string; activeOnly: boolean; days: number }, limit: number): Promise<UgcAdView[]> {
+    const where = [`fetched_at >= now() - INTERVAL ${Math.trunc(f.days)} DAY`];
+    if (f.advertiser) where.push(`lower(advertiser) = '${esc(f.advertiser.toLowerCase())}'`);
+    if (f.network) where.push(`network = '${esc(f.network)}'`);
+    if (f.activeOnly) where.push(`active = 1 AND fetched_at >= now() - INTERVAL ${ADS_STALE_DAYS} DAY`);
+    const rows = await this.ugc.db.query<Row>(`SELECT * FROM ${this.d}.ugc_ads FINAL WHERE ${where.join(' AND ')} ORDER BY started_at DESC, ad_id LIMIT ${Math.trunc(limit)}`);
+    return rows.map((r) => ({ network: String(r.network), ad_id: String(r.ad_id), advertiser: String(r.advertiser), page_id: String(r.page_id), domain: String(r.domain), text: String(r.text), title: String(r.title),
+      cta: String(r.cta), landing_url: String(r.landing_url), media_url: String(r.media_url), started_at: isoOf(r.started_at), ended_at: isoOf(r.ended_at), active: adActive(Number(r.active) === 1, isoOf(r.fetched_at)), fetched_at: isoOf(r.fetched_at) }));
+  }
+
+  /** 每日精选：给了 day 取那一天，没给取最近一天。 */
+  async picks(day?: string): Promise<{ day: string | null; data: UgcPickView[]; days: string[] }> {
+    if (day && !/^\d{4}-\d\d-\d\d$/.test(day)) throw new ApiProblem(400, 'invalid_param', 'day 写北京时间日期，例如 2026-12-08');
+    const days = (await this.ugc.db.query<{ day: string }>(`SELECT DISTINCT toString(day) AS day FROM ${this.d}.ugc_picks FINAL WHERE external_id != '' ORDER BY day DESC LIMIT 60`)).map((r) => String(r.day));
+    const want = day ?? days[0];
+    if (!want) return { day: null, data: [], days };
+    const picks = await this.ugc.db.query<Row>(`SELECT rank, platform, external_id, reason FROM ${this.d}.ugc_picks FINAL WHERE day = '${esc(want)}' AND external_id != '' ORDER BY rank`);
+    if (!picks.length) return { day: want, data: [], days };
+    const rows = await this.wide(picks.map((p) => `(platform = '${esc(p.platform)}' AND external_id = '${esc(p.external_id)}')`).join(' OR '));
+    const vel = await this.velocities(picks.map((p) => ({ platform: String(p.platform), external_id: String(p.external_id) })));
+    const byKey = new Map(rows.map((r) => [`${r.platform}:${r.external_id}`, r]));
+    const data = picks.flatMap((p) => {
+      const r = byKey.get(`${p.platform}:${p.external_id}`);
+      return r ? [{ day: want, rank: Number(p.rank), reason: String(p.reason), item: this.view(r, vel.get(`${p.platform}:${p.external_id}`)?.v ?? 0) }] : [];
+    });
+    return { day: want, data, days };
+  }
+}
+
+/** 在投：最近一次见到时广告库标为在投，且 ADS_STALE_DAYS 天内还见到过（fetched_at 就是最近一次见到的时间）。 */
+export function adActive(flag: boolean, lastSeen: string, now = Date.now()): boolean {
+  return flag && Boolean(lastSeen) && now - Date.parse(lastSeen) < ADS_STALE_DAYS * 86400_000;
+}

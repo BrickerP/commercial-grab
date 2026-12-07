@@ -9,9 +9,13 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { SIGNAL_TYPES } from '@medo-radar/shared';
+import { SIGNAL_TYPES, isUgcPlatform } from '@medo-radar/shared';
+import { ChainError, GlasserService, runChain } from '../collectors/glasser';
+import { parseSinglePost, singleSteps } from '../marketing/normalize';
+import { UgcLabelSchema, packUgc, ugcLabelTokens } from '../marketing/ugc-curate.service';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
-import { esc } from '../common/util';
+import { esc, newRunId } from '../common/util';
+import { StoreService } from '../mentions/store.service';
 import { APP_CONFIG, type AppConfig } from '../config/config';
 import { ConsolidateSchema, TopicsService } from '../topics/topics.service';
 import { LabelBatchSchema, packItems } from '../labeling/labeling.service';
@@ -20,6 +24,8 @@ import { StrategyService } from '../strategy/strategy.service';
 
 export type GoldLabel = { id: string; relevant: boolean; useful: boolean; signal_type: string; note?: string };
 export type GoldPair = { a: string; b: string; same: boolean; note?: string };
+/** 营销标签黄金集：format 为 null 的不计形式准确率（几种形式都说得过去）。 */
+export type GoldUgc = { id: string; url: string; format: string | null; replicable: boolean; risk: string; note?: string };
 type Pred = { relevant: boolean; useful: boolean; signal_type: string; quote: string; topic: string };
 
 /** 二分类的 P / R / F1，只对 relevant 与 useful 这两个布尔维度算。 */
@@ -41,6 +47,8 @@ export class EvalService {
     private readonly llm: LlmService,
     private readonly strategy: StrategyService,
     private readonly topics: TopicsService,
+    private readonly glasser: GlasserService,
+    private readonly store: StoreService,
   ) {}
 
   private get dir(): string { return this.cfg.MEDO_RADAR_EVAL_DIR || join(__dirname, '..', '..', 'evals'); }
@@ -111,6 +119,65 @@ export class EvalService {
       cost_usd: Math.round(cost * 1e5) / 1e5, calls, diffs: diffs.length,
     };
     const path = this.write(`labels-${file}-${Date.now()}.json`, JSON.stringify({ summary, diffs }, null, 2));
+    return { ...summary, detail: path };
+  }
+
+  /**
+   * 营销标签评测：能不能做同款（replicable）的 P·R·F1、版权风险与内容形式的准确率。
+   * 正文从 ugc_items 取；fetch 时库里没有的经 Glasser 单条回抓（每条约 $0.0005，只在内存里用，不入库）。
+   */
+  async ugc(file: string, opts: { model?: string; provider?: ProviderName; effort?: LlmEffort; batch?: number; limit?: number; fetch?: boolean } = {}) {
+    const gold = this.read<GoldUgc>('ugc-labels.jsonl').slice(0, opts.limit ?? 10_000);
+    const keys = gold.map((g) => { const i = g.id.indexOf(':'); return [g.id.slice(0, i), g.id.slice(i + 1)] as const; });
+    const rows = await this.db.query<Row>(`SELECT platform, external_id, argMax(author, fetched_at) AS author, argMax(title, fetched_at) AS title, argMax(text, fetched_at) AS text, argMax(metrics, fetched_at) AS metrics
+      FROM ${this.db.database}.ugc_items WHERE ${keys.map(([p, e]) => `(platform = '${esc(p)}' AND external_id = '${esc(e)}')`).join(' OR ')} GROUP BY platform, external_id`);
+    const byId = new Map<string, Row>(rows.map((r) => [`${r.platform}:${r.external_id}`, r]));
+    let fetchCost = 0;
+    if (opts.fetch) {
+      // 回抓是真花钱的：每次记一行 usage（营销数据集、source=eval、不挂信息源），月度与当日花费里看得到
+      const api = this.glasser.client();
+      const run = newRunId('evalugc');
+      let seq = 0;
+      for (const g of gold.filter((x) => !byId.has(x.id))) {
+        const [platform, external_id] = [g.id.slice(0, g.id.indexOf(':')), g.id.slice(g.id.indexOf(':') + 1)];
+        if (!isUgcPlatform(platform)) continue;
+        const steps = singleSteps(platform, { external_id, url: g.url, author: '' });
+        if (!steps.length) continue;
+        let charge = 0, got = 0;
+        try {
+          const r = await runChain(api, steps);
+          charge = r.charge;
+          const p = parseSinglePost(platform, r.run.output);
+          if (p) { byId.set(g.id, { platform, external_id, author: p.author, title: p.title, text: p.text, metrics: p.metrics }); got = 1; }
+        } catch (e) { charge = e instanceof ChainError ? e.charge : 0; /* 回抓失败的算 missing，失败那几次的费用照记 */ }
+        fetchCost += charge;
+        await this.store.recordUsage({ provider: 'glasser', source: 'eval', brand: '', records: got, newRecords: 0, runId: `${run}:${++seq}`, costUsd: charge, dataset: 'marketing_ugc', sourceId: '' });
+      }
+    }
+    const usable = gold.filter((g) => byId.has(g.id));
+    const system = this.promptFile(file);
+    const batch = opts.batch ?? 10;
+    const pred = new Map<string, { format: string; replicable: boolean; risk: string; theme: string; hook_zh: string }>();
+    let cost = 0, calls = 0;
+    for (let i = 0; i < usable.length; i += batch) {
+      const part = usable.slice(i, i + batch).map((g) => byId.get(g.id)!);
+      const r = await this.llm.object(UgcLabelSchema, system, packUgc(part), { maxOutputTokens: ugcLabelTokens(part.length), task: `eval:${file}`, thinking: opts.effort ?? 'off', model: opts.model, provider: opts.provider });
+      cost += r.usage.cost_usd; calls++;
+      for (const it of r.value.items) pred.set(it.id, { format: it.format, replicable: it.replicable, risk: it.risk, theme: it.theme, hook_zh: it.hook_zh });
+    }
+    const scored = usable.filter((g) => pred.has(g.id));
+    const rep = prf(scored.map((g) => [g.replicable, pred.get(g.id)!.replicable] as [boolean, boolean]));
+    const riskHit = scored.filter((g) => pred.get(g.id)!.risk === g.risk).length;
+    const fmtOn = scored.filter((g) => g.format);
+    const fmtHit = fmtOn.filter((g) => pred.get(g.id)!.format === g.format).length;
+    const diffs = scored.filter((g) => { const p = pred.get(g.id)!; return p.replicable !== g.replicable || p.risk !== g.risk || (g.format && p.format !== g.format); })
+      .map((g) => ({ id: g.id, gold: { format: g.format, replicable: g.replicable, risk: g.risk }, pred: pred.get(g.id), note: g.note ?? '' }));
+    const summary = {
+      prompt: file, model: this.llm.target(opts), effort: opts.effort ?? 'off', batch, n: scored.length, missing: gold.length - usable.length, no_prediction: usable.length - scored.length,
+      replicable: rep, risk_accuracy: scored.length ? r3(riskHit / scored.length) : null, format_accuracy: fmtOn.length ? r3(fmtHit / fmtOn.length) : null, format_n: fmtOn.length,
+      cost_usd: Math.round(cost * 1e5) / 1e5, fetch_cost_usd: Math.round(fetchCost * 1e5) / 1e5, calls, diffs: diffs.length,
+    };
+    const path = this.write(`ugc-${file}-${Date.now()}.json`, JSON.stringify({ summary, diffs }, null, 2));
     return { ...summary, detail: path };
   }
 

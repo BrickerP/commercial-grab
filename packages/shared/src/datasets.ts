@@ -11,8 +11,8 @@ export const DATASETS = [
     description: 'X、Reddit、Hacker News、Product Hunt、官方更新页、博客与媒体上关于 Agent 产品（五条赛道）的内容，模型判过相关、有用、信号类型、产品与赛道，并归并成话题。',
   },
   {
-    id: 'marketing_ugc', name: '营销爆款内容', open: false,
-    description: 'X、Reddit、TikTok、Instagram、YouTube、LinkedIn 等平台上起量的内容、对标账号与竞品内容和广告，给营销选题用。',
+    id: 'marketing_ugc', name: '营销爆款内容', open: true,
+    description: 'X、TikTok、YouTube、Instagram、Threads、LinkedIn 上正在起量的内容（主题搜索、领域事件、引用链、对标账号）、互动快照、营销标签（形式、钩子、能否用 MeDo 做同款、版权风险）、对标账号名单、竞品在 Meta 与 Google 的在投广告和每日精选，给营销选题用。',
   },
   {
     id: 'opportunities', name: '社区需求帖', open: false,
@@ -22,6 +22,8 @@ export const DATASETS = [
 export type DatasetId = (typeof DATASETS)[number]['id'];
 /** 已开放的数据集：把某个数据集的 open 改成 true 后，按它做键的映射（总览的构建函数、网页入口）缺了就编译不过 */
 export type OpenDatasetId = Extract<(typeof DATASETS)[number], { open: true }>['id'];
+/** 有网页内容流（/api/mentions、内容流页的数据集筛选）的数据集。营销爆款的原文走 /v1/marketing 与 /api/marketing，不进内容流 */
+export const STREAM_DATASETS: readonly OpenDatasetId[] = ['product_intel'];
 /** 元组类型，可以直接交给 z.enum */
 export const DATASET_IDS = DATASETS.map((d) => d.id) as [DatasetId, ...DatasetId[]];
 export const isDatasetId = (x: unknown): x is DatasetId => (DATASET_IDS as readonly unknown[]).includes(x);
@@ -34,4 +36,14 @@ export const DATASET_DAILY_BUDGET_KEY: Record<DatasetId, string> = {
   product_intel: 'glasser_daily_usd',
   marketing_ugc: 'marketing_ugc_daily_usd',
   opportunities: 'opportunities_daily_usd',
+};
+
+/**
+ * 每个数据集的月上限是策略预算里的哪一项：各数据集各算各的当月花费（usage.dataset，含模型费），到了只停这个数据集，
+ * 不用全平台合计，免得一个数据集花多了挤掉另一个。product_intel 沿用最早的 monthly_cap_usd；预算里没有这一项（读出来是 0）表示不设月上限。
+ */
+export const DATASET_MONTHLY_BUDGET_KEY: Record<DatasetId, string> = {
+  product_intel: 'monthly_cap_usd',
+  marketing_ugc: 'marketing_ugc_monthly_usd',
+  opportunities: 'opportunities_monthly_usd',
 };

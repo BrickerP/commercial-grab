@@ -1,8 +1,11 @@
 import type { TestingModule } from '@nestjs/testing';
 import type { Row } from '../src/clickhouse/clickhouse.service';
-import { ChainError, GlasserClient, GlasserError, GlasserService, runChain, unwrap } from '../src/collectors/glasser';
+import { ChainError, FILE_MAX_BYTES, GlasserClient, GlasserError, GlasserService, runChain, unwrap } from '../src/collectors/glasser';
+import { readCapped } from '../src/common/safe-fetch';
 import { RedditService, postSteps } from '../src/collectors/reddit.service';
 import { XService, keepAccountPost, newer } from '../src/collectors/x.service';
+import { LabelingService } from '../src/labeling/labeling.service';
+import { UgcCollectService } from '../src/marketing/ugc-collect.service';
 import { redditCommentsFrom, xPostsFromScrapeCreators, type XPost } from '../src/mentions/normalize';
 import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
@@ -52,6 +55,32 @@ describe('Glasser 客户端与服务商链', () => {
     const refuse = (async () => new Response(JSON.stringify({ message: 'insufficient balance' }), { status: 402 })) as unknown as typeof fetch;
     await expect(new GlasserClient('k', refuse).run('p', '/e', {})).rejects.toThrow('402');
     expect(() => new GlasserClient('')).toThrow('MEDO_GLASSER_API_KEY');
+  });
+
+  test('大输出取回：自家域名带 Key、不跟重定向；外部链接只收 https、不带 Key、拒内网；响应体有上限', async () => {
+    const seen: { url: string; init: RequestInit }[] = [];
+    const client = (file: string, body: () => Response, resolve: (h: string) => Promise<string[]>) => new GlasserClient('k', (async (url: string, init: RequestInit = {}) => {
+      seen.push({ url, init });
+      if (url.endsWith('/v1/runs')) return new Response(JSON.stringify({ id: 'r', status: 'COMPLETED', output: null, provider_response: { http_status: 200 }, charge_usd: '0.001', response_file: { url: file } }), { status: 200 });
+      return body();
+    }) as unknown as typeof fetch, resolve);
+    const pub = async () => ['93.184.216.34'], priv = async () => ['10.0.0.5'];
+    const last = () => seen[seen.length - 1];
+    expect((await client('/v1/runs/r/file', () => new Response('{"a":1}'), pub).run('p', '/e', {})).output).toEqual({ a: 1 });
+    expect(last().init.redirect).toBe('error');
+    expect((last().init.headers as Record<string, string>).Authorization).toBe('Bearer k');
+    expect((await client('https://files.example.com/x.json', () => new Response('{"b":2}'), pub).run('p', '/e', {})).output).toEqual({ b: 2 });
+    expect(last().init.redirect).toBe('error');
+    expect((last().init.headers as Record<string, string>).Authorization).toBeUndefined();
+    const n = seen.length;
+    for (const [file, resolve, why] of [['http://files.example.com/x.json', pub, 'https'], ['https://files.internal/x.json', priv, '内网'], ['https://169.254.169.254/latest', pub, '内网'], ['https://127.0.0.1/x', pub, '内网']] as const) {
+      const run = await client(file, () => new Response('{"leak":1}'), resolve).run('p', '/e', {});
+      expect([run.output, run.error]).toEqual([null, expect.stringContaining(why)]);
+    }
+    expect(seen.length - n).toBe(4);   // 只有建 Run 的 4 次请求，外部链接一次都没去取
+    await expect(readCapped(new Response('x'.repeat(100)), 10)).rejects.toThrow('上限');
+    await expect(readCapped(new Response('{}', { headers: { 'content-length': String(FILE_MAX_BYTES + 1) } }), FILE_MAX_BYTES)).rejects.toThrow('上限');
+    expect(await readCapped(new Response('{"ok":1}'), 100)).toBe('{"ok":1}');
   });
 
   test('AnyAPI 的两层包装拆到 data；ScrapeCreators 原样', () => {
@@ -208,22 +237,33 @@ describe('采集（库）', () => {
     expect(Object.values(r4.sources)[0]).toBe('skipped: daily budget');
   });
 
-  test('月度闸门：别的数据集花过 competitor_stop_usd 不停产品情报；全平台合计到 monthly_cap_usd 才停（放在最后：会把本月花费推过上限）', async () => {
-    const x = mod.get(XService);
+  test('月度闸门按数据集各算各的：营销花再多也不停产品情报；产品情报到 monthly_cap_usd 才停；营销到 marketing_ugc_monthly_usd 停营销（放在最后：会把本月花费推过上限）', async () => {
+    const x = mod.get(XService), labeling = mod.get(LabelingService), ugc = mod.get(UgcCollectService);
     const src = await byName('X · Lovable 提及');
-    // 前面的用例已经记过花费，闸门按当前花费现设：产品情报离停抓线还差 1，全平台离总闸还差 5
-    const piSpent = await store.monthSpend({ dataset: 'product_intel' });
-    const total = await store.monthSpend();
-    await strategy.set('budget', { ...(await strategy.budget()), competitor_stop_usd: piSpent + 1, monthly_cap_usd: total + 5 }, 'test');
-    const mkt = (runId: string, costUsd: number) => store.recordUsage({ provider: 'glasser', source: 'tiktok_search', brand: '', records: 0, newRecords: 0, runId, costUsd, dataset: 'marketing_ugc' });
-    // 营销花 2：全平台合计已超过产品情报的停抓线，但产品情报自己没到，不停
-    await mkt('mkt-month-1', 2);
-    expect(((await x.runSources([src], new FakeGlasser(() => anyapi({ items: [] })))) as any).competitors_stopped).toBe(false);
-    // 营销再花 4：全平台合计过了总闸，产品情报的竞品采集也停
-    await mkt('mkt-month-2', 4);
-    const r = await x.runSources([src], new FakeGlasser(() => anyapi({ items: [] }))) as any;
+    const fake = () => new FakeGlasser(() => anyapi({ items: [] }));
+    // 前面的用例已经记过花费，闸门按当前花费现设：产品情报离月上限差 1（停抓线放远，只看月上限），营销离月上限差 3；营销日预算放开，只看月上限
+    const piSpent = await store.monthSpend({ dataset: 'product_intel' }), mkSpent = await store.monthSpend({ dataset: 'marketing_ugc' });
+    await strategy.set('budget', { ...(await strategy.budget()), competitor_stop_usd: piSpent + 100, monthly_cap_usd: piSpent + 1, marketing_ugc_monthly_usd: mkSpent + 3, marketing_ugc_daily_usd: 1000 }, 'test');
+    const spend = (dataset: 'product_intel' | 'marketing_ugc', runId: string, costUsd: number) => store.recordUsage({ provider: 'glasser', source: 'x_search', brand: '', records: 0, newRecords: 0, runId, costUsd, dataset });
+    expect(await ugc.budgetReason()).toBe('');
+    // 营销花 50：全平台合计远超产品情报的月上限，产品情报的采集与打标照常
+    await spend('marketing_ugc', 'mkt-month-1', 50);
+    expect(((await x.runSources([src], fake())) as any).competitors_stopped).toBe(false);
+    expect(await labeling.labelPending(0)).not.toHaveProperty('skipped');
+    // 营销自己过了营销月上限：营销停
+    expect(await ugc.budgetReason()).toContain('营销月上限');
+    await expect(ugc.reserve()).rejects.toThrow('营销月上限');
+    // 营销月上限调高后营销恢复；产品情报自己花到 monthly_cap_usd：产品情报的竞品采集与打标停，营销不受影响
+    await strategy.set('budget', { ...(await strategy.budget()), marketing_ugc_monthly_usd: mkSpent + 1000 }, 'test');
+    await spend('product_intel', 'pi-month-1', 1.5);
+    const r = await x.runSources([src], fake()) as any;
     expect(r.competitors_stopped).toBe(true);
     expect(r.sources[src.id]).toBe('skipped: budget');
+    expect(await labeling.labelPending(0)).toMatchObject({ skipped: 'budget' });
+    expect(await ugc.budgetReason()).toBe('');
+    // 产品情报再花一大笔：全平台合计远超营销月上限，营销只看自己的，照常
+    await spend('product_intel', 'pi-month-2', 2000);
+    expect(await ugc.budgetReason()).toBe('');
   });
 
   test('预算只认现在有的项：旧服务商的键不再出现，也不许写进来', async () => {

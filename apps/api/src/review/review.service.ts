@@ -4,7 +4,7 @@
 // 会由本任务自己批准落地，每轮最多 AUTO_APPLY_MAX 条，全部记在策略版本与提案裁决里，随时可回滚。
 // 付费源每天抓多少条不归复盘管：由预算分配器按数据算（sources/source-rules）。
 import { Injectable } from '@nestjs/common';
-import { AUTO_APPLY_MAX, AUTO_COOLDOWN_DAYS, SOURCE_PROVIDER, autoApplyRule, queryClauses, type AutoApplyCtx, type Change, type Source } from '@medo-radar/shared';
+import { AUTO_APPLY_MAX, AUTO_COOLDOWN_DAYS, DATASET_MONTHLY_BUDGET_KEY, SOURCE_PROVIDER, autoApplyRule, queryClauses, type AutoApplyCtx, type Change, type Proposal, type Source } from '@medo-radar/shared';
 import { z } from 'zod';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { FeedbackService } from '../feedback/feedback.service';
@@ -57,11 +57,15 @@ export class ReviewService {
     const visitor = (await this.feedback.list({ status: 'pending', since: new Date(Date.now() - 14 * 86400_000), limit: 20 }))
       .map((f) => ({ feedback_id: f.feedback_id, kind: f.kind, text: f.text.slice(0, 300), url: f.url.slice(0, 200), created_at: f.created_at }));
     const clauses = await this.analytics.clauseStats(days, own.filter((x) => x.enabled && typeof x.params.query === 'string').map((x) => ({ id: x.id, clauses: queryClauses(x.params.query) })));
-    const proposals = (await this.strategy.proposals('', 15)).map((p) => ({ title: p.title, status: p.status, decision_note: p.decision_note, created_at: p.created_at }));
+    // 只回喂产品情报的提案：营销的对标账号与主题词提案（agent:ugc-review、改营销源的）不是它的事，混进来会被当成「已经提过」或照着去提
+    const otherIds = new Set(s.sources.filter((x) => x.dataset !== 'product_intel').map((x) => x.id));
+    const proposals = (await this.strategy.proposals('', 60)).filter((p) => isProductIntelProposal(p, otherIds)).slice(0, 15)
+      .map((p) => ({ title: p.title, status: p.status, decision_note: p.decision_note, created_at: p.created_at }));
     // 上一轮连入库都没通过的提案（changes 写错）：不回喂就会每轮重犯同一个错
     const lastRun = await this.store.getState<{ rejected?: string[] }>('review', 'last', {});
-    const spend = Math.round((await this.store.monthSpend()) * 100) / 100;
-    const monthlyCap = Number(s.budget.monthly_cap_usd ?? 0);
+    // 预算占用按产品情报自己的花费对产品情报的月上限算
+    const spend = Math.round((await this.store.monthSpend({ dataset: 'product_intel' })) * 100) / 100;
+    const monthlyCap = Number(s.budget[DATASET_MONTHLY_BUDGET_KEY.product_intel] ?? 0);
     return { window_days: days, auto_cooldown_sources: cooldown ?? (await this.strategy.autoTouchedSources(AUTO_COOLDOWN_DAYS)), budget_used_pct: monthlyCap > 0 ? Math.round((100 * spend) / monthlyCap) : null, products: s.products.map((p) => ({ name: p.name, label: p.label, aliases: p.aliases, enabled: p.enabled, is_own: p.is_own, track: p.track })), budget: s.budget, month_spend_usd: spend,
       sources, clause_stats: clauses, pipeline_errors: (await this.analytics.pipelineErrors(days)).filter((e) => e.failing_now), emerging_products: emerging.products, emerging_communities: emerging.communities, recent_proposals: proposals, invalid_last_round: (lastRun?.rejected ?? []).slice(0, 5), visitor_feedback: visitor };
   }
@@ -92,7 +96,7 @@ export class ReviewService {
     const failed: { proposal_id: string; error: string }[] = [];
     if (!ids.length) return { applied, failed };
     const stats = await this.analytics.sourceStats(days);
-    const monthSpendUsd = await this.store.monthSpend();
+    const monthSpendUsd = await this.store.monthSpend({ dataset: 'product_intel' });
     // 本轮已经落地的源要立刻进冷却名单：只查一次就固定的话，同一个源在一轮里能被连改三次，冷却期等于没有
     const touched = new Set(cooldown);
     const ctxOf = (cur: Strategy, clauseStats: AutoApplyCtx['clauseStats']): AutoApplyCtx => ({
@@ -101,7 +105,7 @@ export class ReviewService {
       ownProducts: cur.products.filter((x) => x.is_own).map((x) => x.name),
       clauseStats,
       cooldownSources: [...touched],
-      budget: { monthSpendUsd, monthlyCapUsd: Number(cur.budget.monthly_cap_usd ?? 0) },
+      budget: { monthSpendUsd, monthlyCapUsd: Number(cur.budget[DATASET_MONTHLY_BUDGET_KEY.product_intel] ?? 0) },
     });
     const clausesOf = async (cur: Strategy) => {
       const rows = await this.analytics.clauseStats(days, cur.sources.filter((x) => x.dataset === 'product_intel' && typeof x.params.query === 'string').map((x) => ({ id: x.id, clauses: queryClauses(x.params.query) })));
@@ -152,4 +156,15 @@ export class ReviewService {
     return report;
   }
   async lastAudit(): Promise<AuditReport | null> { return this.store.getState('audit', 'last', null); }
+}
+
+/** 是不是产品情报的提案：营销复盘建的（agent:ugc-review）不算；动到别的数据集的源（改已有的、或新增 dataset 不是产品情报 / 营销类型的）也不算。 */
+export function isProductIntelProposal(p: Pick<Proposal, 'created_by' | 'changes'>, otherSourceIds: Set<string>): boolean {
+  if (p.created_by === 'agent:ugc-review') return false;
+  return !(p.changes ?? []).some((c) => {
+    if (c.key !== 'sources') return false;
+    if (c.id && otherSourceIds.has(c.id)) return true;
+    const v = c.value as { dataset?: string; type?: string; id?: string } | undefined;
+    return Boolean(v && typeof v === 'object' && ((v.dataset && v.dataset !== 'product_intel') || String(v.type ?? '').startsWith('ugc_') || (v.id && otherSourceIds.has(v.id))));
+  });
 }
