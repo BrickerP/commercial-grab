@@ -220,13 +220,23 @@ export class UgcStore {
   }
 
   // ---------- 竞品广告与精选 ----------
-  async saveAds(ads: UgcAd[], advertiser: string, sourceId: string): Promise<void> {
-    if (!ads.length) return;
+  /**
+   * 写一批广告：全部写入（同一条再写一次刷新在投状态、最后见到的时间），返回其中库里原来没有的条数，任务输出与用量的「新增」按它记。
+   */
+  async saveAds(ads: UgcAd[], advertiser: string, sourceId: string): Promise<number> {
+    if (!ads.length) return 0;
+    const fresh = new Set<string>();
+    for (const network of new Set(ads.map((a) => a.network))) {
+      const ids = [...new Set(ads.filter((a) => a.network === network).map((a) => a.ad_id))];
+      const have = new Set((await this.db.query<{ ad_id: string }>(`SELECT DISTINCT ad_id FROM ${this.d}.ugc_ads WHERE network = '${esc(network)}' AND ad_id IN (${ids.map((x) => `'${esc(x)}'`).join(',')})`)).map((r) => String(r.ad_id)));
+      for (const id of ids) if (!have.has(id)) fresh.add(`${network}:${id}`);
+    }
     await this.db.insert('ugc_ads', ads.map((a) => ({
       network: a.network, ad_id: a.ad_id, advertiser, page_id: a.page_id, domain: a.domain, title: clip(a.title, 500), text: clip(a.text, 5000), cta: clip(a.cta, 200),
       landing_url: clip(a.landing_url, 1000), media_url: clip(a.media_url, 1000), started_at: a.started_at ?? D0, ended_at: a.ended_at ?? D0, active: a.active ? 1 : 0, source_id: sourceId,
       raw: clip(JSON.stringify(a.raw ?? {}), 30000), fetched_at: new Date(),
     })));
+    return fresh.size;
   }
   async savePicks(day: string, picks: { platform: string; external_id: string; score: number; reason: string }[]): Promise<void> {
     const now = new Date();

@@ -21,6 +21,7 @@ import { DEFAULT_BUDGET, SEED_BATCHES, UGC_AD_SOURCES, UGC_SEED_BATCH, UGC_THEME
 import { StrategyService, validateSource } from '../src/strategy/strategy.service';
 import { creatorBatches } from '../src/strategy/ugc-creators';
 import { FakeGlasser, FakeLlm, anyapi, coreModule } from './helpers';
+import { label, mention } from '../src/mentions/types';
 
 const H = 3600_000;
 const ago = (h: number, now = Date.now()) => new Date(now - h * H);
@@ -273,6 +274,45 @@ describe('采集、打标、对标账号与精选', () => {
     const again = await collect.collect({ api: new FakeGlasser(handler, 0.001), now: new Date(now.getTime() + 60_000), platforms: ['x'] });
     expect((again.themes as { sources: Record<string, { new: number }> }).sources['ugc_search-x-vibe-coding'].new).toBe(0);
     expect(again.ads).toBeUndefined();   // 只跑 X 的那一轮不查广告
+  });
+
+  test('竞品广告：任务输出与用量如实记抓到几条、新入库几条，再查一次新增为 0', async () => {
+    const id = UGC_AD_SOURCES[0].id;
+    const ads = async (at: Date) => {
+      const api = new FakeGlasser(handler, 0.001);
+      const r = await collect.ads(collect.newCtx(api), (await strategy.sources('marketing_ugc', false)).filter((s) => s.id === id), at, true);
+      return r.sources[id];
+    };
+    // 用量按累计差值看：两次调用可能落在同一秒，按时间排序分不出先后
+    const used = async () => { const r = await db.queryOne<{ r: number; n: number }>(`SELECT sum(records) AS r, sum(new_records) AS n FROM ${DB}.usage WHERE source_id = '${id}'`); return [Number(r?.r ?? 0), Number(r?.n ?? 0)]; };
+    await db.command(`TRUNCATE TABLE ${DB}.ugc_ads`);
+    const u0 = await used();
+    expect(await ads(new Date(now.getTime() + 2 * H))).toMatchObject({ got: 1, new: 1 });
+    const u1 = await used();
+    expect([u1[0] - u0[0], u1[1] - u0[1]]).toEqual([1, 1]);
+    // 同一条再抓：抓到 1、新增 0
+    expect(await ads(new Date(now.getTime() + 3 * H))).toMatchObject({ got: 1, new: 0 });
+    const u2 = await used();
+    expect([u2[0] - u1[0], u2[1] - u1[1]]).toEqual([1, 0]);
+  });
+
+  test('领域事件突击：changelog 里的版本流水不触发，官方博客 / 媒体发的发布事件照样触发', async () => {
+    const st = mod.get(StoreService);
+    const at = ago(5);
+    const mk = (platform: string, id: string, source_id: string) => mention({ platform, external_id: id, source_id, kind: platform === 'changelog' ? 'changelog' : 'longform', title: id, text: id, url: `https://example.com/${id}`, published_at: at });
+    const lb = (platform: string, id: string, brand: string, source_role: string, signal_type: string) => label({ platform, external_id: id, relevant: true, useful: true, brand, signal_type, source_role, track: 'infra', summary_zh: id, model: 'm', prompt_version: 'v' });
+    // cua、supabase：只有 changelog 里一串版本号；newmodel：官方博客发布 + 媒体报道
+    await st.upsertMentions([
+      ...[1, 2, 3, 4, 5].map((i) => mk('changelog', `cua-${i}`, 'changelog-gh-trycua-cua')),
+      ...[1, 2, 3].map((i) => mk('changelog', `sb-${i}`, 'changelog-supabase')),
+      mk('feed', 'nm-blog', 'feed-newmodel-blog'), mk('feed', 'nm-news', 'feed-tech-news'),
+    ]);
+    await st.upsertLabels([
+      ...[1, 2, 3, 4, 5].map((i) => lb('changelog', `cua-${i}`, 'cua', 'official', '产品动作')),
+      ...[1, 2, 3].map((i) => lb('changelog', `sb-${i}`, 'supabase', 'official', '产品动作')),
+      lb('feed', 'nm-blog', 'newmodel', 'official', '产品动作'), lb('feed', 'nm-news', 'newmodel', 'media', '领域事件'),
+    ]);
+    expect((await collect.eventProducts(new Date())).map((p) => p.name)).toEqual(['newmodel']);
   });
 
   test('花费闸门：营销日预算花完就停，后面的源记成跳过，不影响产品情报', async () => {

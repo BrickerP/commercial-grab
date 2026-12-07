@@ -30,7 +30,7 @@ DDL 在 `apps/api/ddl/010_marketing_ugc.sql`，不写 `mentions`：同一条帖�
 四种方式，都经 Glasser（`docs/design/features/collection.md`「Glasser」）：
 
 - **主题搜索**（`theme_search`）：策略里每个 `ugc_search` 源是「一个平台 + 一个主题词」。X 用 `Latest` 加 `min_faves`（默认 `X_MIN_FAVES`，源参数 `min_faves` 可覆盖）并去掉回复与转推，`Top` 不是热度排序、不用；TikTok 按点赞排、只要 7 天内；YouTube 按热度、本周上传；Instagram、Threads、LinkedIn 只能按时间搜，入库前按互动量本地筛（`LOCAL_MIN_ENGAGEMENT`）。只收 7 天内发布的（`FRESH_DAYS`）。端点与备用链在 `searchSteps`。
-- **领域事件突击**（`event_burst`）：产品情报里近 72 小时官方或媒体发的「领域事件 / 产品动作」、赛道是 Agent 底层的产品（新模型发布落在这里），按产品名在 X 与 TikTok 上加搜，赶发布后 0～72 小时的爆款窗口；每轮最多 `BURST_MAX` 个产品，X 门槛 `BURST_MIN_FAVES`。
+- **领域事件突击**（`event_burst`）：产品情报里近 72 小时官方或媒体发的「领域事件 / 产品动作」、赛道是 Agent 底层的产品（新模型发布落在这里），按产品名在 X 与 TikTok 上加搜，赶发布后 0～72 小时的爆款窗口；每轮最多 `BURST_MAX` 个产品，X 门槛 `BURST_MIN_FAVES`。不算 changelog 渠道的条目：那是版本流水，cua、supabase 这类产品每天好几条小版本，算进来会占满突击名额；真正的发布会有官方博客、官方账号或媒体报道。只在 changelog 里发布、没有任何博客或报道的新版本会漏掉，接受。
 - **引用链**（`quote_chain`）：近 24 小时发现、点赞过 `QUOTE_MIN_LIKES` 的 X 帖子，查谁引用了它（`quoted_tweet_id:`），每轮最多 `QUOTE_MAX` 条、每条 7 天内只查一次。引用帖入库，`parent_id` 指回原帖；引用者里反复出爆款的会进对标账号候选。
 - **对标账号**（`creator_track`）：跟踪中的账号每天抓一次最近一页，3 天内发布的新帖入库，顺手更新作者基线；降频的账号每 `CREATOR_SLOW_CADENCE_DAYS` 天抓一次。只支持能按账号抓时间线的平台（`UGC_CREATOR_PLATFORMS`：X、TikTok、YouTube）。
 
@@ -75,6 +75,7 @@ DDL 在 `apps/api/ddl/010_marketing_ugc.sql`，不写 `mentions`：同一条帖�
 - Meta 按公司名查会撞同名品牌（2026-12-07 实测 `Lovable` 撞上一家同名珠宝店），所以只认主页 id：用 Glasser `/facebook.ads_search`（`searchType: keyword_exact_phrase`）反查，再按主页 id 查在投广告、核对主页名与落地页后加。按品牌名搜常搜到用该产品做出来的网站在投的广告（`*.replit.app`、`*.base44.app`、`*.vercel.app`），要按主页名认。出厂核实了 Lovable、Bolt、Base44、Replit、Vercel 五家（2026-12-07）：v0 没有单独主页，广告挂在 Vercel 下；Replit 当天美国没有在投广告。
 - Google 广告透明度中心不给文案，只有素材图、形式（原始 JSON 的 `format`）与首末展示时间；末次展示在 7 天内算广告库标的在投。
 - **在投**（接口的 `active`、`active=true` 筛选）：最近一次见到时广告库标为在投，且 `ADS_STALE_DAYS`（15）天内、也就是最近两轮里还见到过（`adActive`）。每次只抓一页（Meta 30 条、Google 40 条，Lovable 在投约 90 条），某一轮没出现不一定是停投，所以连着两轮没见到才算不在投；不再见到的广告保留在库里，`fetched_at` 停在最后一次见到的时间。
+- 每次抓到的广告全部重写一行（刷新在投状态与最后见到的时间）；任务输出的 `new` 与用量的新增条数只算库里原来没有的广告（`UgcStore.saveAds` 的返回值）。
 - TikTok 广告库只覆盖欧盟 / 英国，拿不到美国在投广告，不接。
 
 ## 每日精选
@@ -132,3 +133,4 @@ DDL 在 `apps/api/ddl/010_marketing_ugc.sql`，不写 `mentions`：同一条帖�
 - 2026-12-07：月上限按数据集分，不用全平台合计：营销另设 `marketing_ugc_monthly_usd`，`monthly_cap_usd` 只管产品情报，避免营销挤占产品情报。
 - 2026-12-07：广告「在投」按最近一次见到判，连着两轮没见到才算停：每次只抓一页，单轮没出现不等于停投。
 - 2026-12-07：单条详情不返回平台原始 JSON，只给白名单字段与媒体链接：原始返回里可能带作者的邮箱、电话等联系方式。
+- 2026-12-07：领域事件突击不算 changelog 渠道：首轮线上 cua、supabase 靠 changelog 的小版本流水挤进突击名额，真正的模型发布（Gemini 4 Neon）反而要和它们抢 3 个名额。

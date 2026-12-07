@@ -117,6 +117,7 @@ export class UgcCollectService {
   /**
    * 领域事件突击搜索：产品情报里近 72 小时官方或媒体发的「领域事件 / 产品动作」、赛道是 Agent 底层（模型发布在这里）的产品，
    * 按产品名在 X 与 TikTok 上加搜，赶新模型发布后 0～72 小时的爆款窗口。每轮最多 BURST_MAX 个产品。
+   * 不算 changelog 渠道的条目：那是版本流水（cua、supabase 这类每天好几条小版本），不代表有起量的发布事件；真正的发布会有官方博客、官方账号或媒体报道。
    */
   async burst(c: Ctx, platforms: UgcPlatform[], now: Date): Promise<Record<string, unknown>> {
     const names = await this.eventProducts(now);
@@ -141,7 +142,7 @@ export class UgcCollectService {
     const since = new Date(now.getTime() - 3 * DAY).toISOString().slice(0, 19).replace('T', ' ');
     const rows = await this.store.db.query<{ brand: string; c: number }>(`
       SELECT v.brand AS brand, count() AS c FROM ${d}.mentions AS m INNER JOIN ${this.analytics.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
-      WHERE m.published_at >= '${since}' AND v.useful = 1 AND v.signal_type IN ('领域事件', '产品动作') AND v.source_role IN ('official', 'media') AND v.track = 'infra'
+      WHERE m.published_at >= '${since}' AND m.platform != 'changelog' AND v.useful = 1 AND v.signal_type IN ('领域事件', '产品动作') AND v.source_role IN ('official', 'media') AND v.track = 'infra'
         AND v.brand NOT IN ('', 'other', 'industry')
       GROUP BY brand ORDER BY c DESC LIMIT ${BURST_MAX}`);
     const label = new Map((await this.strategy.products(false)).map((p) => [p.name, p.label]));
@@ -214,9 +215,9 @@ export class UgcCollectService {
       try {
         await this.call(c, adSteps(network, s.params), `ads_${network}`, s.id, async (out) => {
           const ads = parseAds(network, out, now);
-          await this.ugc.saveAds(ads, s.params.advertiser || s.name, s.id);
-          res[s.id] = { got: ads.length };
-          return [ads.length, ads.length];
+          const fresh = await this.ugc.saveAds(ads, s.params.advertiser || s.name, s.id);
+          res[s.id] = { got: ads.length, new: fresh };
+          return [ads.length, fresh];
         });
         last[s.id] = now.toISOString();
       } catch (e) { res[s.id] = e instanceof BudgetStop ? `skipped: ${e.message}` : { error: (e as Error).message.slice(0, 200) }; if (e instanceof BudgetStop) break; }
