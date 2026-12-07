@@ -88,3 +88,28 @@ dialog.modal::backdrop {
     box-shadow: var(--shadow-pop);
     animation: var(--animate-fade);
 }
+
+/* Kubai 分层图标的视框四周留了动效与角标的余量（0 -3 31 31），同样的 size 画出来比原先的线条图标小约 15%；放大绘制、不改占位，图标和文字的对齐不变 */
+.kubai-icon:not(.kubai-line) {
+    scale: 1.15;
+}
+
+/*
+ * 分层图标的各层由 currentColor 和白色按比例混出来，文字色接近白色时（暗色主题、反色的实心按钮）会糊成一块白色剪影。
+ * 这些场景换成包自带的 soft 配色（kubai-icons 的 VARIANTS.soft），层次改向黑色混，细节保留。
+ */
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .kubai-icon:not(.kubai-line) {
+        --ki-c: color-mix(in srgb, currentColor 90%, #fff);
+        --ki-e: color-mix(in srgb, currentColor 84%, #000);
+        --ki-w: color-mix(in srgb, currentColor 65%, #000);
+        --ki-l: 72%;
+    }
+}
+:root[data-theme="dark"] .kubai-icon:not(.kubai-line),
+.btn-filled .kubai-icon:not(.kubai-line) {
+    --ki-c: color-mix(in srgb, currentColor 90%, #fff);
+    --ki-e: color-mix(in srgb, currentColor 84%, #000);
+    --ki-w: color-mix(in srgb, currentColor 65%, #000);
+    --ki-l: 72%;
+}

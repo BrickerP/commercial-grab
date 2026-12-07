@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
-import { Check, Copy, MessagesSquare, X } from 'lucide-react';
+import { Copy, MessagesSquare } from 'kubai-icons-react';
+import { Check, X } from 'kubai-icons-react/line';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Empty, ErrorBox, Loading, Select, Tabs } from '../components/ui';

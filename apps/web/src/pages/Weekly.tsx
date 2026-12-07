@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { FileDown, FileText, Image, RefreshCw } from 'lucide-react';
+import { FileDown, FileText, Image, RotateCw } from 'kubai-icons-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { WEEKLY_CSS, weeklyArticle } from '@medo-radar/shared';
@@ -82,7 +82,7 @@ export function Weekly() {
     <>
       <button type="button" className="btn-filled" disabled={!doc.data || shot.busy} onClick={saveImage}><Image size={16} aria-hidden="true" />{shot.busy ? '生成中…' : '保存长图'}</button>
       <button type="button" className="btn-secondary" disabled={!doc.data} onClick={() => doc.data && downloadWeeklyHtml(doc.data)}><FileDown size={16} aria-hidden="true" />下载 HTML</button>
-      {user && meta?.kind === 'weekly' && <button type="button" className="btn-secondary" disabled={regen.busy} onClick={regen.run}><RefreshCw size={16} className={regen.busy ? 'animate-spin' : ''} aria-hidden="true" />{regen.busy ? '重新生成中…' : '重新生成'}</button>}
+      {user && meta?.kind === 'weekly' && <button type="button" className="btn-secondary" disabled={regen.busy} onClick={regen.run}><RotateCw size={16} className={regen.busy ? 'animate-spin' : ''} aria-hidden="true" />{regen.busy ? '重新生成中…' : '重新生成'}</button>}
     </>
   );
 

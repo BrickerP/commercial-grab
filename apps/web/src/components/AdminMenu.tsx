@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { Inbox, KeyRound, KeySquare, ListChecks, LogOut, MessageSquareText } from 'lucide-react';
+import { Inbox, Key, KeyRound, ListChecks, LogOut, MessageSquare } from 'kubai-icons-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../lib/api';
@@ -29,7 +29,7 @@ export function AdminMenu({ pending = 0, placement = 'up' }: { pending?: number;
     <div className="relative" ref={box}>
       <button type="button" className="btn-icon relative" aria-label={user ? `管理员菜单（已登录 ${user}）` : '管理员登录'} aria-expanded={user ? open : undefined} aria-haspopup={user ? 'menu' : 'dialog'} title={user ? '管理员' : '管理员登录'}
         onClick={() => (user ? setOpen(!open) : setLogin(true))}>
-        <KeyRound size={17} strokeWidth={1.8} />
+        <KeyRound size={17} />
         {user && <span className={`absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-2 ring-surface-base ${pending ? 'bg-accent' : 'bg-success'}`} aria-hidden="true" />}
       </button>
       {open && user && (
@@ -40,9 +40,9 @@ export function AdminMenu({ pending = 0, placement = 'up' }: { pending?: number;
           </div>
           <div className="my-1 h-px bg-border-l1" />
           <Link role="menuitem" to="/strategy/proposals" className={item} onClick={() => setOpen(false)}><Inbox size={16} />提案收件箱</Link>
-          <Link role="menuitem" to="/strategy/feedback" className={item} onClick={() => setOpen(false)}><MessageSquareText size={16} />访客建议{pending > 0 && <span className="ml-auto rounded-full bg-accent/15 px-1.5 text-xs font-semibold text-accent tabular-nums">{pending}</span>}</Link>
+          <Link role="menuitem" to="/strategy/feedback" className={item} onClick={() => setOpen(false)}><MessageSquare size={16} />访客建议{pending > 0 && <span className="ml-auto rounded-full bg-accent/15 px-1.5 text-xs font-semibold text-accent tabular-nums">{pending}</span>}</Link>
           <Link role="menuitem" to="/tasks" className={item} onClick={() => setOpen(false)}><ListChecks size={16} />任务与费用</Link>
-          <Link role="menuitem" to="/api-keys" className={item} onClick={() => setOpen(false)}><KeySquare size={16} />API 密钥</Link>
+          <Link role="menuitem" to="/api-keys" className={item} onClick={() => setOpen(false)}><Key size={16} />API 密钥</Link>
           <div className="my-1 h-px bg-border-l1" />
           <button role="menuitem" type="button" className={`${item} w-full`} onClick={async () => { setOpen(false); await api.logout(); qc.invalidateQueries(); }}><LogOut size={16} />退出登录</button>
         </div>

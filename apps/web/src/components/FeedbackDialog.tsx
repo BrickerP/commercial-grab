@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { CheckCircle2 } from 'lucide-react';
+import { CircleCheck } from 'kubai-icons-react';
 import { useState } from 'react';
 import { api, FEEDBACK_KINDS, type FeedbackKind } from '../lib/api';
 import { Modal } from './ui';
@@ -23,7 +23,7 @@ export function FeedbackDialog({ onClose }: { onClose: () => void }) {
     return (
       <Modal title="收到了，谢谢" onClose={onClose}>
         <div className="flex flex-col items-center py-4 text-center">
-          <CheckCircle2 size={40} className="text-success" aria-hidden="true" />
+          <CircleCheck size={40} className="text-success" aria-hidden="true" />
           <p className="mt-3 max-w-sm text-sm text-fg-secondary">每天早上的策略复盘会读到这条建议；靠谱的会变成一条策略提案，批准后下一轮就开始抓。</p>
           <div className="mt-5 flex gap-2">
             <button type="button" className="btn-secondary" onClick={() => { mut.reset(); setText(''); setUrl(''); }}>再提一条</button>

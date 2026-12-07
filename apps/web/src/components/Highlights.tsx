@@ -1,4 +1,4 @@
-import { ArrowUpRight } from 'lucide-react';
+import { ArrowUpRight } from 'kubai-icons-react/line';
 import { Link } from 'react-router-dom';
 import type { Highlight } from '../lib/api';
 import { SignalDot } from './ui';

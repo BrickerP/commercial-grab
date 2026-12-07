@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { ArrowUpRight } from 'lucide-react';
+import { ArrowUpRight } from 'kubai-icons-react/line';
 import { Link } from 'react-router-dom';
 import { HighlightRow } from '../components/Highlights';
 import { ErrorBox, Loading, MoreLink, Page } from '../components/ui';

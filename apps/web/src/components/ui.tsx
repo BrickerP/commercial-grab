@@ -1,4 +1,4 @@
-import { X } from 'lucide-react';
+import { X } from 'kubai-icons-react/line';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { SENTIMENT_LABEL, SIGNAL_COLOR } from '../lib/api';

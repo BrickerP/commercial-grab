@@ -1,5 +1,6 @@
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { ChevronLeft, ChevronRight, Flame, Megaphone, MessagesSquare, Sparkles, TrendingUp, Users, X } from 'lucide-react';
+import { Flame, Megaphone, MessagesSquare, Sparkles, TrendingUp, Users } from 'kubai-icons-react';
+import { ChevronLeft, ChevronRight, X } from 'kubai-icons-react/line';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useSearchParams } from 'react-router-dom';
 import { TrendLine, UgcCard } from '../components/UgcCard';
