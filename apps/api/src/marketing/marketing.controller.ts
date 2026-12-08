@@ -1,7 +1,7 @@
 // 营销爆款数据集（marketing_ugc）的读接口。/v1/marketing 对外（按 Key 的数据集授权），/api/marketing 给雷达网页（办公网，与其他页面同样可见）。
 // 两边同一套查询与口径；字段说明见 /v1/docs。
 import { Controller, Get, NotFoundException, Param, Query, Res, UseFilters, UseGuards } from '@nestjs/common';
-import { CREATOR_STATUS, UGC_DISCOVERY, UGC_PLATFORMS, type CreatorWebView } from '@medo-radar/shared';
+import { CREATOR_STATUS, UGC_DISCOVERY, UGC_OFFTOPIC, UGC_PLATFORMS, type CreatorWebView } from '@medo-radar/shared';
 import type { Response } from 'express';
 import { ApiAuthGuard, Dataset } from '../open-api/auth.guard';
 import * as P from '../open-api/params';
@@ -17,7 +17,7 @@ function itemFilter(q: P.Q): UgcFilter {
   if (minScore !== undefined && (!Number.isFinite(minScore) || minScore < 0 || minScore > 20)) throw new ApiProblem(400, 'invalid_param', 'min_score 要是 0～20 的数');
   return {
     platform: P.oneOf(q, 'platform', UGC_PLATFORMS), discovery: P.oneOf(q, 'discovery', UGC_DISCOVERY), theme: P.str(q, 'theme', 80), author: P.str(q, 'author', 80), words: P.words(q),
-    days: P.int(q, 'days', 7, 1, 30), hitsOnly: P.bool(q, 'hits_only') ?? true, replicable: P.bool(q, 'replicable'), minScore,
+    days: P.int(q, 'days', 7, 1, 30), hitsOnly: P.bool(q, 'hits_only') ?? true, replicable: P.bool(q, 'replicable'), minScore, offtopic: P.oneOf(q, 'offtopic', UGC_OFFTOPIC) ?? 'hide',
   };
 }
 const adFilter = (q: P.Q) => ({ advertiser: P.str(q, 'advertiser', 80), network: P.oneOf(q, 'network', AD_NETWORKS), activeOnly: P.bool(q, 'active') ?? false, days: P.int(q, 'days', 30, 1, 365) });
@@ -40,7 +40,7 @@ export class V1MarketingController {
   }
   @Get('items/changes')
   async changes(@Query() q: P.Q, @Res({ passthrough: true }) res: Response) {
-    const out = await this.q.changes(P.str(q, 'cursor', 500), P.str(q, 'since', 40), P.limit(q, 200));
+    const out = await this.q.changes(P.str(q, 'cursor', 500), P.str(q, 'since', 40), P.limit(q, 200), P.bool(q, 'include_offtopic') ?? false);
     rows(res, out.data.length);
     return out;
   }
@@ -77,8 +77,14 @@ export class V1MarketingController {
 export class MarketingController {
   constructor(private readonly q: UgcQueryService) {}
 
+  /** 网页多给 offtopic：当前条件下判为无关、被隐藏的条数（爆款榜用：按 UGC 分排的第一页、没设分数下限、没在看无关条目时才给）。 */
   @Get('items')
-  items(@Query() q: P.Q) { return this.q.list(itemFilter(q), P.oneOf(q, 'sort', UGC_SORTS) ?? 'score', P.limit(q, 50), P.str(q, 'cursor', 500)); }
+  async items(@Query() q: P.Q) {
+    const f = itemFilter(q), cursor = P.str(q, 'cursor', 500), sort = P.oneOf(q, 'sort', UGC_SORTS) ?? 'score';
+    const count = !cursor && sort === 'score' && f.minScore === undefined && f.hitsOnly && f.offtopic === 'hide';
+    const [out, offtopic] = await Promise.all([this.q.list(f, sort, P.limit(q, 50), cursor), count ? this.q.offtopicCount(f) : Promise.resolve(undefined)]);
+    return offtopic === undefined ? out : { ...out, offtopic };
+  }
   @Get('items/:platform/:external_id')
   async item(@Param('platform') platform: string, @Param('external_id') id: string) {
     key(platform, id);

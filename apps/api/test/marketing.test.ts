@@ -2,16 +2,16 @@
 // 采集与费用闸门、打标与爆款、对标账号升降级与提案、每日精选、出厂名单与源校验。
 import type { TestingModule } from '@nestjs/testing';
 import {
-  CREATOR_STATUS, effectiveEngagement, engagementOf, isCandidate, medianOf, nextCreatorStatus, selectHits, topShareCut, ugcAnchor, ugcScore, velocityOf,
+  CREATOR_STATUS, PROMPT_FILES, effectiveEngagement, engagementOf, isCandidate, medianOf, nextCreatorStatus, selectHits, topShareCut, ugcAnchor, ugcScore, velocityOf,
 } from '@medo-radar/shared';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { GlasserClient, GlasserService, type GlasserApi } from '../src/collectors/glasser';
 import { MarketingController } from '../src/marketing/marketing.controller';
-import { cleanTikTokUrl, creatorSteps, mediaUrlsOf, parseAds, parseList, parseSingle, searchSteps } from '../src/marketing/normalize';
-import { ADS_STALE_DAYS, BudgetStop, CREATOR_PROFILE_DAYS, UgcCollectService, keepFresh, snapshotDue, burstTerm } from '../src/marketing/ugc-collect.service';
+import { cleanTikTokUrl, creatorSteps, mediaUrlsOf, parseAds, parseList, parseSingle, pickOriginal, repostSnippet, retweetOf, searchSteps, xPhrase } from '../src/marketing/normalize';
+import { ADS_STALE_DAYS, BudgetStop, CREATOR_PROFILE_DAYS, REPOST_MAX, REPOST_MIN_LIKES, UgcCollectService, keepFresh, snapshotDue, burstTerm } from '../src/marketing/ugc-collect.service';
 import { dueToday } from '../src/sources/source-rules';
 import { UgcCurateService, UgcLabelSchema, hitAuthors } from '../src/marketing/ugc-curate.service';
-import { UgcQueryService, adActive, trendOf } from '../src/marketing/ugc-query.service';
+import { UgcQueryService, adActive, offtopicWhere, trendOf } from '../src/marketing/ugc-query.service';
 import { ReviewService, isProductIntelProposal } from '../src/review/review.service';
 import { UgcStore } from '../src/marketing/ugc.store';
 import { StoreService } from '../src/mentions/store.service';
@@ -95,11 +95,11 @@ describe('纯规则', () => {
     const fresh = keepFresh([{ published_at: ago(24 * 8) }, { published_at: ago(1) }, {}] as never, new Date());
     expect(fresh).toHaveLength(2);
   });
-  test('对标账号命中聚合只算打过标的', () => {
+  test('对标账号命中聚合只算爆款（打过标且判为相关的）', () => {
     const rows = [
-      { platform: 'x', author: 'a', author_id: '1', author_name: 'A', author_followers: 10, published_at: '2026-12-01', discovery: 'theme_search', engagement: 50, labeled: true },
-      { platform: 'x', author: 'a', author_id: '1', author_name: 'A', author_followers: 20, published_at: '2026-12-03', discovery: 'quote_chain', engagement: 90, labeled: true },
-      { platform: 'x', author: 'a', author_id: '1', author_name: 'A', author_followers: 20, published_at: '2026-12-04', discovery: 'theme_search', engagement: 999, labeled: false },
+      { platform: 'x', author: 'a', author_id: '1', author_name: 'A', author_followers: 10, published_at: '2026-12-01', discovery: 'theme_search', engagement: 50, hit: true },
+      { platform: 'x', author: 'a', author_id: '1', author_name: 'A', author_followers: 20, published_at: '2026-12-03', discovery: 'quote_chain', engagement: 90, hit: true },
+      { platform: 'x', author: 'a', author_id: '1', author_name: 'A', author_followers: 20, published_at: '2026-12-04', discovery: 'theme_search', engagement: 999, hit: false },
     ];
     expect(hitAuthors(rows)).toEqual([{ platform: 'x', author: 'a', author_id: '1', author_name: 'A', followers: 20, hits: 2, best: 90, last_hit: '2026-12-03', via_quote: 1 }]);
   });
@@ -162,10 +162,44 @@ describe('返回解析', () => {
   });
   test('请求：X 用 Latest + min_faves 去回复去转推；TikTok 按点赞排 7 天内；对标账号只在能抓时间线的平台', () => {
     const x = searchSteps('x', 'vibe coding', { minFaves: 500 });
-    expect(x[0]).toMatchObject({ provider: 'anyapi', endpoint: '/twitter.search', input: { query: '(vibe coding) min_faves:500 -filter:replies -filter:retweets', queryType: 'Latest' } });
+    expect(x[0]).toMatchObject({ provider: 'anyapi', endpoint: '/twitter.search', input: { query: '("vibe coding") min_faves:500 -filter:replies -filter:retweets', queryType: 'Latest' } });
     expect(searchSteps('tiktok', 'ai game', { minFaves: 0 })[0].input).toMatchObject({ sortBy: 'most-liked', datePosted: 7 });
     expect(creatorSteps('instagram', 'someone')).toEqual([]);
     expect(creatorSteps('x', 'someone').length).toBeGreaterThan(0);
+  });
+  test('X 主题词按整句搜（拆开搜会命中「side」「project」都出现的政治新闻）；已带引号、OR、运算符的原样用', () => {
+    expect(xPhrase('side project')).toBe('"side project"');
+    expect(xPhrase(' made this with AI ')).toBe('"made this with AI"');
+    expect(xPhrase('vibecoding')).toBe('vibecoding');
+    expect(xPhrase('"new model demo"')).toBe('"new model demo"');
+    expect(xPhrase('lovable OR bolt')).toBe('lovable OR bolt');
+    expect(xPhrase('from:levelsio game')).toBe('from:levelsio game');
+    expect(xPhrase('(a b) c')).toBe('(a b) c');
+  });
+  test('转推按正文「RT @原作者: 原文」认；找原帖用原文开头，挑作者对得上、不是转推、开头对得上的那条', () => {
+    expect(retweetOf({ platform: 'x', text: 'RT @NickSortor: 🚨 JUST NOW: big\nnews' })).toEqual({ handle: 'nicksortor', text: '🚨 JUST NOW: big\nnews' });
+    expect(retweetOf({ platform: 'x', text: 'not a RT @a: x' })).toBeNull();
+    expect(retweetOf({ platform: 'tiktok', text: 'RT @a: x' })).toBeNull();
+    const long = 'Astra 6.2 made a "cozy" village builder where you can farm, fish, hunt, cook and manage https://t.co/abc resources';
+    const snip = repostSnippet(long);
+    expect(snip.length).toBeLessThanOrEqual(60);
+    expect(snip).not.toMatch(/["“”]/);
+    expect(long.replace(/"/g, ' ').replace(/\s+/g, ' ').startsWith(snip)).toBe(true);
+    expect(long.replace(/"/g, ' ').replace(/\s+/g, ' ')[snip.length]).toBe(' ');   // 英文不截断单词
+    expect(repostSnippet('在反对亚裔歧视这件事上'.repeat(8))).toHaveLength(60);         // 中文没有空格，按字数截
+    expect(repostSnippet('https://t.co/abc')).toBe('');                                  // 纯图片 / 视频：不找
+    expect(repostSnippet('gm 🌞')).toBe('');
+    expect(repostSnippet('Shipping a tiny browser game today about cats and dog…')).toBe('Shipping a tiny browser game today about cats and');   // 截断的半个词不要
+    expect(pickOriginal(parseList('x', anyapi({ items: [xTweet('9', 'artist', 10, ago(1), { text: 'anything' })] })), { handle: 'artist', text: 'https://t.co/x' })).toBeNull();
+    const rt = { handle: 'mengto', text: long };
+    const posts = parseList('x', anyapi({ items: [
+      xTweet('1', 'Fan', 10, ago(1), { text: `RT @MengTo: ${long}` }),       // 另一个人的转推
+      xTweet('2', 'Copycat', 10, ago(1), { text: long }),                  // 作者对不上
+      xTweet('3', 'MengTo', 10, ago(1), { text: 'Something else entirely' }),
+      xTweet('4', 'MengTo', 900, ago(30), { text: long }),
+    ] }));
+    expect(pickOriginal(posts, rt)?.external_id).toBe('4');
+    expect(pickOriginal(posts.slice(0, 3), rt)).toBeNull();
   });
 });
 
@@ -436,7 +470,7 @@ describe('采集、打标、对标账号与精选', () => {
 
   test('对标账号：两次进爆款的作者进候选，算基线后提「开始跟踪」提案；批准后转跟踪，长期无爆款自动降频', async () => {
     // repeat 账号的两条（100、101）互动不高，手动打标模拟它们进了爆款
-    await ugc.upsertLabels(['100', '101'].map((id) => ({ platform: 'x', external_id: id, format: '梗与段子', theme: 'meme', replicable: 0, risk: 'none', fit_platforms: ['x'], model: 'fake', prompt_version: 'ugc_label_v1' })));
+    await ugc.upsertLabels(['100', '101'].map((id) => ({ platform: 'x', external_id: id, format: '梗与段子', theme: 'meme', replicable: 0, risk: 'none', fit_platforms: ['x'], model: 'fake', prompt_version: PROMPT_FILES.ugc_label })));
     mod.get(GlasserService).override = new FakeGlasser(handler, 0.001);
     const r = await curate.creators(now);
     expect(r).toMatchObject({ new_candidates: expect.any(Number), baselines: expect.any(Number), proposals: expect.any(Number) });
@@ -507,7 +541,7 @@ describe('采集、打标、对标账号与精选', () => {
   test('主题词：满 14 天零爆款的自动停用；爆款里反复出现、又没覆盖的主题短语提案等人批，14 天内不重复提', async () => {
     // 加一个老的、零产出的主题源；再给爆款打上三次同一个新主题
     await strategy.applyChanges([{ key: 'sources', op: 'add', id: 'ugc_search-x-dead-theme', value: { type: 'ugc_search', dataset: 'marketing_ugc', name: '营销 · X · dead theme', params: { platform: 'x', query: 'dead theme' }, added_at: '2026-11-01' } }], 'test', 'old theme');
-    await ugc.upsertLabels(['107', '108', '109'].map((id) => ({ platform: 'x', external_id: id, format: '互动网页', theme: 'pixel pet', replicable: 1, risk: 'none', fit_platforms: ['x'], model: 'fake', prompt_version: 'ugc_label_v1' })));
+    await ugc.upsertLabels(['107', '108', '109'].map((id) => ({ platform: 'x', external_id: id, format: '互动网页', theme: 'pixel pet', replicable: 1, risk: 'none', fit_platforms: ['x'], model: 'fake', prompt_version: PROMPT_FILES.ugc_label })));
     // 「跑满 14 天」按第一次采集算：刚加上、还没跑过的源不停
     expect((await curate.themes(new Date(now.getTime() + 20 * 24 * H))).idle_disabled).toEqual([]);
     await store.recordUsage({ provider: 'glasser', source: 'search_x', brand: '', records: 0, newRecords: 0, runId: 'theme-test', costUsd: 0, dataset: 'marketing_ugc', sourceId: 'ugc_search-x-dead-theme' });
@@ -699,7 +733,7 @@ describe('采集、打标、对标账号与精选', () => {
     const body = JSON.stringify(one);
     for (const leak of ['leak@example.com', '555 0100', 'authorEmail', 'authorPhone', 'profile_images']) expect(body).not.toContain(leak);
     expect(Object.keys(one!).sort()).toEqual(['author', 'author_followers', 'author_name', 'dataset', 'discovery', 'engagement', 'external_id', 'fetched_at', 'id', 'label', 'lang', 'media', 'metrics', 'parent_id',
-      'platform', 'published_at', 'query', 'score', 'snapshots', 'source_id', 'text', 'title', 'url', 'velocity'].sort());
+      'platform', 'published_at', 'query', 'reposted_by', 'score', 'snapshots', 'source_id', 'text', 'title', 'url', 'velocity'].sort());
     // 原文存库时被截断、解析不了：按不会混淆的键名在文本里找
     expect(mediaUrlsOf('{"videoUrl":"https://v.example/1.mp4","authorImage":"https://a.example/p.jpg","text":"x')).toEqual(['https://v.example/1.mp4']);
     // TikTok 的封面取第一个；头像不要
@@ -810,5 +844,124 @@ describe('采集、打标、对标账号与精选', () => {
     spy.mockRestore();
     expect(card.highlights).toEqual([]);
     expect(card.headline).toBe('每日精选已超过 7 天没有更新，最近一份是 1 月 2 日');
+  });
+
+  test('对标账号的转推：不进基线、不按转推者入库；够点赞的找回原帖按原作者入库并记下谁转过，找过的不再找，找不到的只记 found = 0、不入库', async () => {
+    const base = (await strategy.sources('marketing_ugc', false)).find((x) => x.type === 'ugc_search')!;
+    const src = (h: string) => ({ ...base, id: `ugc_creator-x-${h}`, type: 'ugc_creator' as const, params: { platform: 'x', handle: h, origin: 'seed' } });
+    const own = (h: string) => [xTweet(`${h}-own-1`, h, 100, ago(5)), xTweet(`${h}-own-2`, h, 300, ago(6))];
+    // 每个账号的转推 id 不同（线上也是：转推是转推者自己的一条），转的是同一条原帖
+    const timeline = (h: string) => [...own(h),
+      xTweet(`${h}-rt-big`, h, 9000, ago(4), { text: 'RT @OrigAuthor: An AI village builder you can play in the browser https://t.co/v' }),
+      xTweet(`${h}-rt-small`, h, REPOST_MIN_LIKES - 1, ago(4), { text: 'RT @someone: low likes, never looked up' }),
+      xTweet(`${h}-rt-lost`, h, 7000, ago(4), { text: 'RT @gone: this original was deleted' }),
+      xTweet(`${h}-rt-media`, h, 8000, ago(4), { text: 'RT @artist: https://t.co/pic' })];   // 纯图片：不找
+    const searched: string[] = [];
+    const mk = (h: string) => new FakeGlasser((p, ep, input) => {
+      if (ep === '/twitter.user_posts') return anyapi({ items: timeline(h) });
+      if (ep === '/twitter.profile') return anyapi({ id: '1', displayName: h, followers: 10 });
+      if (ep === '/twitter.search') {
+        searched.push(String(input.query));
+        return String(input.query).startsWith('from:origauthor')
+          ? anyapi({ items: [xTweet('orig-1', 'OrigAuthor', 9000, ago(20), { text: 'An AI village builder you can play in the browser https://t.co/v', viewCount: 300000 })] })
+          : anyapi({ items: [] });
+      }
+      return { http: 404 };
+    }, 0.001);
+    const r = await collect.track(collect.newCtx(mk('sharer1')), [src('sharer1')], now);
+    expect(r.sources['ugc_creator-x-sharer1']).toMatchObject({ got: 2, reposts: { seen: 4, looked: 2, found: 1 } });
+    expect(searched).toEqual(['from:origauthor "An AI village builder you can play in the browser"', 'from:gone "this original was deleted"']);
+    // 基线只按自己的帖子算，不被 9000 赞的转推拉高
+    expect((await ugc.creator('x', 'sharer1'))!.baseline).toBe(medianOf(parseList('x', anyapi({ items: own('sharer1') })).map((p) => effectiveEngagement(p.metrics))));
+    const stored = async () => db.query<{ id: string; author: string; discovery: string; query: string; views: number }>(`SELECT external_id AS id, author, discovery, query, metrics['views'] AS views FROM ${DB}.ugc_items FINAL
+      WHERE external_id = 'orig-1' OR position(external_id, '-rt-') > 0 ORDER BY id`);
+    // 找不到原帖的不入库（转推没有原帖的发布时间），只记一行 found = 0，下一轮不再找
+    expect(await stored()).toEqual([{ id: 'orig-1', author: 'origauthor', discovery: 'creator_repost', query: 'sharer1', views: 300000 }]);
+    expect(await db.query<{ id: string; f: number; e: string }>(`SELECT repost_id AS id, found AS f, external_id AS e FROM ${DB}.ugc_reposts FINAL WHERE by_handle = 'sharer1' ORDER BY id`))
+      .toEqual([{ id: 'sharer1-rt-big', f: 1, e: 'orig-1' }, { id: 'sharer1-rt-lost', f: 0, e: '' }]);
+    // 第二个账号也转了同一条：原帖只存一份，记下两个转发者
+    searched.length = 0;
+    await collect.track(collect.newCtx(mk('sharer2')), [src('sharer2')], now);
+    expect(searched).toHaveLength(2);
+    expect((await stored()).filter((x) => x.id === 'orig-1')).toHaveLength(1);
+    const view = await query.item('x', 'orig-1');
+    expect(view!.reposted_by).toEqual(['sharer1', 'sharer2']);
+    expect(view!.discovery).toBe('creator_repost');
+    // 找过的不再找
+    searched.length = 0;
+    await collect.track(collect.newCtx(mk('sharer1')), [src('sharer1')], now);
+    expect(searched).toEqual([]);
+    // 每轮找原帖有上限
+    const c = collect.newCtx(mk('sharer3'));
+    (c as { reposts?: number }).reposts = REPOST_MAX;
+    await collect.track(c, [src('sharer3')], now);
+    expect(searched).toEqual([]);
+    for (const h of ['sharer1', 'sharer2', 'sharer3']) await ugc.saveCreator({ platform: 'x', handle: h, status: 'removed' }, await ugc.creator('x', h));
+  });
+
+  test('相关性：判为无关的不算爆款 —— 列表、增量、精选、总览、对标账号命中、主题提案都不算，网页能单独看隐藏了哪些', async () => {
+    const at = ago(3.37, now.getTime());   // 和其他夹具错开，下面按这一刻数总览
+    const fresh = parseList('x', anyapi({ items: [xTweet('off-1', 'politics', 99000, at, { text: 'Governor slams plan' }), xTweet('on-1', 'builder', 98000, at, { text: 'I built a game with AI' })] }));
+    await ugc.saveItems(fresh, { source_id: 'ugc_search-x-vibe-coding', discovery: 'theme_search', query: 'q', run: 't' }, now);
+    const prev = llm.handler;
+    llm.handler = (system, user) => {
+      const items = JSON.parse(user) as { id: string }[];
+      expect(system).toContain('relevant');
+      return { items: items.map((it) => ({ id: it.id, relevant: it.id !== 'x:off-1', format: '新闻', hook: 'h', hook_zh: '钩子', theme: it.id === 'x:off-1' ? 'political news' : 'ai game', replicable: false, replicate_how: '', risk: 'none', fit_platforms: [], summary_zh: '' })) };
+    };
+    try { await curate.label(); } finally { llm.handler = prev; }
+    const lab = await db.query<{ id: string; relevant: number; pv: string }>(`SELECT external_id AS id, relevant, prompt_version AS pv FROM ${DB}.ugc_labels FINAL WHERE external_id IN ('off-1', 'on-1') ORDER BY id`);
+    expect(lab).toEqual([{ id: 'off-1', relevant: 0, pv: 'ugc_label_v2' }, { id: 'on-1', relevant: 1, pv: 'ugc_label_v2' }]);
+    const ids = (r: { data: { external_id: string }[] }) => r.data.map((x) => x.external_id);
+    const f = { days: 7, hitsOnly: true };
+    expect(ids(await query.list(f, 'score', 500))).toContain('on-1');
+    expect(ids(await query.list(f, 'score', 500))).not.toContain('off-1');
+    expect(ids(await query.list({ ...f, offtopic: 'only' }, 'score', 500))).toEqual(['off-1']);
+    expect(ids(await query.list({ ...f, offtopic: 'include' }, 'score', 500))).toEqual(expect.arrayContaining(['off-1', 'on-1']));
+    expect(ids(await query.list({ days: 7, hitsOnly: false }, 'score', 500))).not.toContain('off-1');
+    expect(await query.offtopicCount(f)).toBe(1);
+    expect(await query.offtopicCount({ ...f, platform: 'tiktok' })).toBe(0);
+    const web = new MarketingController(query);
+    expect(await web.items({ days: '7' })).toMatchObject({ offtopic: 1 });
+    expect(await web.items({ days: '7', offtopic: 'only' })).not.toHaveProperty('offtopic');
+    expect((await query.item('x', 'off-1'))!.label).toMatchObject({ relevant: false });
+    // 增量：无关的只在 removed 里给键，带 include_offtopic 才放进 data
+    const all = async (inc: boolean) => { const data: string[] = [], removed: string[] = []; let cur: string | undefined;
+      for (let i = 0; i < 50; i++) { const r = await query.changes(cur, '2000-01-01', 100, inc); data.push(...ids(r)); removed.push(...r.removed.map((x) => x.external_id)); cur = r.next_cursor ?? undefined; if (!r.has_more) break; }
+      return { data, removed }; };
+    await new Promise((r) => setTimeout(r, 5200));
+    const plain = await all(false), inc = await all(true);
+    expect(plain.data).toContain('on-1'); expect(plain.data).not.toContain('off-1'); expect(plain.removed).toEqual(['off-1']);
+    expect(inc.data).toContain('off-1'); expect(inc.removed).toEqual([]);
+    // 精选、对标账号命中、总览计数都不算它
+    await curate.picks(now);
+    expect((await query.picks()).data.map((x) => x.item.external_id)).not.toContain('off-1');
+    expect((await query.picks()).data.map((x) => x.rank)).toEqual((await query.picks()).data.map((_, i) => i + 1));
+    const recent = await ugc.recent(7);
+    expect(recent.find((r) => r.external_id === 'off-1')).toMatchObject({ labeled: true, hit: false });
+    expect(hitAuthors(recent).find((a) => a.author === 'politics')).toBeUndefined();
+    expect(await ugc.periodCounts([{ start: new Date(at.getTime() - 60_000), end: new Date(at.getTime() + 60_000) }])).toEqual([{ total: 2, useful: 1 }]);
+    expect(offtopicWhere('include')).toBe('');
+    // 精选出来以后才判为无关：读接口不再给，名次按剩下的重排（只靠读这一层，不靠出精选时的过滤）
+    const day = (await query.picks()).day!;
+    await ugc.savePicks(day, [{ platform: 'x', external_id: 'on-1', score: 9, reason: 'a' }, { platform: 'x', external_id: 'off-1', score: 8, reason: 'b' }, { platform: 'x', external_id: '107', score: 7, reason: 'c' }]);
+    expect((await query.picks(day)).data.map((x) => [x.rank, x.item.external_id])).toEqual([[1, 'on-1'], [2, '107']]);
+    expect((await ugc.latestPicks(10)).rows.map((x) => x.external_id)).toEqual(['on-1', '107']);
+    // 周报与主题提案不算它
+    const week = await ugc.hitsIn({ start: new Date(now.getTime() - 24 * H), end: new Date(Date.now() + H) }, 500);
+    expect(week.top.map((h) => h.external_id)).toContain('on-1');
+    expect(week.top.map((h) => h.external_id)).not.toContain('off-1');
+    await ugc.upsertLabels(['off-1', 'off-1b', 'off-1c'].map((id) => ({ platform: 'x', external_id: id, relevant: 0, format: '新闻', theme: 'party politics', replicable: 0, risk: 'none', fit_platforms: [], model: 'fake', prompt_version: PROMPT_FILES.ugc_label })));
+    await curate.themes(new Date(now.getTime() + 15 * 24 * H));
+    expect((await strategy.proposals('pending')).filter((p) => p.title.includes('party politics'))).toEqual([]);
+  }, 60_000);
+
+  test('换提示词版本：打过标、但已经掉出前 30% 的旧标签也重打（榜单按有没有标签显示）', async () => {
+    const fresh = parseList('x', anyapi({ items: [xTweet('faded-1', 'fader', 1, ago(2, now.getTime()), { text: 'old v1 label' })] }));
+    await ugc.saveItems(fresh, { source_id: '', discovery: 'theme_search', query: 'q', run: 't' }, now);
+    await ugc.upsertLabels([{ platform: 'x', external_id: 'faded-1', format: '新闻', theme: 't', replicable: 0, risk: 'none', fit_platforms: [], model: 'fake', prompt_version: 'ugc_label_v1' }]);
+    const { hits, todo } = await curate.pending();
+    expect(hits.has('x:faded-1')).toBe(false);
+    expect(todo.map((r) => r.external_id)).toContain('faded-1');
   });
 });

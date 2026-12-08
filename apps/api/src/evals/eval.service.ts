@@ -29,7 +29,8 @@ export type GoldPair = { a: string; b: string; same: boolean; note?: string };
 /** 机会帖判定黄金集：scenario 只对合格的计分；planted 是疑似托帖。 */
 export type GoldOpp = { id: string; url: string; qualified: boolean; scenario: string | null; planted: boolean; note?: string };
 /** 营销标签黄金集：format 为 null 的不计形式准确率（几种形式都说得过去）。 */
-export type GoldUgc = { id: string; url: string; format: string | null; replicable: boolean; risk: string; note?: string };
+/** relevant：和 MeDo 营销相关；不写按相关算（12-08 之前标的条目都是相关的）。 */
+export type GoldUgc = { id: string; url: string; format: string | null; replicable: boolean | null; risk: string | null; relevant?: boolean; note?: string };
 type Pred = { relevant: boolean; useful: boolean; signal_type: string; quote: string; topic: string };
 
 /** 二分类的 P / R / F1，只对 relevant 与 useful 这两个布尔维度算。 */
@@ -171,7 +172,8 @@ export class EvalService {
   }
 
   /**
-   * 营销标签评测：能不能做同款（replicable）的 P·R·F1、版权风险与内容形式的准确率。
+   * 营销标签评测：能不能做同款（replicable）的 P·R·F1、版权风险与内容形式的准确率；
+   * 相关性按「判为无关」算 P·R·F1（R = 无关的检出率），另给相关条目被误判为无关的比例（误杀率）。能否同款、风险、形式只在黄金集里相关的条目上算。
    * 正文从 ugc_items 取；fetch 时库里没有的经 Glasser 单条回抓（每条约 $0.0005，只在内存里用，不入库）。
    * 回抓在命令行进程里跑，只按 usage 里已记下的营销花费判闸门（看不见服务进程里在途的占位），也不在这里拦：一遍 27 条约 $0.0065，记账照记。
    */
@@ -206,27 +208,34 @@ export class EvalService {
     const usable = gold.filter((g) => byId.has(g.id));
     const system = this.promptFile(file);
     const batch = opts.batch ?? 10;
-    const pred = new Map<string, { format: string; replicable: boolean; risk: string; theme: string; hook_zh: string }>();
+    const pred = new Map<string, { relevant: boolean; format: string; replicable: boolean; risk: string; theme: string; hook_zh: string }>();
     let cost = 0, calls = 0;
     for (let i = 0; i < usable.length; i += batch) {
       const part = usable.slice(i, i + batch).map((g) => byId.get(g.id)!);
       const r = await this.llm.object(UgcLabelSchema, system, packUgc(part), { maxOutputTokens: ugcLabelTokens(part.length), task: `eval:${file}`, thinking: opts.effort ?? 'off', model: opts.model, provider: opts.provider });
       cost += r.usage.cost_usd; calls++;
-      for (const it of r.value.items) pred.set(it.id, { format: it.format, replicable: it.replicable, risk: it.risk, theme: it.theme, hook_zh: it.hook_zh });
+      for (const it of r.value.items) pred.set(it.id, { relevant: it.relevant, format: it.format, replicable: it.replicable, risk: it.risk, theme: it.theme, hook_zh: it.hook_zh });
     }
-    const scored = usable.filter((g) => pred.has(g.id));
-    const rep = prf(scored.map((g) => [g.replicable, pred.get(g.id)!.replicable] as [boolean, boolean]));
+    const judged = usable.filter((g) => pred.has(g.id));
+    const rel = (g: GoldUgc) => g.relevant !== false;
+    const offtopic = prf(judged.map((g) => [!rel(g), !pred.get(g.id)!.relevant] as [boolean, boolean]));
+    const relOnes = judged.filter(rel);
+    const falseOfftopic = relOnes.filter((g) => !pred.get(g.id)!.relevant).length;
+    // 能否同款与风险只在标过它们的相关条目上算（相关性样本只标了 relevant）
+    const scored = relOnes.filter((g) => g.replicable !== null && g.risk !== null);
+    const rep = prf(scored.map((g) => [g.replicable!, pred.get(g.id)!.replicable] as [boolean, boolean]));
     const riskHit = scored.filter((g) => pred.get(g.id)!.risk === g.risk).length;
     const fmtOn = scored.filter((g) => g.format);
     const fmtHit = fmtOn.filter((g) => pred.get(g.id)!.format === g.format).length;
-    const diffs = scored.filter((g) => { const p = pred.get(g.id)!; return p.replicable !== g.replicable || p.risk !== g.risk || (g.format && p.format !== g.format); })
-      .map((g) => ({ id: g.id, gold: { format: g.format, replicable: g.replicable, risk: g.risk }, pred: pred.get(g.id), note: g.note ?? '' }));
+    const diffs = judged.filter((g) => { const p = pred.get(g.id)!; return p.relevant !== rel(g) || (rel(g) && g.replicable !== null && (p.replicable !== g.replicable || p.risk !== g.risk || (g.format && p.format !== g.format))); })
+      .map((g) => ({ id: g.id, gold: { relevant: rel(g), format: g.format, replicable: g.replicable, risk: g.risk }, pred: pred.get(g.id), note: g.note ?? '' }));
     const summary = {
-      prompt: file, model: this.llm.target(opts), effort: opts.effort ?? 'off', batch, n: scored.length, missing: gold.length - usable.length, no_prediction: usable.length - scored.length,
+      prompt: file, model: this.llm.target(opts), effort: opts.effort ?? 'off', batch, n: judged.length, missing: gold.length - usable.length, no_prediction: usable.length - judged.length,
+      offtopic, false_offtopic_rate: relOnes.length ? r3(falseOfftopic / relOnes.length) : null, false_offtopic: falseOfftopic, relevant_n: relOnes.length,
       replicable: rep, risk_accuracy: scored.length ? r3(riskHit / scored.length) : null, format_accuracy: fmtOn.length ? r3(fmtHit / fmtOn.length) : null, format_n: fmtOn.length,
       cost_usd: Math.round(cost * 1e5) / 1e5, fetch_cost_usd: Math.round(fetchCost * 1e5) / 1e5, calls, diffs: diffs.length,
     };
-    const path = this.write(`ugc-${file}-${Date.now()}.json`, JSON.stringify({ summary, diffs }, null, 2));
+    const path = this.write(`ugc-${file}-${Date.now()}.json`, JSON.stringify({ summary, diffs, predictions: Object.fromEntries(pred) }, null, 2));
     return { ...summary, detail: path };
   }
 

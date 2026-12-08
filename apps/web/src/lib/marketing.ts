@@ -1,7 +1,7 @@
 // 营销页面共用的文案与小工具：发现方式、风险的中文名，互动数怎么读，账号主页地址，复制选题的文本。
 import { UGC_PLATFORM_LABEL, type UgcItemView } from './api';
 
-export const DISCOVERY_LABEL: Record<string, string> = { theme_search: '主题搜索', event_burst: '新模型突击', quote_chain: '引用链', creator_track: '对标账号' };
+export const DISCOVERY_LABEL: Record<string, string> = { theme_search: '主题搜索', event_burst: '新模型突击', quote_chain: '引用链', creator_track: '对标账号', creator_repost: '对标账号转发' };
 export const RISK_LABEL: Record<string, string> = { ip: '用了游戏或影视 IP', real_person: '用了真人肖像', brand: '冒用别家品牌' };
 /** 对标账号分类：候选表里用的英文短名换成中文；名单里写的是中文或别的值时照原样显示 */
 const CATEGORY_LABEL: Record<string, string> = { competitor: '竞品官号与创始人', ai_tools: 'AI 工具博主', zh_ai: '中文 AI 博主', interactive: '互动作品与小游戏', vibe_build: 'Vibe coding 实践', indie_growth: '独立开发与增长' };

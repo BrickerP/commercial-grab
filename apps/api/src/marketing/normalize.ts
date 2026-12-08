@@ -7,7 +7,7 @@ import { unwrap } from '../collectors/glasser';
 export type UgcPost = {
   platform: UgcPlatform; external_id: string; url: string; author: string; author_id: string; author_name: string; followers: number;
   title: string; text: string; lang: string; published_at?: Date; metrics: UgcMetrics; raw: unknown;
-  /** 这条是转推 / 回复：发现阶段丢掉 */
+  /** 这条是回复，或服务商标了转推：发现阶段丢掉（X 时间线的转推不带标记，按正文认，见 retweetOf） */
   isReply?: boolean;
 };
 export type UgcAd = {
@@ -29,11 +29,19 @@ const list = (d: Record<string, any>, ...keys: string[]): Record<string, any>[] 
 };
 
 // ---------- 端点写法 ----------
+/**
+ * X 搜索的主题词：多词的按整句匹配（加引号）。不加引号时 X 把词拆开、各自出现就算命中，「side project」会搜出同时提到 side 和 project 的政治新闻。
+ * 已经带引号、括号、OR 或 X 运算符（from: 之类）的写法原样用。
+ */
+export function xPhrase(query: string): string {
+  const q = query.trim();
+  return /\s/.test(q) && !/["()]|\bOR\b|:/.test(q) ? `"${q}"` : q;
+}
 /** 平台内按热度发现：X 用 Latest + 互动门槛（Top 不按热度排），TikTok 近 7 天按赞数，YouTube 本周按播放；IG / Threads / LinkedIn 只能按时间取，回来后本地按互动筛。 */
 export function searchSteps(platform: UgcPlatform, query: string, opts: { minFaves?: number; since?: Date } = {}): Step[] {
   switch (platform) {
     case 'x': {
-      const q = `(${query}) min_faves:${Math.max(1, opts.minFaves ?? 200)} -filter:replies -filter:retweets`;
+      const q = `(${xPhrase(query)}) min_faves:${Math.max(1, opts.minFaves ?? 200)} -filter:replies -filter:retweets`;
       return [{ provider: 'anyapi', endpoint: '/twitter.search', input: { query: q, queryType: 'Latest', limit: 20 } },
         { provider: 'apify', endpoint: '/apidojo/tweet-scraper', input: { searchTerms: [q], sort: 'Latest', maxItems: 20 } }];
     }
@@ -83,6 +91,37 @@ export function parseProfile(output: unknown): { author_id: string; display_name
   const d = unwrap(output) as Record<string, unknown> | null;
   if (!d || typeof d !== 'object' || !('followers' in d)) return null;
   return { author_id: str(d.id), display_name: str(d.displayName ?? d.name), followers: num(d.followers) };
+}
+/** X 时间线里的转推：正文是「RT @原作者: 原文」，不带转推标记、也没有原帖 id。不是转推返回 null。 */
+export function retweetOf(p: { platform: string; text: string }): { handle: string; text: string } | null {
+  if (p.platform !== 'x') return null;
+  const m = /^RT @(\w{1,15}): ([\s\S]+)$/.exec(p.text);
+  return m ? { handle: m[1].toLowerCase(), text: m[2] } : null;
+}
+const flatText = (t: string) => t.replace(/https?:\/\/\S+/g, ' ').replace(/["“”]/g, ' ').replace(/\s+/g, ' ').trim();
+/** 找原帖用的短语短于这个就不找：纯图片 / 视频的转推去掉链接后是空的，「gm」之类太短，整句搜会随便命中作者的哪一条。 */
+export const REPOST_SNIPPET_MIN = 15;
+/**
+ * 找原帖用的短语：原文开头，去掉链接和引号，最多 60 个字符；英文在词边界截断。
+ * 时间线会把长转推截断成「…」结尾：去掉省略号和被截了一半的最后一个词。太短返回空串（不找）。
+ */
+export function repostSnippet(text: string): string {
+  let flat = flatText(text);
+  if (/(…|\.\.\.)$/.test(flat)) flat = flat.replace(/(…|\.\.\.)$/, '').replace(/\s+\S*$/, '').trim();
+  if (flat.length > 60) {
+    const cut = flat.slice(0, 60), sp = cut.lastIndexOf(' ');
+    flat = sp >= 20 ? cut.slice(0, sp) : cut;
+  }
+  return flat.length >= REPOST_SNIPPET_MIN ? flat : '';
+}
+/** 找回转推的原帖：按原作者 + 原文开头的整句搜。 */
+export const repostSteps = (rt: { handle: string; text: string }): Step[] =>
+  [{ provider: 'anyapi', endpoint: '/twitter.search', input: { query: `from:${rt.handle} "${repostSnippet(rt.text)}"`, queryType: 'Top', limit: 5 } }];
+/** 搜索结果里挑原帖：作者对得上、本身不是转推、正文开头对得上。 */
+export function pickOriginal(posts: UgcPost[], rt: { handle: string; text: string }): UgcPost | null {
+  const want = repostSnippet(rt.text).toLowerCase();
+  if (!want) return null;
+  return posts.find((p) => p.author === rt.handle && !retweetOf(p) && flatText(p.text).toLowerCase().startsWith(want)) ?? null;
 }
 /** 引用溯源：谁引用了这条推文 */
 export const quoteSteps = (tweetId: string): Step[] => [{ provider: 'anyapi', endpoint: '/twitter.search', input: { query: `quoted_tweet_id:${tweetId}`, queryType: 'Latest', limit: 20 } }];

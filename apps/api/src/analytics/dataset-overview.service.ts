@@ -73,7 +73,7 @@ export class DatasetOverviewService {
   }
 
   /**
-   * 营销爆款：「今日」「近 7 天」用和产品情报同一个时间窗（periodOf），条数按发布时间算 ugc_items 入库的条数，「爆款」是其中打了营销标签的条数。
+   * 营销爆款：「今日」「近 7 天」用和产品情报同一个时间窗（periodOf），条数按发布时间算 ugc_items 入库的条数，「爆款」是其中打了营销标签、判为相关的条数。
    * 亮点取最近一份每日精选（7 天内）的前 5 条；待打标是已算爆款、还没打营销标签的条数。
    */
   private async marketing(admin: boolean): Promise<DatasetCard> {

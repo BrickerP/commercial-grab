@@ -43,7 +43,7 @@ status: active
 | `GET /v1/reports`、`GET /v1/weekly`、`GET /v1/weekly/{doc_id}` | 日报、近 7 天简报、周报 |
 | `GET /v1/sources`、`GET /v1/status` | 信息源与健康；最近一次采集、待打标条数、采集资金是否偏低 |
 | `GET /v1/me`、`GET /v1/datasets` | 当前 Key 的身份与限额；数据集 |
-| `GET /v1/marketing/items` | 营销爆款列表（完整原文、营销标签、UGC 分），按平台、发现方式、主题短语、作者、能否做同款、关键词、近几天（最多 30 天）筛，按 UGC 分 / 互动量 / 增速 / 发布时间排；默认只给爆款。按 UGC 分或增速排时每条带 `trend`（最近两次快照的互动量，与 `velocity` 同一口径） |
+| `GET /v1/marketing/items` | 营销爆款列表（完整原文、营销标签、UGC 分），按平台、发现方式、主题短语、作者、能否做同款、关键词、近几天（最多 30 天）筛，按 UGC 分 / 互动量 / 增速 / 发布时间排；默认只给爆款，模型判为和营销无关的默认不给（`offtopic=include` 一起给、`only` 只给无关的）。按 UGC 分或增速排时每条带 `trend`（最近两次快照的互动量，与 `velocity` 同一口径）；每条带 `reposted_by`（转发过它的对标账号） |
 | `GET /v1/marketing/items/changes` | 营销标签的增量拉取（下一节） |
 | `GET /v1/marketing/items/{platform}/{external_id}` | 一条营销内容：字段同列表，另加历次互动快照与媒体链接（图片、视频、封面）；不返回平台原始返回，不含邮箱、电话等联系方式 |
 | `GET /v1/opportunities/items` | 社区机会帖列表，按场景、版块、版规口径、近几天（1～30，默认 7）、是否合格（默认只给合格）、是否还能回复筛，按发布时间倒序；疑似托帖默认不返回（`include_planted=true` 才返回）。字段是白名单（`OppItemView`），正文里的邮箱、电话入库前已抹掉 |
@@ -61,7 +61,7 @@ status: active
 - `/v1/items/changes` 按 `labeled_at = greatest(judged_at, 人工改标的最新时间)` 排序，游标是 `(labeled_at, platform, external_id)`。
 - 只返回 5 秒以前的写入，避开同一秒里还没写完的批次。
 - 默认包含「没用」的内容，供下游把改判成没用的删掉；带 `useful=true` 才只要有用的。
-- `/v1/marketing/items/changes` 按营销标签写入时间排序，游标 `(labeled_at, platform, external_id)`，同样有 5 秒延迟；互动数的变化不进增量，最新互动数看列表或单条。`/v1/marketing/items` 的排序在服务端按 UGC 分算，偏移翻页最多到第 5000 条，再深报 `cursor_too_deep`。
+- `/v1/marketing/items/changes` 按营销标签写入时间排序，游标 `(labeled_at, platform, external_id)`，同样有 5 秒延迟；互动数的变化不进增量，最新互动数看列表或单条。判为和营销无关的（`label.relevant = false`）默认只在 `removed` 里给键（`reason = offtopic`；重判成无关的，下游已同步的副本据此删掉），`include_offtopic=true` 才放进 `data`。`/v1/marketing/items` 的排序在服务端按 UGC 分算，偏移翻页最多到第 5000 条，再深报 `cursor_too_deep`。
 - 游标是没有签名的 base64url JSON，服务端只校验格式（`decodeCursor`，`apps/api/src/open-api/v1.service.ts`），格式不对报 `invalid_cursor`；调用方应原样回传上一页的 `next_cursor`。
 
 ## 只读 SQL

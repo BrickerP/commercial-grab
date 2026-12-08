@@ -94,7 +94,8 @@ const DAY_TABS = [{ value: '1', label: '今日' }, { value: '7', label: '近 7 �
 /** 筛选条件都在地址里，复制链接给别人看到的是同一份榜单 */
 function useItemFilters(defaults: { days: string }) {
   const [sp, setSp] = useSearchParams();
-  const f = { days: sp.get('days') || defaults.days, platform: sp.get('platform') || '', discovery: sp.get('discovery') || '', theme: sp.get('theme') || '', author: sp.get('author') || '', replicable: sp.get('replicable') === '1' };
+  const f = { days: sp.get('days') || defaults.days, platform: sp.get('platform') || '', discovery: sp.get('discovery') || '', theme: sp.get('theme') || '', author: sp.get('author') || '', replicable: sp.get('replicable') === '1',
+    offtopic: sp.get('offtopic') === 'only' };
   const set = (k: string, v: string) => setSp(setParam(sp, k, v), { replace: true });
   return { f, set };
 }
@@ -110,7 +111,7 @@ function ActiveChips({ items, onClear }: { items: { key: string; text: string }[
 
 export function MarketingHits() {
   const { f, set } = useItemFilters({ days: '7' });
-  const params = { days: f.days, platform: f.platform, discovery: f.discovery, theme: f.theme, author: f.author, replicable: f.replicable ? 'true' : '', sort: 'score', limit: PAGE_SIZE };
+  const params = { days: f.days, platform: f.platform, discovery: f.discovery, theme: f.theme, author: f.author, replicable: f.replicable ? 'true' : '', offtopic: f.offtopic ? 'only' : '', sort: 'score', limit: PAGE_SIZE };
   const q = useInfiniteQuery({
     queryKey: ['ugc', 'items', params],
     queryFn: ({ pageParam }) => api.ugcItems({ ...params, cursor: pageParam }),
@@ -118,6 +119,7 @@ export function MarketingHits() {
     getNextPageParam: (last) => last.next_cursor ?? undefined,
   });
   const items = q.data?.pages.flatMap((p) => p.data) ?? [];
+  const hidden = q.data?.pages[0]?.offtopic ?? 0;
   const active = [
     ...(f.theme ? [{ key: 'theme', text: `主题：${f.theme}` }] : []),
     ...(f.author ? [{ key: 'author', text: `作者：@${f.author.replace(/^@/, '')}` }] : []),
@@ -135,9 +137,21 @@ export function MarketingHits() {
         </div>
         <ActiveChips items={active} onClear={(k) => set(k, '')} />
       </form>
+      {f.offtopic ? (
+        <p className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-fg-secondary">
+          <span>下面是模型判为和 MeDo 营销无关、默认不显示的爆款（政治新闻、个人生活、炒股炒币之类），用来抽查有没有误判。</span>
+          <button type="button" className="font-medium text-fg-link" onClick={() => set('offtopic', '')}>回到爆款榜</button>
+        </p>
+      ) : hidden > 0 && (
+        <p className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-fg-tertiary">
+          <span>已隐藏 {hidden} 条和 MeDo 营销无关的爆款（政治新闻、个人生活、炒股炒币之类）。</span>
+          <button type="button" className="font-medium text-fg-link" onClick={() => set('offtopic', 'only')}>看看隐藏了哪些</button>
+        </p>
+      )}
       {q.error && !items.length ? <ErrorBox error={q.error} /> : q.isLoading ? <div className="card p-6"><Loading lines={6} /></div> : items.length ? (
         <ol className="space-y-3">{items.map((it, i) => <li key={it.id}><UgcCard item={it} rank={i + 1} onTheme={(t) => set('theme', t)} /></li>)}</ol>
-      ) : <Empty icon={<Flame size={18} />} text={active.length || f.platform || f.discovery || f.replicable ? '这个筛选条件下没有爆款' : '还没有爆款'} hint={active.length || f.platform || f.discovery || f.replicable ? '放宽时间范围或去掉一些条件试试' : '营销采集每天北京时间 12:40 全平台跑一轮、03:40 再跑一轮 X；采回来的内容在同平台排进前 30% 或超过作者平时 3 倍才算爆款。'} />}
+      ) : f.offtopic ? <Empty icon={<Flame size={18} />} text="这个筛选条件下没有判为无关的爆款" hint="放宽时间范围或去掉一些条件试试" />
+      : <Empty icon={<Flame size={18} />} text={active.length || f.platform || f.discovery || f.replicable ? '这个筛选条件下没有爆款' : '还没有爆款'} hint={active.length || f.platform || f.discovery || f.replicable ? '放宽时间范围或去掉一些条件试试' : '营销采集每天北京时间 12:40 全平台跑一轮、03:40 再跑一轮 X；采回来的内容在同平台排进前 30% 或超过作者平时 3 倍才算爆款。'} />}
       {q.error && items.length > 0 && <div className="mt-4"><ErrorBox error={q.error} /></div>}
       {q.hasNextPage && <div className="mt-5 text-center"><button type="button" className="btn-secondary" onClick={() => q.fetchNextPage()} disabled={q.isFetchingNextPage}>{q.isFetchingNextPage ? '加载中…' : '加载更多'}</button></div>}
     </MarketingPage>

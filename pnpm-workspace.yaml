@@ -8,3 +8,11 @@ supportedArchitectures:
   os: [current, linux]
   cpu: [current, x64]
   libc: [current, glibc]
+
+# api / web 用的是 shared 的注入副本（不是软链）：编译阶段的 pnpm deploy 才能按 lockfile 装 api 的生产依赖。
+# 旧的 deploy --legacy 不认 lockfile、会重新解析整个工作区，web 的 kubai-icons-react 写的是 latest，
+# 内网镜像同步滞后时（2026-12-08 新版只同步了一半）整个构建失败。
+# shared 用 pnpm 跑 build 后自动同步进注入副本；直接在 packages/shared 里跑 tsc 不会同步。
+injectWorkspacePackages: true
+syncInjectedDepsAfterScripts:
+  - build

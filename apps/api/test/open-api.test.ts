@@ -165,6 +165,11 @@ test('revoked and expired keys stop working', async () => {
   expect((await request(srv()).get('/v1/marketing/items').set('X-API-Key', ds.key)).body.code).toBe('dataset_forbidden');
   expect((await request(srv()).get('/v1/opportunities/items/changes').set('X-API-Key', mk.key)).body.code).toBe('dataset_forbidden');
   expect((await request(srv()).get('/v1/marketing/items?platform=reddit').set('X-API-Key', exp.key)).body.code).toBe('invalid_param');
+  // 办公网免 Key 的通道（这把测试 Key 每分钟只有 5 次）
+  expect((await request(srv()).get('/v1/marketing/items?offtopic=all').set('Host', OFFICE)).body.code).toBe('invalid_param');
+  expect((await request(srv()).get('/v1/marketing/items?offtopic=only').set('Host', OFFICE)).status).toBe(200);
+  const ch = await request(srv()).get('/v1/marketing/items/changes?since=2026-01-01&include_offtopic=true').set('Host', OFFICE);
+  expect([ch.status, Array.isArray(ch.body.removed)]).toEqual([200, true]);
   expect((await request(srv()).get('/v1/marketing/items/x/nope').set('X-API-Key', exp.key)).body.code).toBe('not_found');
   expect((await request(srv()).get('/api/marketing/items?days=99')).status).toBe(400);
 });

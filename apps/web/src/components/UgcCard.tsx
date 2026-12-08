@@ -75,7 +75,9 @@ export function UgcCard({ item, rank, reason, onTheme, aside, active = false }: 
             <span className="min-w-0 break-all font-medium text-fg-secondary">{item.author ? `@${item.author}` : item.author_name}</span>
             {item.author_followers > 0 && <span className="tabular-nums">{cnNum(item.author_followers)} 粉丝</span>}
             <time dateTime={item.published_at} className="tabular-nums">{timeAgo(item.published_at)}</time>
-            <span className="min-w-0 break-words text-fg-quaternary [overflow-wrap:anywhere]">{DISCOVERY_LABEL[item.discovery] ?? item.discovery}{item.query && item.discovery !== 'quote_chain' ? `：${item.query}` : ''}</span>
+            <span className="min-w-0 break-words text-fg-quaternary [overflow-wrap:anywhere]">{DISCOVERY_LABEL[item.discovery] ?? item.discovery}{item.query && item.discovery !== 'quote_chain' && item.discovery !== 'creator_repost' ? `：${item.query}` : ''}</span>
+            {item.reposted_by.length > 0 && <span className="min-w-0 break-words [overflow-wrap:anywhere]">{item.reposted_by.length} 个对标账号转发：{item.reposted_by.map((h) => `@${h}`).join('、')}</span>}
+            {l && !l.relevant && <span className="chip chip-sm">判为无关</span>}
           </div>
 
           {reason && <p className="mt-2 text-sm text-fg-tertiary">{reason}</p>}

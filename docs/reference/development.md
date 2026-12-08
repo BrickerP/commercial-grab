@@ -22,7 +22,7 @@ pnpm install
 pnpm ch:up                                     # 本地 ClickHouse 127.0.0.1:18123（用户 xm / xmpass，不持久化）
 export MEDO_CH_HOST=127.0.0.1 MEDO_CH_PORT=18123 MEDO_CH_USER=xm MEDO_CH_PASS=xmpass MEDO_CH_SECURE=0
 export MEDO_RADAR_ADMIN_USER=dev@example.com MEDO_RADAR_ADMIN_PASSWORD=devpass MEDO_RADAR_SESSION_SECRET=devsecret MEDO_RADAR_SCHEDULER=0
-pnpm --filter @medo-radar/shared build         # api / web 的类型检查引用 shared 的 dist
+pnpm --filter @medo-radar/shared build         # api / web 的类型检查引用 shared 的 dist；api / web 用的是 shared 的注入副本，要经 pnpm 跑 build 才会同步过去
 pnpm --filter api cli ddl                      # 建表（幂等；API 启动时也会自动执行）
 pnpm --filter api cli run collect_daily        # 采一轮全部日源（会经 Glasser 花钱）
 pnpm --filter api cli run label '{"max_batches":10}'

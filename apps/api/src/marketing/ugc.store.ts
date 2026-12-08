@@ -1,4 +1,4 @@
-// 营销爆款数据集的读写：原始内容、快照、标签、对标账号、每日精选、竞品广告。表结构见 apps/api/ddl/010_marketing_ugc.sql。
+// 营销爆款数据集的读写：原始内容、快照、标签、对标账号、转发、每日精选、竞品广告。表结构见 apps/api/ddl/010_marketing_ugc.sql、012_ugc_relevance.sql。
 import { Injectable } from '@nestjs/common';
 import { effectiveEngagement, ugcScore, velocityOf, type CreatorStatus, type UgcDiscovery } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
@@ -25,6 +25,11 @@ export type WeekHit = {
 const utcSql = (d: Date) => `toDateTime64('${d.toISOString().slice(0, 23).replace('T', ' ')}', 3, 'UTC')`;
 /** 一行标签的首次打标时间：早于 first_labeled_at 字段的旧标签是 0，按它自己的 labeled_at 算。 */
 const FIRST_LABELED = `if(toUnixTimestamp64Milli(first_labeled_at) > 0, first_labeled_at, labeled_at)`;
+/**
+ * 爆款的键：打过营销标签、且最新一版标签判为相关的。判为无关的（relevant = 0）不算爆款：不进爆款榜、精选、周报、总览计数、快照回抓，
+ * 也不算对标账号命中与信息源产出。凡是「算爆款」的地方都用它，不直接拿 ugc_labels 的键。
+ */
+export const ugcHitKeysSql = (d: string) => `(SELECT platform, external_id FROM ${d}.ugc_labels GROUP BY platform, external_id HAVING argMax(relevant, labeled_at) = 1)`;
 
 export type CreatorRow = {
   platform: string; handle: string; author_id: string; display_name: string; followers: number; category: string; status: CreatorStatus; origin: string;
@@ -43,9 +48,15 @@ export class UgcStore {
   }
   /** 每条内容最新的营销标签。 */
   labelsSql(): string {
-    const cols = ['format', 'hook', 'hook_zh', 'theme', 'replicable', 'replicate_how', 'risk', 'fit_platforms', 'summary_zh', 'model', 'prompt_version'];
+    const cols = ['relevant', 'format', 'hook', 'hook_zh', 'theme', 'replicable', 'replicate_how', 'risk', 'fit_platforms', 'summary_zh', 'model', 'prompt_version'];
     return `(SELECT platform, external_id, ${cols.map((c) => `argMax(${c}, labeled_at) AS ${c}`).join(', ')}, max(labeled_at) AS labeled_last FROM ${this.d}.ugc_labels GROUP BY platform, external_id)`;
   }
+
+  /** 转发过每条原帖的对标账号。 */
+  repostsSql(): string {
+    return `(SELECT platform, external_id, groupUniqArray(by_handle) AS by FROM ${this.d}.ugc_reposts WHERE external_id != '' GROUP BY platform, external_id)`;
+  }
+  hitKeysSql(): string { return ugcHitKeysSql(this.d); }
 
   async existingKeys(platform: string, ids: string[]): Promise<Set<string>> {
     if (!ids.length) return new Set();
@@ -75,6 +86,16 @@ export class UgcStore {
     return fresh.length;
   }
 
+  /** 已经处理过的转推（按转推自己的 id）：找过原帖的不再花钱找。 */
+  async knownReposts(platform: string, ids: string[]): Promise<Set<string>> {
+    if (!ids.length) return new Set();
+    const rows = await this.db.query<{ repost_id: string }>(`SELECT DISTINCT repost_id FROM ${this.d}.ugc_reposts WHERE platform = '${esc(platform)}' AND repost_id IN (${ids.map((x) => `'${esc(x)}'`).join(',')})`);
+    return new Set(rows.map((r) => String(r.repost_id)));
+  }
+  async saveRepost(r: { platform: string; repost_id: string; by_handle: string; external_id: string; found: boolean }, now = new Date()): Promise<void> {
+    await this.db.insert('ugc_reposts', [{ ...r, found: r.found ? 1 : 0, seen_at: now }]);
+  }
+
   async addSnapshots(rows: { platform: string; external_id: string; metrics: Record<string, number>; published_at?: Date }[], run: string, now = new Date()): Promise<void> {
     if (!rows.length) return;
     await this.db.insert('ugc_snapshots', rows.map((r) => ({
@@ -93,11 +114,12 @@ export class UgcStore {
   /**
    * 近 days 天发布的内容与它们的最新互动数、作者基线、有没有营销标签：算爆款、挑送标、选每日精选都从这里取。
    */
-  async recent(days: number, extraWhere = ''): Promise<{ platform: string; external_id: string; author: string; author_id: string; author_name: string; author_followers: number; published_at: string; discovery: string; metrics: Record<string, number>; engagement: number; baseline: number; labeled: boolean; prompt_version: string; snaps: number }[]> {
+  /** labeled：打过营销标签（不管相关不相关，送标看它）；hit：算爆款（打过标签且判为相关）。 */
+  async recent(days: number, extraWhere = ''): Promise<{ platform: string; external_id: string; author: string; author_id: string; author_name: string; author_followers: number; published_at: string; discovery: string; metrics: Record<string, number>; engagement: number; baseline: number; labeled: boolean; hit: boolean; prompt_version: string; snaps: number }[]> {
     const d = this.d;
     const rows = await this.db.query<Row>(`
       SELECT i.platform AS platform, i.external_id AS external_id, i.author AS author, i.author_id AS author_id, i.author_name AS author_name, i.author_followers AS author_followers, i.published_at AS published_at, i.discovery AS discovery,
-             s.m AS m, s.snaps AS snaps, c.baseline AS baseline, l.prompt_version AS pv, l.external_id != '' AS labeled
+             s.m AS m, s.snaps AS snaps, c.baseline AS baseline, l.prompt_version AS pv, l.external_id != '' AS labeled, l.relevant AS rel
       FROM (SELECT platform, external_id, author, author_id, author_name, author_followers, published_at, discovery FROM ${d}.ugc_items FINAL WHERE published_at >= now() - INTERVAL ${Math.trunc(days)} DAY ${extraWhere}) AS i
       LEFT JOIN ${this.latestSql()} AS s ON s.platform = i.platform AND s.external_id = i.external_id
       LEFT JOIN (SELECT platform, handle, argMax(baseline, updated_at) AS baseline FROM ${d}.creators GROUP BY platform, handle) AS c ON c.platform = i.platform AND c.handle = i.author
@@ -106,7 +128,7 @@ export class UgcStore {
     return rows.map((r) => {
       const metrics = metricsOf(r.m);
       return { platform: String(r.platform), external_id: String(r.external_id), author: String(r.author), author_id: String(r.author_id), author_name: String(r.author_name), author_followers: Number(r.author_followers) || 0, published_at: isoOf(r.published_at),
-        discovery: String(r.discovery), metrics, engagement: effectiveEngagement(metrics), baseline: Number(r.baseline) || 0, labeled: Number(r.labeled) === 1, prompt_version: String(r.pv ?? ''), snaps: Number(r.snaps) || 0 };
+        discovery: String(r.discovery), metrics, engagement: effectiveEngagement(metrics), baseline: Number(r.baseline) || 0, labeled: Number(r.labeled) === 1, hit: Number(r.labeled) === 1 && Number(r.rel) === 1, prompt_version: String(r.pv ?? ''), snaps: Number(r.snaps) || 0 };
     });
   }
 
@@ -125,14 +147,14 @@ export class UgcStore {
     await this.db.insert('ugc_labels', rows.map((r) => ({ ...r, labeled_at: now, first_labeled_at: first.get(`${r.platform}:${r.external_id}`) ?? now })));
   }
 
-  /** 每个时间段（按发布时间，含头不含尾）的入库条数与其中进了爆款（有营销标签）的条数。首页总览用。 */
+  /** 每个时间段（按发布时间，含头不含尾）的入库条数与其中进了爆款（有营销标签且判为相关）的条数。首页总览用。 */
   async periodCounts(ranges: { start: Date; end: Date }[]): Promise<{ total: number; useful: number }[]> {
     const t = (d: Date) => `toDateTime('${d.toISOString().slice(0, 19).replace('T', ' ')}', 'UTC')`;
     const cols = ranges.flatMap((r, i) => [`countIf(i.published_at >= ${t(r.start)} AND i.published_at < ${t(r.end)}) AS t${i}`,
       `countIf(i.published_at >= ${t(r.start)} AND i.published_at < ${t(r.end)} AND l.external_id != '') AS u${i}`]);
     const [row] = await this.db.query<Row>(`SELECT ${cols.join(', ')}
       FROM (SELECT platform, external_id, published_at FROM ${this.d}.ugc_items FINAL) AS i
-      LEFT JOIN (SELECT DISTINCT platform, external_id FROM ${this.d}.ugc_labels) AS l ON l.platform = i.platform AND l.external_id = i.external_id
+      LEFT JOIN ${this.hitKeysSql()} AS l ON l.platform = i.platform AND l.external_id = i.external_id
       SETTINGS join_use_nulls = 0`);
     return ranges.map((_, i) => ({ total: Number(row?.[`t${i}`]) || 0, useful: Number(row?.[`u${i}`]) || 0 }));
   }
@@ -145,7 +167,7 @@ export class UgcStore {
   async hitsIn(range: { start: Date; end: Date }, limit: number): Promise<{ total: number; top: WeekHit[] }> {
     const d = this.d;
     const where = `(platform, external_id) IN (SELECT platform, external_id FROM ${d}.ugc_labels GROUP BY platform, external_id
-      HAVING min(${FIRST_LABELED}) >= ${utcSql(range.start)} AND min(${FIRST_LABELED}) < ${utcSql(range.end)})`;
+      HAVING min(${FIRST_LABELED}) >= ${utcSql(range.start)} AND min(${FIRST_LABELED}) < ${utcSql(range.end)} AND argMax(relevant, labeled_at) = 1)`;
     const rows = await this.db.query<Row>(`
       SELECT i.platform AS platform, i.external_id AS external_id, i.url AS url, i.author AS author, i.author_name AS author_name, i.author_followers AS author_followers, i.published_at AS published_at,
              i.metrics AS metrics, s.m AS latest, c.baseline AS baseline, c.status AS creator_status, l.format AS format, l.hook_zh AS hook_zh, l.theme AS theme, l.replicable AS replicable, l.replicate_how AS replicate_how, l.risk AS risk, l.summary_zh AS summary_zh
@@ -189,6 +211,7 @@ export class UgcStore {
       FROM (SELECT rank, platform, external_id FROM ${this.d}.ugc_picks FINAL WHERE day = '${esc(day)}' AND external_id != '' ORDER BY rank LIMIT ${Math.trunc(limit)}) AS p
       INNER JOIN (SELECT platform, external_id, url, title, text FROM ${this.d}.ugc_items FINAL) AS i ON i.platform = p.platform AND i.external_id = p.external_id
       LEFT JOIN ${this.labelsSql()} AS l ON l.platform = p.platform AND l.external_id = p.external_id
+      WHERE l.external_id = '' OR l.relevant = 1
       ORDER BY rank SETTINGS join_use_nulls = 0`);
     return { day, rows: rows.map((r) => ({ platform: String(r.platform), external_id: String(r.external_id), url: String(r.url), title: String(r.title), text: String(r.text), hook_zh: String(r.hook_zh ?? ''), summary_zh: String(r.summary_zh ?? '') })) };
   }

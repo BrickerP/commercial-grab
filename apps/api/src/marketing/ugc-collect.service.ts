@@ -11,7 +11,7 @@ import { SourceStateService } from '../sources/source-state.service';
 import { dueToday } from '../sources/source-rules';
 import { AMBIGUOUS_NAMES } from '../strategy/defaults';
 import { StrategyService } from '../strategy/strategy.service';
-import { CREATOR_PLATFORMS, SNAPSHOT_PLATFORMS, adSteps, creatorSteps, parseAds, parseList, parseProfile, parseSingle, profileSteps, quoteSteps, searchSteps, singleSteps, type UgcPost } from './normalize';
+import { CREATOR_PLATFORMS, SNAPSHOT_PLATFORMS, adSteps, creatorSteps, parseAds, parseList, parseProfile, parseSingle, pickOriginal, profileSteps, quoteSteps, repostSnippet, repostSteps, retweetOf, searchSteps, singleSteps, type UgcPost } from './normalize';
 import { UgcStore, isoOf } from './ugc.store';
 
 /** X 主题搜索默认的点赞门槛：低于它的不算起量。源上可用 params.min_faves 改 */
@@ -28,6 +28,12 @@ export const BURST_MIN_FAVES = 300;
 /** 引用溯源：点赞达到这个数的 X 帖子查一次谁引用了它，每轮最多几条 */
 export const QUOTE_MIN_LIKES = 2000;
 export const QUOTE_MAX = 5;
+/**
+ * 对标账号的转推：点赞达到这个数才去找原帖（低于它进不了爆款，不花这个钱），每轮最多找几条。
+ * 一次约 $0.0003；跟踪 170 个账号时每天约 20～30 条够门槛的新转推。
+ */
+export const REPOST_MIN_LIKES = 500;
+export const REPOST_MAX = 60;
 /** 快照时点（发布后多少小时）与每轮最多回抓几条 */
 export const SNAPSHOT_HOURS: Record<string, number[]> = { x: [6, 24], tiktok: [24, 72], youtube: [24, 72], instagram: [24, 72] };
 export const SNAPSHOT_MAX = 150;
@@ -43,8 +49,8 @@ const DAY = 86400_000;
 
 export { BudgetStop, CALL_RESERVE_USD };
 
-/** stopped：这一轮被花费闸门拦下的原因（有一次就记下，任务输出里给人看）。 */
-type Ctx = { api: GlasserApi; run: string; seq: number; stopped: string };
+/** stopped：这一轮被花费闸门拦下的原因（有一次就记下，任务输出里给人看）；reposts：这一轮已经找了几条转推的原帖。 */
+type Ctx = { api: GlasserApi; run: string; seq: number; stopped: string; reposts?: number };
 
 /**
  * 突击搜索用的词：产品名短（4 个字符以内）或是日常词（AMBIGUOUS_NAMES）时，平台搜索会按别的语言或日常用法命中一大片无关内容
@@ -166,7 +172,10 @@ export class UgcCollectService {
     }).filter((x) => x.label && x.term);
   }
 
-  /** 对标账号跟踪：抓最近一页，新帖入库，顺手按这一页更新作者基线（近 20 条互动量的中位数）与资料。降频的账号每 3 天抓一次。 */
+  /**
+   * 对标账号跟踪：抓最近一页，新帖入库，顺手按这一页更新作者基线（近 20 条互动量的中位数）与资料。降频的账号每 3 天抓一次。
+   * 转推不算这个账号自己的帖子：不进基线、不按它入库，交给 reposts 找回原帖、按原作者入库。
+   */
   async track(c: Ctx, sources: Source[], now: Date): Promise<{ sources: Record<string, unknown> }> {
     const res: Record<string, unknown> = {};
     const known = new Map((await this.ugc.creators()).map((x) => [`${x.platform}:${x.handle}`, x]));
@@ -176,12 +185,13 @@ export class UgcCollectService {
       const prev = known.get(`${platform}:${h}`);
       if (prev?.status === 'slowed' && !dueToday(s.id, CREATOR_SLOW_CADENCE_DAYS, now)) { res[s.id] = `skipped: 降频，每 ${CREATOR_SLOW_CADENCE_DAYS} 天抓一次`; continue; }
       try {
-        let posts: UgcPost[] = [], fresh = 0;
+        let posts: UgcPost[] = [], shared: UgcPost[] = [], fresh = 0;
         await this.call(c, creatorSteps(platform, h), `creator_${platform}`, s.id, async (out) => {
           // 账号时间线有的不带作者（YouTube 频道列表）：补成这个账号，基线和命中才能对上
-          posts = parseList(platform, out).filter((p) => !p.isReply).map((p) => (p.author ? p : { ...p, author: h }));
+          const all = parseList(platform, out).filter((p) => !p.isReply).map((p) => (p.author ? p : { ...p, author: h }));
+          posts = all.filter((p) => !retweetOf(p)); shared = all.filter((p) => retweetOf(p));
           fresh = await this.ugc.saveItems(keepFresh(posts, now, 3), { source_id: s.id, discovery: 'creator_track', query: h, run: c.run }, now);
-          return [posts.length, fresh];
+          return [all.length, fresh];
         });
         const baseline = medianOf(posts.slice(0, 20).map((p) => effectiveEngagement(p.metrics)));
         // X 时间线不带粉丝数：没有粉丝数的每轮查，有的每 CREATOR_PROFILE_DAYS 天刷新一次。查不到不影响基线与入库
@@ -200,10 +210,45 @@ export class UgcCollectService {
           ...(any || prof || !cur ? { author_id: prof?.author_id || any?.author_id || cur?.author_id || '', display_name: prof?.display_name || any?.author_name || cur?.display_name || s.params.display || '',
             followers: prof?.followers || any?.followers || cur?.followers || Number(s.params.followers) || 0 } : {}),
           ...(cur ? {} : { origin: s.params.origin || 'seed', category: s.params.category || '', first_seen: now.toISOString() }) }, cur);
-        res[s.id] = { got: posts.length, new: fresh, baseline };
+        // 找原帖放在写完基线与资料之后：中途被花费闸门拦下时，这个账号本轮的基线照样更新
+        const reposts = await this.reposts(c, s.id, h, keepFresh(shared, now, 3), now);
+        res[s.id] = { got: posts.length, new: fresh, baseline, ...(shared.length ? { reposts } : {}) };
       } catch (e) { res[s.id] = e instanceof BudgetStop ? `skipped: ${e.message}` : { error: (e as Error).message.slice(0, 200) }; if (e instanceof BudgetStop) break; }
     }
     return { sources: res };
+  }
+
+  /**
+   * 对标账号的转推：点赞够 REPOST_MIN_LIKES 的按原作者和原文开头搜回原帖，按原作者入库（discovery = creator_repost，query 记转推的账号），
+   * 在 ugc_reposts 记下谁转过。找过的（按转推 id）不再找；改版前已经按转推者入库的旧转推也不再找（旧数据随时间窗口自然退出）。
+   * 原文太短（纯图片 / 视频、一两个词）不找；搜索成功但找不到原帖的（原帖删了、太老没被收录）只在 ugc_reposts 记一行 found = 0，不入库：
+   * 转推没有原帖的发布时间，按转推入库会让几个月前的旧帖当成刚发布的进榜。搜索失败的不记，下一轮再找。
+   */
+  private async reposts(c: Ctx, sourceId: string, by: string, posts: UgcPost[], now: Date): Promise<{ seen: number; looked: number; found: number }> {
+    const want = posts.filter((p) => (p.metrics.likes ?? 0) >= REPOST_MIN_LIKES);
+    const out = { seen: posts.length, looked: 0, found: 0 };
+    if (!want.length) return out;
+    const ids = want.map((p) => p.external_id);
+    const [done, legacy] = await Promise.all([this.ugc.knownReposts('x', ids), this.ugc.existingKeys('x', ids)]);
+    for (const p of want) {
+      const rt = retweetOf(p)!;
+      if (done.has(p.external_id) || legacy.has(p.external_id) || !repostSnippet(rt.text)) continue;
+      if ((c.reposts ?? 0) >= REPOST_MAX) break;
+      c.reposts = (c.reposts ?? 0) + 1;
+      let orig: UgcPost | null = null, ok = false as boolean;
+      try {
+        await this.call(c, repostSteps(rt), 'repost_x', sourceId, async (res) => { const got = parseList('x', res); orig = pickOriginal(got, rt); ok = true; return [got.length, 0]; });
+      } catch (e) { if (e instanceof BudgetStop) throw e; }
+      if (!ok) continue;
+      out.looked++;
+      const found = orig as UgcPost | null;
+      if (found) {
+        out.found++;
+        await this.ugc.saveItems(keepFresh([found], now), { source_id: sourceId, discovery: 'creator_repost', query: by, run: c.run }, now);
+      }
+      await this.ugc.saveRepost({ platform: 'x', repost_id: p.external_id, by_handle: by, external_id: found?.external_id ?? '', found: Boolean(found) }, now);
+    }
+    return out;
   }
 
   /** 引用溯源：近 24 小时发现的高赞 X 帖子，查谁引用了它；引用帖入库（parent_id 指回原帖），作者在对标账号任务里按命中进候选。 */
@@ -252,7 +297,7 @@ export class UgcCollectService {
   }
 
   /**
-   * 互动快照：已经判成爆款（有营销标签）的内容，在发布后的固定时点各回抓一次，用来算增长速度。
+   * 互动快照：已经判成爆款（有营销标签、判为相关）的内容，在发布后的固定时点各回抓一次，用来算增长速度。
    * 时点到了以后 12 小时内补抓（X 6h 的窗口 6～12h），错过窗口就不补：太晚的快照算不出「还在涨」。发布时间缺失的顺手补上。
    */
   async snapshots(opts: { api?: GlasserApi; now?: Date } = {}): Promise<Record<string, unknown>> {
@@ -262,7 +307,7 @@ export class UgcCollectService {
     const rows = await this.ugc.db.query<{ platform: string; external_id: string; url: string; author: string; published_at: string; ages: number[] }>(`
       SELECT i.platform AS platform, i.external_id AS external_id, i.url AS url, i.author AS author, i.published_at AS published_at, s.ages AS ages
       FROM (SELECT platform, external_id, url, author, published_at FROM ${d}.ugc_items FINAL WHERE published_at >= now() - INTERVAL 5 DAY AND platform IN (${SNAPSHOT_PLATFORMS.map((p) => `'${p}'`).join(',')})) AS i
-      INNER JOIN (SELECT DISTINCT platform, external_id FROM ${d}.ugc_labels) AS l ON l.platform = i.platform AND l.external_id = i.external_id
+      INNER JOIN ${this.ugc.hitKeysSql()} AS l ON l.platform = i.platform AND l.external_id = i.external_id
       LEFT JOIN (SELECT platform, external_id, groupArray(age_hours) AS ages FROM ${d}.ugc_snapshots GROUP BY platform, external_id) AS s ON s.platform = i.platform AND s.external_id = i.external_id`);
     const due = rows.filter((r) => snapshotDue(r.platform, isoOf(r.published_at), (r.ages ?? []).map(Number), now) !== null).slice(0, SNAPSHOT_MAX);
     let ok = 0, failed = 0;

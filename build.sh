@@ -22,7 +22,8 @@ pnpm --filter api run build
 
 # 组装 output：api 的生产依赖（pnpm deploy 只带 api 及其 workspace 依赖）+ 网页构建产物 + DDL + 提示词
 rm -rf output
-pnpm --filter api deploy --prod --legacy output/api
+# 按 lockfile 装 api 的生产依赖（要求 injectWorkspacePackages，见 pnpm-workspace.yaml）；不用 --legacy：它会重新解析整个工作区
+pnpm --filter api deploy --prod output/api
 rm -rf output/api/test output/api/src
 cp -r apps/web/dist output/web
 cp -r apps/api/ddl output/ddl

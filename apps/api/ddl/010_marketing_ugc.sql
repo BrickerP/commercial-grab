@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS medo_radar.ugc_items
     `published_at`     DateTime('UTC'),
     `metrics`          Map(String, UInt64)    COMMENT '第一次发现时的互动数；最新值看 ugc_snapshots',
     `source_id`        String                 COMMENT '策略里的信息源；突击搜索与引用溯源为空',
-    `discovery`        LowCardinality(String) COMMENT 'theme_search / event_burst / quote_chain / creator_track',
+    `discovery`        LowCardinality(String) COMMENT 'theme_search / event_burst / quote_chain / creator_track / creator_repost',
     `query`            String                 COMMENT '命中的主题词、事件产品名或被引用的帖子 id',
     `parent_id`        String                 COMMENT '引用溯源：被引用的那条帖子的 external_id',
     `raw`              String                 COMMENT '原始 JSON，重打标不用重新抓',

@@ -7,8 +7,10 @@ export type UgcPlatform = (typeof UGC_PLATFORMS)[number];
 export const UGC_PLATFORM_LABEL: Record<UgcPlatform, string> = { x: 'X', tiktok: 'TikTok', youtube: 'YouTube', instagram: 'Instagram', threads: 'Threads', linkedin: 'LinkedIn' };
 export const isUgcPlatform = (x: unknown): x is UgcPlatform => (UGC_PLATFORMS as readonly unknown[]).includes(x);
 
-/** 一条内容是怎么被发现的：主题搜索、领域事件后的突击搜索、引用链溯源、对标账号跟踪。 */
-export const UGC_DISCOVERY = ['theme_search', 'event_burst', 'quote_chain', 'creator_track'] as const;
+/**
+ * 一条内容是怎么被发现的：主题搜索、领域事件后的突击搜索、引用链溯源、对标账号跟踪、对标账号转发（顺着转推找回的原帖，作者是原作者）。
+ */
+export const UGC_DISCOVERY = ['theme_search', 'event_burst', 'quote_chain', 'creator_track', 'creator_repost'] as const;
 export type UgcDiscovery = (typeof UGC_DISCOVERY)[number];
 
 /** 能按账号抓时间线的平台（对标账号只在这几个平台）。 */
@@ -150,8 +152,14 @@ export type UgcItemView = {
   metrics: Record<string, number>; engagement: number; velocity: number; score: number; fetched_at: string;
   /** 列表按 UGC 分或增速排序时带上：最近两次快照的互动量（与 velocity 同一口径）；不足两次快照为 null。其余情况不带这个字段 */
   trend?: UgcTrend | null;
-  label: null | { format: string; hook: string; hook_zh: string; theme: string; replicable: boolean; replicate_how: string; risk: string; fit_platforms: string[]; summary_zh: string; labeled_at: string };
+  /** 转发过这条的对标账号（小写账号名）；没有为空数组 */
+  reposted_by: string[];
+  /** relevant：和 MeDo 营销相关（false = 判为无关，列表与增量默认不给，见 offtopic 参数） */
+  label: null | { relevant: boolean; format: string; hook: string; hook_zh: string; theme: string; replicable: boolean; replicate_how: string; risk: string; fit_platforms: string[]; summary_zh: string; labeled_at: string };
 };
+/** 列表怎么处理判为无关的爆款：hide 不给（默认）、include 一起给、only 只给无关的（抽查误杀用）。 */
+export const UGC_OFFTOPIC = ['hide', 'include', 'only'] as const;
+export type UgcOfftopic = (typeof UGC_OFFTOPIC)[number];
 export type UgcSnapshotView = { at: string; age_hours: number; metrics: Record<string, number> };
 /** 单条详情：字段白名单，不返回平台原始 JSON（里面可能有作者的邮箱、电话、外链等联系方式）；媒体只给图片 / 视频 / 封面链接。 */
 export type UgcItemDetailView = UgcItemView & { snapshots: UgcSnapshotView[]; media: string[] };

@@ -39,6 +39,8 @@ export const THEME_MUTE_COOLDOWN_DAYS = 30;
 const s = (n: number) => z.string().catch('').transform((x) => x.slice(0, n));
 const UgcLabelItemSchema = z.object({
   id: z.string(),
+  // 没给或给错按相关算：拿不准时宁可留着让人看到，也不悄悄藏掉
+  relevant: z.boolean().catch(true),
   format: z.string().catch('其他').transform((x) => ((UGC_FORMATS as readonly string[]).includes(x) ? x : '其他')),
   hook: s(200), hook_zh: s(80), theme: s(60).transform((x) => x.toLowerCase().trim()),
   replicable: z.boolean().catch(false), replicate_how: s(200),
@@ -48,7 +50,7 @@ const UgcLabelItemSchema = z.object({
 });
 type UgcLabelItem = z.infer<typeof UgcLabelItemSchema>;
 /** 坏掉的一条（不是对象、没有 id）换成空 id 的占位，后面按 id 对不上丢掉；同一批其余的照收，不会因为一条坏了整批作废。 */
-const BROKEN_ITEM: UgcLabelItem = { id: '', format: '其他', hook: '', hook_zh: '', theme: '', replicable: false, replicate_how: '', risk: 'none', fit_platforms: [], summary_zh: '' };
+const BROKEN_ITEM: UgcLabelItem = { id: '', relevant: true, format: '其他', hook: '', hook_zh: '', theme: '', replicable: false, replicate_how: '', risk: 'none', fit_platforms: [], summary_zh: '' };
 export const UgcLabelSchema = z.object({
   items: z.array(UgcLabelItemSchema.catch(BROKEN_ITEM)).catch([]).transform((xs) => xs.filter((x) => x.id)),
 });
@@ -83,10 +85,13 @@ export class UgcCurateService {
     return { hits: selectHits(rows.map((r) => ({ key: `${r.platform}:${r.external_id}`, platform: r.platform, engagement: r.engagement, baseline: r.baseline }))), rows };
   }
 
-  /** 待打标：算爆款了、但还没打营销标签（或是旧版提示词打的），互动高的在前。 */
+  /**
+   * 待打标：算爆款了、但还没打营销标签，或者标签是旧版提示词打的，互动高的在前。
+   * 打过标的不管现在还在不在前 30% 都按新版重打：榜单按「有标签」显示，掉出前 30% 的旧标签不重打就一直按旧口径（比如没判相关性）出现。
+   */
   async pending() {
     const { hits, rows } = await this.hits();
-    return { hits, todo: rows.filter((r) => hits.has(`${r.platform}:${r.external_id}`) && r.prompt_version !== PROMPT_FILES.ugc_label).sort((a, b) => b.engagement - a.engagement) };
+    return { hits, todo: rows.filter((r) => (hits.has(`${r.platform}:${r.external_id}`) || r.labeled) && r.prompt_version !== PROMPT_FILES.ugc_label).sort((a, b) => b.engagement - a.engagement) };
   }
 
   /**
@@ -111,7 +116,7 @@ export class UgcCurateService {
         const out = r.value.items.filter(firstOf(want)).map((x) => {
           const [platform, ...rest] = x.id.split(':');
           const { id: _id, ...fields } = x;
-          return { platform, external_id: rest.join(':'), ...fields, replicable: x.replicable ? 1 : 0, model: r.usage.model, prompt_version: version };
+          return { platform, external_id: rest.join(':'), ...fields, relevant: x.relevant ? 1 : 0, replicable: x.replicable ? 1 : 0, model: r.usage.model, prompt_version: version };
         });
         if (!out.length) throw new Error(`第 ${batches + 1} 批 ${want.size} 条的返回一条都对不上（已打 ${done} 条），本轮停止`);
         missed += want.size - out.length;
@@ -243,7 +248,7 @@ export class UgcCurateService {
     const themeSrc = strat.sources.filter((x) => x.dataset === 'marketing_ugc' && x.type === 'ugc_search');
     const hitBySrc = new Map((await this.ugc.db.query<{ source_id: string; n: number }>(`
       SELECT i.source_id AS source_id, count() AS n FROM (SELECT source_id, platform, external_id FROM ${d}.ugc_items FINAL WHERE fetched_at >= now() - INTERVAL ${UGC_THEME_IDLE_DAYS} DAY AND source_id != '') AS i
-      INNER JOIN (SELECT DISTINCT platform, external_id FROM ${d}.ugc_labels) AS l ON l.platform = i.platform AND l.external_id = i.external_id GROUP BY source_id`)).map((r) => [String(r.source_id), Number(r.n)]));
+      INNER JOIN ${this.ugc.hitKeysSql()} AS l ON l.platform = i.platform AND l.external_id = i.external_id GROUP BY source_id`)).map((r) => [String(r.source_id), Number(r.n)]));
     // 「跑满 14 天」按这个源第一次真正采集（usage 里最早一行）算，不按 added_at：出厂源的 added_at 是写死的日期，上线晚于它时会还没攒数据就被停。
     // 试抓（sample）与评测（eval）不算采集：加源前试抓过一次，不能让它提前开始计时
     const firstRun = new Map((await this.ugc.db.query<{ source_id: string; first: string }>(`
@@ -263,7 +268,7 @@ export class UgcCurateService {
 
     const proposed = await this.store.getState<Record<string, string>>('ugc_proposed', 'themes', {});
     const covered = themeSrc.map((x) => String(x.params.query ?? '').toLowerCase());
-    const top = await this.ugc.db.query<{ theme: string; n: number }>(`SELECT theme, count() AS n FROM ${this.ugc.labelsSql()} AS l WHERE theme != '' AND labeled_last >= now() - INTERVAL 7 DAY GROUP BY theme HAVING n >= ${THEME_PROPOSE_MIN} ORDER BY n DESC LIMIT 20`);
+    const top = await this.ugc.db.query<{ theme: string; n: number }>(`SELECT theme, count() AS n FROM ${this.ugc.labelsSql()} AS l WHERE theme != '' AND relevant = 1 AND labeled_last >= now() - INTERVAL 7 DAY GROUP BY theme HAVING n >= ${THEME_PROPOSE_MIN} ORDER BY n DESC LIMIT 20`);
     let n = 0;
     for (const t of top) {
       const theme = String(t.theme);
@@ -282,7 +287,7 @@ export class UgcCurateService {
     return { idle_disabled: idle.map((x) => x.id), proposals: n };
   }
 
-  /** 每日精选：近 48 小时发布、打过营销标签的爆款按 UGC 分排序，每个平台、每个作者有上限，取前 20 条，按北京时间的日期存档。 */
+  /** 每日精选：近 48 小时发布的爆款（打过营销标签、判为相关）按 UGC 分排序，每个平台、每个作者有上限，取前 20 条，按北京时间的日期存档。 */
   /** 这一刻对应的精选日期（北京日期）已经出过精选就返回它，没出过返回 null（出过但 0 条也算出过）。 */
   async picksBuilt(now = new Date()): Promise<string | null> {
     const day = picksDay(now);
@@ -292,7 +297,7 @@ export class UgcCurateService {
   async picks(now = new Date()): Promise<Record<string, unknown>> {
     const day = picksDay(now);
     const d = this.ugc.d;
-    const rows = (await this.ugc.recent(3, `AND published_at >= now() - INTERVAL ${PICKS_WINDOW_HOURS} HOUR`)).filter((r) => r.labeled);
+    const rows = (await this.ugc.recent(3, `AND published_at >= now() - INTERVAL ${PICKS_WINDOW_HOURS} HOUR`)).filter((r) => r.hit);
     if (!rows.length) { await this.ugc.savePicks(day, []); return { day, picks: 0 }; }
     const snaps = await this.ugc.db.query<{ platform: string; external_id: string; ats: string[]; ms: Record<string, number>[] }>(`
       SELECT platform, external_id, groupArray(taken_at) AS ats, groupArray(metrics) AS ms FROM (SELECT * FROM ${d}.ugc_snapshots WHERE taken_at >= now() - INTERVAL 4 DAY ORDER BY taken_at) GROUP BY platform, external_id`);
@@ -316,11 +321,11 @@ export class UgcCurateService {
   }
 }
 
-/** 近 30 天打过营销标签（即爆款）的内容按作者聚合：命中次数、最佳一条的互动量、最近一次命中、是否经引用溯源发现。 */
-export function hitAuthors(rows: { platform: string; author: string; author_id: string; author_name: string; author_followers: number; published_at: string; discovery: string; engagement: number; labeled: boolean }[]) {
+/** 近 30 天的爆款（打过营销标签、判为相关）按作者聚合：命中次数、最佳一条的互动量、最近一次命中、是否经引用溯源发现。 */
+export function hitAuthors(rows: { platform: string; author: string; author_id: string; author_name: string; author_followers: number; published_at: string; discovery: string; engagement: number; hit: boolean }[]) {
   const m = new Map<string, { platform: string; author: string; author_id: string; author_name: string; followers: number; hits: number; best: number; last_hit: string; via_quote: number }>();
   for (const r of rows) {
-    if (!r.labeled || !r.author) continue;
+    if (!r.hit || !r.author) continue;
     const k = `${r.platform}:${r.author}`;
     const a = m.get(k) ?? { platform: r.platform, author: r.author, author_id: r.author_id, author_name: r.author_name, followers: 0, hits: 0, best: 0, last_hit: '', via_quote: 0 };
     a.hits++; a.best = Math.max(a.best, r.engagement); a.followers = Math.max(a.followers, r.author_followers);

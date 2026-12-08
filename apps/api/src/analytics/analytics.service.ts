@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import type { Overview, QualityDrift, QualityWindow, SourceStat } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { chDateTime, esc } from '../common/util';
+import { ugcHitKeysSql } from '../marketing/ugc.store';
 
 export type Range = { start: Date; end: Date };
 export type MentionFilter = {
@@ -151,10 +152,10 @@ export class AnalyticsService {
     const l = await this.db.query<Row>(`SELECT m.source_id AS source_id, count() AS labeled, countIf(v.relevant = 1) AS relevant, countIf(v.useful = 1) AS useful
       FROM ${d}.mentions AS m INNER JOIN ${this.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
       WHERE m.fetched_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY source_id`);
-    // 营销源：入库的都算「判过」（发现阶段已按热度门槛筛过），进了爆款（打了营销标签）的算「有用」—— 预算分配按「每条爆款的成本」给营销源排序
+    // 营销源：入库的都算「判过」（发现阶段已按热度门槛筛过），进了爆款（打了营销标签、判为相关）的算「有用」—— 预算分配按「每条爆款的成本」给营销源排序
     const g = await this.db.query<Row>(`SELECT i.sid AS source_id, count() AS labeled, countIf(l.external_id != '') AS useful
       FROM (SELECT platform, external_id, any(source_id) AS sid FROM ${d}.ugc_items WHERE fetched_at >= now() - INTERVAL ${Math.trunc(days)} DAY AND source_id != '' GROUP BY platform, external_id) AS i
-      LEFT JOIN (SELECT DISTINCT platform, external_id FROM ${d}.ugc_labels) AS l ON l.platform = i.platform AND l.external_id = i.external_id
+      LEFT JOIN ${ugcHitKeysSql(d)} AS l ON l.platform = i.platform AND l.external_id = i.external_id
       GROUP BY source_id SETTINGS join_use_nulls = 0`);
     // 机会帖源：模型判过的算「判过」，判成合格（且不是疑似托帖）的算「有用」—— 预算分配器按每条有用的花费给这些源降频、停抓，试采版块转不转正由负责人定
     const o = await this.db.query<Row>(`SELECT i.source_id AS source_id, count() AS labeled, countIf(l.qualified = 1 AND l.suspected_planted = 0) AS useful

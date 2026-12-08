@@ -1,6 +1,6 @@
 // /v1 的 OpenAPI 3.1 描述与文档页。文档页由同一份描述在服务端渲染成静态 HTML，不加载任何外部脚本。
 // 新增或修改 /v1 接口时同步改这里；测试会核对控制器里的每个路由都在描述里。
-import { API_ANON_RATE_PER_MIN, API_DEFAULT_RATE_PER_MIN, API_DEFAULT_SQL_PER_MIN, API_PAGE_MAX, API_SQL_MAX_ROWS, API_SQL_TIMEOUT_S, CREATOR_STATUS, DATASETS, OPP_REQUESTERS, OPP_SCENARIOS, REPLY_POLICIES, SIGNAL_TYPES, TRACKS, UGC_DISCOVERY, UGC_FORMATS, UGC_PLATFORMS, UGC_RISKS } from '@medo-radar/shared';
+import { API_ANON_RATE_PER_MIN, API_DEFAULT_RATE_PER_MIN, API_DEFAULT_SQL_PER_MIN, API_PAGE_MAX, API_SQL_MAX_ROWS, API_SQL_TIMEOUT_S, CREATOR_STATUS, DATASETS, OPP_REQUESTERS, OPP_SCENARIOS, REPLY_POLICIES, SIGNAL_TYPES, TRACKS, UGC_DISCOVERY, UGC_FORMATS, UGC_OFFTOPIC, UGC_PLATFORMS, UGC_RISKS } from '@medo-radar/shared';
 import { ROLES } from './params';
 
 type Param = { name: string; in: 'query' | 'path'; description: string; required?: boolean; schema: Record<string, unknown> };
@@ -53,15 +53,17 @@ const UGC_ITEM = {
     id: { type: 'string', description: '<platform>:<external_id>' }, dataset: { type: 'string', enum: ['marketing_ugc'] }, platform: en(UGC_PLATFORMS), external_id: { type: 'string' }, url: { type: 'string' },
     author: { type: 'string', description: '账号 handle' }, author_name: { type: 'string' }, author_followers: { type: 'integer', description: '抓取时的粉丝数，平台没给时为 0' },
     title: { type: 'string' }, text: { type: 'string', description: '完整原文（视频是描述或字幕摘要）' }, lang: { type: 'string' }, published_at: { type: 'string', format: 'date-time' },
-    discovery: { ...en(UGC_DISCOVERY), description: 'theme_search 主题搜索 / event_burst 领域事件 / quote_chain 引用链 / creator_track 对标账号' },
-    query: { type: 'string', description: '命中的搜索词或账号' }, source_id: { type: 'string' }, parent_id: { type: 'string', description: '引用链：被引用的原帖 id' },
+    discovery: { ...en(UGC_DISCOVERY), description: 'theme_search 主题搜索 / event_burst 领域事件 / quote_chain 引用链 / creator_track 对标账号 / creator_repost 对标账号转发的原帖（作者是原作者）' },
+    query: { type: 'string', description: '命中的搜索词或账号；creator_repost 是第一个转发它的对标账号' }, source_id: { type: 'string' }, parent_id: { type: 'string', description: '引用链：被引用的原帖 id' },
     metrics: { type: 'object', description: 'likes / comments / reposts / quotes / shares / saves / bookmarks / views，各平台给多少有多少' },
     engagement: { type: 'number', description: '互动量：点赞 + 评论 + 收藏 + 2×(转发 + 引用 + 分享)；平台不给互动只给播放时取播放的 1%' },
     velocity: { type: 'number', description: '最近两次快照之间每小时新增互动，没有两次快照时为 0' },
     trend: { type: ['object', 'null'], description: '只在列表按 score / velocity 排序时返回：最近两次快照的互动量（与 velocity 同一口径），不足两次快照为 null', properties: {
       from: { type: 'object', properties: { at: { type: 'string', format: 'date-time' }, engagement: { type: 'number' } } }, to: { type: 'object', properties: { at: { type: 'string', format: 'date-time' }, engagement: { type: 'number' } } } } },
     score: { type: 'number', description: 'UGC 分：互动量级 + 互动率 + 超出作者基线的倍数 + 增速，越高越值得看（0～约 15）' }, fetched_at: { type: 'string', format: 'date-time' },
+    reposted_by: { type: 'array', items: { type: 'string' }, description: '转发过这条的对标账号（小写 handle），没有为空数组' },
     label: { type: ['object', 'null'], properties: {
+      relevant: { type: 'boolean', description: '和 MeDo 营销相关。false = 模型判为无关（政治社会新闻、个人生活、炒股炒币、娱乐八卦等），列表与增量默认不给' },
       format: en(UGC_FORMATS), hook: { type: 'string' }, hook_zh: { type: 'string' }, theme: { type: 'string', description: '英文小写主题短语，跨条聚合用' },
       replicable: { type: 'boolean', description: '能不能用 MeDo 一句话做出同款' }, replicate_how: { type: 'string' }, risk: en(UGC_RISKS), fit_platforms: { type: 'array', items: { type: 'string' } },
       summary_zh: { type: 'string' }, labeled_at: { type: 'string', format: 'date-time' } } },
@@ -140,19 +142,20 @@ op('get', '/v1/weekly/{doc_id}', { tag: '报告', summary: '一份周报（正�
 
 op('get', '/v1/marketing/items', {
   tag: '营销', summary: '营销爆款内容列表（完整原文）',
-  description: '默认只给爆款：同平台近 7 天互动前 30%，或超过作者基线 3 倍，这些条目打过营销标签。hits_only=false 时也给没进爆款的条目（label 为 null）。排序在服务端按 UGC 分算，用 next_cursor 翻页，最多翻到第 5000 条；要全量同步用 /v1/marketing/items/changes。',
+  description: '默认只给爆款：同平台近 7 天互动前 30%，或超过作者基线 3 倍，这些条目打过营销标签；模型判为和营销无关的默认不给（见 offtopic）。hits_only=false 时也给没进爆款的条目（label 为 null）。排序在服务端按 UGC 分算，用 next_cursor 翻页，最多翻到第 5000 条；要全量同步用 /v1/marketing/items/changes。',
   params: [q('platform', '平台', en(UGC_PLATFORMS)), q('discovery', '怎么发现的', en(UGC_DISCOVERY)), q('theme', '营销标签的主题短语（英文小写，精确匹配）'), q('author', '作者账号（handle，不分大小写，可带 @）'),
     q('q', '关键词，可重复，全部命中（在原文和标题里找）', { type: 'array', items: { type: 'string' } }), UGC_DAYS,
-    q('hits_only', '只要爆款（打过营销标签的）', { type: 'boolean', default: true }), q('replicable', '只要能 / 不能用 MeDo 做同款的', { type: 'boolean' }),
+    q('hits_only', '只要爆款（打过营销标签的）', { type: 'boolean', default: true }),
+    q('offtopic', '模型判为和营销无关的条目：hide 不给（hits_only=false 时也不给）/ include 一起给 / only 只给无关的（抽查用）', { ...en(UGC_OFFTOPIC), default: 'hide' }), q('replicable', '只要能 / 不能用 MeDo 做同款的', { type: 'boolean' }),
     q('min_score', 'UGC 分下限', { type: 'number', minimum: 0, maximum: 20 }), q('sort', '排序：score UGC 分 / engagement 互动量 / velocity 增速 / published 发布时间', { ...en(['score', 'engagement', 'velocity', 'published']), default: 'score' }),
     P.limit(50), q('cursor', '上一页的 next_cursor')],
   ok: list(ref('UgcItem'), { next_cursor: { type: ['string', 'null'] } }),
 });
 op('get', '/v1/marketing/items/changes', {
   tag: '营销', summary: '增量拉取：新进爆款或标签改过的条目',
-  description: '按营销标签写入时间排序，游标包含时间和主键，不漏不重。互动数的变化不进增量；要最新互动数看列表或单条。第一次可用 since（UTC 日期或时间）起步，之后只传 next_cursor。',
-  params: [q('cursor', '上次返回的 next_cursor'), q('since', '没有游标时从这个时间开始（UTC）'), P.limit(200)],
-  ok: list(ref('UgcItem'), { next_cursor: { type: ['string', 'null'] }, has_more: { type: 'boolean' } }),
+  description: '按营销标签写入时间排序，游标包含时间和主键，不漏不重。互动数的变化不进增量；要最新互动数看列表或单条。判为和营销无关的条目（label.relevant=false）默认不给正文，只在 removed 里列出键（含第一次打标就判为无关的；重判成无关的条目，已同步过的副本据此删掉），带 include_offtopic=true 才放进 data。第一次可用 since（UTC 日期或时间）起步，之后只传 next_cursor。',
+  params: [q('cursor', '上次返回的 next_cursor'), q('since', '没有游标时从这个时间开始（UTC）'), q('include_offtopic', '判为无关的也放进 data', { type: 'boolean', default: false }), P.limit(200)],
+  ok: list(ref('UgcItem'), { removed: { type: 'array', items: { type: 'object', properties: { platform: { type: 'string' }, external_id: { type: 'string' }, reason: { type: 'string', enum: ['offtopic'] } } } }, next_cursor: { type: ['string', 'null'] }, has_more: { type: 'boolean' } }),
 });
 op('get', '/v1/marketing/items/{platform}/{external_id}', { tag: '营销', summary: '一条营销内容：原文、标签、历次互动快照与媒体链接',
   description: '字段与列表相同（原文、标题、链接、作者公开名与粉丝数、互动数、标签），另加历次快照与媒体链接（图片、视频、封面）。不返回平台原始返回，不含邮箱、电话等联系方式。',
@@ -174,7 +177,7 @@ op('get', '/v1/marketing/ads', {
 });
 op('get', '/v1/marketing/picks', {
   tag: '营销', summary: '每日精选：北京时间每天 9 点选出的前 20 条',
-  description: '从近 48 小时发布、已进爆款的条目里按 UGC 分选，同平台最多 6 条、同作者最多 2 条。每天一份存档，days 是有精选的日期（最近 60 天）。',
+  description: '从近 48 小时发布、已进爆款（判为和营销相关）的条目里按 UGC 分选，同平台最多 6 条、同作者最多 2 条。每天一份存档，days 是有精选的日期（最近 60 天）。精选之后才判为无关的条目不再返回，rank 按剩下的重排。',
   params: [q('day', '北京时间日期 YYYY-MM-DD，不传取最近一天')],
   ok: { type: 'object', properties: { day: { type: ['string', 'null'] }, days: { type: 'array', items: { type: 'string' } }, data: { type: 'array', items: { type: 'object', properties: { day: { type: 'string' }, rank: { type: 'integer' }, reason: { type: 'string' }, item: ref('UgcItem') } } } } },
 });
