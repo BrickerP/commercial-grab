@@ -911,7 +911,7 @@ describe('采集、打标、对标账号与精选', () => {
     };
     try { await curate.label(); } finally { llm.handler = prev; }
     const lab = await db.query<{ id: string; relevant: number; pv: string }>(`SELECT external_id AS id, relevant, prompt_version AS pv FROM ${DB}.ugc_labels FINAL WHERE external_id IN ('off-1', 'on-1') ORDER BY id`);
-    expect(lab).toEqual([{ id: 'off-1', relevant: 0, pv: 'ugc_label_v2' }, { id: 'on-1', relevant: 1, pv: 'ugc_label_v2' }]);
+    expect(lab).toEqual([{ id: 'off-1', relevant: 0, pv: PROMPT_FILES.ugc_label }, { id: 'on-1', relevant: 1, pv: PROMPT_FILES.ugc_label }]);
     const ids = (r: { data: { external_id: string }[] }) => r.data.map((x) => x.external_id);
     const f = { days: 7, hitsOnly: true };
     expect(ids(await query.list(f, 'score', 500))).toContain('on-1');

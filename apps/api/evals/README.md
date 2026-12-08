@@ -7,7 +7,7 @@ pnpm --filter api cli eval labels enrich_v3     # 打标：相关 / 有用的 P�
 pnpm --filter api cli eval pairs consolidate_v3 --effort high # 去重（线上用 high 档）：每对话题单独送，看会不会并
 pnpm --filter api cli eval merge                # 去重复核（merge_check）：两个已成形的泛称话题该不该合
 pnpm --filter api cli eval frag                 # 线上碎片化：单条话题占比
-pnpm --filter api cli eval ugc ugc_label_v2 --fetch --provider magpie  # 营销标签：判为无关的 P·R·F1 与误杀率、能否做同款的 P·R·F1、版权风险与形式准确率
+pnpm --filter api cli eval ugc ugc_label_v3 --fetch --provider magpie  # 营销标签：判为无关的 P·R·F1 与误杀率、能否做同款的 P·R·F1、版权风险与形式准确率
 pnpm --filter api cli eval opps opp_judge_v2 --provider magpie [--posts <本地 JSON>]  # 机会帖：合格的 P·R·F1、场景准确率、疑似托帖的检出与误报
 ```
 
@@ -88,6 +88,18 @@ gpt-6.1-sol 判「相关」不差，判「有用」偏严、也偶有把噪音�
 | v2 定稿 · 第二遍 | 1.000 / 0.983 / 0.991 | 0 / 74 | 与 v1 相同 |
 
 初稿漏掉的是加密货币项目动态（Chainlink、Avalanche 的抗量子、Solana 年度盘点，模型当成科技新闻）、只挂了 #claude 标签的演唱会视频和 PS5 破解应用清单；定稿把加密货币与区块链、只挂话题标签、主机破解写进无关。定稿两遍仍漏的：赛车手的赛季感言（帖子里有 project 一词）、levelsio 转推的曼谷行程（提到去开会）。
+
+## 营销标签 ugc_label_v3（放宽相关性）
+
+2026-12-08 v2 上线、重打近 7 天爆款后，抽查隐藏的 176 条，约 10 条判错：浏览器小游戏和挑战玩小游戏的视频、做成互动网站的报告、品牌互动日历、独立游戏愿望单、部署体验、取关清理心得、MI6 谈 AI 危机热线、用 AI 打游戏 Boss、AI 圈一句话梗。这 10 条以「相关」加进黄金集（共 162 条，本地镜像库有正文的 142 条），同一批数据重评：
+
+| | 判为无关 精确率 / 召回 / F1 | 相关条目误杀 |
+| --- | --- | --- |
+| ugc_label_v2 | 0.892 / 1.000 / 0.943 | 7 / 84 |
+| v3 · 第一遍 | 0.983 / 0.983 / 0.983 | 1 / 84 |
+| v3 · 第二遍 | 1.000 / 1.000 / 1.000 | 0 / 84 |
+
+v3 把可玩、可交互的作品（不管是不是 AI 做的）、独立开发者自己发的进展、部署与建站工具体验、账号运营方法、谈 AI 的政策与安全、用 AI 玩游戏、AI 圈短梗写进相关，并改成判无关要有把握、拿不准算相关。第一遍漏的是 levelsio 的曼谷行程（v2 也漏过），误杀的是做成互动网站的欧盟官僚体系报告（内容本身是政治报告，可接受）。
 
 ## 机会帖判定 opp_judge_v1 的基线
 
