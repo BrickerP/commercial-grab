@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { SIGNAL_TYPES, isUgcPlatform } from '@medo-radar/shared';
 import { ChainError, GlasserService, runChain } from '../collectors/glasser';
 import { parseSinglePost, singleSteps } from '../marketing/normalize';
-import { UgcLabelSchema, packUgc, ugcLabelTokens } from '../marketing/ugc-curate.service';
+import { UgcLabelSchema, packUgc, ugcLabelTokens, usableLabel } from '../marketing/ugc-curate.service';
 import { OppJudgeSchema, oppJudgeTokens, packOpps } from '../opportunities/opp.service';
 import { OPP_SOURCES } from '../strategy/defaults';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
@@ -214,7 +214,7 @@ export class EvalService {
       const part = usable.slice(i, i + batch).map((g) => byId.get(g.id)!);
       const r = await this.llm.object(UgcLabelSchema, system, packUgc(part), { maxOutputTokens: ugcLabelTokens(part.length), task: `eval:${file}`, thinking: opts.effort ?? 'off', model: opts.model, provider: opts.provider });
       cost += r.usage.cost_usd; calls++;
-      for (const it of r.value.items) pred.set(it.id, { relevant: it.relevant, format: it.format, replicable: it.replicable, risk: it.risk, theme: it.theme, hook_zh: it.hook_zh });
+      for (const it of r.value.items.filter(usableLabel)) pred.set(it.id, { relevant: it.relevant, format: it.format, replicable: it.replicable, risk: it.risk, theme: it.theme, hook_zh: it.hook_zh });
     }
     const judged = usable.filter((g) => pred.has(g.id));
     const rel = (g: GoldUgc) => g.relevant !== false;

@@ -39,8 +39,8 @@ export const THEME_MUTE_COOLDOWN_DAYS = 30;
 const s = (n: number) => z.string().catch('').transform((x) => x.slice(0, n));
 const UgcLabelItemSchema = z.object({
   id: z.string(),
-  // 没给或给错按相关算：拿不准时宁可留着让人看到，也不悄悄藏掉
-  relevant: z.boolean().catch(true),
+  // 没给或给错的不收（见 usableLabel），下一轮重打；不默认成相关，否则坏掉的返回会把无关内容放回榜单
+  relevant: z.union([z.boolean(), z.enum(['true', 'false']).transform((v) => v === 'true')]).optional().catch(undefined),
   format: z.string().catch('其他').transform((x) => ((UGC_FORMATS as readonly string[]).includes(x) ? x : '其他')),
   hook: s(200), hook_zh: s(80), theme: s(60).transform((x) => x.toLowerCase().trim()),
   replicable: z.boolean().catch(false), replicate_how: s(200),
@@ -50,10 +50,15 @@ const UgcLabelItemSchema = z.object({
 });
 type UgcLabelItem = z.infer<typeof UgcLabelItemSchema>;
 /** 坏掉的一条（不是对象、没有 id）换成空 id 的占位，后面按 id 对不上丢掉；同一批其余的照收，不会因为一条坏了整批作废。 */
-const BROKEN_ITEM: UgcLabelItem = { id: '', relevant: true, format: '其他', hook: '', hook_zh: '', theme: '', replicable: false, replicate_how: '', risk: 'none', fit_platforms: [], summary_zh: '' };
+const BROKEN_ITEM: UgcLabelItem = { id: '', relevant: undefined, format: '其他', hook: '', hook_zh: '', theme: '', replicable: false, replicate_how: '', risk: 'none', fit_platforms: [], summary_zh: '' };
 export const UgcLabelSchema = z.object({
   items: z.array(UgcLabelItemSchema.catch(BROKEN_ITEM)).catch([]).transform((xs) => xs.filter((x) => x.id)),
 });
+/**
+ * 一条返回能不能用：要判了相关性，钩子、概括、主题至少有一项。模型偶尔整批只回 id 或字段名写错，
+ * 解析出来全是默认值（2026-12-08 线上一批 10 条坏了 9 条）；这种不写库，算漏打，下一轮再打。
+ */
+export const usableLabel = (x: UgcLabelItem): x is UgcLabelItem & { relevant: boolean } => x.relevant !== undefined && !!(x.hook_zh || x.summary_zh || x.theme);
 /** 营销打标每批先占的预算（模型兜底时每批约 $0.002）：和采集共用营销的日预算与月上限。 */
 export const UGC_LABEL_RESERVE_USD = 0.003;
 
@@ -91,11 +96,11 @@ export class UgcCurateService {
    */
   async pending() {
     const { hits, rows } = await this.hits();
-    return { hits, todo: rows.filter((r) => (hits.has(`${r.platform}:${r.external_id}`) || r.labeled) && r.prompt_version !== PROMPT_FILES.ugc_label).sort((a, b) => b.engagement - a.engagement) };
+    return { hits, todo: rows.filter((r) => (hits.has(`${r.platform}:${r.external_id}`) || r.labeled) && (r.prompt_version !== PROMPT_FILES.ugc_label || r.empty_label)).sort((a, b) => b.engagement - a.engagement) };
   }
 
   /**
-   * 给还没打营销标签（或标签是旧版提示词打的）的爆款打标。模型费记在 marketing_ugc（任务种类属于营销），
+   * 给还没打营销标签（或标签是旧版提示词打的、或是解析出来什么都没有的空标签）的爆款打标。模型费记在 marketing_ugc（任务种类属于营销），
    * 每批先向营销花费闸门占额度，到了日预算或月上限就停、输出写明原因。
    * 一批的返回一条都对不上（id 全错、或整批解析不出来）就抛错：任务记失败、这一轮停下，不带着坏掉的提示词或模型把整轮跑空。
    */
@@ -113,7 +118,7 @@ export class UgcCurateService {
         const r = await this.llm.object(UgcLabelSchema, system, packUgc(items), { maxOutputTokens: ugcLabelTokens(batch.length), task: 'ugc_label', thinking: 'off' });
         if (r.usage.cost_usd === 0) held.pop()?.();   // 没花钱就马上放占位，见 OppService.judge
         const want = new Set(batch.map((b) => `${b.platform}:${b.external_id}`));
-        const out = r.value.items.filter(firstOf(want)).map((x) => {
+        const out = r.value.items.filter(usableLabel).filter(firstOf(want)).map((x) => {
           const [platform, ...rest] = x.id.split(':');
           const { id: _id, ...fields } = x;
           return { platform, external_id: rest.join(':'), ...fields, relevant: x.relevant ? 1 : 0, replicable: x.replicable ? 1 : 0, model: r.usage.model, prompt_version: version };

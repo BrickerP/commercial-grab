@@ -10,7 +10,7 @@ import { MarketingController } from '../src/marketing/marketing.controller';
 import { cleanTikTokUrl, creatorSteps, mediaUrlsOf, parseAds, parseList, parseSingle, pickOriginal, repostSnippet, retweetOf, searchSteps, xPhrase } from '../src/marketing/normalize';
 import { ADS_STALE_DAYS, BudgetStop, CREATOR_PROFILE_DAYS, REPOST_MAX, REPOST_MIN_LIKES, UgcCollectService, keepFresh, snapshotDue, burstTerm } from '../src/marketing/ugc-collect.service';
 import { dueToday } from '../src/sources/source-rules';
-import { UgcCurateService, UgcLabelSchema, hitAuthors } from '../src/marketing/ugc-curate.service';
+import { UgcCurateService, UgcLabelSchema, hitAuthors, usableLabel } from '../src/marketing/ugc-curate.service';
 import { UgcQueryService, adActive, offtopicWhere, trendOf } from '../src/marketing/ugc-query.service';
 import { ReviewService, isProductIntelProposal } from '../src/review/review.service';
 import { UgcStore } from '../src/marketing/ugc.store';
@@ -265,8 +265,8 @@ describe('采集、打标、对标账号与精选', () => {
     if (!system.includes('选题分析员')) return { items: [] };
     const items = JSON.parse(user) as { id: string }[];
     if (llmMode === 'bad-ids') return { items: items.map((it) => ({ id: `${it.id}-x`, format: '小游戏' })) };
-    if (llmMode === 'partial') return { items: ['oops', { format: '小游戏' }, ...items.map((it) => ({ id: it.id, format: '小游戏', replicable: true }))] };
-    return { items: items.map((it) => ({ id: it.id, format: '小游戏', hook: 'hook', hook_zh: '钩子', theme: 'Physics Toy', replicable: true, replicate_how: '做成可玩的网页', risk: 'none', fit_platforms: ['tiktok', 'bogus'], summary_zh: '摘要' })) };
+    if (llmMode === 'partial') return { items: ['oops', { format: '小游戏' }, ...items.map((it) => ({ id: it.id, relevant: true, format: '小游戏', hook_zh: '钩子', replicable: true }))] };
+    return { items: items.map((it) => ({ id: it.id, relevant: true, format: '小游戏', hook: 'hook', hook_zh: '钩子', theme: 'Physics Toy', replicable: true, replicate_how: '做成可玩的网页', risk: 'none', fit_platforms: ['tiktok', 'bogus'], summary_zh: '摘要' })) };
   });
 
   beforeAll(async () => {
@@ -963,5 +963,28 @@ describe('采集、打标、对标账号与精选', () => {
     const { hits, todo } = await curate.pending();
     expect(hits.has('x:faded-1')).toBe(false);
     expect(todo.map((r) => r.external_id)).toContain('faded-1');
+  });
+
+  test('模型返回的空标签不收、算漏打：没判相关性或只回了 id 的不默认成相关；库里已有的空标签下一轮重打', async () => {
+    const [onlyId, strFalse, noRel, ok] = UgcLabelSchema.parse({ items: [{ id: 'x:a' }, { id: 'x:b', relevant: 'false', hook_zh: '政治新闻' }, { id: 'x:c', hook_zh: '没判相关性' }, { id: 'x:d', relevant: true, theme: 'ai game' }] }).items;
+    expect([onlyId, strFalse, noRel, ok].map(usableLabel)).toEqual([false, true, false, true]);
+    expect(strFalse.relevant).toBe(false);
+
+    const fresh = parseList('x', anyapi({ items: [xTweet('emp-1', 'empt1', 95000, ago(2, now.getTime()), { text: 'RT @nicksortor: politics' }), xTweet('emp-2', 'empt2', 94000, ago(2, now.getTime()), { text: 'my browser game' })] }));
+    await ugc.saveItems(fresh, { source_id: 'ugc_search-x-vibe-coding', discovery: 'theme_search', query: 'q', run: 't' }, now);
+    const prev = llm.handler;
+    llm.handler = (_system, user) => ({ items: (JSON.parse(user) as { id: string }[]).map((it) => (it.id === 'x:emp-1' ? { id: it.id } : { id: it.id, relevant: true, format: '小游戏', hook_zh: '钩子', theme: 'browser game' })) });
+    try {
+      const r = await curate.label();
+      expect(Number(r.missed)).toBeGreaterThanOrEqual(1);
+    } finally { llm.handler = prev; }
+    const lab = await db.query<{ id: string }>(`SELECT external_id AS id FROM ${DB}.ugc_labels FINAL WHERE external_id IN ('emp-1', 'emp-2') ORDER BY id`);
+    expect(lab.map((x) => x.id)).toEqual(['emp-2']);
+
+    // 改版前写进库的空标签（当前版本、钩子概括主题都空）照样排进待打
+    await ugc.upsertLabels([{ platform: 'x', external_id: 'emp-1', relevant: 1, format: '其他', theme: '', replicable: 0, risk: 'none', fit_platforms: [], model: 'fake', prompt_version: PROMPT_FILES.ugc_label }]);
+    const { todo } = await curate.pending();
+    expect(todo.map((r) => r.external_id)).toContain('emp-1');
+    expect(todo.map((r) => r.external_id)).not.toContain('emp-2');
   });
 });

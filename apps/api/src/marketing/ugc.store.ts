@@ -115,11 +115,12 @@ export class UgcStore {
    * 近 days 天发布的内容与它们的最新互动数、作者基线、有没有营销标签：算爆款、挑送标、选每日精选都从这里取。
    */
   /** labeled：打过营销标签（不管相关不相关，送标看它）；hit：算爆款（打过标签且判为相关）。 */
-  async recent(days: number, extraWhere = ''): Promise<{ platform: string; external_id: string; author: string; author_id: string; author_name: string; author_followers: number; published_at: string; discovery: string; metrics: Record<string, number>; engagement: number; baseline: number; labeled: boolean; hit: boolean; prompt_version: string; snaps: number }[]> {
+  async recent(days: number, extraWhere = ''): Promise<{ platform: string; external_id: string; author: string; author_id: string; author_name: string; author_followers: number; published_at: string; discovery: string; metrics: Record<string, number>; engagement: number; baseline: number; labeled: boolean; hit: boolean; prompt_version: string; empty_label: boolean; snaps: number }[]> {
     const d = this.d;
     const rows = await this.db.query<Row>(`
       SELECT i.platform AS platform, i.external_id AS external_id, i.author AS author, i.author_id AS author_id, i.author_name AS author_name, i.author_followers AS author_followers, i.published_at AS published_at, i.discovery AS discovery,
-             s.m AS m, s.snaps AS snaps, c.baseline AS baseline, l.prompt_version AS pv, l.external_id != '' AS labeled, l.relevant AS rel
+             s.m AS m, s.snaps AS snaps, c.baseline AS baseline, l.prompt_version AS pv, l.external_id != '' AS labeled, l.relevant AS rel,
+             (l.hook_zh = '' AND l.summary_zh = '' AND l.theme = '') AS empty
       FROM (SELECT platform, external_id, author, author_id, author_name, author_followers, published_at, discovery FROM ${d}.ugc_items FINAL WHERE published_at >= now() - INTERVAL ${Math.trunc(days)} DAY ${extraWhere}) AS i
       LEFT JOIN ${this.latestSql()} AS s ON s.platform = i.platform AND s.external_id = i.external_id
       LEFT JOIN (SELECT platform, handle, argMax(baseline, updated_at) AS baseline FROM ${d}.creators GROUP BY platform, handle) AS c ON c.platform = i.platform AND c.handle = i.author
@@ -128,7 +129,7 @@ export class UgcStore {
     return rows.map((r) => {
       const metrics = metricsOf(r.m);
       return { platform: String(r.platform), external_id: String(r.external_id), author: String(r.author), author_id: String(r.author_id), author_name: String(r.author_name), author_followers: Number(r.author_followers) || 0, published_at: isoOf(r.published_at),
-        discovery: String(r.discovery), metrics, engagement: effectiveEngagement(metrics), baseline: Number(r.baseline) || 0, labeled: Number(r.labeled) === 1, hit: Number(r.labeled) === 1 && Number(r.rel) === 1, prompt_version: String(r.pv ?? ''), snaps: Number(r.snaps) || 0 };
+        discovery: String(r.discovery), metrics, engagement: effectiveEngagement(metrics), baseline: Number(r.baseline) || 0, labeled: Number(r.labeled) === 1, hit: Number(r.labeled) === 1 && Number(r.rel) === 1, prompt_version: String(r.pv ?? ''), empty_label: Number(r.labeled) === 1 && Number(r.empty) === 1, snaps: Number(r.snaps) || 0 };
     });
   }
 
