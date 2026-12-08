@@ -75,6 +75,15 @@ export function creatorSteps(platform: UgcPlatform, h: string): Step[] {
   }
 }
 export const CREATOR_PLATFORMS: readonly UgcPlatform[] = UGC_CREATOR_PLATFORMS;
+/** 账号资料：X 的时间线不带粉丝数，另查一次资料。其他平台的时间线自带作者资料，不用 */
+export function profileSteps(platform: UgcPlatform, h: string): Step[] {
+  return platform === 'x' ? [{ provider: 'anyapi', endpoint: '/twitter.profile', input: { handle: h } }] : [];
+}
+export function parseProfile(output: unknown): { author_id: string; display_name: string; followers: number } | null {
+  const d = unwrap(output) as Record<string, unknown> | null;
+  if (!d || typeof d !== 'object' || !('followers' in d)) return null;
+  return { author_id: str(d.id), display_name: str(d.displayName ?? d.name), followers: num(d.followers) };
+}
 /** 引用溯源：谁引用了这条推文 */
 export const quoteSteps = (tweetId: string): Step[] => [{ provider: 'anyapi', endpoint: '/twitter.search', input: { query: `quoted_tweet_id:${tweetId}`, queryType: 'Latest', limit: 20 } }];
 /** 竞品广告：Meta 必须按主页 id 查（按公司名会撞同名品牌），Google 按域名查。 */

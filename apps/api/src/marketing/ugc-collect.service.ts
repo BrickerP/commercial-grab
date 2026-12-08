@@ -11,13 +11,15 @@ import { SourceStateService } from '../sources/source-state.service';
 import { dueToday } from '../sources/source-rules';
 import { AMBIGUOUS_NAMES } from '../strategy/defaults';
 import { StrategyService } from '../strategy/strategy.service';
-import { CREATOR_PLATFORMS, SNAPSHOT_PLATFORMS, adSteps, creatorSteps, parseAds, parseList, parseSingle, quoteSteps, searchSteps, singleSteps, type UgcPost } from './normalize';
+import { CREATOR_PLATFORMS, SNAPSHOT_PLATFORMS, adSteps, creatorSteps, parseAds, parseList, parseProfile, parseSingle, profileSteps, quoteSteps, searchSteps, singleSteps, type UgcPost } from './normalize';
 import { UgcStore, isoOf } from './ugc.store';
 
 /** X 主题搜索默认的点赞门槛：低于它的不算起量。源上可用 params.min_faves 改 */
 export const X_MIN_FAVES = 200;
 /** 不能按热度排的平台，拿回来后本地按互动量筛的默认门槛（源上可用 params.min_engagement 改） */
 export const LOCAL_MIN_ENGAGEMENT: Partial<Record<UgcPlatform, number>> = { instagram: 300, threads: 50, linkedin: 50 };
+/** 对标账号资料（粉丝数）多少天刷新一次；还没有粉丝数的账号每轮都查。按账号错开到不同的日子 */
+export const CREATOR_PROFILE_DAYS = 7;
 /** 只收这么多天内发布的：再老的已经不是「正在起量」 */
 export const FRESH_DAYS = 7;
 /** 领域事件突击搜索：每轮最多几个产品，X 门槛 */
@@ -182,6 +184,12 @@ export class UgcCollectService {
           return [posts.length, fresh];
         });
         const baseline = medianOf(posts.slice(0, 20).map((p) => effectiveEngagement(p.metrics)));
+        // X 时间线不带粉丝数：没有粉丝数的每轮查，有的每 CREATOR_PROFILE_DAYS 天刷新一次。查不到不影响基线与入库
+        let prof = null as ReturnType<typeof parseProfile>;   // 在回调里赋值，避免被收窄成 null
+        if (profileSteps(platform, h).length && (!prev?.followers || dueToday(`${s.id}:profile`, CREATOR_PROFILE_DAYS, now))) {
+          try { await this.call(c, profileSteps(platform, h), `creator_profile_${platform}`, s.id, async (out) => { prof = parseProfile(out); return [0, 0]; }); }
+          catch (e) { if (e instanceof BudgetStop) throw e; }
+        }
         const any = posts[0];
         // 只更新基线与资料，不改状态：状态（含转为跟踪的时间 tracked_at）只由整理任务按策略里的源同步，
         // 否则人刚启用 / 批准的账号在这里被写成 tracked 却没有 tracked_at，当天就会按旧的时间被降频。
@@ -189,8 +197,8 @@ export class UgcCollectService {
         const cur = await this.ugc.creator(platform, h);
         await this.ugc.saveCreator({ platform, handle: h, baseline, baseline_at: now.toISOString(),
           // 第一次建档（多半是采集先于整理）时，抓回来没带的资料用名单里审过的兜底
-          ...(any || !cur ? { author_id: any?.author_id || cur?.author_id || '', display_name: any?.author_name || cur?.display_name || s.params.display || '',
-            followers: any?.followers || cur?.followers || Number(s.params.followers) || 0 } : {}),
+          ...(any || prof || !cur ? { author_id: prof?.author_id || any?.author_id || cur?.author_id || '', display_name: prof?.display_name || any?.author_name || cur?.display_name || s.params.display || '',
+            followers: prof?.followers || any?.followers || cur?.followers || Number(s.params.followers) || 0 } : {}),
           ...(cur ? {} : { origin: s.params.origin || 'seed', category: s.params.category || '', first_seen: now.toISOString() }) }, cur);
         res[s.id] = { got: posts.length, new: fresh, baseline };
       } catch (e) { res[s.id] = e instanceof BudgetStop ? `skipped: ${e.message}` : { error: (e as Error).message.slice(0, 200) }; if (e instanceof BudgetStop) break; }

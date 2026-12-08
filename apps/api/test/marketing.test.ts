@@ -8,7 +8,8 @@ import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { GlasserClient, GlasserService, type GlasserApi } from '../src/collectors/glasser';
 import { MarketingController } from '../src/marketing/marketing.controller';
 import { cleanTikTokUrl, creatorSteps, mediaUrlsOf, parseAds, parseList, parseSingle, searchSteps } from '../src/marketing/normalize';
-import { ADS_STALE_DAYS, BudgetStop, UgcCollectService, keepFresh, snapshotDue, burstTerm } from '../src/marketing/ugc-collect.service';
+import { ADS_STALE_DAYS, BudgetStop, CREATOR_PROFILE_DAYS, UgcCollectService, keepFresh, snapshotDue, burstTerm } from '../src/marketing/ugc-collect.service';
+import { dueToday } from '../src/sources/source-rules';
 import { UgcCurateService, UgcLabelSchema, hitAuthors } from '../src/marketing/ugc-curate.service';
 import { UgcQueryService, adActive, trendOf } from '../src/marketing/ugc-query.service';
 import { ReviewService, isProductIntelProposal } from '../src/review/review.service';
@@ -581,6 +582,28 @@ describe('采集、打标、对标账号与精选', () => {
     await collect.track(collect.newCtx(empty), batch.sources, now);
     expect(await ugc.creator('x', 'seedfirst')).toMatchObject({ display_name: '先采集', followers: 4321, category: 'vibe coding', origin: 'seed' });
     await ugc.saveCreator({ platform: 'x', handle: 'seedfirst', status: 'removed' }, await ugc.creator('x', 'seedfirst'));   // 不影响后面按候选算的用例
+  });
+
+  test('X 时间线不带粉丝数：没有粉丝数的账号另查资料，有了以后每 7 天按账号错开刷新一次', async () => {
+    const src = { ...(await strategy.sources('marketing_ugc', false)).find((x) => x.type === 'ugc_search')!, id: 'ugc_creator-x-profiled', type: 'ugc_creator' as const, params: { platform: 'x', handle: 'profiled', origin: 'seed' } };
+    const withProfile = () => new FakeGlasser((p, ep, input) => (ep === '/twitter.profile' ? anyapi({ id: '42', handle: 'Profiled', displayName: 'Pro File', followers: 8888 }) : handler(p, ep, input)), 0.001);
+    const profileCalls = (api: FakeGlasser) => api.calls.filter((c) => c.endpoint === '/twitter.profile').length;
+    const first = withProfile();
+    await collect.track(collect.newCtx(first), [src], now);
+    expect(profileCalls(first)).toBe(1);
+    expect(await ugc.creator('x', 'profiled')).toMatchObject({ followers: 8888, display_name: 'Pro File', author_id: '42' });
+    expect((await ugc.creator('x', 'profiled'))!.baseline).toBeGreaterThan(0);
+    // 有了粉丝数：不到刷新日不查，到了刷新日再查
+    const days = Array.from({ length: 7 }, (_, i) => new Date(now.getTime() + i * 24 * H));
+    const due = days.find((d) => dueToday(`${src.id}:profile`, CREATOR_PROFILE_DAYS, d))!, idle = days.find((d) => !dueToday(`${src.id}:profile`, CREATOR_PROFILE_DAYS, d))!;
+    const a = withProfile(); await collect.track(collect.newCtx(a), [src], idle); expect(profileCalls(a)).toBe(0);
+    const b = withProfile(); await collect.track(collect.newCtx(b), [src], due); expect(profileCalls(b)).toBe(1);
+    // 资料接口失败不影响基线与入库：时间线没带粉丝数时保留旧值（假时间线带了 5000，就用它）
+    const failing = new FakeGlasser((p, ep, input) => (ep === '/twitter.profile' ? { http: 500 } : ep === '/twitter.user_posts' ? anyapi({ items: [] }) : handler(p, ep, input)), 0.001);
+    const r = await collect.track(collect.newCtx(failing), [src], due);
+    expect(r.sources[src.id]).toMatchObject({ got: 0 });
+    expect((await ugc.creator('x', 'profiled'))!.followers).toBeGreaterThan(0);
+    await ugc.saveCreator({ platform: 'x', handle: 'profiled', status: 'removed' }, await ugc.creator('x', 'profiled'));
   });
 
   test('track 写回前重读这一行：抓取期间整理任务改了状态，不会被这一轮开头读的旧快照盖回去', async () => {

@@ -32,7 +32,7 @@ DDL 在 `apps/api/ddl/010_marketing_ugc.sql`，不写 `mentions`：同一条帖�
 - **主题搜索**（`theme_search`）：策略里每个 `ugc_search` 源是「一个平台 + 一个主题词」。X 用 `Latest` 加 `min_faves`（默认 `X_MIN_FAVES`，源参数 `min_faves` 可覆盖）并去掉回复与转推，`Top` 不是热度排序、不用；TikTok 按点赞排、只要 7 天内；YouTube 按热度、本周上传；Instagram、Threads、LinkedIn 只能按时间搜，入库前按互动量本地筛（`LOCAL_MIN_ENGAGEMENT`）。只收 7 天内发布的（`FRESH_DAYS`）。端点与备用链在 `searchSteps`。
 - **领域事件突击**（`event_burst`）：产品情报里近 72 小时官方或媒体发的「领域事件 / 产品动作」、赛道是 Agent 底层的产品（新模型发布落在这里），按产品名在 X 与 TikTok 上加搜，赶发布后 0～72 小时的爆款窗口；每轮最多 `BURST_MAX` 个产品，X 门槛 `BURST_MIN_FAVES`。不算 changelog 渠道的条目：那是版本流水，cua、supabase 这类产品每天好几条小版本，算进来会占满突击名额；真正的发布会有官方博客、官方账号或媒体报道。只在 changelog 里发布、没有任何博客或报道的新版本会漏掉，接受。
 - **引用链**（`quote_chain`）：近 24 小时发现、点赞过 `QUOTE_MIN_LIKES` 的 X 帖子，查谁引用了它（`quoted_tweet_id:`），每轮最多 `QUOTE_MAX` 条、每条 7 天内只查一次。引用帖入库，`parent_id` 指回原帖；引用者里反复出爆款的会进对标账号候选。
-- **对标账号**（`creator_track`）：跟踪中的账号每天抓一次最近一页，3 天内发布的新帖入库，顺手更新作者基线；降频的账号每 `CREATOR_SLOW_CADENCE_DAYS` 天抓一次。只支持能按账号抓时间线的平台（`UGC_CREATOR_PLATFORMS`：X、TikTok、YouTube）。
+- **对标账号**（`creator_track`）：跟踪中的账号每天抓一次最近一页，3 天内发布的新帖入库，顺手更新作者基线；降频的账号每 `CREATOR_SLOW_CADENCE_DAYS` 天抓一次。只支持能按账号抓时间线的平台（`UGC_CREATOR_PLATFORMS`：X、TikTok、YouTube）。X 的时间线只带显示名、不带粉丝数，另查一次账号资料（`/twitter.profile`，约 $0.0001/次）：还没有粉丝数的每轮查，有了以后每 `CREATOR_PROFILE_DAYS`（7）天按账号错开刷新；资料查不到不影响基线与入库。
 
 全程不用浏览器、不用任何个人账号的登录态。
 
@@ -88,7 +88,7 @@ DDL 在 `apps/api/ddl/010_marketing_ugc.sql`，不写 `mentions`：同一条帖�
 
 - 营销自己的日预算 `marketing_ugc_daily_usd`（出厂 1 美元）与月上限 `marketing_ugc_monthly_usd`（出厂 30 美元），只看营销自己的花费（`usage.dataset = marketing_ugc`，Glasser 与模型合计）。产品情报的月上限是 `monthly_cap_usd`（45 美元），两边各算各的：营销花多少都不停产品情报，产品情报到了上限也不停营销（`DATASET_MONTHLY_BUDGET_KEY`）。默认值在 `DEFAULT_BUDGET`。
 - 闸门在每次调用前检查（`UgcCollectService.reserve`，委托按数据集通用的 `PurseService`）：先在进程里占一份额度（`CALL_RESERVE_USD`，打标每批 `UGC_LABEL_RESERVE_USD`），再重查 `usage` 里营销当天与当月的实际花费、加上其他在途调用的占位，到了日预算或月上限就不放行，这一类后面的调用记成跳过；记完账才放掉占位：Glasser 调用记完 `usage` 就放，打标的占位要等任务结束把模型费写进 `usage` 后才放（`TaskContext.releaseAfterUsage`），这一批模型费是 0（订阅制模型）就马上放，免得一轮里占位越积越多把日预算白白占满。命令行任务与评测 `--fetch` 在另一个进程，只按已记账的花费判。采集、快照、候选基线、打标共用这一份，同时跑也不会都按同一个旧余额放行。营销没有「自家产品不限量」的源。每次调用记一行 `usage`（`dataset = marketing_ugc`、`source_id`、抓回与新入库条数），信源状态按它算每天新增量。
-- **估算**（2026-12-07 按实测单价，条数是估算）：出厂 47 个主题源，X 每页约 $0.0004、TikTok 约 $0.0005、其余平台约 $0.001～0.004，一轮约 $0.05，X 每天两轮，合计约 $0.07/天。快照每条约 $0.0005，按每天 300～500 条估约 $0.15～0.25/天（每轮最多 `SNAPSHOT_MAX` 条）。对标账号见上节，100～300 个约 $0.04～0.3/天。候选基线约 $0.03/天，广告每周一次约 $0.01。合计约 $0.3～0.7/天、$9～20/月，在 30 美元的月上限以内；日预算 1 美元留了突击搜索和起步阶段的余量。模型费用走 magpie 记 0，兜底时每批约 $0.002。
+- **估算**（2026-12-07 按实测单价，条数是估算）：出厂 47 个主题源，X 每页约 $0.0004、TikTok 约 $0.0005、其余平台约 $0.001～0.004，一轮约 $0.05，X 每天两轮，合计约 $0.07/天。快照每条约 $0.0005，按每天 300～500 条估约 $0.15～0.25/天（每轮最多 `SNAPSHOT_MAX` 条）。对标账号见上节，100～300 个约 $0.04～0.3/天（X 账号资料每 7 天刷新一次，171 个约 $0.003/天）。候选基线约 $0.03/天，广告每周一次约 $0.01。合计约 $0.3～0.7/天、$9～20/月，在 30 美元的月上限以内；日预算 1 美元留了突击搜索和起步阶段的余量。模型费用走 magpie 记 0，兜底时每批约 $0.002。
 
 ## 定时与任务
 
