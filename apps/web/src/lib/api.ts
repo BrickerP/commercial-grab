@@ -71,7 +71,7 @@ export const api = {
   // 营销爆款（marketing_ugc）：与 /v1/marketing 同口径，办公网可见
   ugcItems: (p: Record<string, unknown>) => call<{ data: UgcItemView[]; next_cursor: string | null }>(`/api/marketing/items?${qs(p)}`),
   ugcPicks: (day = '') => call<{ day: string | null; data: UgcPickView[]; days: string[] }>(`/api/marketing/picks?${qs({ day })}`),
-  ugcCreators: (p: Record<string, unknown> = {}) => call<{ data: CreatorWebView[]; counts: Record<string, number> }>(`/api/marketing/creators?${qs(p)}`),
+  ugcCreators: (p: Record<string, unknown> = {}) => call<{ data: CreatorWebView[]; counts: Record<string, number>; categories: Record<string, number> }>(`/api/marketing/creators?${qs(p)}`),
   ugcAds: (p: Record<string, unknown> = {}) => call<{ data: UgcAdView[]; advertisers: { advertiser: string; total: number }[] }>(`/api/marketing/ads?${qs(p)}`),
 };
 

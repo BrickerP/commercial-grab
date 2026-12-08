@@ -398,6 +398,41 @@ describe('采集、打标、对标账号与精选', () => {
     expect(r2).toMatchObject({ due: 0 });
   });
 
+  test('起步名单带审过的资料：第一次建档就有显示名和粉丝；按分类筛与各分类人数', async () => {
+    const [batch] = creatorBatches({ batch: '2026-12-creators-t', creators: [
+      { platform: 'x', handle: 'seedmaker', category: '中文 AI 博主', display_name: '种子作者', followers: 12345 },
+      { platform: 'x', handle: 'seedbare', category: '中文 AI 博主' },
+    ] });
+    expect(batch.sources[0].params).toMatchObject({ display: '种子作者', followers: '12345' });
+    expect(batch.sources[0].params).not.toHaveProperty('baseline');
+    expect(() => creatorBatches({ batch: 'b', creators: [{ platform: 'x', handle: 'n', category: 'none' }] })).toThrow();   // none 是保留值
+    await strategy.applyChanges(batch.sources.map((s) => ({ key: 'sources' as const, op: 'add' as const, id: s.id, value: s })), 'test', '起步名单');
+    mod.get(GlasserService).override = new FakeGlasser(handler, 0.001);
+    await curate.creators(now);
+    const rows = await ugc.creators();
+    expect(rows.find((c) => c.handle === 'seedmaker')).toMatchObject({ status: 'tracked', display_name: '种子作者', followers: 12345, baseline: 0, category: '中文 AI 博主' });
+    expect(rows.find((c) => c.handle === 'seedbare')).toMatchObject({ status: 'tracked', followers: 0, baseline: 0 });
+    // 分类筛选：原文匹配；none 是没有分类的；不传不筛
+    await ugc.saveCreator({ platform: 'x', handle: 'nocat_t', status: 'tracked', origin: 'discovered', first_seen: now.toISOString(), tracked_at: now.toISOString() });
+    const zh = await query.creators({ status: 'tracked', category: '中文 AI 博主' }, 100);
+    expect(zh.map((c) => c.handle).sort()).toEqual(['seedbare', 'seedmaker']);
+    expect(zh[0].handle).toBe('seedmaker');   // 粉丝多的在前
+    const none = await query.creators({ category: 'none' }, 500);
+    expect(none.map((c) => c.handle)).toContain('nocat_t');
+    expect(none.every((c) => c.category === '')).toBe(true);
+    expect(await query.creators({ category: '不存在的分类' }, 500)).toEqual([]);
+    const cats = await query.creatorCategories({ status: 'tracked' });
+    expect(cats['中文 AI 博主']).toBe(2);
+    expect(cats.none).toBeGreaterThanOrEqual(1);
+    expect(Object.values(cats).reduce((a, b) => a + b, 0)).toBe((await query.creators({ status: 'tracked' }, 500)).length);
+    // 收尾：停掉这两个源并同步，后面的状态机用例不受影响
+    await ugc.saveCreator({ platform: 'x', handle: 'nocat_t', status: 'removed' }, await ugc.creator('x', 'nocat_t'));
+    await strategy.applyChanges(batch.sources.map((s) => ({ key: 'sources' as const, op: 'update' as const, id: s.id, field: 'enabled', value: false })), 'test', '清理');
+    await curate.creators(now);
+    expect((await ugc.creators()).filter((c) => c.handle.startsWith('seed')).map((c) => c.status)).toEqual(['removed', 'removed']);
+    mod.get(GlasserService).override = undefined;
+  });
+
   test('对标账号：两次进爆款的作者进候选，算基线后提「开始跟踪」提案；批准后转跟踪，长期无爆款自动降频', async () => {
     // repeat 账号的两条（100、101）互动不高，手动打标模拟它们进了爆款
     await ugc.upsertLabels(['100', '101'].map((id) => ({ platform: 'x', external_id: id, format: '梗与段子', theme: 'meme', replicable: 0, risk: 'none', fit_platforms: ['x'], model: 'fake', prompt_version: 'ugc_label_v1' })));
@@ -538,6 +573,14 @@ describe('采集、打标、对标账号与精选', () => {
     await curate.creators(new Date(now.getTime() + 24 * H));
     expect((await ugc.creators()).find((c) => c.handle === 'oldie')!.status).toBe('tracked');
     mod.get(GlasserService).override = undefined;
+  });
+
+  test('采集先于整理给新账号建档：抓回空页时，显示名和粉丝用名单里审过的兜底', async () => {
+    const [batch] = creatorBatches({ batch: '2026-12-creators-t2', creators: [{ platform: 'x', handle: 'seedfirst', category: 'vibe coding', display_name: '先采集', followers: 4321 }] });
+    const empty = new FakeGlasser((p, ep, input) => (ep === '/twitter.user_posts' ? anyapi({ items: [] }) : handler(p, ep, input)), 0.001);
+    await collect.track(collect.newCtx(empty), batch.sources, now);
+    expect(await ugc.creator('x', 'seedfirst')).toMatchObject({ display_name: '先采集', followers: 4321, category: 'vibe coding', origin: 'seed' });
+    await ugc.saveCreator({ platform: 'x', handle: 'seedfirst', status: 'removed' }, await ugc.creator('x', 'seedfirst'));   // 不影响后面按候选算的用例
   });
 
   test('track 写回前重读这一行：抓取期间整理任务改了状态，不会被这一轮开头读的旧快照盖回去', async () => {

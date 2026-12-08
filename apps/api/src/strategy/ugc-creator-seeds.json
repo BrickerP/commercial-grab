@@ -5,1027 +5,1369 @@
       "platform": "x",
       "handle": "antonosika",
       "category": "竞品官号与竞品合作作者",
-      "note": "Lovable CEO"
+      "note": "Lovable CEO",
+      "display_name": "Anton Osika",
+      "followers": 86476
     },
     {
       "platform": "x",
       "handle": "figma",
       "category": "竞品官号与竞品合作作者",
-      "note": "Figma 官号（Figma Make）"
+      "note": "Figma 官号（Figma Make）",
+      "display_name": "Figma",
+      "followers": 581663
     },
     {
       "platform": "x",
       "handle": "FonsMans",
       "category": "竞品官号与竞品合作作者",
-      "note": "设计工作室，客户含 Lovable（竞品合作方）"
+      "note": "设计工作室，客户含 Lovable（竞品合作方）",
+      "display_name": "Fons Mans",
+      "followers": 230456
     },
     {
       "platform": "x",
       "handle": "Lovable",
       "category": "竞品官号与竞品合作作者",
-      "note": "Lovable 官号（应用生成头号竞品）"
+      "note": "Lovable 官号（应用生成头号竞品）",
+      "display_name": "Lovable",
+      "followers": 160294
     },
     {
       "platform": "x",
       "handle": "v0",
       "category": "竞品官号与竞品合作作者",
-      "note": "v0 官号"
+      "note": "v0 官号",
+      "display_name": "v0",
+      "followers": 116449
     },
     {
       "platform": "x",
       "handle": "amasad",
       "category": "竞品官号与竞品合作作者",
-      "note": "Replit CEO"
+      "note": "Replit CEO",
+      "display_name": "Amjad Masad",
+      "followers": 513714
     },
     {
       "platform": "x",
       "handle": "framer",
       "category": "竞品官号与竞品合作作者",
-      "note": "Framer 官号（建站 + 设计 Agent）"
+      "note": "Framer 官号（建站 + 设计 Agent）",
+      "display_name": "Framer",
+      "followers": 203589
     },
     {
       "platform": "x",
       "handle": "base44",
       "category": "竞品官号与竞品合作作者",
-      "note": "Base44 官号"
+      "note": "Base44 官号",
+      "display_name": "Base44",
+      "followers": 40231
     },
     {
       "platform": "x",
       "handle": "Replit",
       "category": "竞品官号与竞品合作作者",
-      "note": "Replit 官号"
+      "note": "Replit 官号",
+      "display_name": "Replit ⠕",
+      "followers": 241278
     },
     {
       "platform": "x",
       "handle": "boltdotnew",
       "category": "竞品官号与竞品合作作者",
-      "note": "Bolt 官号"
+      "note": "Bolt 官号",
+      "display_name": "bolt.new",
+      "followers": 122669
     },
     {
       "platform": "x",
       "handle": "emergentlabs",
       "category": "竞品官号与竞品合作作者",
-      "note": "Emergent 官号（应用生成竞品）"
+      "note": "Emergent 官号（应用生成竞品）",
+      "display_name": "Emergent",
+      "followers": 29210
     },
     {
       "platform": "x",
       "handle": "bubble",
       "category": "竞品官号与竞品合作作者",
-      "note": "Bubble 官号"
+      "note": "Bubble 官号",
+      "display_name": "Bubble",
+      "followers": 98686
     },
     {
       "platform": "x",
       "handle": "vibecodeapp",
       "category": "竞品官号与竞品合作作者",
-      "note": "Vibecode 官号（移动端应用生成）"
+      "note": "Vibecode 官号（移动端应用生成）",
+      "display_name": "Vibecode",
+      "followers": 72452
     },
     {
       "platform": "x",
       "handle": "rork",
       "category": "竞品官号与竞品合作作者",
-      "note": "Rork 官号（移动端应用生成竞品）"
+      "note": "Rork 官号（移动端应用生成竞品）",
+      "display_name": "Rork",
+      "followers": 59121
     },
     {
       "platform": "x",
       "handle": "avstorm",
       "category": "交互网页与小游戏作品",
-      "note": "设计师，常发小而精的交互细节，单帖互动高，形式可借"
+      "note": "设计师，常发小而精的交互细节，单帖互动高，形式可借",
+      "display_name": "Andreas Storm",
+      "followers": 203683
     },
     {
       "platform": "x",
       "handle": "AlexFinn",
       "category": "vibe coding / AI 做应用",
-      "note": "AI 创作者，工具性价比与教程帖起量快"
+      "note": "AI 创作者，工具性价比与教程帖起量快",
+      "display_name": "Alex Finn",
+      "followers": 489145
     },
     {
       "platform": "x",
       "handle": "ImCharcher",
       "category": "交互网页与小游戏作品",
-      "note": "独立游戏开发者，梗向小游戏爆款（有 IP 风险，只借形式）"
+      "note": "独立游戏开发者，梗向小游戏爆款（有 IP 风险，只借形式）",
+      "display_name": "Charcher",
+      "followers": 18844
     },
     {
       "platform": "x",
       "handle": "ryolu_",
       "category": "vibe coding / AI 做应用",
-      "note": "Cursor 设计负责人，常谈「人人能做软件」，叙事接近 MeDo"
+      "note": "Cursor 设计负责人，常谈「人人能做软件」，叙事接近 MeDo",
+      "display_name": "Ryo Lu",
+      "followers": 102302
     },
     {
       "platform": "x",
       "handle": "felixrieseberg",
       "category": "AI 工具与新模型上手",
-      "note": "用新模型一句话做作品测质量，正是 aha moment 选题"
+      "note": "用新模型一句话做作品测质量，正是 aha moment 选题",
+      "display_name": "Felix Rieseberg",
+      "followers": 131810
     },
     {
       "platform": "x",
       "handle": "MengTo",
       "category": "交互网页与小游戏作品",
-      "note": "3 天做出村庄建造小游戏的设计 + 代码创作者"
+      "note": "3 天做出村庄建造小游戏的设计 + 代码创作者",
+      "display_name": "Meng To",
+      "followers": 193985
     },
     {
       "platform": "x",
       "handle": "mckaywrigley",
       "category": "AI 工具与新模型上手",
-      "note": "AI 建造与教学，新模型上手内容互动稳定"
+      "note": "AI 建造与教学，新模型上手内容互动稳定",
+      "display_name": "Mckay Wrigley",
+      "followers": 230756
     },
     {
       "platform": "x",
       "handle": "alexalbert__",
       "category": "AI 工具与新模型上手",
-      "note": "每出新模型就用同一提示跑全部项目，对比形式可借"
+      "note": "每出新模型就用同一提示跑全部项目，对比形式可借",
+      "display_name": "Alex Albert",
+      "followers": 161666
     },
     {
       "platform": "x",
       "handle": "pontusab",
       "category": "vibe coding / AI 做应用",
-      "note": "产品构建者，常转发高互动作品"
+      "note": "产品构建者，常转发高互动作品",
+      "display_name": "Pontus Abrahamsson",
+      "followers": 35508
     },
     {
       "platform": "x",
       "handle": "Khazix0918",
       "category": "中文 AI 博主",
-      "note": "数字生命卡兹克，中文 AI 头部创作者"
+      "note": "数字生命卡兹克，中文 AI 头部创作者",
+      "display_name": "数字生命卡兹克",
+      "followers": 133315
     },
     {
       "platform": "x",
       "handle": "steipete",
       "category": "vibe coding / AI 做应用",
-      "note": "OpenClaw 作者，Agent 工具"
+      "note": "OpenClaw 作者，Agent 工具",
+      "display_name": "Peter Steinberger",
+      "followers": 621336
     },
     {
       "platform": "x",
       "handle": "hturan",
       "category": "交互网页与小游戏作品",
-      "note": "交互与生成艺术小作品（墨水屏生命模拟）"
+      "note": "交互与生成艺术小作品（墨水屏生命模拟）",
+      "display_name": "harley turan",
+      "followers": 15680
     },
     {
       "platform": "x",
       "handle": "Yuchenj_UW",
       "category": "AI 工具与新模型上手",
-      "note": "AI 梗与产品观察，梗帖起量快"
+      "note": "AI 梗与产品观察，梗帖起量快",
+      "display_name": "Yuchen Jin",
+      "followers": 309322
     },
     {
       "platform": "x",
       "handle": "gregisenberg",
       "category": "独立开发与增长",
-      "note": "每日创业点子与播客，选题和分发方式可借"
+      "note": "每日创业点子与播客，选题和分发方式可借",
+      "display_name": "GREG ISENBERG",
+      "followers": 791774
     },
     {
       "platform": "x",
       "handle": "kimmonismus",
       "category": "AI 工具与新模型上手",
-      "note": "AI 内容创作者，资讯与观点帖"
+      "note": "AI 内容创作者，资讯与观点帖",
+      "display_name": "Chubby♨️",
+      "followers": 166676
     },
     {
       "platform": "x",
       "handle": "kevin_t_ngo",
       "category": "交互网页与小游戏作品",
-      "note": "用新模型做动漫弹幕射击游戏的 aha 作品"
+      "note": "用新模型做动漫弹幕射击游戏的 aha 作品",
+      "display_name": "Kevin Ngo",
+      "followers": 32202
     },
     {
       "platform": "x",
       "handle": "gabriel1",
       "category": "AI 工具与新模型上手",
-      "note": "vibe coding 提示技巧，实用帖互动高"
+      "note": "vibe coding 提示技巧，实用帖互动高",
+      "display_name": "gabriel",
+      "followers": 135846
     },
     {
       "platform": "x",
       "handle": "Davidjpark96",
       "category": "独立开发与增长",
-      "note": "AI 产品增长经验帖"
+      "note": "AI 产品增长经验帖",
+      "display_name": "David Park",
+      "followers": 83700
     },
     {
       "platform": "x",
       "handle": "daniildesigns",
       "category": "交互网页与小游戏作品",
-      "note": "设计师业余做小游戏，作品形态可借"
+      "note": "设计师业余做小游戏，作品形态可借",
+      "display_name": "Daniil Ch.",
+      "followers": 2547
     },
     {
       "platform": "x",
       "handle": "dotey",
       "category": "中文 AI 博主",
-      "note": "宝玉，中文 AI 工程与翻译头部"
+      "note": "宝玉，中文 AI 工程与翻译头部",
+      "display_name": "宝玉",
+      "followers": 274266
     },
     {
       "platform": "x",
       "handle": "illscience",
       "category": "交互网页与小游戏作品",
-      "note": "交互设计实验（语义缩放），可玩演示"
+      "note": "交互设计实验（语义缩放），可玩演示",
+      "display_name": "Anish Acharya",
+      "followers": 36552
     },
     {
       "platform": "x",
       "handle": "theo",
       "category": "vibe coding / AI 做应用",
-      "note": "开发者 YouTuber，观点帖互动高"
+      "note": "开发者 YouTuber，观点帖互动高",
+      "display_name": "Theo - t3.gg",
+      "followers": 452031
     },
     {
       "platform": "x",
       "handle": "iconists",
       "category": "交互网页与小游戏作品",
-      "note": "图标动效工作室（Codex 图标动画）"
+      "note": "图标动效工作室（Codex 图标动画）",
+      "display_name": "Iconists",
+      "followers": 22260
     },
     {
       "platform": "x",
       "handle": "PJaccetturo",
       "category": "AI 工具与新模型上手",
-      "note": "AI 视频爆款创作者（自述 4 亿+ 播放）"
+      "note": "AI 视频爆款创作者（自述 4 亿+ 播放）",
+      "display_name": "PJ Ace",
+      "followers": 106711
     },
     {
       "platform": "x",
       "handle": "venturetwins",
       "category": "AI 工具与新模型上手",
-      "note": "a16z 合伙人，常转发 AI 创意作品，选题风向"
+      "note": "a16z 合伙人，常转发 AI 创意作品，选题风向",
+      "display_name": "Justine Moore",
+      "followers": 251195
     },
     {
       "platform": "x",
       "handle": "tom_doerr",
       "category": "AI 工具与新模型上手",
-      "note": "每日 GitHub 项目推荐，开源工具类内容"
+      "note": "每日 GitHub 项目推荐，开源工具类内容",
+      "display_name": "Tom Dörr",
+      "followers": 221331
     },
     {
       "platform": "x",
       "handle": "rowancheung",
       "category": "AI 工具与新模型上手",
-      "note": "AI 日报创作者，热点汇总形式"
+      "note": "AI 日报创作者，热点汇总形式",
+      "display_name": "Rowan Cheung",
+      "followers": 608152
     },
     {
       "platform": "x",
       "handle": "remixdesigner",
       "category": "中文 AI 博主",
-      "note": "独立产品设计师，中文独立开发视角"
+      "note": "独立产品设计师，中文独立开发视角",
+      "display_name": "Jimmy Cheung",
+      "followers": 10511
     },
     {
       "platform": "x",
       "handle": "covacut",
       "category": "AI 工具与新模型上手",
-      "note": "AI 视频创作者（50 万粉）"
+      "note": "AI 视频创作者（50 万粉）",
+      "display_name": "cova",
+      "followers": 18648
     },
     {
       "platform": "x",
       "handle": "MatthewBerman",
       "category": "AI 工具与新模型上手",
-      "note": "AI YouTuber，新模型实测"
+      "note": "AI YouTuber，新模型实测",
+      "display_name": "Matthew Berman",
+      "followers": 158668
     },
     {
       "platform": "x",
       "handle": "Saccc_c",
       "category": "交互网页与小游戏作品",
-      "note": "中文小游戏原创作者"
+      "note": "中文小游戏原创作者",
+      "display_name": "Sac",
+      "followers": 56823
     },
     {
       "platform": "x",
       "handle": "aimikoda",
       "category": "AI 工具与新模型上手",
-      "note": "创意技术人，提示词与作品分享"
+      "note": "创意技术人，提示词与作品分享",
+      "display_name": "Kōda",
+      "followers": 37574
     },
     {
       "platform": "x",
       "handle": "janm_uiux",
       "category": "交互网页与小游戏作品",
-      "note": "UI 设计技巧（Liquid Glass Skill）"
+      "note": "UI 设计技巧（Liquid Glass Skill）",
+      "display_name": "Jan Mraz",
+      "followers": 112373
     },
     {
       "platform": "x",
       "handle": "rileybrown",
       "category": "vibe coding / AI 做应用",
-      "note": "YouTuber，vibe coding 教程与工具对比"
+      "note": "YouTuber，vibe coding 教程与工具对比",
+      "display_name": "Riley Brown",
+      "followers": 272431
     },
     {
       "platform": "x",
       "handle": "EHuanglu",
       "category": "AI 工具与新模型上手",
-      "note": "AI 实用玩法与视频，热点跟进快"
+      "note": "AI 实用玩法与视频，热点跟进快",
+      "display_name": "el.cine",
+      "followers": 155949
     },
     {
       "platform": "x",
       "handle": "doganuraldesign",
       "category": "AI 工具与新模型上手",
-      "note": "xAI 创意大使，AI 视觉作品单帖互动高"
+      "note": "xAI 创意大使，AI 视觉作品单帖互动高",
+      "display_name": "Dogan Ural",
+      "followers": 217644
     },
     {
       "platform": "x",
       "handle": "_maxblade",
       "category": "交互网页与小游戏作品",
-      "note": "100% vibe coded 大逃杀游戏，直接对标"
+      "note": "100% vibe coded 大逃杀游戏，直接对标",
+      "display_name": "Max Blade",
+      "followers": 25583
     },
     {
       "platform": "x",
       "handle": "Hesamation",
       "category": "AI 工具与新模型上手",
-      "note": "Agent 相关梗与资讯"
+      "note": "Agent 相关梗与资讯",
+      "display_name": "ℏεsam",
+      "followers": 95054
     },
     {
       "platform": "x",
       "handle": "nickfloats",
       "category": "AI 工具与新模型上手",
-      "note": "Midjourney 玩家，用新模型做视觉实验"
+      "note": "Midjourney 玩家，用新模型做视觉实验",
+      "display_name": "Nick St. Pierre",
+      "followers": 175137
     },
     {
       "platform": "x",
       "handle": "helvetiica",
       "category": "交互网页与小游戏作品",
-      "note": "界面设计师，UI 小改动作品"
+      "note": "界面设计师，UI 小改动作品",
+      "display_name": "˗ˏˋ Vinoth Ragunathan ˊˎ˗",
+      "followers": 14604
     },
     {
       "platform": "x",
       "handle": "loktar00",
       "category": "交互网页与小游戏作品",
-      "note": "专测「模型能做出什么」的 3D 场景，aha 选题"
+      "note": "专测「模型能做出什么」的 3D 场景，aha 选题",
+      "display_name": "Loktar 🇺🇸",
+      "followers": 9740
     },
     {
       "platform": "x",
       "handle": "BrettFromDJ",
       "category": "独立开发与增长",
-      "note": "一人设计工作室，产品点子帖"
+      "note": "一人设计工作室，产品点子帖",
+      "display_name": "Brett",
+      "followers": 171192
     },
     {
       "platform": "x",
       "handle": "anshuc",
       "category": "vibe coding / AI 做应用",
-      "note": "教用 AI 做漂亮的应用"
+      "note": "教用 AI 做漂亮的应用",
+      "display_name": "Anshu",
+      "followers": 17951
     },
     {
       "platform": "x",
       "handle": "DanHollick",
       "category": "交互网页与小游戏作品",
-      "note": "设计工程师，交互"
+      "note": "设计工程师，交互",
+      "display_name": "Dan Hollick",
+      "followers": 54566
     },
     {
       "platform": "x",
       "handle": "marclou",
       "category": "独立开发与增长",
-      "note": "独立开发头部，产品发布与增长"
+      "note": "独立开发头部，产品发布与增长",
+      "display_name": "Marc Lou",
+      "followers": 429287
     },
     {
       "platform": "x",
       "handle": "op7418",
       "category": "中文 AI 博主",
-      "note": "歸藏，中文 AI 头部，工具与玩法"
+      "note": "歸藏，中文 AI 头部，工具与玩法",
+      "display_name": "歸藏(guizang.ai)",
+      "followers": 191223
     },
     {
       "platform": "x",
       "handle": "Astronaut_1216",
       "category": "中文 AI 博主",
-      "note": "AI 工具测评与提示词"
+      "note": "AI 工具测评与提示词",
+      "display_name": "叫我阿杭",
+      "followers": 33101
     },
     {
       "platform": "x",
       "handle": "argofowl",
       "category": "交互网页与小游戏作品",
-      "note": "AI + 设计开发，新模型作品"
+      "note": "AI + 设计开发，新模型作品",
+      "display_name": "🥔🥔🥔",
+      "followers": 8486
     },
     {
       "platform": "x",
       "handle": "nitishkmrk",
       "category": "交互网页与小游戏作品",
-      "note": "交互界面小组件（滑块动效）"
+      "note": "交互界面小组件（滑块动效）",
+      "display_name": "Nitish Khagwal",
+      "followers": 27505
     },
     {
       "platform": "x",
       "handle": "0xRishi",
       "category": "交互网页与小游戏作品",
-      "note": "OpenGame 联创，网页游戏 UI 技巧"
+      "note": "OpenGame 联创，网页游戏 UI 技巧",
+      "display_name": "Rishi",
+      "followers": 8945
     },
     {
       "platform": "x",
       "handle": "Barret_China",
       "category": "中文 AI 博主",
-      "note": "小胡子哥，中文 AI 工程"
+      "note": "小胡子哥，中文 AI 工程",
+      "display_name": "Barret李靖",
+      "followers": 84689
     },
     {
       "platform": "x",
       "handle": "jumperz",
       "category": "交互网页与小游戏作品",
-      "note": "UX/UI 设计师，新模型设计实测"
+      "note": "UX/UI 设计师，新模型设计实测",
+      "display_name": "JUMPERZ",
+      "followers": 15723
     },
     {
       "platform": "x",
       "handle": "Prathkum",
       "category": "AI 工具与新模型上手",
-      "note": "每日 AI 资讯汇总，45 万粉"
+      "note": "每日 AI 资讯汇总，45 万粉",
+      "display_name": "Pratham",
+      "followers": 449071
     },
     {
       "platform": "x",
       "handle": "vasuman",
       "category": "AI 工具与新模型上手",
-      "note": "AI Agent 用例清单帖"
+      "note": "AI Agent 用例清单帖",
+      "display_name": "vas",
+      "followers": 117537
     },
     {
       "platform": "x",
       "handle": "camenduru",
       "category": "交互网页与小游戏作品",
-      "note": "开源 AI 演示（实时动捕等）"
+      "note": "开源 AI 演示（实时动捕等）",
+      "display_name": "camenduru",
+      "followers": 21623
     },
     {
       "platform": "x",
       "handle": "EXM7777",
       "category": "AI 工具与新模型上手",
-      "note": "AI 代理商运营，干货帖"
+      "note": "AI 代理商运营，干货帖",
+      "display_name": "Machina",
+      "followers": 165890
     },
     {
       "platform": "x",
       "handle": "higgsfield_ai",
       "category": "AI 工具与新模型上手",
-      "note": "AI 创意套件官号，百万奖金创作赛运营可借"
+      "note": "AI 创意套件官号，百万奖金创作赛运营可借",
+      "display_name": "Higgsfield AI 🧩",
+      "followers": 260078
     },
     {
       "platform": "x",
       "handle": "jittervideo",
       "category": "交互网页与小游戏作品",
-      "note": "动效工具，Claude 一句话生成动画"
+      "note": "动效工具，Claude 一句话生成动画",
+      "display_name": "Jitter",
+      "followers": 24901
     },
     {
       "platform": "x",
       "handle": "zarazhangrui",
       "category": "AI 工具与新模型上手",
-      "note": "跨平台创作者（Instagram / YouTube），分发技巧"
+      "note": "跨平台创作者（Instagram / YouTube），分发技巧",
+      "display_name": "Zara Zhang",
+      "followers": 97464
     },
     {
       "platform": "x",
       "handle": "levelsio",
       "category": "独立开发与增长",
-      "note": "独立开发头部，vibe coded 游戏爆款"
+      "note": "独立开发头部，vibe coded 游戏爆款",
+      "display_name": "@levelsio",
+      "followers": 998662
     },
     {
       "platform": "x",
       "handle": "NickADobos",
       "category": "vibe coding / AI 做应用",
-      "note": "做应用的提示词工程师"
+      "note": "做应用的提示词工程师",
+      "display_name": "Nick Dobos",
+      "followers": 56961
     },
     {
       "platform": "x",
       "handle": "AmirMushich",
       "category": "AI 工具与新模型上手",
-      "note": "用 Claude / Codex 逆向品牌的玩法帖"
+      "note": "用 Claude / Codex 逆向品牌的玩法帖",
+      "display_name": "AmirMušić",
+      "followers": 96183
     },
     {
       "platform": "x",
       "handle": "LexnLin",
       "category": "AI 工具与新模型上手",
-      "note": "高中生创意 AI 作品"
+      "note": "高中生创意 AI 作品",
+      "display_name": "Leon Lin",
+      "followers": 36588
     },
     {
       "platform": "x",
       "handle": "dr_cintas",
       "category": "AI 工具与新模型上手",
-      "note": "AI 教育，工具教程"
+      "note": "AI 教育，工具教程",
+      "display_name": "Alvaro Cintas",
+      "followers": 159811
     },
     {
       "platform": "x",
       "handle": "waylybaye",
       "category": "中文 AI 博主",
-      "note": "以卖 App 为生的独立开发者"
+      "note": "以卖 App 为生的独立开发者",
+      "display_name": "Baye",
+      "followers": 166463
     },
     {
       "platform": "x",
       "handle": "bentossell",
       "category": "vibe coding / AI 做应用",
-      "note": "不会写代码的构建者，vibe coding 实践"
+      "note": "不会写代码的构建者，vibe coding 实践",
+      "display_name": "Ben Tossell",
+      "followers": 204729
     },
     {
       "platform": "x",
       "handle": "yongfook",
       "category": "独立开发与增长",
-      "note": "图片视频自动化独立开发，梗帖互动好"
+      "note": "图片视频自动化独立开发，梗帖互动好",
+      "display_name": "Jon Yongfook",
+      "followers": 176606
     },
     {
       "platform": "x",
       "handle": "cats_juice",
       "category": "中文 AI 博主",
-      "note": "动效交互小作品（赛博练字），可玩"
+      "note": "动效交互小作品（赛博练字），可玩",
+      "display_name": "CatsJuice",
+      "followers": 2465
     },
     {
       "platform": "x",
       "handle": "ai_for_success",
       "category": "AI 工具与新模型上手",
-      "note": "AI 新闻、工具、教程"
+      "note": "AI 新闻、工具、教程",
+      "display_name": "AshutoshShrivastava",
+      "followers": 83272
     },
     {
       "platform": "x",
       "handle": "xiaohuiyuan",
       "category": "中文 AI 博主",
-      "note": "百万粉内容创作者，AI 实践"
+      "note": "百万粉内容创作者，AI 实践",
+      "display_name": "晓辉博士",
+      "followers": 40840
     },
     {
       "platform": "x",
       "handle": "randyloop",
       "category": "交互网页与小游戏作品",
-      "note": "做「重生后 Dario 跪求我」梗游戏，新闻梗 + 可玩"
+      "note": "做「重生后 Dario 跪求我」梗游戏，新闻梗 + 可玩",
+      "display_name": "Randy Lu",
+      "followers": 31588
     },
     {
       "platform": "x",
       "handle": "lennysan",
       "category": "独立开发与增长",
-      "note": "产品与增长"
+      "note": "产品与增长",
+      "display_name": "Lenny Rachitsky",
+      "followers": 466535
     },
     {
       "platform": "x",
       "handle": "vista8",
       "category": "中文 AI 博主",
-      "note": "向阳乔木，中文 AI 产品与提示词"
+      "note": "向阳乔木，中文 AI 产品与提示词",
+      "display_name": "向阳乔木",
+      "followers": 140274
     },
     {
       "platform": "x",
       "handle": "svpino",
       "category": "AI 工具与新模型上手",
-      "note": "AI 与工程科普，YouTube"
+      "note": "AI 与工程科普，YouTube",
+      "display_name": "Santiago",
+      "followers": 457553
     },
     {
       "platform": "x",
       "handle": "robj3d3",
       "category": "独立开发与增长",
-      "note": "独立开发者，靠推特分发的经验"
+      "note": "独立开发者，靠推特分发的经验",
+      "display_name": "Rob Hallam",
+      "followers": 70417
     },
     {
       "platform": "x",
       "handle": "HiTw93",
       "category": "中文 AI 博主",
-      "note": "Tw93，独立开源工具"
+      "note": "Tw93，独立开源工具",
+      "display_name": "Tw93",
+      "followers": 168172
     },
     {
       "platform": "x",
       "handle": "OdinLovis",
       "category": "交互网页与小游戏作品",
-      "note": "技术美术，手机 60fps 实时效果"
+      "note": "技术美术，手机 60fps 实时效果",
+      "display_name": "Lovis Odin",
+      "followers": 11684
     },
     {
       "platform": "x",
       "handle": "Gavmn",
       "category": "交互网页与小游戏作品",
-      "note": "OpenAI 设计师，设计小品"
+      "note": "OpenAI 设计师，设计小品",
+      "display_name": "Gavin Nelson",
+      "followers": 144954
     },
     {
       "platform": "x",
       "handle": "lifesinger",
       "category": "中文 AI 博主",
-      "note": "玉伯，中文产品与 AI"
+      "note": "玉伯，中文产品与 AI",
+      "display_name": "Frank Wang 玉伯",
+      "followers": 50991
     },
     {
       "platform": "x",
       "handle": "ridd_design",
       "category": "交互网页与小游戏作品",
-      "note": "设计 + 构建作品"
+      "note": "设计 + 构建作品",
+      "display_name": "Ridd 🤿",
+      "followers": 78003
     },
     {
       "platform": "x",
       "handle": "hasantoxr",
       "category": "AI 工具与新模型上手",
-      "note": "AI 教育者，43 万粉"
+      "note": "AI 教育者，43 万粉",
+      "display_name": "Hasan Toor",
+      "followers": 435823
     },
     {
       "platform": "x",
       "handle": "Pluvio9yte",
       "category": "中文 AI 博主",
-      "note": "AI / vibe coding / 出海"
+      "note": "AI / vibe coding / 出海",
+      "display_name": "雪踏乌云",
+      "followers": 56995
     },
     {
       "platform": "x",
       "handle": "tibo_maker",
       "category": "独立开发与增长",
-      "note": "独立开发者，零分发冷启动经验"
+      "note": "独立开发者，零分发冷启动经验",
+      "display_name": "Tibo",
+      "followers": 220448
     },
     {
       "platform": "x",
       "handle": "yihui_indie",
       "category": "中文 AI 博主",
-      "note": "AI Skills 与 AI 营销，中文独立开发"
+      "note": "AI Skills 与 AI 营销，中文独立开发",
+      "display_name": "Yihui",
+      "followers": 66732
     },
     {
       "platform": "x",
       "handle": "LinusEkenstam",
       "category": "AI 工具与新模型上手",
-      "note": "AI 深度帖与热评"
+      "note": "AI 深度帖与热评",
+      "display_name": "Linus ✦ Ekenstam 🔛 Barcelona",
+      "followers": 252232
     },
     {
       "platform": "x",
       "handle": "MO_IAI",
       "category": "AI 工具与新模型上手",
-      "note": "AI 艺术家（Adobe Firefly 大使）"
+      "note": "AI 艺术家（Adobe Firefly 大使）",
+      "display_name": "MO",
+      "followers": 32467
     },
     {
       "platform": "x",
       "handle": "phuctm97",
       "category": "vibe coding / AI 做应用",
-      "note": "用 AI 做社媒运营应用"
+      "note": "用 AI 做社媒运营应用",
+      "display_name": "Minh-Phuc Tran",
+      "followers": 54199
     },
     {
       "platform": "x",
       "handle": "yetone",
       "category": "中文 AI 博主",
-      "note": "avante.nvim 作者"
+      "note": "avante.nvim 作者",
+      "display_name": "yetone",
+      "followers": 110592
     },
     {
       "platform": "x",
       "handle": "oran_ge",
       "category": "中文 AI 博主",
-      "note": "Cola 创始人，模型观察"
+      "note": "Cola 创始人，模型观察",
+      "display_name": "Orange AI",
+      "followers": 190293
     },
     {
       "platform": "x",
       "handle": "AYi_AInotes",
       "category": "中文 AI 博主",
-      "note": "AI 创作者，落地实践"
+      "note": "AI 创作者，落地实践",
+      "display_name": "AYi",
+      "followers": 90423
     },
     {
       "platform": "x",
       "handle": "kunchenguid",
       "category": "vibe coding / AI 做应用",
-      "note": "独立开发，多个产品"
+      "note": "独立开发，多个产品",
+      "display_name": "Kun Chen",
+      "followers": 46112
     },
     {
       "platform": "x",
       "handle": "yiren_ai",
       "category": "中文 AI 博主",
-      "note": "AI 实践分享"
+      "note": "AI 实践分享",
+      "display_name": "亦仁",
+      "followers": 25848
     },
     {
       "platform": "x",
       "handle": "knowledgefxg",
       "category": "中文 AI 博主",
-      "note": "21 万粉，有趣硬核分享（一句话生成可视化）"
+      "note": "21 万粉，有趣硬核分享（一句话生成可视化）",
+      "display_name": "知识分享官",
+      "followers": 213854
     },
     {
       "platform": "x",
       "handle": "Linmiv",
       "category": "中文 AI 博主",
-      "note": "Notion 中文社区，产品增长"
+      "note": "Notion 中文社区，产品增长",
+      "display_name": "Linmi",
+      "followers": 54186
     },
     {
       "platform": "x",
       "handle": "vikingmute",
       "category": "中文 AI 博主",
-      "note": "独立开发者，工具实测"
+      "note": "独立开发者，工具实测",
+      "display_name": "Viking",
+      "followers": 70610
     },
     {
       "platform": "x",
       "handle": "Shpigford",
       "category": "vibe coding / AI 做应用",
-      "note": "做 3D 建模 App 的独立开发者"
+      "note": "做 3D 建模 App 的独立开发者",
+      "display_name": "Josh Pigford",
+      "followers": 77307
     },
     {
       "platform": "x",
       "handle": "javilopen",
       "category": "AI 工具与新模型上手",
-      "note": "Magnific 创始人，AI 图像玩法"
+      "note": "Magnific 创始人，AI 图像玩法",
+      "display_name": "Javi Lopez ⛩️",
+      "followers": 129546
     },
     {
       "platform": "x",
       "handle": "arvidkahl",
       "category": "独立开发与增长",
-      "note": "build in public 独立开发"
+      "note": "build in public 独立开发",
+      "display_name": "Arvid Kahl",
+      "followers": 216725
     },
     {
       "platform": "x",
       "handle": "adriankuleszo",
       "category": "交互网页与小游戏作品",
-      "note": "设计工作室，交互动效"
+      "note": "设计工作室，交互动效",
+      "display_name": "Adrian",
+      "followers": 149055
     },
     {
       "platform": "x",
       "handle": "DIYgod",
       "category": "中文 AI 博主",
-      "note": "RSSHub 作者"
+      "note": "RSSHub 作者",
+      "display_name": "DIŸgöd ☀️",
+      "followers": 34627
     },
     {
       "platform": "x",
       "handle": "PrajwalTomar_",
       "category": "vibe coding / AI 做应用",
-      "note": "60+ AI 应用，教人用 AI 做应用"
+      "note": "60+ AI 应用，教人用 AI 做应用",
+      "display_name": "Prajwal Tomar",
+      "followers": 57068
     },
     {
       "platform": "x",
       "handle": "tdinh_me",
       "category": "独立开发与增长",
-      "note": "独立开发者，vibe coding 案例"
+      "note": "独立开发者，vibe coding 案例",
+      "display_name": "Tony Dinh",
+      "followers": 209461
     },
     {
       "platform": "x",
       "handle": "liu8in",
       "category": "AI 工具与新模型上手",
-      "note": "HeyGen HyperFrames，「the last boring slide」交互 PPT 爆款"
+      "note": "HeyGen HyperFrames，「the last boring slide」交互 PPT 爆款",
+      "display_name": "Bin Liu",
+      "followers": 10331
     },
     {
       "platform": "x",
       "handle": "BlendiByl",
       "category": "交互网页与小游戏作品",
-      "note": "做小游戏（Small Magic），前 fal 工程师"
+      "note": "做小游戏（Small Magic），前 fal 工程师",
+      "display_name": "Blendi",
+      "followers": 13949
     },
     {
       "platform": "x",
       "handle": "iannuttall",
       "category": "独立开发与增长",
-      "note": "程序化 SEO 技巧"
+      "note": "程序化 SEO 技巧",
+      "display_name": "Ian Nuttall",
+      "followers": 81853
     },
     {
       "platform": "x",
       "handle": "gefei55",
       "category": "中文 AI 博主",
-      "note": "哥飞，出海 SEO"
+      "note": "哥飞，出海 SEO",
+      "display_name": "哥飞",
+      "followers": 72017
     },
     {
       "platform": "x",
       "handle": "petergyang",
       "category": "AI 工具与新模型上手",
-      "note": "实用 AI 教程与访谈"
+      "note": "实用 AI 教程与访谈",
+      "display_name": "Peter Yang",
+      "followers": 299635
     },
     {
       "platform": "x",
       "handle": "0xROAS",
       "category": "AI 工具与新模型上手",
-      "note": "AI 广告社群，AI 视频广告玩法"
+      "note": "AI 广告社群，AI 视频广告玩法",
+      "display_name": "0x ROAS",
+      "followers": 63437
     },
     {
       "platform": "x",
       "handle": "LiorOnAI",
       "category": "AI 工具与新模型上手",
-      "note": "AlphaSignal 创始人，35 万开发者通讯"
+      "note": "AlphaSignal 创始人，35 万开发者通讯",
+      "display_name": "Lior Alexander",
+      "followers": 118297
     },
     {
       "platform": "x",
       "handle": "austinit",
       "category": "中文 AI 博主",
-      "note": "最早转发新模型交互 PPT 爆款，热点嗅觉好"
+      "note": "最早转发新模型交互 PPT 爆款，热点嗅觉好",
+      "display_name": "Austin",
+      "followers": 42477
     },
     {
       "platform": "x",
       "handle": "cesaralvarezll",
       "category": "独立开发与增长",
-      "note": "拆解爆款 App 的增长打法"
+      "note": "拆解爆款 App 的增长打法",
+      "display_name": "César Álvarez",
+      "followers": 9598
     },
     {
       "platform": "x",
       "handle": "liyue_ai",
       "category": "中文 AI 博主",
-      "note": "提示词专家，自媒体 8 年"
+      "note": "提示词专家，自媒体 8 年",
+      "display_name": "李岳",
+      "followers": 63615
     },
     {
       "platform": "x",
       "handle": "sflorimm",
       "category": "独立开发与增长",
-      "note": "辞职做 App 的独立开发者"
+      "note": "辞职做 App 的独立开发者",
+      "display_name": "Floro S.",
+      "followers": 12874
     },
     {
       "platform": "x",
       "handle": "canghe",
       "category": "中文 AI 博主",
-      "note": "AI 工具实践"
+      "note": "AI 工具实践",
+      "display_name": "苍何",
+      "followers": 48960
     },
     {
       "platform": "x",
       "handle": "yaojingang",
       "category": "中文 AI 博主",
-      "note": "GEO（生成式引擎优化）"
+      "note": "GEO（生成式引擎优化）",
+      "display_name": "姚金刚",
+      "followers": 24926
     },
     {
       "platform": "x",
       "handle": "blade2019runner",
       "category": "中文 AI 博主",
-      "note": "每日 AI 艺术作品"
+      "note": "每日 AI 艺术作品",
+      "display_name": "AIZC",
+      "followers": 6204
     },
     {
       "platform": "x",
       "handle": "SimonHoiberg",
       "category": "独立开发与增长",
-      "note": "AI 社媒自动化 SaaS"
+      "note": "AI 社媒自动化 SaaS",
+      "display_name": "Simon Høiberg",
+      "followers": 166425
     },
     {
       "platform": "x",
       "handle": "ideabrowser",
       "category": "独立开发与增长",
-      "note": "每日创业点子可视化"
+      "note": "每日创业点子可视化",
+      "display_name": "Idea Browser",
+      "followers": 39442
     },
     {
       "platform": "x",
       "handle": "jessyfries",
       "category": "AI 工具与新模型上手",
-      "note": "AI / 科技视频创作者"
+      "note": "AI / 科技视频创作者",
+      "display_name": "jessyfries",
+      "followers": 10127
     },
     {
       "platform": "x",
       "handle": "thekitze",
       "category": "vibe coding / AI 做应用",
-      "note": "独立开发者"
+      "note": "独立开发者",
+      "display_name": "Kitze",
+      "followers": 107900
     },
     {
       "platform": "x",
       "handle": "mreflow",
       "category": "AI 工具与新模型上手",
-      "note": "Matt Wolfe，AI 工具库与 YouTube"
+      "note": "Matt Wolfe，AI 工具库与 YouTube",
+      "display_name": "Matt Wolfe",
+      "followers": 125406
     },
     {
       "platform": "x",
       "handle": "juliewdesign_",
       "category": "AI 工具与新模型上手",
-      "note": "生成式 AI 视觉叙事"
+      "note": "生成式 AI 视觉叙事",
+      "display_name": "Julie W. Design",
+      "followers": 40545
     },
     {
       "platform": "x",
       "handle": "mattgperry",
       "category": "交互网页与小游戏作品",
-      "note": "Motion 作者，网页动效"
+      "note": "Motion 作者，网页动效",
+      "display_name": "Matt Perry",
+      "followers": 24876
     },
     {
       "platform": "x",
       "handle": "bourneliu66",
       "category": "中文 AI 博主",
-      "note": "AI 产品 build in public"
+      "note": "AI 产品 build in public",
+      "display_name": "刘小排",
+      "followers": 37398
     },
     {
       "platform": "x",
       "handle": "alexcooldev",
       "category": "独立开发与增长",
-      "note": "AI 应用独立开发（40 万用户），UGC 与幻灯片打法"
+      "note": "AI 应用独立开发（40 万用户），UGC 与幻灯片打法",
+      "display_name": "Alex Nguyen",
+      "followers": 69791
     },
     {
       "platform": "x",
       "handle": "lxfater",
       "category": "中文 AI 博主",
-      "note": "OPC 独立开发，3 万 star 项目"
+      "note": "OPC 独立开发，3 万 star 项目",
+      "display_name": "铁锤人",
+      "followers": 110345
     },
     {
       "platform": "x",
       "handle": "ilumine_ai",
       "category": "交互网页与小游戏作品",
-      "note": "前 Square Enix 美术，用 AI 独立做游戏"
+      "note": "前 Square Enix 美术，用 AI 独立做游戏",
+      "display_name": "Cristian Peñas ░░░░░░░░",
+      "followers": 10999
     },
     {
       "platform": "x",
       "handle": "benshandebiao",
       "category": "交互网页与小游戏作品",
-      "note": "AI 小游戏 MRR ¥16K，短视频引流打法"
+      "note": "AI 小游戏 MRR ¥16K，短视频引流打法",
+      "display_name": "本山德彪",
+      "followers": 13433
     },
     {
       "platform": "x",
       "handle": "Kubai087",
       "category": "中文 AI 博主",
-      "note": "App 图标与设计工程"
+      "note": "App 图标与设计工程",
+      "display_name": "枯白 Kubai",
+      "followers": 12692
     },
     {
       "platform": "x",
       "handle": "dagorenouf",
       "category": "独立开发与增长",
-      "note": "独立开发者"
+      "note": "独立开发者",
+      "display_name": "Dagobert Renouf",
+      "followers": 132257
     },
     {
       "platform": "x",
       "handle": "xiaohu",
       "category": "中文 AI 博主",
-      "note": "小互，AI 前沿资讯，节日优惠页爆款作者"
+      "note": "小互，AI 前沿资讯，节日优惠页爆款作者",
+      "display_name": "小互",
+      "followers": 129283
     },
     {
       "platform": "x",
       "handle": "chunxiangai",
       "category": "中文 AI 博主",
-      "note": "AI 产品与小游戏"
+      "note": "AI 产品与小游戏",
+      "display_name": "赵纯想",
+      "followers": 50494
     },
     {
       "platform": "x",
       "handle": "randfish",
       "category": "独立开发与增长",
-      "note": "Zero Click Marketing 作者，分发数据研究"
+      "note": "Zero Click Marketing 作者，分发数据研究",
+      "display_name": "Rand Fishkin",
+      "followers": 466343
     },
     {
       "platform": "x",
       "handle": "YoheiNishitsuji",
       "category": "交互网页与小游戏作品",
-      "note": "GLSL 着色器艺术作品"
+      "note": "GLSL 着色器艺术作品",
+      "display_name": "Yohei Nishitsuji",
+      "followers": 19745
     },
     {
       "platform": "x",
       "handle": "Jason_Young1231",
       "category": "中文 AI 博主",
-      "note": "CC Switch 作者"
+      "note": "CC Switch 作者",
+      "display_name": "Jason Young",
+      "followers": 25795
     },
     {
       "platform": "x",
       "handle": "lijigang",
       "category": "中文 AI 博主",
-      "note": "李继刚，提示词头部"
+      "note": "李继刚，提示词头部",
+      "display_name": "李继刚",
+      "followers": 59059
     },
     {
       "platform": "x",
       "handle": "fabianstelzer",
       "category": "AI 工具与新模型上手",
-      "note": "Glif 创意 Agent"
+      "note": "Glif 创意 Agent",
+      "display_name": "fabian",
+      "followers": 44608
     },
     {
       "platform": "x",
       "handle": "askOkara",
       "category": "独立开发与增长",
-      "note": "获客与营销技巧"
+      "note": "获客与营销技巧",
+      "display_name": "Okara",
+      "followers": 79558
     },
     {
       "platform": "x",
       "handle": "GitHub_Daily",
       "category": "中文 AI 博主",
-      "note": "GitHub 开源项目推荐"
+      "note": "GitHub 开源项目推荐",
+      "display_name": "GitHubDaily",
+      "followers": 93123
     },
     {
       "platform": "x",
       "handle": "underwoodxie96",
       "category": "中文 AI 博主",
-      "note": "提示词与工作流，节日互动页"
+      "note": "提示词与工作流，节日互动页",
+      "display_name": "underwood",
+      "followers": 44749
     },
     {
       "platform": "x",
       "handle": "tuturetom",
       "category": "中文 AI 博主",
-      "note": "小游戏变现渠道经验（TapTap）"
+      "note": "小游戏变现渠道经验（TapTap）",
+      "display_name": "Tom Huang",
+      "followers": 43379
     },
     {
       "platform": "x",
       "handle": "adamlyttleapps",
       "category": "独立开发与增长",
-      "note": "App Store 销售 $2m+ 的独立开发者"
+      "note": "App Store 销售 $2m+ 的独立开发者",
+      "display_name": "Adam Lyttle",
+      "followers": 59853
     },
     {
       "platform": "x",
       "handle": "Nicolascole77",
       "category": "独立开发与增长",
-      "note": "写作变现，内容定位方法"
+      "note": "写作变现，内容定位方法",
+      "display_name": "Nicolas Cole 🚢👻",
+      "followers": 229482
     },
     {
       "platform": "x",
       "handle": "MANISH1027512",
       "category": "中文 AI 博主",
-      "note": "vibeshot 社群，AI 视频测试"
+      "note": "vibeshot 社群，AI 视频测试",
+      "display_name": "古一",
+      "followers": 49873
     },
     {
       "platform": "x",
       "handle": "DanKulkov",
       "category": "独立开发与增长",
-      "note": "独立开发，AI TikTok 轮播生成"
+      "note": "独立开发，AI TikTok 轮播生成",
+      "display_name": "Dan Kulkov",
+      "followers": 52826
     },
     {
       "platform": "x",
       "handle": "dannypostma",
       "category": "独立开发与增长",
-      "note": "HeadshotPro 创始人，AI 产品变现"
+      "note": "HeadshotPro 创始人，AI 产品变现",
+      "display_name": "Danny Postma",
+      "followers": 192113
     },
     {
       "platform": "x",
       "handle": "aakashgupta",
       "category": "独立开发与增长",
-      "note": "产品与增长深度帖"
+      "note": "产品与增长深度帖",
+      "display_name": "Aakash Gupta",
+      "followers": 337467
     },
     {
       "platform": "x",
       "handle": "leaf_sanren",
       "category": "中文 AI 博主",
-      "note": "独立开发 + 抖音万粉，AI 视频玩法"
+      "note": "独立开发 + 抖音万粉，AI 视频玩法",
+      "display_name": "Leaf Yeah!",
+      "followers": 15105
     },
     {
       "platform": "x",
       "handle": "adriamatz",
       "category": "独立开发与增长",
-      "note": "可爱 iOS 应用独立开发"
+      "note": "可爱 iOS 应用独立开发",
+      "display_name": "Adrià Martinez",
+      "followers": 13473
     },
     {
       "platform": "x",
       "handle": "berryxia",
       "category": "中文 AI 博主",
-      "note": "AI 工具与 vibe coding 视频、广告内容"
+      "note": "AI 工具与 vibe coding 视频、广告内容",
+      "display_name": "Berryxia.AI",
+      "followers": 54469
     },
     {
       "platform": "x",
       "handle": "miggi",
       "category": "交互网页与小游戏作品",
-      "note": "设计教育与动效实验"
+      "note": "设计教育与动效实验",
+      "display_name": "miggi from figgi",
+      "followers": 41920
     },
     {
       "platform": "x",
       "handle": "lai_jia_wei",
       "category": "交互网页与小游戏作品",
-      "note": "两天做完微信小游戏并公开广告收入"
+      "note": "两天做完微信小游戏并公开广告收入",
+      "display_name": "赖嘉伟Gary",
+      "followers": 8913
     },
     {
       "platform": "x",
       "handle": "li9292",
       "category": "交互网页与小游戏作品",
-      "note": "黑客松小游戏（叠鸭子）"
+      "note": "黑客松小游戏（叠鸭子）",
+      "display_name": "李韭二",
+      "followers": 22144
     },
     {
       "platform": "x",
       "handle": "JulieFrench_",
       "category": "独立开发与增长",
-      "note": "vibe coder 转独立开发"
+      "note": "vibe coder 转独立开发",
+      "display_name": "Julie French",
+      "followers": 3528
     },
     {
       "platform": "x",
       "handle": "MagicPathAI",
       "category": "交互网页与小游戏作品",
-      "note": "交互原型工具"
+      "note": "交互原型工具",
+      "display_name": "MagicPath",
+      "followers": 23499
     },
     {
       "platform": "x",
       "handle": "thibaudz",
       "category": "交互网页与小游戏作品",
-      "note": "用 Agent 驱动 Blender 出作品"
+      "note": "用 Agent 驱动 Blender 出作品",
+      "display_name": "Thibaud Zamora",
+      "followers": 11529
     },
     {
       "platform": "x",
       "handle": "realvjy",
       "category": "交互网页与小游戏作品",
-      "note": "独立游戏开发者"
+      "note": "独立游戏开发者",
+      "display_name": "vijay verma",
+      "followers": 35910
     }
   ]
 }

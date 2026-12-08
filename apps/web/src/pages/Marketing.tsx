@@ -179,7 +179,7 @@ const STATUS_HINT: Record<Status, string> = {
   removed: '已停抓。管理员在策略中心重新启用对应信息源就会恢复跟踪。',
 };
 
-function CreatorRow({ c, admin }: { c: CreatorWebView; admin: boolean }) {
+function CreatorRow({ c, admin, showCategory }: { c: CreatorWebView; admin: boolean; showCategory: boolean }) {
   const url = profileUrl(c.platform, c.handle);
   return (
     <li className="grid gap-x-4 gap-y-1.5 px-4 py-3.5 sm:px-5 lg:grid-cols-[minmax(0,1.6fr)_repeat(3,minmax(0,0.7fr))_8rem] lg:items-center">
@@ -187,6 +187,7 @@ function CreatorRow({ c, admin }: { c: CreatorWebView; admin: boolean }) {
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
           <span className="chip chip-sm">{platformLabel(c.platform)}</span>
           {url ? <a href={url} target="_blank" rel="noopener noreferrer" className="break-all font-medium text-fg-primary hover:underline">@{c.handle}<span className="sr-only">（新窗口打开主页）</span></a> : <span className="break-all font-medium">@{c.handle}</span>}
+          {showCategory && <span className="text-xs text-fg-tertiary">{categoryLabel(c.category)}</span>}
         </div>
         {c.display_name && c.display_name !== c.handle && <div className="mt-0.5 break-words text-sm text-fg-tertiary">{c.display_name}</div>}
       </div>
@@ -213,34 +214,36 @@ export function MarketingCreators() {
   const cq = useQuery({ queryKey: ['ugc', 'creators', 'counts'], queryFn: () => api.ugcCreators({ limit: 1 }) });
   const fallback: Status | null = cq.data ? STATUS_ORDER.find((s) => (cq.data.counts[s] ?? 0) > 0) ?? 'tracked' : cq.error ? 'tracked' : null;
   const status: Status | null = isStatus(raw) ? raw : fallback;
-  const q = useQuery({ queryKey: ['ugc', 'creators', status], queryFn: () => api.ugcCreators({ status, limit: CREATOR_LIMIT }), enabled: status !== null, placeholderData: keepPreviousData });
+  // 分组：地址里的 cat 是分类原文，none 是自动发现的（没有分类）；空是全部
+  const cat = sp.get('cat') ?? '';
+  const q = useQuery({ queryKey: ['ugc', 'creators', status, cat], queryFn: () => api.ugcCreators({ status, category: cat, limit: CREATOR_LIMIT }), enabled: status !== null, placeholderData: keepPreviousData });
   const counts = q.data?.counts ?? cq.data?.counts ?? {};
   const list = useMemo(() => (q.isPlaceholderData ? [] : q.data?.data ?? []), [q.data, q.isPlaceholderData]);
-  // 人工名单带分类；自动发现的没有分类，单列一组
-  const groups = useMemo(() => {
-    const m = new Map<string, CreatorWebView[]>();
-    for (const c of list) m.set(categoryLabel(c.category), [...(m.get(categoryLabel(c.category)) ?? []), c]);
-    return [...m.entries()].sort((a, b) => (a[0] === '自动发现' ? 1 : b[0] === '自动发现' ? -1 : b[1].length - a[1].length));
-  }, [list]);
-  const total = status ? counts[status] ?? 0 : 0;
+  // 分组页签：人多的在前，自动发现的放最后；人数来自接口，不受列表截断影响
+  const cats = useMemo(() => Object.entries(q.data?.categories ?? {}).sort((a, b) => (a[0] === 'none' ? 1 : b[0] === 'none' ? -1 : b[1] - a[1] || a[0].localeCompare(b[0]))), [q.data]);
+  const statusTotal = status ? counts[status] ?? 0 : 0;
+  const total = cat ? q.data?.categories?.[cat] ?? 0 : statusTotal;
   const anyone = Object.values(counts).some((n) => n > 0);
   return (
     <MarketingPage title="对标账号" intro="值得长期盯的创作者。跟踪中的账号每天抓一次主页；候选从爆款作者里自动产生，批准后才开始跟踪；长期没有爆款的自动降频、移除。">
       <div className="mb-4">
-        <Tabs label="账号状态" value={status ?? ''} onChange={(v) => setSp(setParam(sp, 'status', v), { replace: true })} items={STATUS_ORDER.map((s) => ({ value: s, label: `${CREATOR_STATUS_LABEL[s]} ${counts[s] ?? 0}` }))} />
+        <Tabs label="账号状态" value={status ?? ''} onChange={(v) => setSp(setParam(setParam(sp, 'cat', ''), 'status', v), { replace: true })} items={STATUS_ORDER.map((s) => ({ value: s, label: `${CREATOR_STATUS_LABEL[s]} ${counts[s] ?? 0}` }))} />
         {status && <p className="mt-2 max-w-3xl text-sm text-fg-tertiary">{STATUS_HINT[status]}{status === 'candidate' && !user ? ' 管理员登录后，有提案的候选会出现批准入口。' : ''}</p>}
+        {(cats.length > 1 || cat) && (
+          <div className="mt-3">
+            <Tabs label="账号分组" value={cat} onChange={(v) => setSp(setParam(sp, 'cat', v), { replace: true })}
+              items={[{ value: '', label: `全部 ${statusTotal}` }, ...cats.map(([k, n]) => ({ value: k, label: `${categoryLabel(k === 'none' ? '' : k)} ${n}` }))]} />
+          </div>
+        )}
       </div>
-      {q.error || (cq.error && !status) ? <ErrorBox error={q.error ?? cq.error} /> : !status || q.isLoading || q.isPlaceholderData ? <div className="card p-6"><Loading lines={6} /></div> : groups.length ? (
-        <div className="space-y-4">
-          {total > list.length && <p className="text-sm text-fg-tertiary">共 {total} 个，按 30 天爆款数与粉丝数显示前 {list.length} 个。</p>}
-          {groups.map(([cat, rows], gi) => (
-            <section key={cat} aria-labelledby={`creator-group-${gi}`} className="card overflow-hidden">
-              <h2 id={`creator-group-${gi}`} className="flex items-baseline gap-2 border-b border-border-l1 px-4 py-3 text-sm font-semibold sm:px-5">{cat}<span className="font-normal tabular-nums text-fg-tertiary">{rows.length}</span></h2>
-              <ul className="divide-y divide-border-l1">{rows.map((c) => <CreatorRow key={`${c.platform}:${c.handle}`} c={c} admin={Boolean(user)} />)}</ul>
-            </section>
-          ))}
+      {q.error || (cq.error && !status) ? <ErrorBox error={q.error ?? cq.error} /> : !status || q.isLoading || q.isPlaceholderData ? <div className="card p-6"><Loading lines={6} /></div> : list.length ? (
+        <div className="space-y-3">
+          <p className="text-sm text-fg-tertiary">{total > list.length ? `共 ${total} 个，按 30 天爆款数与粉丝数显示前 ${list.length} 个。` : `共 ${list.length} 个，按 30 天爆款数与粉丝数排序。`}</p>
+          <section aria-label={cat ? categoryLabel(cat === 'none' ? '' : cat) : '全部账号'} className="card overflow-hidden">
+            <ul className="divide-y divide-border-l1">{list.map((c) => <CreatorRow key={`${c.platform}:${c.handle}`} c={c} admin={Boolean(user)} showCategory={!cat} />)}</ul>
+          </section>
         </div>
-      ) : <Empty icon={<Users size={18} />} text={anyone ? `没有${CREATOR_STATUS_LABEL[status]}的账号` : '还没有对标账号'} hint={anyone ? undefined : '起步名单由负责人审定后写入；之后爆款作者里反复出圈的会自动进候选，管理员批准后开始跟踪。'} />}
+      ) : <Empty icon={<Users size={18} />} text={cat ? `「${categoryLabel(cat === 'none' ? '' : cat)}」分组里没有${CREATOR_STATUS_LABEL[status]}的账号，点「全部」看这个状态下的所有账号` : anyone ? `没有${CREATOR_STATUS_LABEL[status]}的账号` : '还没有对标账号'} hint={anyone ? undefined : '起步名单由负责人审定后写入；之后爆款作者里反复出圈的会自动进候选，管理员批准后开始跟踪。'} />}
     </MarketingPage>
   );
 }

@@ -23,6 +23,10 @@ export function trendOf(snaps: UgcSnapshotView[] | undefined): UgcTrend | null {
 }
 const isChanges = (v: Record<string, unknown>) => typeof v.t === 'string' && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(v.t) && typeof v.p === 'string' && typeof v.e === 'string';
 
+/** 对标账号没有分类（自动发现）时，在筛选参数与分类计数里用的值。 */
+export const CREATOR_NO_CATEGORY = 'none';
+export const inCategory = (c: string, want?: string): boolean => (want === undefined ? true : want === CREATOR_NO_CATEGORY ? !c : c === want);
+
 @Injectable()
 export class UgcQueryService {
   constructor(private readonly ugc: UgcStore) {}
@@ -135,12 +139,21 @@ export class UgcQueryService {
     return { data, next_cursor: encodeCursor({ t: isoOf(last.labeled_last), p: String(last.platform), e: String(last.external_id) }), has_more: more };
   }
 
-  async creators(f: { status?: string; platform?: string }, limit: number): Promise<CreatorView[]> {
+  /** category：名单里的分类原文；`none` 是没有分类的（自动发现的账号）。不传不按分类筛。 */
+  async creators(f: { status?: string; platform?: string; category?: string }, limit: number): Promise<CreatorView[]> {
     const where = [f.status ? `status_ = '${esc(f.status)}'` : '', f.platform ? `platform = '${esc(f.platform)}'` : ''].filter(Boolean).join(' AND ');
-    return (await this.ugc.creators(where)).sort((a, b) => b.hits_30d - a.hits_30d || b.followers - a.followers).slice(0, limit).map((c) => ({
+    return (await this.ugc.creators(where)).filter((c) => inCategory(c.category, f.category)).sort((a, b) => b.hits_30d - a.hits_30d || b.followers - a.followers).slice(0, limit).map((c) => ({
       platform: c.platform, handle: c.handle, display_name: c.display_name, followers: c.followers, category: c.category, status: c.status, origin: c.origin,
       baseline: Math.round(c.baseline * 10) / 10, hits_30d: c.hits_30d, last_hit_at: c.last_hit_at, first_seen: c.first_seen, note: c.note, updated_at: c.updated_at,
     }));
+  }
+
+  /** 某个状态下各分类的人数（网页分组用；键是分类原文，没有分类的记在 `none`）。列表截断不影响计数。 */
+  async creatorCategories(f: { status?: string; platform?: string }): Promise<Record<string, number>> {
+    const where = [f.status ? `status_ = '${esc(f.status)}'` : '', f.platform ? `platform = '${esc(f.platform)}'` : ''].filter(Boolean).join(' AND ');
+    const out: Record<string, number> = {};
+    for (const c of await this.ugc.creators(where)) { const k = c.category || CREATOR_NO_CATEGORY; out[k] = (out[k] ?? 0) + 1; }
+    return out;
   }
 
   /** 对标账号各状态的人数（网页页签用；列表截断不影响计数）。 */

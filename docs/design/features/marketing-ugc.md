@@ -58,7 +58,7 @@ DDL 在 `apps/api/ddl/010_marketing_ugc.sql`，不写 `mentions`：同一条帖�
 4. **同步**：策略里的 `ugc_creator` 源启用就是跟踪（记下转为跟踪的时间 `tracked_at`），被停用就是移除。状态只在这里改：采集任务抓对标账号时只更新基线与资料（`UgcCollectService.track`），所以人刚启用的账号不管当天先跑采集还是先跑整理，都从启用那天起算。
 5. **收紧（自动、可回滚）**：跟踪中 30 天（`CREATOR_IDLE_DAYS`）没有爆款降频，天数从最近一次命中与转为跟踪里较晚的一个算（刚批准或重新启用的不会当天降频）；降频后再 30 天没有移除，并停掉对应信息源（提交人 `system:ugc-creators`）；降频期间出了爆款恢复跟踪（`nextCreatorStatus`）。
 
-起步名单在 `apps/api/src/strategy/ugc-creator-seeds.json`（批次 `2026-12-creators-1`，2026-12-08 负责人审过）：171 个 X 账号，分竞品官号与合作作者、交互网页与小游戏作品、vibe coding、AI 工具与新模型上手、独立开发与增长、中文 AI 博主六类，启动时补进策略、直接是跟踪。暂时只有 X 账号。
+起步名单在 `apps/api/src/strategy/ugc-creator-seeds.json`（批次 `2026-12-creators-1`，2026-12-08 负责人审过）：171 个 X 账号，分竞品官号与合作作者、交互网页与小游戏作品、vibe coding、AI 工具与新模型上手、独立开发与增长、中文 AI 博主六类，启动时补进策略、直接是跟踪。暂时只有 X 账号。名单可带审名单时拿到的显示名和粉丝数（`display_name`、`followers`），账号第一次建档时写入：不管先跑的是采集（抓回来没带资料时兜底）还是整理，页面都不用等第一轮采集；已有的账号不覆盖，之后由采集更新。平时互动量（基线）不收，审名单时的算法和系统口径不同，由第一轮采集按近 20 条的中位数算。这两项只对之后写入的新批次生效：线上策略按批次只补一次，`2026-12-creators-1` 的资料靠采集补。
 
 **数量与费用**：跟踪多少个账号由人批多少个提案决定，系统每天最多提 `CREATOR_PROPOSALS_PER_DAY` 个，不自动扩。每个跟踪中的账号每天抓一页，约 $0.0004～0.001；100 个约 $0.04～0.1/天、$1～3/月，300 个约 $0.1～0.3/天，都在营销日预算以内；降频的账号每 3 天抓一次，费用再降三分之二。候选算基线每天最多 30 个、每个一次，约 $0.03/天。
 
@@ -110,7 +110,7 @@ DDL 在 `apps/api/ddl/010_marketing_ugc.sql`，不写 `mentions`：同一条帖�
 ## 接口与网页
 
 - 对外：`/v1/marketing/items`、`/v1/marketing/items/changes`、`/v1/marketing/items/{platform}/{external_id}`、`/v1/marketing/creators`、`/v1/marketing/ads`、`/v1/marketing/picks`，标 `@Dataset('marketing_ugc')`（`apps/api/src/marketing/marketing.controller.ts`），细节见 `docs/design/features/open-api.md`。返回完整原文；字段是白名单（原文、标题、链接、作者公开名与粉丝数、互动数、标签），单条详情另加历次快照与媒体链接（`mediaUrlsOf` 从原始 JSON 里挑图、视频、封面，不要作者头像与被引用帖的），不返回平台原始 JSON，不含邮箱、电话等联系方式。列表的爆款、主题、能否做同款在库里关联标签时筛，正文只取当页。
-- 列表另有作者筛选（`author`，账号名不分大小写，可带 `@`），对标账号页的「看 TA 的爆款」用它；按 UGC 分或增速排序时，每条带 `trend`：最近两次快照的时间与有效互动量（和 `velocity` 同一口径，不足两次快照为 `null`），上升最快页用它做前后对比。网页接口另给两样：`/api/marketing/creators` 返回各状态人数 `counts` 和候选的待审批提案 id `pending_proposal_id`；`/api/marketing/ads` 可按 `per_advertiser` 每家取几条，并返回各家符合条件的总条数 `advertisers`。
+- 列表另有作者筛选（`author`，账号名不分大小写，可带 `@`），对标账号页的「看 TA 的爆款」用它；按 UGC 分或增速排序时，每条带 `trend`：最近两次快照的时间与有效互动量（和 `velocity` 同一口径，不足两次快照为 `null`），上升最快页用它做前后对比。对标账号可按分类筛（`category`，照返回的分类原文写，`none` 是没有分类的自动发现账号），按近 30 天爆款数、再按粉丝排序。网页接口另给三样：`/api/marketing/creators` 返回各状态人数 `counts`、当前状态下各分类人数 `categories`（没有分类的记在 `none`）和候选的待审批提案 id `pending_proposal_id`；`/api/marketing/ads` 可按 `per_advertiser` 每家取几条，并返回各家符合条件的总条数 `advertisers`。
 - 网页：`/api/marketing/*` 同口径（办公网可见，与其他页面一样不需要登录）。营销组五个页面（每日精选、爆款榜、上升最快、对标账号、竞品广告）都是只读，页面说明见 `docs/design/features/web-console.md`「页面」。
 - 首页总览的营销卡（`DatasetOverviewService.marketing`）：「今日」「近 7 天」与产品情报同一个时间窗（`periodOf`），条数按发布时间数 `ugc_items`，「爆款」是其中打了营销标签的；亮点是最近一份每日精选（精选日起 7 天内，`PICKS_FRESH_DAYS`）的前 5 条，标题写精选日期，点进去是网页每日精选里的那一条（`to`），原文链接也带着（`url`）；管理员另看本月营销花费与待打标的爆款数。内容流不含营销数据（`STREAM_DATASETS`）。
 

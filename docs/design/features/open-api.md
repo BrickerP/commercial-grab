@@ -49,7 +49,7 @@ status: active
 | `GET /v1/opportunities/items` | 社区机会帖列表，按场景、版块、版规口径、近几天（1～30，默认 7）、是否合格（默认只给合格）、是否还能回复筛，按发布时间倒序；疑似托帖默认不返回（`include_planted=true` 才返回）。字段是白名单（`OppItemView`），正文里的邮箱、电话入库前已抹掉 |
 | `GET /v1/opportunities/items/changes` | 机会帖判定的增量拉取，游标 `(判定时间, external_id)`；疑似托帖跳过但游标照常前移 |
 | `GET /v1/opportunities/items/reddit/{external_id}` | 一条机会帖；疑似托帖不带 `include_planted=true` 时 404 |
-| `GET /v1/marketing/creators`、`GET /v1/marketing/ads`、`GET /v1/marketing/picks` | 对标账号（候选 / 跟踪 / 降频 / 移除）；竞品广告（`active` 是在投：最近一次见到时标为在投、且近 15 天两轮抓取内还见到过）；每日精选（按北京时间日期存档） |
+| `GET /v1/marketing/creators`、`GET /v1/marketing/ads`、`GET /v1/marketing/picks` | 对标账号（候选 / 跟踪 / 降频 / 移除，可按 `category` 筛分类）；竞品广告（`active` 是在投：最近一次见到时标为在投、且近 15 天两轮抓取内还见到过）；每日精选（按北京时间日期存档） |
 | `POST /v1/sql`、`GET /v1/schema` | 只读 SQL 与可查的表和列（要 `sql` 权限） |
 
 - `product` 参数的口径是「提到这个产品」（主产品或提到的产品之一），只要主产品用 `brand`。

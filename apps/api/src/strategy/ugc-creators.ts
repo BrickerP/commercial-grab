@@ -10,8 +10,12 @@ export const CreatorSeedSchema = z.object({
   creators: z.array(z.object({
     platform: z.enum(UGC_CREATOR_PLATFORMS),
     handle: z.string().min(1).max(60).regex(/^@?[A-Za-z0-9_.-]+$/),
-    category: z.string().max(40).default(''),
+    // none 是接口里「没有分类」的保留值
+    category: z.string().max(40).refine((v) => v !== 'none', '分类不能叫 none').default(''),
     note: z.string().max(200).default(''),
+    // 审名单时已经拿到的资料：账号第一次建档就带上，之后由每天的采集刷新。平时互动量（基线）不收：审名单时的算法和系统口径不同，由第一轮采集按系统口径算
+    display_name: z.string().max(80).optional(),
+    followers: z.number().int().min(0).optional(),
   })).max(500),
 });
 export type CreatorSeed = z.infer<typeof CreatorSeedSchema>;
@@ -29,7 +33,8 @@ export function creatorSources(seed: CreatorSeed, addedAt = new Date().toISOStri
     seen.add(key);
     return [{
       id: `ugc_creator-${c.platform}-${slug(handle)}`, type: 'ugc_creator', name: `营销 · 对标 · ${LABEL[c.platform]} @${handle}`, enabled: true, dataset: 'marketing_ugc',
-      params: { platform: c.platform, handle, origin: 'seed', ...(c.category ? { category: c.category } : {}) }, product: '', cap: 0, schedule: 'daily', note: c.note, added_by: 'system', added_at: addedAt,
+      params: { platform: c.platform, handle, origin: 'seed', ...(c.category ? { category: c.category } : {}),
+        ...(c.display_name ? { display: c.display_name } : {}), ...(c.followers ? { followers: String(c.followers) } : {}) }, product: '', cap: 0, schedule: 'daily', note: c.note, added_by: 'system', added_at: addedAt,
     } satisfies Source];
   });
 }

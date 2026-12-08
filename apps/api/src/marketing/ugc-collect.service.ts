@@ -188,7 +188,9 @@ export class UgcCollectService {
         // 写之前重读这一行：saveCreator 写整行、没给的列沿用传入的旧值，用这一轮开头读的快照会把这期间整理任务改的状态盖回去
         const cur = await this.ugc.creator(platform, h);
         await this.ugc.saveCreator({ platform, handle: h, baseline, baseline_at: now.toISOString(),
-          ...(any ? { author_id: any.author_id || cur?.author_id, display_name: any.author_name || cur?.display_name, followers: any.followers || cur?.followers } : {}),
+          // 第一次建档（多半是采集先于整理）时，抓回来没带的资料用名单里审过的兜底
+          ...(any || !cur ? { author_id: any?.author_id || cur?.author_id || '', display_name: any?.author_name || cur?.display_name || s.params.display || '',
+            followers: any?.followers || cur?.followers || Number(s.params.followers) || 0 } : {}),
           ...(cur ? {} : { origin: s.params.origin || 'seed', category: s.params.category || '', first_seen: now.toISOString() }) }, cur);
         res[s.id] = { got: posts.length, new: fresh, baseline };
       } catch (e) { res[s.id] = e instanceof BudgetStop ? `skipped: ${e.message}` : { error: (e as Error).message.slice(0, 200) }; if (e instanceof BudgetStop) break; }

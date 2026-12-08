@@ -179,7 +179,9 @@ export class UgcCurateService {
       const c = cur.get(key);
       const [platform, handle] = key.split(':');
       if (src.enabled && (!c || c.status === 'candidate' || c.status === 'removed')) {
-        await this.ugc.saveCreator({ platform, handle, status: 'tracked', first_seen: c?.first_seen || now.toISOString(), tracked_at: now.toISOString(), slowed_at: '', origin: c?.origin || src.params.origin || 'seed', category: c?.category || src.params.category || '' }, c);
+        // 第一次建档时带上名单里审过的资料（显示名、粉丝），页面不用等第一轮采集
+        const seeded = c ? {} : { display_name: src.params.display || '', followers: Number(src.params.followers) || 0 };
+        await this.ugc.saveCreator({ platform, handle, status: 'tracked', first_seen: c?.first_seen || now.toISOString(), tracked_at: now.toISOString(), slowed_at: '', origin: c?.origin || src.params.origin || 'seed', category: c?.category || src.params.category || '', ...seeded }, c);
         out.synced++;
       } else if (!src.enabled && c && (c.status === 'tracked' || c.status === 'slowed')) {
         await this.ugc.saveCreator({ platform, handle, status: 'removed' }, c); out.synced++;

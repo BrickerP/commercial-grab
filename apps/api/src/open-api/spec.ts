@@ -161,7 +161,7 @@ op('get', '/v1/marketing/items/{platform}/{external_id}', { tag: '营销', summa
 op('get', '/v1/marketing/creators', {
   tag: '营销', summary: '对标账号：候选、跟踪中、降频、已移除',
   description: '候选由爆款自动发现（30 天内 2 次进爆款，或单条超过基线 3 倍）；转为跟踪要人在策略中心批准提案；30 天没进爆款先降频，再 30 天移除。baseline 是作者近期帖子互动量的中位数。',
-  params: [q('status', '状态', en(CREATOR_STATUS)), q('platform', '平台', en(UGC_PLATFORMS)), P.limit(100)],
+  params: [q('status', '状态', en(CREATOR_STATUS)), q('platform', '平台', en(UGC_PLATFORMS)), q('category', '分类，照返回的 category 原文写（如「中文 AI 博主」）；none 是没有分类的（自动发现的账号）', { type: 'string', maxLength: 40 }), P.limit(100)],
   ok: list({ type: 'object', properties: { platform: { type: 'string' }, handle: { type: 'string' }, display_name: { type: 'string' }, followers: { type: 'integer' }, category: { type: 'string' }, status: en(CREATOR_STATUS),
     origin: { type: 'string' }, baseline: { type: 'number' }, hits_30d: { type: 'integer' }, last_hit_at: { type: 'string' }, first_seen: { type: 'string' }, note: { type: 'string' }, updated_at: { type: 'string' } } }),
 });

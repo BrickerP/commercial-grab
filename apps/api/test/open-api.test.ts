@@ -157,6 +157,8 @@ test('revoked and expired keys stop working', async () => {
   expect((await request(srv()).get('/v1/marketing/picks').set('X-API-Key', mk.key)).status).toBe(200);
   expect((await request(srv()).get('/v1/items').set('X-API-Key', mk.key)).body.code).toBe('dataset_forbidden');
   expect((await request(srv()).get('/v1/marketing/creators').set('X-API-Key', exp.key)).status).toBe(200);   // 授权 * 的 Key
+  expect((await request(srv()).get('/v1/marketing/creators?category=none').set('X-API-Key', exp.key)).status).toBe(200);
+  expect((await request(srv()).get(`/v1/marketing/creators?category=${'x'.repeat(41)}`).set('X-API-Key', exp.key)).status).toBe(400);   // 分类最长 40 字
   expect((await request(srv()).get('/v1/marketing/items').set('Host', OFFICE)).status).toBe(200);
   // 机会帖数据集：只授权机会帖的 Key 能读机会帖、读不了营销；只授权营销的读不了机会帖
   expect((await request(srv()).get('/v1/opportunities/items').set('X-API-Key', ds.key)).status).toBe(200);

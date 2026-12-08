@@ -54,7 +54,7 @@ export class V1MarketingController {
   }
   @Get('creators')
   async creators(@Query() q: P.Q, @Res({ passthrough: true }) res: Response) {
-    const data = await this.q.creators({ status: P.oneOf(q, 'status', CREATOR_STATUS), platform: P.oneOf(q, 'platform', UGC_PLATFORMS) }, P.limit(q, 100));
+    const data = await this.q.creators({ status: P.oneOf(q, 'status', CREATOR_STATUS), platform: P.oneOf(q, 'platform', UGC_PLATFORMS), category: P.str(q, 'category', 40) || undefined }, P.limit(q, 100));
     rows(res, data.length);
     return { data };
   }
@@ -86,12 +86,15 @@ export class MarketingController {
     if (!data) throw new NotFoundException('没有这条内容');
     return { data };
   }
-  /** 网页多给两样：各状态人数 counts（页签用，不受 limit 截断），候选的待审批提案 id（有提案才给「去批准」入口）。/v1 不给提案 id。 */
+  /**
+   * 网页多给三样：各状态人数 counts（页签用，不受 limit 截断）、当前状态下各分类人数 categories（分组用，没有分类的记在 none），
+   * 候选的待审批提案 id（有提案才给「去批准」入口）。/v1 不给提案 id。
+   */
   @Get('creators')
-  async creators(@Query() q: P.Q): Promise<{ data: CreatorWebView[]; counts: Record<string, number> }> {
-    const platform = P.oneOf(q, 'platform', UGC_PLATFORMS);
-    const [list, counts, props] = await Promise.all([this.q.creators({ status: P.oneOf(q, 'status', CREATOR_STATUS), platform }, P.limit(q, 200)), this.q.creatorCounts(platform), this.q.pendingCreatorProposals()]);
-    return { data: list.map((c) => ({ ...c, pending_proposal_id: c.status === 'candidate' ? props.get(`${c.platform}:${c.handle}`) ?? '' : '' })), counts };
+  async creators(@Query() q: P.Q): Promise<{ data: CreatorWebView[]; counts: Record<string, number>; categories: Record<string, number> }> {
+    const platform = P.oneOf(q, 'platform', UGC_PLATFORMS), status = P.oneOf(q, 'status', CREATOR_STATUS);
+    const [list, counts, categories, props] = await Promise.all([this.q.creators({ status, platform, category: P.str(q, 'category', 40) || undefined }, P.limit(q, 200)), this.q.creatorCounts(platform), this.q.creatorCategories({ status, platform }), this.q.pendingCreatorProposals()]);
+    return { data: list.map((c) => ({ ...c, pending_proposal_id: c.status === 'candidate' ? props.get(`${c.platform}:${c.handle}`) ?? '' : '' })), counts, categories };
   }
   /** per_advertiser：每个竞品最多几条；advertisers 是各竞品符合条件的总条数，网页据此说明有没有截断。 */
   @Get('ads')
