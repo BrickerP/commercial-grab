@@ -606,7 +606,7 @@ describe('db-backed', () => {
     expect(Number(pending.c)).toBe(r.released);
   });
 
-  test('每次 LLM 调用都落一行 llm_calls，档位按环节给（打标不思考、归并 high）', async () => {
+  test('每次 LLM 调用都落一行 llm_calls，档位按环节给（打标、归并都是 high）', async () => {
     const store = mod.get(StoreService), db = mod.get(ClickHouseService);
     const now = new Date();
     await store.upsertMentions([mention({ platform: 'x', external_id: 'call1', text: 'lovable.dev add custom domains please', published_at: now })]);
@@ -625,13 +625,13 @@ describe('db-backed', () => {
     const before = llm.calls.length;
     await tasks.run('label', 'test', {}, () => mod.get(LabelingService).labelPending());
     await tasks.run('cluster', 'test', {}, () => mod.get(TopicsService).clusterPending());
-    // 档位：打标不开思考，归并开 high
+    // 档位：打标、归并都开 high
     const efforts = llm.calls.slice(before).map((c) => [c.opts.task, c.opts.thinking]);
-    expect(efforts).toEqual(expect.arrayContaining([['label', 'off'], ['cluster', 'high']]));
+    expect(efforts).toEqual(expect.arrayContaining([['label', 'high'], ['cluster', 'high']]));
     const rows = await db.query<{ kind: string; task: string; effort: string; outcome: string; seq: string; prompt_sha: string; ms: string }>(
       `SELECT kind, task, effort, outcome, seq, prompt_sha, ms FROM ${db.database}.llm_calls ORDER BY kind, seq`);
     // 前面用例留下的内容会让打标 / 归并多跑几批，这里只看每类调用的档位与结果
-    expect([...new Set(rows.map((r) => [r.kind, r.task, r.effort, r.outcome].join('|')))]).toEqual(['cluster|cluster|high|ok', 'label|label|off|ok']);
+    expect([...new Set(rows.map((r) => [r.kind, r.task, r.effort, r.outcome].join('|')))]).toEqual(['cluster|cluster|high|ok', 'label|label|high|ok']);
     expect(rows[0].prompt_sha).toBe('faketest');
     expect(Number(rows[0].seq)).toBe(1);
     // 模型费用按任务种类记到它的数据集：打标、归并都是产品情报

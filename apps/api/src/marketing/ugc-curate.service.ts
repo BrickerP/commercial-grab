@@ -7,7 +7,7 @@ import {
 } from '@medo-radar/shared';
 import { z } from 'zod';
 import { firstOf } from '../common/util';
-import { LlmService } from '../llm/llm.service';
+import { EFFORT_MID, LlmService } from '../llm/llm.service';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { TaskContext } from '../tasks/task-context';
@@ -17,7 +17,7 @@ import { UgcStore, isoOf, metricsOf } from './ugc.store';
 
 /** 算爆款时看近几天发布的内容 */
 export const HIT_WINDOW_DAYS = 7;
-/** 一批送几条、一轮最多几批：和产品情报打标一样串行小批，magpie 的订阅额度与其他项目共用 */
+/** 一批送几条、一轮最多几批：和产品情报打标一样串行小批 */
 export const UGC_LABEL_BATCH = 10;
 export const UGC_LABEL_MAX_BATCHES = 30;
 /** 候选作者每天最多抓几个算基线（每个一次请求）；抓过的（不管成败）几天内不重抓 */
@@ -71,7 +71,8 @@ export function packUgc(items: Record<string, unknown>[]): string {
     engagement: Object.fromEntries(Object.entries(metricsOf(it.metrics)).filter(([, v]) => v)),
   })));
 }
-export const ugcLabelTokens = (n: number) => Math.min(16000, 400 * n + 800);
+/** 营销打标开中档思考，思考与正文共用输出额度：每条约 400 token 正文，另留 4000 给思考。 */
+export const ugcLabelTokens = (n: number) => Math.min(32000, 400 * n + 4000);
 
 /** 每日精选按北京日期存：UTC 23:50 生成的是北京第二天早上那一份。 */
 export const picksDay = (now: Date): string => new Date(now.getTime() + 8 * 3600_000).toISOString().slice(0, 10);
@@ -115,7 +116,7 @@ export class UgcCurateService {
         try { held.push(await this.collect.reserve(UGC_LABEL_RESERVE_USD)); } catch (e) { if (e instanceof BudgetStop) { stopped = e.message; break; } throw e; }
         const batch = todo.slice(i, i + UGC_LABEL_BATCH);
         const items = await this.ugc.items(batch);
-        const r = await this.llm.object(UgcLabelSchema, system, packUgc(items), { maxOutputTokens: ugcLabelTokens(batch.length), task: 'ugc_label', thinking: 'off' });
+        const r = await this.llm.object(UgcLabelSchema, system, packUgc(items), { maxOutputTokens: ugcLabelTokens(batch.length), task: 'ugc_label', thinking: EFFORT_MID });
         if (r.usage.cost_usd === 0) held.pop()?.();   // 没花钱就马上放占位，见 OppService.judge
         const want = new Set(batch.map((b) => `${b.platform}:${b.external_id}`));
         const out = r.value.items.filter(usableLabel).filter(firstOf(want)).map((x) => {

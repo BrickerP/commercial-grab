@@ -3,12 +3,13 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { NoObjectGeneratedError } from 'ai';
-import { BREAKER_FAILS, BREAKER_MS, classifyErr, EFFORT_MID, extractJson, LlmService, warnLine, type GenArgs, type GenResult } from '../src/llm/llm.service';
+import { classifyErr, EFFORT_MID, extractJson, isPeak, LlmService, MAX_ATTEMPTS, warnLine, type GenArgs, type GenResult } from '../src/llm/llm.service';
+import { gatewayFetch } from '../src/llm/providers';
 import { TaskContext, newRunState } from '../src/tasks/task-context';
 import type { AppConfig } from '../src/config/config';
 
 const Schema = z.object({ ok: z.boolean() });
-const cfg = { MEDO_RADAR_LLM_API_KEY: 'k', MEDO_RADAR_LLM_ENDPOINT: 'https://api.deepseek.com/v1', MEDO_RADAR_LLM_MODEL: 'main-model', MEDO_RADAR_LLM_FALLBACK_MODEL: 'backup-model' } as unknown as AppConfig;
+const cfg = { MEDO_RADAR_LLM_API_KEY: 'k', MEDO_RADAR_LLM_ENDPOINT: 'https://gateway.example/v1', MEDO_RADAR_LLM_MODEL: 'main-model' } as unknown as AppConfig;
 
 /** 可编排的假 LLM：按脚本依次抛错或返回，并记下每次收到的入参。 */
 class StubLlm extends LlmService {
@@ -30,10 +31,8 @@ function stub(script: (Error | GenResult)[], conf: AppConfig = cfg) {
   const ctx = new TaskContext();
   return { ctx, llm: new StubLlm(script, ctx, conf) };
 }
-/** 两家都配上：magpie 在前、ZenMux 兜底。 */
-const both = { ...cfg, MEDO_RADAR_MAGPIE_API_KEY: 'ok', MEDO_RADAR_MAGPIE_ENDPOINT: 'https://gateway.example/v1', MEDO_RADAR_MAGPIE_MODEL: 'magpie-model' } as AppConfig;
-/** 每次尝试打到的是哪个模型：两家都走 DeepSeek provider，靠模型名区分（magpie-model / main-model / backup-model）。 */
-const hits = (llm: StubLlm) => llm.seen.map((a) => { const m = a.model as { provider: string; modelId: string }; return `${m.provider.split('.')[0]}:${m.modelId}`; });
+/** 每次尝试打到的模型名。 */
+const hits = (llm: StubLlm) => llm.seen.map((a) => (a.model as { modelId: string }).modelId);
 /** 在任务上下文里跑，才能拿到流水。 */
 function inRun<T>(ctx: TaskContext, fn: () => Promise<T>) {
   const state = newRunState('r1', 'label');
@@ -54,21 +53,109 @@ test('thinking off 发 disabled 并带 temperature；high / max 发 reasoningEff
   expect(a.llm.seen[2].temperature).toBeUndefined();
 });
 
-test('429 退避后重试同一个模型，仍失败才换兜底模型', async () => {
+test('429 退避后重试同一个模型，不换模型', async () => {
   const { ctx, llm } = stub([httpErr(429), httpErr(429), ok]);
+  const waits: number[] = [];
+  llm.sleep = (ms) => { waits.push(ms); return Promise.resolve(); };
   const r = await inRun(ctx, () => llm.object(Schema, 's', 'u'));
   expect(r.value.value).toEqual({ ok: true });
-  expect(llm.seen.map((a) => (a.model as { modelId?: string }).modelId)).toEqual(['main-model', 'main-model', 'backup-model']);
-  // 两次失败也各留一条流水，但不计进任务的调用数与费用
+  expect(hits(llm)).toEqual(['main-model', 'main-model', 'main-model']);
+  expect(waits).toHaveLength(2);
+  // 两次失败也各留一条流水，但不计进任务的调用数
   expect(r.state.calls.map((c) => c.outcome)).toEqual(['error', 'error', 'ok']);
   expect(r.state.calls[0].error).toMatch(/^rate_limit: /);
   expect(r.state.llm_calls).toBe(1);
 });
 
-test('超时不重试同一个模型，直接换兜底', async () => {
-  const { ctx, llm } = stub([Object.assign(new Error('operation was aborted'), { name: 'TimeoutError' }), ok]);
-  await inRun(ctx, () => llm.object(Schema, 's', 'u'));
-  expect(llm.seen.map((a) => (a.model as { modelId?: string }).modelId)).toEqual(['main-model', 'backup-model']);
+test(`超时与连不上也照样重试，最多 ${MAX_ATTEMPTS} 次，都失败就抛出最后一个错误`, async () => {
+  const timeout = () => Object.assign(new Error('operation was aborted'), { name: 'TimeoutError' });
+  const { ctx, llm } = stub([timeout(), new Error('Cannot connect to API: fetch failed'), timeout(), ok]);
+  await expect(inRun(ctx, () => llm.object(Schema, 's', 'u'))).rejects.toThrow('operation was aborted');
+  expect(hits(llm)).toEqual(['main-model', 'main-model', 'main-model']);
+});
+
+test('Key 无效（401 / 403）不重试', async () => {
+  for (const status of [401, 403]) {
+    const { llm } = stub([httpErr(status), ok]);
+    await expect(llm.object(Schema, 's', 'u')).rejects.toThrow(`HTTP ${status}`);
+    expect(llm.seen).toHaveLength(1);
+  }
+});
+
+test('输出不合 schema 原样再来一次', async () => {
+  const bad = new NoObjectGeneratedError({ message: 'no object', text: '{"nope":1}', response: { id: '1', timestamp: new Date(), modelId: 'm' }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2, inputTokenDetails: { noCacheTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, outputTokenDetails: { textTokens: 1, reasoningTokens: 0 } }, finishReason: 'stop' });
+  const { ctx, llm } = stub([bad, ok]);
+  const r = await inRun(ctx, () => llm.object(Schema, 's', 'u'));
+  expect(r.value.value).toEqual({ ok: true });
+  expect(r.state.calls.map((c) => c.outcome)).toEqual(['error', 'ok']);
+});
+
+test('评测可以覆盖模型；target 写出实际用的模型；没配 Key 或端点时调用直接报错', async () => {
+  const { llm } = stub([ok]);
+  await llm.object(Schema, 's', 'u', { model: 'other-model' });
+  expect(hits(llm)).toEqual(['other-model']);
+  expect(llm.target()).toBe('main-model');
+  expect(llm.target({ model: 'x' })).toBe('x');
+  const none = stub([ok], { ...cfg, MEDO_RADAR_LLM_ENDPOINT: '' } as AppConfig);
+  expect(none.llm.ready).toBe(false);
+  await expect(none.llm.object(Schema, 's', 'u')).rejects.toThrow('没有可用的模型服务');
+});
+
+test('费用按 DeepSeek 官方价：缓存命中按缓存价，峰值时段（UTC 工作日 01-04、06-10 点）翻倍', async () => {
+  // 2026-12-09 是周三
+  expect(isPeak(new Date('2026-12-09T00:59:00Z'))).toBe(false);
+  expect(isPeak(new Date('2026-12-09T01:00:00Z'))).toBe(true);
+  expect(isPeak(new Date('2026-12-09T04:00:00Z'))).toBe(false);
+  expect(isPeak(new Date('2026-12-09T09:59:00Z'))).toBe(true);
+  expect(isPeak(new Date('2026-12-09T10:00:00Z'))).toBe(false);
+  expect(isPeak(new Date('2026-12-12T02:00:00Z'))).toBe(false); // 周六
+  const big: GenResult = { object: { ok: true }, usage: { inputTokens: 100_000, outputTokens: 20_000 } };
+  const { ctx, llm } = stub([big, big]);
+  const off = new Date('2026-12-09T16:00:00Z').getTime(), peak = new Date('2026-12-09T02:00:00Z').getTime();
+  expect(llm.cost(1_000_000, 1_000_000, 0, new Date(off))).toBe(0.75);
+  expect(llm.cost(1_000_000, 0, 1_000_000, new Date(off))).toBe(0.003);
+  expect(llm.cost(1_000_000, 1_000_000, 0, new Date(peak))).toBe(1.5);
+  // 流水按调用开始时间计价
+  llm.now = () => off;
+  const r = await inRun(ctx, async () => [await llm.object(Schema, 's', 'u'), (llm.now = () => peak, await llm.object(Schema, 's', 'u'))]);
+  expect(r.state.calls.map((c) => c.cost_usd)).toEqual([0.027, 0.054]);
+});
+
+describe('网关适配（gatewayFetch）', () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = realFetch; });
+  function mockFetch(resBody: unknown, init: ResponseInit = { status: 200, headers: { 'content-type': 'application/json', 'content-length': '3' } }) {
+    const sent: Record<string, unknown>[] = [];
+    globalThis.fetch = (async (_url: unknown, req?: RequestInit) => {
+      sent.push(JSON.parse(String(req?.body)));
+      return new Response(JSON.stringify(resBody), init);
+    }) as typeof fetch;
+    return sent;
+  }
+
+  test('关思考：thinking disabled 换成 reasoning_effort none；开思考原样发', async () => {
+    const sent = mockFetch({ ok: 1 });
+    await gatewayFetch('https://gateway.example/v1/chat/completions', { method: 'POST', body: JSON.stringify({ model: 'm', thinking: { type: 'disabled' }, temperature: 0.1 }) });
+    await gatewayFetch('https://gateway.example/v1/chat/completions', { method: 'POST', body: JSON.stringify({ model: 'm', thinking: { type: 'enabled' }, reasoning_effort: 'high' }) });
+    expect(sent[0]).toEqual({ model: 'm', reasoning_effort: 'none', temperature: 0.1 });
+    expect(sent[1]).toEqual({ model: 'm', thinking: { type: 'enabled' }, reasoning_effort: 'high' });
+  });
+
+  const hitOf = async (r: Response) => ((await r.json()) as { usage: { prompt_cache_hit_tokens?: number } }).usage.prompt_cache_hit_tokens;
+  test('缓存命中数从 prompt_tokens_details.cached_tokens 补成 prompt_cache_hit_tokens；已有的不动；出错原样返回', async () => {
+    mockFetch({ usage: { prompt_tokens: 7058, prompt_tokens_details: { cached_tokens: 6912 } } });
+    const r = await gatewayFetch('u', { method: 'POST', body: '{}' });
+    expect(r.headers.get('content-length')).toBeNull();
+    expect(await hitOf(r)).toBe(6912);
+    mockFetch({ usage: { prompt_tokens: 10, cache_read_input_tokens: 4 } });
+    expect(await hitOf(await gatewayFetch('u', { method: 'POST', body: '{}' }))).toBe(4);
+    mockFetch({ usage: { prompt_cache_hit_tokens: 1, prompt_tokens_details: { cached_tokens: 9 } } });
+    expect(await hitOf(await gatewayFetch('u', { method: 'POST', body: '{}' }))).toBe(1);
+    mockFetch({ error_code: 'PERMISSION_DENIED' }, { status: 403, headers: { 'content-type': 'application/json' } });
+    const bad = await gatewayFetch('u', { method: 'POST', body: '{}' });
+    expect(bad.status).toBe(403);
+    expect(await bad.json()).toEqual({ error_code: 'PERMISSION_DENIED' });
+  });
 });
 
 test('每条流水都带模型、档位、提示词哈希与耗时', async () => {
@@ -155,100 +242,4 @@ test('warnLine 把 SDK warning 压成一行', () => {
 test('extractJson 能救回被截断的 items 列表', () => {
   expect(extractJson('{"items":[{"a":1},{"a":2},{"a"')).toEqual({ items: [{ a: 1 }, { a: 2 }] });
   expect(extractJson('乱说一句 {"items":[{"a":1}]} 收尾')).toEqual({ items: [{ a: 1 }] });
-});
-
-describe('两家服务商：magpie 在前、ZenMux 兜底', () => {
-  test('只配 ZenMux 时尝试顺序和接入 magpie 之前一样', async () => {
-    const { llm } = stub([httpErr(500), httpErr(500), ok]);
-    await llm.object(Schema, 's', 'u');
-    expect(hits(llm)).toEqual(['deepseek:main-model', 'deepseek:main-model', 'deepseek:backup-model']);
-  });
-
-  test('magpie 成功就不碰 ZenMux，费用记 0；档位按 DeepSeek 规矩发', async () => {
-    const { ctx, llm } = stub([ok, ok, ok], both);
-    const r = await inRun(ctx, async () => [
-      await llm.object(Schema, 's', 'u', { thinking: 'off', temperature: 0.4 }),
-      await llm.object(Schema, 's', 'u', { thinking: EFFORT_MID }),
-      await llm.object(Schema, 's', 'u', { thinking: 'max' }),
-    ]);
-    expect(hits(llm)).toEqual(['deepseek:magpie-model', 'deepseek:magpie-model', 'deepseek:magpie-model']);
-    expect(llm.seen.map((a) => a.providerOptions)).toEqual([
-      { deepseek: { thinking: { type: 'disabled' } } },
-      { deepseek: { thinking: { type: 'enabled' }, reasoningEffort: 'high' } },
-      { deepseek: { thinking: { type: 'enabled' }, reasoningEffort: 'max' } },
-    ]);
-    expect(llm.seen[0].temperature).toBe(0.4);
-    expect(llm.seen[1].temperature).toBeUndefined();
-    expect(r.state.calls.map((c) => [c.effort, c.cost_usd])).toEqual([['off', 0], ['high', 0], ['max', 0]]);
-    expect(r.state.cost_usd).toBe(0);
-  });
-
-  test('magpie超时或连不上：不重试magpie，直接换 ZenMux，ZenMux 照常计费', async () => {
-    const timeout = Object.assign(new Error('operation was aborted'), { name: 'TimeoutError' });
-    const { ctx, llm } = stub([timeout, ok], both);
-    const r = await inRun(ctx, () => llm.object(Schema, 's', 'u', { thinking: EFFORT_MID }));
-    expect(hits(llm)).toEqual(['deepseek:magpie-model', 'deepseek:main-model']);
-    // 换到 ZenMux 时档位照发
-    expect(llm.seen[1].providerOptions).toEqual({ deepseek: { thinking: { type: 'enabled' }, reasoningEffort: 'high' } });
-    expect(r.state.calls.map((c) => [c.model, c.outcome, c.effort])).toEqual([['magpie-model', 'error', 'high'], ['main-model', 'ok', 'high']]);
-    expect(r.state.calls[1].cost_usd).toBeGreaterThan(0);
-    const net = stub([new Error('Cannot connect to API: fetch failed'), ok], both);
-    await net.llm.object(Schema, 's', 'u');
-    expect(hits(net.llm)).toEqual(['deepseek:magpie-model', 'deepseek:main-model']);
-  });
-
-  test('magpie 5xx 退避后再试一次magpie，仍失败才换 ZenMux', async () => {
-    const { llm } = stub([httpErr(502), httpErr(502), ok], both);
-    await llm.object(Schema, 's', 'u');
-    expect(hits(llm)).toEqual(['deepseek:magpie-model', 'deepseek:magpie-model', 'deepseek:main-model']);
-  });
-
-  test('输出不合 schema 先在magpie上再试一次，不算服务挂了', async () => {
-    const bad = new NoObjectGeneratedError({ message: 'no object', text: '{"nope":1}', response: { id: '1', timestamp: new Date(), modelId: 'm' }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2, inputTokenDetails: { noCacheTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, outputTokenDetails: { textTokens: 1, reasoningTokens: 0 } }, finishReason: 'stop' });
-    const { llm } = stub([...Array(BREAKER_FAILS + 1).fill([bad, bad, ok]).flat(), ok], both);
-    await llm.object(Schema, 's', 'u');
-    expect(hits(llm)).toEqual(['deepseek:magpie-model', 'deepseek:magpie-model', 'deepseek:main-model']);
-    // 再连着几次都是 schema 问题，也不会熔断：下一次仍先打magpie
-    for (let i = 0; i < BREAKER_FAILS; i++) await llm.object(Schema, 's', 'u');
-    await llm.object(Schema, 's', 'u');
-    expect(hits(llm).at(-1)).toBe('deepseek:magpie-model');
-  });
-
-  test('鉴权失败：跳过magpie剩下的尝试并立刻熔断，熔断期内直接走 ZenMux', async () => {
-    const { llm } = stub([httpErr(401), ok, ok], both);
-    await llm.object(Schema, 's', 'u');
-    await llm.object(Schema, 's', 'u');
-    expect(hits(llm)).toEqual(['deepseek:magpie-model', 'deepseek:main-model', 'deepseek:main-model']);
-  });
-
-  test(`连续 ${BREAKER_FAILS} 次调用在magpie失败就熔断；到点放一次，成了恢复，失败再熔断`, async () => {
-    const down = new Error('Cannot connect to API: other side closed');
-    let t = 1_000_000;
-    // 前三次：magpie连不上 → ZenMux；第四次熔断中直接 ZenMux；到点后半开放一次（再失败）→ 续熔断；再到点放一次成功 → 恢复成两次机会
-    const { llm } = stub([down, ok, down, ok, down, ok, ok, down, ok, ok, ok, httpErr(500), httpErr(500), ok], both);
-    llm.now = () => t;
-    for (let i = 0; i < BREAKER_FAILS; i++) await llm.object(Schema, 's', 'u');
-    expect(hits(llm).filter((h) => h.endsWith(':magpie-model'))).toHaveLength(BREAKER_FAILS);
-    await llm.object(Schema, 's', 'u');
-    expect(hits(llm).at(-1)).toBe('deepseek:main-model');
-    t += BREAKER_MS;
-    await llm.object(Schema, 's', 'u'); // 半开：只试一次magpie，失败后走 ZenMux
-    expect(hits(llm).slice(-2)).toEqual(['deepseek:magpie-model', 'deepseek:main-model']);
-    await llm.object(Schema, 's', 'u'); // 又熔断了
-    expect(hits(llm).at(-1)).toBe('deepseek:main-model');
-    t += BREAKER_MS;
-    await llm.object(Schema, 's', 'u'); // 半开放一次，成功 → 恢复
-    expect(hits(llm).at(-1)).toBe('deepseek:magpie-model');
-    await llm.object(Schema, 's', 'u'); // 恢复后magpie又有两次机会
-    expect(hits(llm).slice(-3)).toEqual(['deepseek:magpie-model', 'deepseek:magpie-model', 'deepseek:main-model']);
-  });
-
-  test('评测钉死一家：不跨家兜底，target 写出实际用的服务商与模型', async () => {
-    const { llm } = stub([httpErr(500), httpErr(500), httpErr(500)], both);
-    await expect(llm.object(Schema, 's', 'u', { provider: 'magpie' })).rejects.toThrow('HTTP 500');
-    expect(hits(llm)).toEqual(['deepseek:magpie-model', 'deepseek:magpie-model', 'deepseek:magpie-model']);
-    expect(llm.target({})).toBe('magpie/magpie-model');
-    expect(llm.target({ provider: 'zenmux' })).toBe('zenmux/main-model');
-    expect(llm.target({ provider: 'zenmux', model: 'x' })).toBe('zenmux/x');
-  });
 });

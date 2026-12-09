@@ -5,7 +5,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { LlmCall } from '../llm/llm.service';
 
 /**
- * cost_usd 是任务总花费（模型 + 采集）；llm_cost_usd 只算模型，按每次调用自己记的费用累加（不收费的服务商记 0），usage 表的 llm 行用它。
+ * cost_usd 是任务总花费（模型 + 采集）；llm_cost_usd 只算模型，按每次调用自己记的费用累加，usage 表的 llm 行用它。
  * afterUsage：任务把模型费记进 usage 之后才执行的收尾（放掉打标先占的预算），见 TaskContext.releaseAfterUsage。
  */
 export type RunState = { runId: string; kind: string; tokens_in: number; cached_in: number; tokens_out: number; cost_usd: number; llm_cost_usd: number; llm_calls: number; calls: LlmCall[]; afterUsage: (() => void)[] };

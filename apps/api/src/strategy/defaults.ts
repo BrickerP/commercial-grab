@@ -443,7 +443,7 @@ export const DEFAULT_BUDGET: Budget = {
   monthly_cap_usd: 45, competitor_stop_usd: 40, glasser_daily_usd: 1, marketing_ugc_monthly_usd: 30, marketing_ugc_daily_usd: 1,
   opportunities_monthly_usd: 3, opportunities_daily_usd: 0.1, glasser_price_per_item: 0.00003, glasser_low_balance_usd: 20,
   llm_in_per_1m: 0.15, llm_out_per_1m: 0.6, llm_cache_in_per_1m: 0.003,
-  // 打标一次一批、每批 10 条、批与批之间停 2 秒：积压多时并发高会变慢，订阅额度也和其他项目共用；10 条也在兜底服务商不思考模式 8192 token 的输出上限以内
+  // 打标一次一批、每批 10 条、批与批之间停 2 秒：积压多时并发高会变慢；一批太多条输出会被截断
   reddit_comment_posts_per_day: 20, label_batch: 10, label_max_batches_per_run: 160, label_concurrency: 1, label_gap_ms: 2000,
 };
 

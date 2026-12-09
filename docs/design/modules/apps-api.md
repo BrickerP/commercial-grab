@@ -21,7 +21,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 | `apps/api/src/review` | 复盘 Agent 与质检 |
 | `apps/api/src/strategy` | 策略版本、提案、出厂默认值（`defaults.ts`：信息源、产品、博主、营销主题词与广告源、预算；`ugc-creators.ts` 读营销对标账号批次 `ugc-creator-seeds.json`） |
 | `apps/api/src/tasks` | 调度器、定时入口（hourly、daily、morning、reddit、营销的 ugc 一组与机会帖的 opp）与单步任务分派（`pipeline.service.ts`）、任务记录、费用归集（`task-context.ts`） |
-| `apps/api/src/llm` | 模型调用：各服务商适配器（`providers.ts`）；按链调用、重试与熔断、结构化输出、思考档位（`llm.service.ts`） |
+| `apps/api/src/llm` | 模型调用：模型服务适配器与网关差异的改写（`providers.ts`）；重试、结构化输出、思考档位、计价（`llm.service.ts`） |
 | `apps/api/src/mentions` | 内容入库与读取（`store.service.ts`）、规范化 |
 | `apps/api/src/analytics` | 概览、内容流、信源效果、冒头的产品与社区、步骤级报错；首页数据集总览（`dataset-overview.service.ts`） |
 | `apps/api/src/http` | 网页用的公开与管理员控制器、会话、周报接口、SPA 兜底（`/v1` 下未知路径返回 problem 404） |
@@ -47,7 +47,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 
 ## 上下游
 
-- 依赖：ClickHouse Cloud、Glasser、模型服务（magpie 网关与 ZenMux）、各免费来源。
+- 依赖：ClickHouse Cloud、Glasser、模型服务（企业模型平台上的 DeepSeek V4.1 Flash）、各免费来源。
 - 被调：网页（`/api`）、其他业务与问雷达 Skill（`/v1`）、开发机分发脚本（`/v1`）。
 - 配置全部来自环境变量（`apps/api/src/config/config.ts`），本地与线上的变量表见 `docs/reference/development.md`「环境变量」。
 

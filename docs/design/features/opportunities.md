@@ -52,7 +52,7 @@ DDL 在 `apps/api/ddl/011_opportunities.sql`，不写 `mentions` 与 `ugc_items`
 
 ## 判定
 
-- 提示词 `apps/api/prompts/opp_judge_v2.md`（`PROMPT_FILES.opp_judge`，策略中心可覆盖），一批 10 条、串行、每轮最多 20 批，不思考。送模型的只有版块、口径、发布天数、标题（≤300 字）和正文（≤2000 字）。
+- 提示词 `apps/api/prompts/opp_judge_v2.md`（`PROMPT_FILES.opp_judge`，策略中心可覆盖），一批 10 条、串行、每轮最多 20 批，开中档思考（`EFFORT_MID`）。送模型的只有版块、口径、发布天数、标题（≤300 字）和正文（≤2000 字）。
 - **合格**：有明确的建站 / 小应用需求、发帖人是需求方（店主、团队负责人、自己在搭的人）、不是招聘外包或卖方自荐。发帖人是卖方（`vendor`）的一律记不合格，代码兜底，不只靠模型。
 - **场景**：`booking` 预约 / 询盘 / 报名，`portal` 客户门户 / CRM / 订单会员内部管理，`other_site` 一般建站或小应用。
 - **回复切入点**（`reply_angle_zh`）：一句中文，只写从哪个点切入，按这条的版规口径写，不代写回复正文。
@@ -64,8 +64,8 @@ DDL 在 `apps/api/ddl/011_opportunities.sql`，不写 `mentions` 与 `ugc_items`
 ## 预算与费用
 
 - 日预算 `opportunities_daily_usd`（出厂 0.10 美元）与月上限 `opportunities_monthly_usd`（出厂 3 美元），只看机会帖自己的花费（`usage.dataset = opportunities`，Glasser 与模型合计）。默认值在 `DEFAULT_BUDGET`。
-- 闸门是按数据集通用的 `PurseService`（`apps/api/src/sources/purse.service.ts`，营销也改用它）：每次 Glasser 调用前先在进程里占 `CALL_RESERVE_USD`、每批判定占 $0.01（兜底每次约 $0.002，一批最坏试 3 次，留了余量），再重查当天与当月的实际花费加上在途占位，到了就不放行，这一类后面的调用记成跳过。Glasser 的占位记完账就放；模型调用的占位要等任务结束把模型费写进 `usage` 之后才放（`TaskContext.releaseAfterUsage`），不然下一批会按还没记账的余额放行；这一批模型费是 0（订阅制模型）就马上放，没有要等的账，留着只会让一轮判定被自己的占位顶到日预算（2026-12-07 首轮回补判到第 8 批就停在 $0.10）。命令行任务与评测的 `--fetch` 在另一个进程里，只按已记账的花费判。
-- **估算**（2026-12-07 按营销实测的 Reddit 单价约 $0.00034～0.0004 / 次）：7 个版块 × 10 个短语 = 70 次一轮，约 $0.03；每天两轮约 $0.05，一个月约 $1.5，在日 0.10、月 3 美元以内。第一次回看 30 天是同样 70 次，约 $0.03，只做一次。模型走 magpie 记 0，兜底时每批约 $0.002。合格帖按调研估一天 1～2 条。
+- 闸门是按数据集通用的 `PurseService`（`apps/api/src/sources/purse.service.ts`，营销也改用它）：每次 Glasser 调用前先在进程里占 `CALL_RESERVE_USD`、每批判定占 $0.01（每次约 $0.002，一批最坏试 3 次，留了余量），再重查当天与当月的实际花费加上在途占位，到了就不放行，这一类后面的调用记成跳过。Glasser 的占位记完账就放；模型调用的占位要等任务结束把模型费写进 `usage` 之后才放（`TaskContext.releaseAfterUsage`），不然下一批会按还没记账的余额放行；这一批模型费是 0（订阅制模型）就马上放，没有要等的账，留着只会让一轮判定被自己的占位顶到日预算（2026-12-07 首轮回补判到第 8 批就停在 $0.10）。命令行任务与评测的 `--fetch` 在另一个进程里，只按已记账的花费判。
+- **估算**（2026-12-07 按营销实测的 Reddit 单价约 $0.00034～0.0004 / 次）：7 个版块 × 10 个短语 = 70 次一轮，约 $0.03；每天两轮约 $0.05，一个月约 $1.5，在日 0.10、月 3 美元以内。第一次回看 30 天是同样 70 次，约 $0.03，只做一次。模型每批约 $0.002，按官方价记账。合格帖按调研估一天 1～2 条。
 
 ## 定时与任务
 
@@ -73,7 +73,7 @@ DDL 在 `apps/api/ddl/011_opportunities.sql`，不写 `mentions` 与 `ugc_items`
 | --- | --- | --- | --- |
 | 07:20、14:20 | 15:20、22:20 | 采集 → 判定 | `opp_collect`、`opp_judge` |
 
-两个时刻避开产品情报的 daily、morning、Reddit 与营销的打标高峰（都走 magpie 订阅额度）。任务种类属于 `opportunities`（`TASK_DATASET`）。手动跑：`pnpm --filter api cli run opp_collect`（手动运行不按健康状态跳过，可带 `{"backfill": true}`）、`pnpm --filter api cli run opp_judge`。
+两个时刻避开产品情报的 daily、morning、Reddit 与营销的打标高峰（共用同一个模型服务，错开不抢并发）。任务种类属于 `opportunities`（`TASK_DATASET`）。手动跑：`pnpm --filter api cli run opp_collect`（手动运行不按健康状态跳过，可带 `{"backfill": true}`）、`pnpm --filter api cli run opp_judge`。
 
 ## 接口与网页
 

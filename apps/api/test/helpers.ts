@@ -25,7 +25,7 @@ export class FakeLlm implements LlmApi {
   calls: { system: string; user: string; opts: LlmOpts }[] = [];
   ctx?: TaskContext;
   price = { in_per_1m: 0.15, out_per_1m: 0.6, cache_in_per_1m: 0.003 };
-  /** 每次调用报的模型费；设成 0 模拟订阅制（不按量收费）的模型。 */
+  /** 每次调用报的模型费。 */
   callCost = 0.00005;
   cost(tokensIn: number, tokensOut: number, cachedIn = 0): number {
     const cached = Math.min(Math.max(cachedIn, 0), tokensIn);

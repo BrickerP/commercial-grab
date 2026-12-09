@@ -13,8 +13,8 @@ status: active
 ## 打标
 
 - 一个请求判一批：一批 10 条（策略里的 `label_batch`），一次只发一批（`label_concurrency` = 1），批间停 2 秒（`label_gap_ms`），每轮最多 `label_max_batches_per_run` 批。默认值在 `apps/api/src/strategy/defaults.ts` 的预算段。
-- 为什么串行小批：积压最多时并发高会变慢（2026-10-26 ～ 11-02 旧中转约 125 秒断开，失败率到过一半），magpie 的订阅额度又和其他项目共用，所以不抢并发；ZenMux 不思考模式单次输出封顶 8192 token，一批 40 条会被截断。
-- 输出：相关 → 有用 → 来源角色 → 信号类型 → 产品与赛道，附话题短句、中文摘要、原文引用、情绪与模块（schema 在 `apps/api/src/labeling/labeling.service.ts`）。打标不开思考。
+- 为什么串行小批：积压最多时并发高会变慢（2026-10-26 ～ 11-02 旧中转约 125 秒断开，失败率到过一半），所以不抢并发；一批条数太多，输出会被截断。
+- 输出：相关 → 有用 → 来源角色 → 信号类型 → 产品与赛道，附话题短句、中文摘要、原文引用、情绪与模块（schema 在 `apps/api/src/labeling/labeling.service.ts`）。打标开中档思考（`EFFORT_MID`，2026-12-09 起；评测见 `apps/api/evals/README.md`）。
 - 一批里模型没返回的条目自动单独再送一次，仍没返回的写占位标签 `rule/model-missing`；`label` 任务带 `{"missed": true}` 把近几天的占位重判一遍。
 - **提示词换版只重打近 `RELABEL_DAYS` 天发布的内容**，更早的保留旧标签；标签上的 `prompt_version` 就是重打游标。换版前后要做的事见 `docs/reference/prompts-and-evals.md`「改提示词的规矩」。
 - 管理员在网页上改的标签写 `label_overrides`，所有读取都以它为准，也是评测黄金集的增长来源。

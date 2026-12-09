@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { ChainError, GlasserService, runChain, type GlasserApi, type Step } from '../collectors/glasser';
 import { type Row } from '../clickhouse/clickhouse.service';
 import { firstOf, newRunId } from '../common/util';
-import { LlmService } from '../llm/llm.service';
+import { EFFORT_MID, LlmService } from '../llm/llm.service';
 import { isoOf } from '../marketing/ugc.store';
 import { StoreService } from '../mentions/store.service';
 import { BudgetStop, PurseService } from '../sources/purse.service';
@@ -17,7 +17,7 @@ import { TaskContext } from '../tasks/task-context';
 import { OppStore, type OppLabel } from './opp.store';
 import { oppPrefilter, oppSearchSteps, parseOppPosts, type OppPost } from './parse';
 
-/** 一批送几条、一轮最多几批：和别的打标一样串行小批，magpie 的订阅额度与其他项目共用 */
+/** 一批送几条、一轮最多几批：和别的打标一样串行小批 */
 export const OPP_JUDGE_BATCH = 10;
 export const OPP_JUDGE_MAX_BATCHES = 20;
 /**
@@ -49,7 +49,8 @@ export function packOpps(rows: Row[], now = Date.now()): string {
     title: String(r.title ?? '').slice(0, 300), text: String(r.text ?? '').slice(0, 2000),
   })));
 }
-export const oppJudgeTokens = (n: number) => Math.min(12000, 300 * n + 600);
+/** 机会帖判定开中档思考，思考与正文共用输出额度：每条约 300 token 正文，另留 4000 给思考。 */
+export const oppJudgeTokens = (n: number) => Math.min(24000, 300 * n + 4000);
 
 type Ctx = { api: GlasserApi; run: string; seq: number; stopped: string };
 
@@ -147,7 +148,7 @@ export class OppService {
   }
 
   /**
-   * 判定：还没判的（或旧版提示词判的、还在 7 天内的）帖子送模型。每批先向机会帖花费闸门占额度，占位等模型费记进 usage（任务收尾）再放；这批模型费是 0 就马上放。
+   * 判定：还没判的（或旧版提示词判的、还在 7 天内的）帖子送模型。每批先向机会帖花费闸门占额度，占位等模型费记进 usage（任务收尾）再放。
    * 一批的返回一条都对不上就抛错：任务记失败、这一轮停下，不带着坏掉的提示词或模型把整轮跑空。
    */
   async judge(maxBatches = OPP_JUDGE_MAX_BATCHES, now = new Date()): Promise<Record<string, unknown>> {
@@ -160,9 +161,7 @@ export class OppService {
       for (let i = 0; i < todo.length; i += OPP_JUDGE_BATCH, batches++) {
         try { held.push(await this.purse.reserve('opportunities', OPP_JUDGE_RESERVE_USD)); } catch (e) { if (e instanceof BudgetStop) { stopped = e.message; break; } throw e; }
         const batch = todo.slice(i, i + OPP_JUDGE_BATCH);
-        const r = await this.llm.object(OppJudgeSchema, system, packOpps(batch, now.getTime()), { maxOutputTokens: oppJudgeTokens(batch.length), task: 'opp_judge', thinking: 'off' });
-        // 这一批没花钱（订阅制模型记 0）就马上放占位：没有要等着记进 usage 的费用，留到收尾只会让一轮里占位越积越多，把日预算白白占满
-        if (r.usage.cost_usd === 0) held.pop()?.();
+        const r = await this.llm.object(OppJudgeSchema, system, packOpps(batch, now.getTime()), { maxOutputTokens: oppJudgeTokens(batch.length), task: 'opp_judge', thinking: EFFORT_MID });
         const want = new Set(batch.map((b) => `reddit:${b.external_id}`));
         const rows: OppLabel[] = r.value.items.filter(firstOf(want)).map((x) => ({
           platform: 'reddit', external_id: x.id.slice('reddit:'.length), qualified: x.qualified && x.requester_type !== 'vendor' ? 1 : 0, scenario: x.scenario, requester_type: x.requester_type,

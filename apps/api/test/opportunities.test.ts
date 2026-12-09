@@ -7,7 +7,7 @@ import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { periodOf } from '../src/digest/digest.service';
 import { StoreService } from '../src/mentions/store.service';
 import { ApiKeysService } from '../src/open-api/keys.service';
-import { OPP_JUDGE_RESERVE_USD, OppService } from '../src/opportunities/opp.service';
+import { OppService } from '../src/opportunities/opp.service';
 import { OppStore } from '../src/opportunities/opp.store';
 import { oppPrefilter, parseOppPosts, scrubContacts } from '../src/opportunities/parse';
 import { PurseService } from '../src/sources/purse.service';
@@ -293,25 +293,6 @@ describe('采集、判定与对外接口', () => {
     await settle();
     expect(await pull()).toEqual(['aa01']);
   }, 30_000);
-
-  test('订阅制模型（模型费 0）每批判完马上放占位：日预算只够一批的占位，也能一轮判完多批', async () => {
-    const mk = (i: number) => ({ external_id: `fz${i}`, community: 'nocode', url: `https://www.reddit.com/r/nocode/comments/fz${i}/x/`, title: 'Booking app for my studio', text: 'help',
-      author: 'a', published_at: new Date(), comments: 0, locked: false, archived: false });
-    await app.get(OppStore).saveItems(Array.from({ length: 15 }, (_, i) => mk(i)), { source_id: 'opp_search-nocode', reply_policy: 'can_mention_tool', query: 'booking app', run: 't' });
-    // 额度只剩半份占位：第一批照常放行（放行看的是占这一份之前），占位不放的话第二批就会被拦
-    const budget = await strategy.budget();
-    await strategy.set('budget', { ...budget, opportunities_daily_usd: (await store.daySpend('', 'opportunities')) + OPP_JUDGE_RESERVE_USD * 0.5 }, 'test');
-    llm.callCost = 0;
-    try {
-      const r = (await app.get(TasksService).run('opp_judge', 'test', {}, () => opp.judge())).output as any;
-      expect(r.stopped).toBeUndefined();
-      expect(r.batches).toBeGreaterThanOrEqual(2);
-      expect(purse.inflight('opportunities')).toBe(0);
-    } finally {
-      llm.callCost = 0.00005;
-      await strategy.set('budget', budget, 'test');
-    }
-  });
 
   test('模型把同一条返回两次：只记一次，判了几条、漏了几条照实算', async () => {
     await app.get(OppStore).saveItems([0, 1].map((i) => ({ external_id: `dd${i}`, community: 'nocode', url: `https://www.reddit.com/r/nocode/comments/dd${i}/x/`, title: 'Booking app for my studio', text: 'help',

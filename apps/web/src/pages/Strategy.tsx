@@ -232,7 +232,7 @@ function PromptsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
 }
 
 // ---------- 预算 ----------
-const BUDGET_LABEL: Record<string, string> = { monthly_cap_usd: '产品情报每月上限（美元）', marketing_ugc_daily_usd: '营销爆款每日预算（美元）', marketing_ugc_monthly_usd: '营销爆款每月上限（美元）', competitor_stop_usd: '停止非自家采集的线（美元）', glasser_daily_usd: 'Glasser 每日预算（美元，不含自家产品）', glasser_price_per_item: 'Glasser 估算单价（美元 / 条，只用于分额度）', glasser_low_balance_usd: 'Glasser 余额提醒线（美元）', llm_cache_in_per_1m: '模型缓存输入价 / 百万 token', llm_in_per_1m: '模型输入价 / 百万 token', llm_out_per_1m: '模型输出价 / 百万 token', reddit_comment_posts_per_day: '每天抓评论的帖子数', label_batch: '每批打标条数', label_max_batches_per_run: '每轮最多批数', label_concurrency: '打标并发批数', label_gap_ms: '打标批间隔（毫秒）' };
+const BUDGET_LABEL: Record<string, string> = { monthly_cap_usd: '产品情报每月上限（美元）', marketing_ugc_daily_usd: '营销爆款每日预算（美元）', marketing_ugc_monthly_usd: '营销爆款每月上限（美元）', competitor_stop_usd: '停止非自家采集的线（美元）', glasser_daily_usd: 'Glasser 每日预算（美元，不含自家产品）', glasser_price_per_item: 'Glasser 估算单价（美元 / 条，只用于分额度）', glasser_low_balance_usd: 'Glasser 余额提醒线（美元）', llm_cache_in_per_1m: '模型缓存输入价 / 百万 token（非峰值，峰值按 2 倍）', llm_in_per_1m: '模型输入价 / 百万 token（非峰值，峰值按 2 倍）', llm_out_per_1m: '模型输出价 / 百万 token（非峰值，峰值按 2 倍）', reddit_comment_posts_per_day: '每天抓评论的帖子数', label_batch: '每批打标条数', label_max_batches_per_run: '每轮最多批数', label_concurrency: '打标并发批数', label_gap_ms: '打标批间隔（毫秒）' };
 function BudgetTab({ s, admin }: { s: StrategyView; admin: boolean }) {
   const [b, setB] = useState(s.budget);
   const mut = useSave('budget');

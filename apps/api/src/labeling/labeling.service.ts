@@ -5,7 +5,7 @@ import { Injectable } from '@nestjs/common';
 import { BLOGGER_ID_PREFIX, DATASET_MONTHLY_BUDGET_KEY, MODULES, PROMPT_VERSION, SENTIMENTS, SIGNAL_TYPES, SOURCE_ROLES, TOPIC_KINDS, TRACKS, reachScore, trackOf, type Track } from '@medo-radar/shared';
 import { z } from 'zod';
 import type { Row } from '../clickhouse/clickhouse.service';
-import { LlmService } from '../llm/llm.service';
+import { EFFORT_MID, LlmService } from '../llm/llm.service';
 import { StoreService } from '../mentions/store.service';
 import { label, type Label } from '../mentions/types';
 import { isReleaseNoise } from '../collectors/free-sources.service';
@@ -38,7 +38,10 @@ export const RULE_RELEASE_NOISE_MODEL = 'rule/release-noise';
 /**
  * 打标单次请求的超时。一批 10 条正常几十秒，150 秒还没回来就当这家不行，换下一家，不再白等 5 分钟。
  */
-export const LABEL_TIMEOUT_MS = 150_000;
+/** 打标开中档思考（2026-12-09 评测：有用精确率与信号准确率明显更高）：一批 10 条约 20～30 秒，超时留到 300 秒。 */
+export const LABEL_TIMEOUT_MS = 300_000;
+/** 思考与正文共用输出额度：每条约 400 token 正文，另留 4000 给思考；和评测用的是同一个额度。 */
+export const labelTokens = (n: number) => Math.min(32000, 400 * n + 4000);
 const RELEASE_PLATFORMS = new Set(['changelog', 'feed']);
 
 /** 拆成 [送模型的行, 直接写规则标签的 Label]。X / 更新日志 / HN 一律送模型（本身就是按词抓的），发布噪音除外。 */
@@ -213,7 +216,7 @@ export class LabelingService {
     const aliases = await this.strategy.aliasMap();
     const tracks = await this.strategy.trackMap();
     const system = await this.systemPrompt();
-    const r = await this.llm.object(LabelBatchSchema, system, packItems(rows), { maxOutputTokens: Math.min(16000, 320 * rows.length + 800), task: 'label', thinking: 'off', timeoutMs: LABEL_TIMEOUT_MS });
+    const r = await this.llm.object(LabelBatchSchema, system, packItems(rows), { maxOutputTokens: labelTokens(rows.length), task: 'label', thinking: EFFORT_MID, timeoutMs: LABEL_TIMEOUT_MS });
     const byId = new Map(rows.map((x) => [`${x.platform}:${x.external_id}`, x as { platform: string; external_id: string }]));
     const labels: Label[] = [];
     for (const it of r.value.items) { const row = byId.get(it.id); if (row) labels.push(toLabel(it, row, aliases, r.usage.model, PROMPT_VERSION, tracks)); }
@@ -264,7 +267,7 @@ export class LabelingService {
 
   /**
    * 把积压的全部打完：每轮取 label_batch × label_concurrency 条，切成几批同时调模型，最多 maxBatches 批；轮与轮之间停 label_gap_ms。
-   * 默认一次一批：每日采集后积压最多，并发高时单次变慢；magpie 的订阅额度也和其他项目共用，不抢并发。
+   * 默认一次一批：每日采集后积压最多，并发高时单次变慢，不抢并发。
    */
   async labelPending(maxBatches?: number): Promise<Record<string, unknown>> {
     const b = await this.strategy.budget();
