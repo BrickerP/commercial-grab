@@ -13,7 +13,7 @@ status: active
 - Node ≥ 22.12（Vite 8 与 oxlint 的要求；iPipe 编译用 24.4.1，见 `ci.yml`），pnpm 10.17（`corepack enable`），Docker（本地 ClickHouse）。
 - `package.json` 的 engines 只写了 `>=22`，以上面的 22.12 为准。
 - `ai` 与 `@ai-sdk/deepseek` 是纯 ESM 包：生产构建是 CommonJS，靠 Node 的 `require(esm)` 加载；Jest 因此要 `--experimental-vm-modules`（已写进 `apps/api` 的 test 脚本）。
-- 本机凭据不进仓库。要真采集或真调模型时，从受控位置把对应变量导入当前 shell，不写进文件、不打印。不配 Glasser 与模型的 Key 也能跑测试和网页。
+- 本机凭据不进仓库。要真采集或真调模型时，从受控位置把对应变量导入当前 shell，不写进文件、不打印。不配 Monid 与模型的 Key 也能跑测试和网页。
 
 ## 常用命令
 
@@ -24,7 +24,7 @@ export MEDO_CH_HOST=127.0.0.1 MEDO_CH_PORT=18123 MEDO_CH_USER=xm MEDO_CH_PASS=xm
 export MEDO_RADAR_ADMIN_USER=dev@example.com MEDO_RADAR_ADMIN_PASSWORD=devpass MEDO_RADAR_SESSION_SECRET=devsecret MEDO_RADAR_SCHEDULER=0
 pnpm --filter @medo-radar/shared build         # api / web 的类型检查引用 shared 的 dist；api / web 用的是 shared 的注入副本，要经 pnpm 跑 build 才会同步过去
 pnpm --filter api cli ddl                      # 建表（幂等；API 启动时也会自动执行）
-pnpm --filter api cli run collect_daily        # 采一轮全部日源（会经 Glasser 花钱）
+pnpm --filter api cli run collect_daily        # 采一轮全部日源（会经 Monid 花钱）
 pnpm --filter api cli run label '{"max_batches":10}'
 pnpm --filter api cli run cluster              # 归并话题；consolidate 做一次去重
 pnpm --filter api cli run digest               # 出日报；weekly_digest 出近 7 天简报
@@ -45,7 +45,7 @@ pnpm lint && pnpm typecheck && pnpm build      # 提交前必过；lint 里含�
 | --- | --- |
 | `MEDO_CH_HOST` `MEDO_CH_PORT` `MEDO_CH_USER` `MEDO_CH_PASS` | ClickHouse 连接；`MEDO_CH_SECURE=0` 关 TLS（只用于本地 Docker） |
 | `MEDO_RADAR_DB_DATABASE` | 库名，默认 `medo_radar`（测试与本地镜像用别的库名） |
-| `MEDO_GLASSER_API_KEY` | Glasser 的 Key：X 与 Reddit 的付费采集 |
+| `MEDO_MONID_API_KEY` | Monid 的 Key：X、Reddit、营销与机会帖的付费采集 |
 | `MEDO_RADAR_READER_USER` `MEDO_RADAR_READER_PASS` | `/v1/sql` 用的只读账号；不配则 SQL 接口返回 503 |
 | `MEDO_RADAR_OFFICE_HOSTS` | 允许匿名读 `/v1` 的主机名（逗号分隔），默认 `radar.dev.medo.dev` |
 | `MEDO_RADAR_LLM_API_KEY` `MEDO_RADAR_LLM_ENDPOINT` | 模型服务（企业模型平台 Databricks AI Gateway）的 Key 与 OpenAI 兼容端点（带 `/v1`）；为空时调用模型直接报错。工作区域名不进仓库 |
@@ -59,7 +59,7 @@ pnpm lint && pnpm typecheck && pnpm build      # 提交前必过；lint 里含�
 
 ## 测试
 
-- `pnpm test` 跑 `apps/api` 的 Jest，对着本地 ClickHouse，每个测试文件一个独立库；模型与 Glasser 用假实现（`apps/api/test/helpers.ts`），不联网、不花钱。单个文件：`pnpm --filter api test -- test/open-api.test.ts`。
+- `pnpm test` 跑 `apps/api` 的 Jest，对着本地 ClickHouse，每个测试文件一个独立库；模型与 Monid 用假实现（`apps/api/test/helpers.ts`），不联网、不花钱。单个文件：`pnpm --filter api test -- test/open-api.test.ts`。
 - `apps/api/test/api.test.ts` 偶尔卡住不退出（环境相关，与改动无关），重跑能过；跑全量时把输出写进文件并加 `--forceExit`，不要接管道 `head`（会让 Jest 挂住）。
 - 改了规则函数、接口或数据写入就补一个能失败的测试；`/v1` 的路由必须出现在 OpenAPI 描述里，测试会查。
 - 没有前端单测；改界面后在 320px 与桌面宽度下各看一次。

@@ -42,24 +42,23 @@ export function searchSteps(platform: UgcPlatform, query: string, opts: { minFav
   switch (platform) {
     case 'x': {
       const q = `(${xPhrase(query)}) min_faves:${Math.max(1, opts.minFaves ?? 200)} -filter:replies -filter:retweets`;
-      return [{ provider: 'anyapi', endpoint: '/twitter.search', input: { query: q, queryType: 'Latest', limit: 20 } },
-        { provider: 'apify', endpoint: '/apidojo/tweet-scraper', input: { searchTerms: [q], sort: 'Latest', maxItems: 20 } }];
+      return [{ provider: 'anyapi', endpoint: '/twitter.search', input: { query: q, queryType: 'Latest', limit: 20 } }];
     }
     case 'tiktok':
       return [{ provider: 'anyapi', endpoint: '/tiktok.search_keyword', input: { query, sortBy: 'most-liked', datePosted: 7 } },
-        { provider: 'scrapecreators', endpoint: '/v1/tiktok/search/keyword', input: { query, sort_by: 'most-liked', date_posted: 'this-week', trim: true } }];
+        { provider: 'scrapecreators', endpoint: '/tiktok/search-keyword', input: { query, sort_by: 'most-liked', date_posted: 'this-week', trim: true } }];
     case 'youtube':
       return [{ provider: 'anyapi', endpoint: '/youtube.search', input: { query, sortBy: 'popular', uploadDate: 'this_week' } },
-        { provider: 'scrapecreators', endpoint: '/v1/youtube/search', input: { query, sortBy: 'popular', uploadDate: 'this_week' } }];
+        { provider: 'scrapecreators', endpoint: '/youtube/search', input: { query, sortBy: 'popular', uploadDate: 'this_week' } }];
     case 'instagram':
-      return [{ provider: 'scrapecreators', endpoint: '/v2/instagram/reels/search', input: { query, date_posted: 'last-week' } }];
+      return [{ provider: 'anyapi', endpoint: '/instagram.reels_search', input: { query } }];
     case 'threads': {
       const since = (opts.since ?? new Date(Date.now() - 3 * 86400_000)).toISOString().slice(0, 10);
       return [{ provider: 'anyapi', endpoint: '/threads.search', input: { query, startDate: since } },
-        { provider: 'scrapecreators', endpoint: '/v1/threads/search', input: { query, trim: true } }];
+        { provider: 'scrapecreators', endpoint: '/threads/search', input: { query, trim: true } }];
     }
     case 'linkedin':
-      return [{ provider: 'scrapecreators', endpoint: '/v1/linkedin/search/posts', input: { query, date_posted: 'last-week' } }];
+      return [{ provider: 'scrapecreators', endpoint: '/linkedin/search-posts', input: { query, date_posted: 'last-week' } }];
   }
 }
 /** 单条回抓（快照）。Threads、LinkedIn 没有可用的单条端点，不做快照。 */
@@ -76,7 +75,7 @@ export const SNAPSHOT_PLATFORMS: readonly UgcPlatform[] = ['x', 'tiktok', 'youtu
 /** 账号最近的帖子（对标账号跟踪、候选算基线）。X 与 TikTok 先做：对标名单以 X 为主，其余平台有了名单再加。 */
 export function creatorSteps(platform: UgcPlatform, h: string): Step[] {
   switch (platform) {
-    case 'x': return [{ provider: 'anyapi', endpoint: '/twitter.user_posts', input: { handle: h } }, { provider: 'scrapecreators', endpoint: '/v1/twitter/user-tweets', input: { handle: h, trim: true } }];
+    case 'x': return [{ provider: 'anyapi', endpoint: '/twitter.user_posts', input: { handle: h } }, { provider: 'scrapecreators', endpoint: '/twitter/user-tweets', input: { handle: h, trim: true } }];
     case 'tiktok': return [{ provider: 'anyapi', endpoint: '/tiktok.profile_videos', input: { handle: h } }];
     case 'youtube': return [{ provider: 'anyapi', endpoint: '/youtube.channel_videos', input: { handle: h, sort: 'latest' } }];
     default: return [];
@@ -127,10 +126,8 @@ export function pickOriginal(posts: UgcPost[], rt: { handle: string; text: strin
 export const quoteSteps = (tweetId: string): Step[] => [{ provider: 'anyapi', endpoint: '/twitter.search', input: { query: `quoted_tweet_id:${tweetId}`, queryType: 'Latest', limit: 20 } }];
 /** 竞品广告：Meta 必须按主页 id 查（按公司名会撞同名品牌），Google 按域名查。 */
 export function adSteps(network: string, params: Record<string, string>): Step[] {
-  if (network === 'meta') return [{ provider: 'anyapi', endpoint: '/facebook.company_ads', input: { pageId: params.page_id, status: 'ACTIVE', country: params.country || 'US' } },
-    { provider: 'scrapecreators', endpoint: '/v1/facebook/adLibrary/company/ads', input: { pageId: params.page_id, status: 'ACTIVE', country: params.country || 'US' } }];
-  if (network === 'google') return [{ provider: 'anyapi', endpoint: '/google_ads.company_ads', input: { domain: params.domain, region: params.region || 'US' } },
-    { provider: 'scrapecreators', endpoint: '/v1/google/company/ads', input: { domain: params.domain, region: params.region || 'US' } }];
+  if (network === 'meta') return [{ provider: 'anyapi', endpoint: '/facebook.company_ads', input: { pageId: params.page_id, status: 'ACTIVE', country: params.country || 'US' } }];
+  if (network === 'google') return [{ provider: 'anyapi', endpoint: '/google_ads.company_ads', input: { domain: params.domain, region: params.region || 'US' } }];
   return [];
 }
 

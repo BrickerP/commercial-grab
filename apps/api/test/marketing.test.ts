@@ -162,6 +162,7 @@ describe('返回解析', () => {
   });
   test('请求：X 用 Latest + min_faves 去回复去转推；TikTok 按点赞排 7 天内；对标账号只在能抓时间线的平台', () => {
     const x = searchSteps('x', 'vibe coding', { minFaves: 500 });
+    expect(x).toHaveLength(1);   // X 搜索只有 AnyAPI：Monid 上没有原来的 Apify 备用端点
     expect(x[0]).toMatchObject({ provider: 'anyapi', endpoint: '/twitter.search', input: { query: '("vibe coding") min_faves:500 -filter:replies -filter:retweets', queryType: 'Latest' } });
     expect(searchSteps('tiktok', 'ai game', { minFaves: 0 })[0].input).toMatchObject({ sortBy: 'most-liked', datePosted: 7 });
     expect(creatorSteps('instagram', 'someone')).toEqual([]);
@@ -203,20 +204,20 @@ describe('返回解析', () => {
   });
 });
 
-describe('Glasser 大输出', () => {
-  test('output 为空时按 response_file 取回；Key 只发给 Glasser 自己的域名', async () => {
+describe('Monid 大输出', () => {
+  test('output 为空时按 responseFile 取回；Key 只发给 Monid 自己的域名', async () => {
     const seen: { url: string; auth?: string }[] = [];
     const mk = (file: string) => (async (url: string, init: RequestInit = {}) => {
       seen.push({ url, auth: (init.headers as Record<string, string> | undefined)?.Authorization });
-      if (url.endsWith('/v1/runs')) return new Response(JSON.stringify({ id: 'r1', status: 'COMPLETED', output: null, response_file: { url: file }, provider_response: { http_status: 200 }, charge_usd: '0.01' }), { status: 200 });
+      if (url.endsWith('/v1/run')) return new Response(JSON.stringify({ runId: 'r1', status: 'COMPLETED', output: null, responseFile: { url: file }, providerResponse: { httpStatus: 200 }, cost: { value: 0.01, currency: 'USD' } }), { status: 200 });
       return new Response(JSON.stringify([{ id: '1' }]), { status: 200 });
     }) as unknown as typeof fetch;
-    const run = await new GlasserClient('k', mk('https://storage.example.com/out.json?sig=abc'), async () => ['93.184.216.34']).run('apify', '/a', {});   // 外部链接先解析域名：测试里固定成公网地址
+    const run = await new GlasserClient('k', mk('https://storage.example.com/out.json?sig=abc'), async () => ['93.184.216.34']).run('anyapi', '/a', {});   // 外部链接先解析域名：测试里固定成公网地址
     expect(run.output).toEqual([{ id: '1' }]);
     expect(seen[1]).toEqual({ url: 'https://storage.example.com/out.json?sig=abc', auth: undefined });
     seen.length = 0;
-    await new GlasserClient('k', mk('/v1/runs/r1/output')).run('apify', '/a', {});
-    expect(seen[1]).toEqual({ url: 'https://api.glasser.ai/v1/runs/r1/output', auth: 'Bearer k' });
+    await new GlasserClient('k', mk('/v1/runs/r1/output')).run('anyapi', '/a', {});
+    expect(seen[1]).toEqual({ url: 'https://api.monid.ai/v1/runs/r1/output', auth: 'Bearer k' });
   });
 });
 

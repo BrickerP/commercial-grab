@@ -63,7 +63,7 @@ master 合入后 iPipe 流水线 `aws-ecr`（空间 `baidu/miaoda/medo-radar`）
 | 模型输出为空、截断、超时 | `llm_calls`（档位、尝试次数、结果、思考 token） |
 | 某个源没数据 | 策略中心信息源表的健康与报错；`source_stats`；手动跑采集并指定这个源（不受健康状态跳过） |
 | 策略中心顶部标红 | 步骤级报错（`pipelineErrors`） |
-| 采集资金偏低 | 策略中心预算页的 Glasser 余额；`/v1/status` 的 `collection_funds_low` |
+| 采集资金偏低 | 策略中心预算页的 Monid 余额；`/v1/status` 的 `collection_funds_low` |
 | 话题越并越宽 | 去重任务输出的 `checked`（`docs/design/features/labeling-and-topics.md`「话题去重」） |
 | 费用对不上 | 被打断的任务不入账；以服务商后台为准 |
 | 进程日志 | `kubectl -n metabase logs deploy/medo-radar` |

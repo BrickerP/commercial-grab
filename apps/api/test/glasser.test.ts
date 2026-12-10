@@ -38,30 +38,46 @@ describe('Glasser 客户端与服务商链', () => {
     let polls = 0;
     const fetcher = (async (url: string, init: RequestInit = {}) => {
       seen.push({ url, init });
-      if (url.endsWith('/v1/runs')) return new Response(JSON.stringify({ id: 'r1', status: 'RUNNING' }), { status: 202 });
+      if (url.endsWith('/v1/run')) return new Response(JSON.stringify({ runId: 'r1', status: 'RUNNING' }), { status: 202 });
       polls++;
-      return new Response(JSON.stringify(polls < 2 ? { id: 'r1', status: 'RUNNING' } : { id: 'r1', status: 'COMPLETED', provider: 'p', endpoint: '/e', output: { ok: 1 }, provider_response: { http_status: 200 }, charge_usd: '0.0012' }), { status: 200 });
+      return new Response(JSON.stringify(polls < 2 ? { runId: 'r1', status: 'RUNNING' } : { runId: 'r1', status: 'COMPLETED', provider: 'p', endpoint: '/e', output: { ok: 1 }, providerResponse: { httpStatus: 200 }, cost: { value: 0.0012, currency: 'USD' } }), { status: 200 });
     }) as unknown as typeof fetch;
     const realTimeout = global.setTimeout;
     (global as any).setTimeout = (fn: () => void) => realTimeout(fn, 0);
     try {
       const run = await new GlasserClient('k', fetcher).run('p', '/e', { a: 1 });
-      expect(run).toMatchObject({ status: 'COMPLETED', http: 200, charge: 0.0012, output: { ok: 1 } });
+      expect(run).toMatchObject({ id: 'r1', status: 'COMPLETED', http: 200, charge: 0.0012, output: { ok: 1 } });
     } finally { (global as any).setTimeout = realTimeout; }
+    expect(seen[1].url).toBe('https://api.monid.ai/v1/runs/r1');
     const h = seen[0].init.headers as Record<string, string>;
     expect(h['User-Agent']).toContain('medo-radar');
     expect(h['Idempotency-Key']).toMatch(/^[0-9a-f-]{36}$/);
     expect(JSON.parse(String(seen[0].init.body))).toEqual({ provider: 'p', endpoint: '/e', input: { a: 1 } });
     const refuse = (async () => new Response(JSON.stringify({ message: 'insufficient balance' }), { status: 402 })) as unknown as typeof fetch;
     await expect(new GlasserClient('k', refuse).run('p', '/e', {})).rejects.toThrow('402');
-    expect(() => new GlasserClient('')).toThrow('MEDO_GLASSER_API_KEY');
+    expect(() => new GlasserClient('')).toThrow('MEDO_MONID_API_KEY');
+  });
+
+  test('ScrapeCreators 的参数走 queryParams（值转成字符串），AnyAPI 的参数直接当 body', async () => {
+    const bodies: unknown[] = [];
+    const fetcher = (async (_url: string, init: RequestInit = {}) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify({ runId: 'r', status: 'COMPLETED', output: {}, providerResponse: { httpStatus: 200 }, cost: { value: 0 } }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const c = new GlasserClient('k', fetcher);
+    await c.run('scrapecreators', '/reddit/search', { query: 'medo', trim: true, limit: 5, cursor: undefined });
+    await c.run('anyapi', '/reddit.search', { query: 'medo', limit: 5 });
+    expect(bodies).toEqual([
+      { provider: 'scrapecreators', endpoint: '/reddit/search', input: { queryParams: { query: 'medo', trim: 'true', limit: '5' } } },
+      { provider: 'anyapi', endpoint: '/reddit.search', input: { query: 'medo', limit: 5 } },
+    ]);
   });
 
   test('大输出取回：自家域名带 Key、不跟重定向；外部链接只收 https、不带 Key、拒内网；响应体有上限', async () => {
     const seen: { url: string; init: RequestInit }[] = [];
     const client = (file: string, body: () => Response, resolve: (h: string) => Promise<string[]>) => new GlasserClient('k', (async (url: string, init: RequestInit = {}) => {
       seen.push({ url, init });
-      if (url.endsWith('/v1/runs')) return new Response(JSON.stringify({ id: 'r', status: 'COMPLETED', output: null, provider_response: { http_status: 200 }, charge_usd: '0.001', response_file: { url: file } }), { status: 200 });
+      if (url.endsWith('/v1/run')) return new Response(JSON.stringify({ runId: 'r', status: 'COMPLETED', output: null, providerResponse: { httpStatus: 200 }, cost: { value: 0.001 }, responseFile: { url: file } }), { status: 200 });
       return body();
     }) as unknown as typeof fetch, resolve);
     const pub = async () => ['93.184.216.34'], priv = async () => ['10.0.0.5'];

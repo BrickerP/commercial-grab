@@ -28,7 +28,7 @@ DDL 在 `apps/api/ddl/010_marketing_ugc.sql`（相关性与转发在 `012_ugc_re
 
 ## 发现
 
-五种方式，都经 Glasser（`docs/design/features/collection.md`「Glasser」）：
+五种方式，都经 Monid（`docs/design/features/collection.md`「Monid」）：
 
 - **主题搜索**（`theme_search`）：策略里每个 `ugc_search` 源是「一个平台 + 一个主题词」。X 用 `Latest` 加 `min_faves`（默认 `X_MIN_FAVES`，源参数 `min_faves` 可覆盖）并去掉回复与转推，`Top` 不是热度排序、不用；TikTok 按点赞排、只要 7 天内；YouTube 按热度、本周上传；Instagram、Threads、LinkedIn 只能按时间搜，入库前按互动量本地筛（`LOCAL_MIN_ENGAGEMENT`）。只收 7 天内发布的（`FRESH_DAYS`）。端点与备用链在 `searchSteps`。X 上多词的主题词按整句搜（加引号，`xPhrase`）：不加引号时 X 把词拆开各自匹配，「side project」「made this with AI」曾搜出同时提到这几个词的政治新闻和炒股帖；已带引号、括号、`OR` 或运算符的写法原样用。
 - **领域事件突击**（`event_burst`）：产品情报里近 72 小时官方或媒体发的「领域事件 / 产品动作」、赛道是 Agent 底层的产品（新模型发布落在这里），按产品名在 X 与 TikTok 上加搜，赶发布后 0～72 小时的爆款窗口；每轮最多 `BURST_MAX` 个产品，X 门槛 `BURST_MIN_FAVES`。不算 changelog 渠道的条目：那是版本流水，cua、supabase 这类产品每天好几条小版本，算进来会占满突击名额；真正的发布会有官方博客、官方账号或媒体报道。只在 changelog 里发布、没有任何博客或报道的新版本会漏掉，接受。
@@ -77,7 +77,7 @@ DDL 在 `apps/api/ddl/010_marketing_ugc.sql`（相关性与转发在 `012_ugc_re
 ## 竞品广告
 
 - `ugc_ads` 源：Meta 按主页 id 查（`network: meta`、`page_id`），Google 按域名查（`network: google`、`domain`）。每个源每 `ADS_EVERY_DAYS` 天查一次。
-- Meta 按公司名查会撞同名品牌（2026-12-07 实测 `Lovable` 撞上一家同名珠宝店），所以只认主页 id：用 Glasser `/facebook.ads_search`（`searchType: keyword_exact_phrase`）反查，再按主页 id 查在投广告、核对主页名与落地页后加。按品牌名搜常搜到用该产品做出来的网站在投的广告（`*.replit.app`、`*.base44.app`、`*.vercel.app`），要按主页名认。出厂核实了 Lovable、Bolt、Base44、Replit、Vercel 五家（2026-12-07）：v0 没有单独主页，广告挂在 Vercel 下；Replit 当天美国没有在投广告。
+- Meta 按公司名查会撞同名品牌（2026-12-07 实测 `Lovable` 撞上一家同名珠宝店），所以只认主页 id：用 Monid 上的 `anyapi /facebook.ads_search`（`searchType: keyword_exact_phrase`）反查，再按主页 id 查在投广告、核对主页名与落地页后加。按品牌名搜常搜到用该产品做出来的网站在投的广告（`*.replit.app`、`*.base44.app`、`*.vercel.app`），要按主页名认。出厂核实了 Lovable、Bolt、Base44、Replit、Vercel 五家（2026-12-07）：v0 没有单独主页，广告挂在 Vercel 下；Replit 当天美国没有在投广告。
 - Google 广告透明度中心不给文案，只有素材图、形式（原始 JSON 的 `format`）与首末展示时间；末次展示在 7 天内算广告库标的在投。
 - **在投**（接口的 `active`、`active=true` 筛选）：最近一次见到时广告库标为在投，且 `ADS_STALE_DAYS`（15）天内、也就是最近两轮里还见到过（`adActive`）。每次只抓一页（Meta 30 条、Google 40 条，Lovable 在投约 90 条），某一轮没出现不一定是停投，所以连着两轮没见到才算不在投；不再见到的广告保留在库里，`fetched_at` 停在最后一次见到的时间。
 - 每次抓到的广告全部重写一行（刷新在投状态与最后见到的时间）；任务输出的 `new` 与用量的新增条数只算库里原来没有的广告（`UgcStore.saveAds` 的返回值）。
@@ -89,8 +89,8 @@ DDL 在 `apps/api/ddl/010_marketing_ugc.sql`（相关性与转发在 `012_ugc_re
 
 ## 预算与费用
 
-- 营销自己的日预算 `marketing_ugc_daily_usd`（出厂 1 美元）与月上限 `marketing_ugc_monthly_usd`（出厂 30 美元），只看营销自己的花费（`usage.dataset = marketing_ugc`，Glasser 与模型合计）。产品情报的月上限是 `monthly_cap_usd`（45 美元），两边各算各的：营销花多少都不停产品情报，产品情报到了上限也不停营销（`DATASET_MONTHLY_BUDGET_KEY`）。默认值在 `DEFAULT_BUDGET`。
-- 闸门在每次调用前检查（`UgcCollectService.reserve`，委托按数据集通用的 `PurseService`）：先在进程里占一份额度（`CALL_RESERVE_USD`，打标每批 `UGC_LABEL_RESERVE_USD`），再重查 `usage` 里营销当天与当月的实际花费、加上其他在途调用的占位，到了日预算或月上限就不放行，这一类后面的调用记成跳过；记完账才放掉占位：Glasser 调用记完 `usage` 就放，打标的占位要等任务结束把模型费写进 `usage` 后才放（`TaskContext.releaseAfterUsage`），这一批模型费是 0（订阅制模型）就马上放，免得一轮里占位越积越多把日预算白白占满。命令行任务与评测 `--fetch` 在另一个进程，只按已记账的花费判。采集、快照、候选基线、打标共用这一份，同时跑也不会都按同一个旧余额放行。营销没有「自家产品不限量」的源。每次调用记一行 `usage`（`dataset = marketing_ugc`、`source_id`、抓回与新入库条数），信源状态按它算每天新增量。
+- 营销自己的日预算 `marketing_ugc_daily_usd`（出厂 1 美元）与月上限 `marketing_ugc_monthly_usd`（出厂 30 美元），只看营销自己的花费（`usage.dataset = marketing_ugc`，付费采集与模型合计）。产品情报的月上限是 `monthly_cap_usd`（45 美元），两边各算各的：营销花多少都不停产品情报，产品情报到了上限也不停营销（`DATASET_MONTHLY_BUDGET_KEY`）。默认值在 `DEFAULT_BUDGET`。
+- 闸门在每次调用前检查（`UgcCollectService.reserve`，委托按数据集通用的 `PurseService`）：先在进程里占一份额度（`CALL_RESERVE_USD`，打标每批 `UGC_LABEL_RESERVE_USD`），再重查 `usage` 里营销当天与当月的实际花费、加上其他在途调用的占位，到了日预算或月上限就不放行，这一类后面的调用记成跳过；记完账才放掉占位：Monid 调用记完 `usage` 就放，打标的占位要等任务结束把模型费写进 `usage` 后才放（`TaskContext.releaseAfterUsage`），这一批模型费是 0（订阅制模型）就马上放，免得一轮里占位越积越多把日预算白白占满。命令行任务与评测 `--fetch` 在另一个进程，只按已记账的花费判。采集、快照、候选基线、打标共用这一份，同时跑也不会都按同一个旧余额放行。营销没有「自家产品不限量」的源。每次调用记一行 `usage`（`dataset = marketing_ugc`、`source_id`、抓回与新入库条数），信源状态按它算每天新增量。
 - **估算**（2026-12-07 按实测单价，条数是估算）：出厂 47 个主题源，X 每页约 $0.0004、TikTok 约 $0.0005、其余平台约 $0.001～0.004，一轮约 $0.05，X 每天两轮，合计约 $0.07/天。快照每条约 $0.0005，按每天 300～500 条估约 $0.15～0.25/天（每轮最多 `SNAPSHOT_MAX` 条）。对标账号见上节，100～300 个约 $0.04～0.3/天（X 账号资料每 7 天刷新一次，171 个约 $0.003/天；转推找原帖每次约 $0.0003，够点赞门槛的每天约 20～30 条，约 $0.01/天）。候选基线约 $0.03/天，广告每周一次约 $0.01。合计约 $0.3～0.7/天、$9～20/月，在 30 美元的月上限以内；日预算 1 美元留了突击搜索和起步阶段的余量。另加模型费：打标按官方价记账，2026-12-07～08 的 token 量折算约 $0.18/天，也计入营销的日预算与月上限。
 
 ## 定时与任务
@@ -101,7 +101,7 @@ DDL 在 `apps/api/ddl/010_marketing_ugc.sql`（相关性与转发在 `012_ugc_re
 | --- | --- | --- |
 | 04:40 | 全平台采集（主题、突击、对标账号、广告、引用链）→ 打营销标签 | `ugc_collect`、`ugc_label` |
 | 19:40 | 只跑 X 的主题与突击搜索 → 打标 | `ugc_collect`、`ugc_label` |
-| 每小时 :37 | 定点快照（只调 Glasser） | `ugc_snapshot` |
+| 每小时 :37 | 定点快照（只调 Monid） | `ugc_snapshot` |
 | 05:50 | 对标账号与主题词的升降级与提案；先等 04:40 那一轮的采集与打标跑完（最多等 3 小时），对标账号多了以后那一轮可能超过 70 分钟 | `ugc_creators` |
 | 23:50（北京 07:50） | 补打标 → 每日精选，北京 9 点前可用 | `ugc_label`、`ugc_picks` |
 | 01:50（北京 09:50） | 当天精选还没出（23:50 那轮被发版重启打断）就补一次，出过了不动 | `ugc_label`、`ugc_picks` |
@@ -121,7 +121,7 @@ DDL 在 `apps/api/ddl/010_marketing_ugc.sql`（相关性与转发在 `012_ugc_re
 
 - 策略中心「预算」不用改：`monthly_cap_usd` 现在只管产品情报，线上已存的 45 继续有效；`marketing_ugc_daily_usd`、`marketing_ugc_monthly_usd` 线上没存过，读出来就是出厂的 1 与 30。
 - 出厂主题词与广告源在第一次启动时自动补进策略（批次 `UGC_SEED_BATCH`）。
-- Secret 不需要新增键：沿用 `MEDO_GLASSER_API_KEY` 与模型服务的键。
+- Secret 不需要新增键：沿用 `MEDO_MONID_API_KEY` 与模型服务的键。
 
 ## 已知限制
 
