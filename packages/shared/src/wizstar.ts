@@ -96,8 +96,10 @@ export type IntelCard = {
 };
 export const SUGGESTION_VERDICTS = ['已有', '部分已有', '未观察到'] as const;
 export const SUGGESTION_STATUSES = ['待评审', '采纳', '不采纳'] as const;
+/** 建议的性质：对照结论为「已有」的只能是体验问题或认知问题 */
+export const SUGGESTION_CHANGE_TYPES = ['新增功能', '体验问题', '认知问题'] as const;
 export type Suggestion = {
-  suggestion_id: string; track: string; card_id: string; title: string;
+  suggestion_id: string; track: string; card_id: string; title: string; change_type: (typeof SUGGESTION_CHANGE_TYPES)[number];
   q_user_problem: string; q_evidence: string; evidence_ids: string[]; q_current: string; capability_ids: string[];
   q_gap: string; q_change: string; q_acceptance: string; q_unknown: string;
   verdict: (typeof SUGGESTION_VERDICTS)[number]; single_case: boolean; independent_users: number;
@@ -116,7 +118,8 @@ export type Capability = {
   status: (typeof CAPABILITY_STATUSES)[number]; source_type: string; source_url: string; verified_at: string | null; confirmed_by: string; conflict: boolean; note: string;
   updated_by: string; updated_at: string;
 };
-export const POLICY_RISKS = ['允许', '有条件', '限制', '禁止', '待确认'] as const;
+/** 后三项是 PRD「平台 AI 直播政策」表里的影响取值 */
+export const POLICY_RISKS = ['允许', '有条件', '限制', '禁止', '待确认', '需申请', '需申报', '公开资料未观察到'] as const;
 export type PlatformPolicy = {
   platform: string; market: string; policy_id: string; topic: string; statement: string; risk: (typeof POLICY_RISKS)[number];
   source_url: string; source_type: string; verified_at: string | null; confirmed_by: string; conflict: boolean; note: string; updated_by: string; updated_at: string;
