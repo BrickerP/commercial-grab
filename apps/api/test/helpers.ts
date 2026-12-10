@@ -38,7 +38,7 @@ export const FIXTURE_SOURCES: Source[] = [
   fx('feed-090', 'feed', 'latent.space/feed', { url: 'https://www.latent.space/feed' }, '', 20),
 ];
 /** 有限预算：出厂预算是 -1（不限），测闸门的用例按这组值测 */
-export const LIMITED_BUDGET = { monthly_cap_usd: 45, competitor_stop_usd: 40, glasser_daily_usd: 1, marketing_ugc_monthly_usd: 30, marketing_ugc_daily_usd: 1, opportunities_monthly_usd: 3, opportunities_daily_usd: 0.1 };
+export const LIMITED_BUDGET = { monthly_cap_usd: 45, competitor_stop_usd: 40, glasser_daily_usd: 1, leads_monthly_usd: 30, leads_daily_usd: 1, product_suggestions_monthly_usd: -1, product_suggestions_daily_usd: -1 };
 /** 把固定信源加进策略；budget 为真时预算改成 LIMITED_BUDGET */
 export async function seedFixtures(strategy: StrategyService, budget = true): Promise<void> {
   const cur = await strategy.get();

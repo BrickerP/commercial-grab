@@ -19,8 +19,8 @@ status: active
 
 ## apps/web
 
-- 入口 `apps/web/src/main.tsx` 定义路由（首页 `/` 是数据集总览 `apps/web/src/pages/Overview.tsx`，简报在 `/brief`），`apps/web/src/App.tsx` 是外框（侧栏分组 `NAV_GROUPS`、手机底栏与「更多」、主题、管理员菜单）。每个页面一个文件，在 `apps/web/src/pages/`；页面与它回答的问题见 `docs/design/features/web-console.md`「页面」。
-- 开放新数据集时网页相关要动四处：`NAV_GROUPS` 里对应组的条目、`apps/web/src/pages/Overview.tsx` 的 `ENTRY`（总览卡点进哪页）、后端 `apps/api/src/analytics/dataset-overview.service.ts` 的构建函数，以及 `apps/api/src/http/public.controller.ts` 里 `/api/mentions` 的数据集校验（现在只认产品情报）。其中 `ENTRY` 与构建函数按 `OpenDatasetId` 做键，漏了编译不过。
+- 入口 `apps/web/src/main.tsx` 定义路由（首页 `/` 是每日简报 `apps/web/src/pages/DailyBrief.tsx`，其余为产品情报、线索与建联、共享证据库、配置与维护），`apps/web/src/App.tsx` 是外框（侧栏五页 `NAV`、手机底栏、主题、账号菜单）。每个页面一个文件，在 `apps/web/src/pages/`；页面与它回答的问题见 `docs/design/features/web-console.md`「页面」。
+- 开放新数据集时网页相关要动四处：`NAV` 里的入口、后端 `apps/api/src/analytics/dataset-overview.service.ts` 的构建函数，以及 `apps/api/src/http/public.controller.ts` 里 `/api/mentions` 的数据集校验（现在只认产品情报）。其中构建函数按 `OpenDatasetId` 做键，漏了编译不过。
 - 后端调用集中在 `apps/web/src/lib/api.ts`（类型来自 `packages/shared`），登录状态在 `apps/web/src/lib/auth.ts`，周报导出在 `apps/web/src/lib/weekly-export.ts`。
 - 开发服务器与代理配置在 `apps/web/vite.config.ts`；构建产物由 API 进程托管。
 - 图标统一用 Kubai Icons 的线条风格：从 `kubai-icons-react/line` 导入，`apps/web/package.json` 里写 `latest`、不锁版本（`pnpm-lock.yaml` 照常记实际版本，升级跑 `pnpm -C apps/web up kubai-icons-react`）。按名称和标签找语义相同的图标：名单以装好的包为准，看 `kubai-icons/dist/line/icons.json`（在 `node_modules` 里），官网 https://icons.kubai.design/data/index.json 备用。线条图标认 `strokeWidth`：导航与图标按钮用 1.8，底部标签栏选中项 2.2。不从包根 `kubai-icons-react` 导入分层风格（2026-12-08 定全站只用线条风格），不引入 Lucide 等其他图标库；没有完全对应的用最接近的，并在 CR 里标出。

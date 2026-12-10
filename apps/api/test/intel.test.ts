@@ -20,10 +20,10 @@ const llm = new FakeLlm((system, user) => {
   if (system.includes('竞品分析员')) {
     return {
       cards: [
-        { kind: 'gap', product: 'lovable', title: '代运营多店铺切换麻烦', evidence_ids: ['reddit:p1', 'reddit:p2'], capability_ids: ['live', 'team_collab'], fields: GAP },
-        { kind: 'gap', product: 'lovable', title: '缺验收标准的卡', evidence_ids: ['reddit:p1'], capability_ids: [], fields: { ...GAP, 验收标准: '' } },
-        { kind: 'learnable', product: 'lovable', title: '没有官方证据的可借鉴', evidence_ids: ['reddit:p1'], capability_ids: [], fields: LEARN },
-        { kind: 'learnable', product: 'lovable', title: '多店铺分组', evidence_ids: ['changelog:c1'], capability_ids: ['live'], fields: LEARN },
+        { kind: 'gap', product: 'heygen', title: '代运营多店铺切换麻烦', evidence_ids: ['reddit:p1', 'reddit:p2'], capability_ids: ['live', 'team_collab'], fields: GAP },
+        { kind: 'gap', product: 'heygen', title: '缺验收标准的卡', evidence_ids: ['reddit:p1'], capability_ids: [], fields: { ...GAP, 验收标准: '' } },
+        { kind: 'learnable', product: 'heygen', title: '没有官方证据的可借鉴', evidence_ids: ['reddit:p1'], capability_ids: [], fields: LEARN },
+        { kind: 'learnable', product: 'heygen', title: '多店铺分组', evidence_ids: ['changelog:c1'], capability_ids: ['live'], fields: LEARN },
       ],
       newcomers: [{ name: 'NovaLive', title: 'NovaLive 东南亚 AI 直播', evidence_ids: ['changelog:c1'],
         fields: { 上线日期: day(-5), 官方来源: 'https://novalive.example', '与 Wizstar 重合的业务': '数字人直播', 为什么值得看: '主打 Shopee', 具体早期信号: '两位卖家在用', 目前还不知道什么: '定价' } }],
@@ -64,7 +64,7 @@ beforeAll(async () => {
     mention({ platform: 'changelog', external_id: 'c1', title: 'Shop groups', text: 'You can now group shops by brand', url: 'https://competitor.example/changelog#groups' }),
     mention({ platform: 'reddit', external_id: 'p3', author: 'x', text: 'no link here', url: '' }),
   ]);
-  const base = { relevant: true, useful: true, brand: 'lovable', products: ['lovable'], track: 'live_avatar', model: 'm', prompt_version: PROMPT_VERSION, impact: 6 };
+  const base = { relevant: true, useful: true, brand: 'heygen', products: ['heygen'], track: 'live_avatar', model: 'm', prompt_version: PROMPT_VERSION, impact: 6 };
   await store.upsertLabels([
     label({ ...base, platform: 'reddit', external_id: 'p1', signal_type: '用户卡点', source_role: 'user' }),
     label({ ...base, platform: 'reddit', external_id: 'p2', signal_type: '用户卡点', source_role: 'user' }),
@@ -132,7 +132,7 @@ test('卡片 → 建议 → 评审', async () => {
   ]);
 
   const comp = (await request(srv()).get('/api/competitors').set('Cookie', cookie)).body.items as { name: string; tier: string; mentions_7d: number; cards: number }[];
-  expect(comp.find((c) => c.name === 'lovable')).toMatchObject({ tier: 'fixed', mentions_7d: 4, cards: 2 });
+  expect(comp.find((c) => c.name === 'heygen')).toMatchObject({ tier: 'fixed', mentions_7d: 4, cards: 2 });
   expect(comp.find((c) => c.tier === 'newcomer')).toMatchObject({ name: 'NovaLive' });
 });
 

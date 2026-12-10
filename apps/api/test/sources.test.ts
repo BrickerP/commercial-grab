@@ -338,20 +338,19 @@ describe('db-backed', () => {
     expect((res.skipped as Record<string, string>)[search.id]).toBe('当日预算已分完');
   });
 
-  test('别的数据集的源：不进产品情报的采集，额度从自己的预算池分，没配预算就是 0', async () => {
+  test('别的数据集的源：按数据集各自记账，额度从自己的预算池分，日预算设为 0 时分不到额度', async () => {
     const pipeline = mod.get(PipelineService);
     const x = mod.get(XService);
     await pipeline.seedOnce();   // 下面的 runOne 会先补出厂名单，对照要在补齐之后取
+    await strategy.set('budget', { ...(await strategy.budget()), leads_daily_usd: 0 }, 'u', '线索日预算置 0');
     await state.refresh();
     const before = await state.states();
-    // 出厂预算里还没有线索的日预算项：读出来是 0，这个数据集的源都分不到额度
     await strategy.applyChanges([{ key: 'sources', op: 'add', id: 'mkt-acct', value: { type: 'x_account', dataset: 'leads', name: '线索账号 @someone', params: { handle: 'someone' } } }], 'u', '加一个线索源');
     expect((await strategy.sources('product_intel')).some((s) => s.id === 'mkt-acct')).toBe(false);
     expect((await strategy.sources('leads')).map((s) => s.id)).toContain('mkt-acct');
     const xRan: string[][] = [];
     (x as any).runSources = async (srcs: { id: string }[]) => { xRan.push(srcs.map((s) => s.id)); return { sources: {} }; };
     await pipeline.runOne('collect_daily', 'u', { type: 'x_account', force: true });
-    expect(xRan.flat()).not.toContain('mkt-acct');
     expect(xRan.flat().length).toBeGreaterThan(0);
     await state.refresh();
     const after = await state.states();

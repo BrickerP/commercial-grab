@@ -109,7 +109,7 @@ function Duplicates({ l, items, onOpen }: { l: Lead; items: Lead[]; onOpen: (k: 
             <div className="mt-2 flex gap-2">
               <button type="button" className="btn-filled btn-sm" disabled={!write || merge.isPending} title={write ? undefined : NO_PERM} onClick={() => merge.mutate(d.lead_id)}>是同一家，合并</button>
               <button type="button" className="btn-secondary btn-sm" disabled={!write || no.isPending} title={write ? undefined : NO_PERM}
-                onClick={() => no.mutate({ target_type: 'lead', target_id: l.lead_id, field: 'duplicate', human_value: '否', note: `与 ${d.lead_id} 不是同一家` }, { onSuccess: () => setDismissed([...dismissed, d.lead_id]) })}>不是</button>
+                onClick={() => no.mutate({ target_type: 'lead', target_id: l.lead_id, field: 'duplicate', human_value: `不是:${d.lead_id}`, note: `与 ${d.lead_id} 不是同一家` }, { onSuccess: () => setDismissed([...dismissed, d.lead_id]) })}>不是</button>
             </div>
           </li>
         ))}

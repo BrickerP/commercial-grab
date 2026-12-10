@@ -2,7 +2,7 @@
 // 提案（proposals）：复盘 Agent 或人提出的改动，批准时通过 applyChanges 落成新版本。
 // 提案一律等管理员批准才落地，复盘 Agent 和系统任务都只能提。
 import { Inject, Injectable } from '@nestjs/common';
-import { DATASET_IDS, isDatasetId, TRACKS, TRACK_LABEL, PROMPT_FILES, isTrack, DEFAULT_TRACK, PRODUCT_TIERS, PRODUCT_TIER_LABEL, PROMPT_NAMES, SOURCE_SCHEDULES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type DatasetId, type Change, type Product, type ProductTier, type Proposal, type Source, type SourceSchedule, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
+import { DATASET_IDS, isDatasetId, TRACKS, TRACK_LABEL, PROMPT_FILES, isTrack, DEFAULT_TRACK, PRODUCT_TIERS, PRODUCT_TIER_LABEL, PROMPT_NAMES, SOURCE_SCHEDULES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type DatasetId, type Change, type Product, type Proposal, type Source, type SourceSchedule, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';

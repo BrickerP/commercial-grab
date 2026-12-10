@@ -57,7 +57,7 @@ function SourceEditor({ s, setS, onTest }: { s: Source; setS: (s: Source) => voi
       <label className="text-sm text-fg-tertiary">归属产品（slug，空 = 领域）<input className="input mt-1" value={s.product} onChange={(e) => setS({ ...s, product: e.target.value })} /></label>
       <div className="grid grid-cols-2 gap-3">
         <label className="text-sm text-fg-tertiary">硬上限（0 = 不设；付费源每天抓多少条由系统按预算分配）<input className="input mt-1" type="number" value={s.cap} onChange={(e) => setS({ ...s, cap: Number(e.target.value) })} /></label>
-        <label className="text-sm text-fg-tertiary">频率<select className="input mt-1" value={s.schedule} onChange={(e) => setS({ ...s, schedule: e.target.value as 'hourly' | 'daily' })}><option value="daily">每天</option><option value="hourly">每小时</option></select></label>
+        <label className="text-sm text-fg-tertiary">频率<select className="input mt-1" value={s.schedule} onChange={(e) => setS({ ...s, schedule: e.target.value as 'daily' | 'community' })}><option value="daily">每天</option><option value="community">每天 4 轮（社区）</option></select></label>
       </div>
       <label className="text-sm text-fg-tertiary sm:col-span-2">备注<input className="input mt-1" value={s.note} onChange={(e) => setS({ ...s, note: e.target.value })} /></label>
       <div className="sm:col-span-2"><button type="button" className="btn-secondary btn-sm" onClick={() => onTest(s)}>试抓 10 条（不入库）</button></div>
@@ -79,7 +79,7 @@ function HealthCell({ x }: { x?: SourceState }) {
 }
 /** 付费源：今天的额度与频率；免费源：每轮新条目的封顶。 */
 function QuotaCell({ r, x, admin }: { r: Source; x?: SourceState; admin: boolean }) {
-  const every = r.schedule === 'hourly' ? '每小时' : '每天';
+  const every = r.schedule === 'community' ? '每天 4 轮' : '每天';
   if (!admin) return <span className="text-fg-secondary">{every}</span>;   // 额度与预算有关，只给管理员
   if (SOURCE_PROVIDER[r.type] === 'free') return <span className="text-fg-secondary">{every}{r.cap ? ` · 每轮最多 ${r.cap} 条新的` : ''}</span>;
   if (!x) return <span className="text-fg-secondary">{every} · 额度待算{r.cap ? `（封顶 ${r.cap}）` : ''}</span>;

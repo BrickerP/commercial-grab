@@ -125,7 +125,7 @@ export class LeadJudgeService {
 
   private async call(ctx: Ctx, mode: 'judge' | 'recheck', items: unknown[], tier: ModelTier): Promise<{ items: Map<string, JudgeItem>; model: string; cost: number }> {
     const opts: LlmOpts = { maxOutputTokens: tier === 'heavy' ? 6000 : 1200 * items.length + 1000, task: tier === 'heavy' ? 'lead_recheck' : 'lead_judge', thinking: EFFORT_MID };
-    const r = await this.llm.object(JudgeBatchSchema, ctx.system, JSON.stringify({ mode, items }), { ...opts, tier } as LlmOpts);
+    const r = await this.llm.object(JudgeBatchSchema, ctx.system, JSON.stringify({ mode, items }), { ...opts, tier });
     const out = new Map<string, JudgeItem>();
     for (const it of r.value.items) if (!out.has(it.id)) out.set(it.id, it);
     return { items: out, model: r.usage.model, cost: r.usage.cost_usd };

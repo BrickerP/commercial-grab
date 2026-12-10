@@ -135,7 +135,7 @@ const COMPETITORS: { product: string; track: string; pages: string[]; x?: string
   { product: 'akool', track: 'avatar_video', pages: ['https://akool.com/blog'], linkedin: 'akool', query: '(akool)' },
   { product: 'deepbrain', track: 'avatar_video', pages: ['https://www.aistudios.com/blog'], linkedin: 'deepbrainai', query: '("deepbrain ai" OR "ai studios" avatar)' },
   { product: 'colossyan', track: 'avatar_video', pages: ['https://www.colossyan.com/blog/'], x: 'colossyan', linkedin: 'colossyan', query: '(colossyan)' },
-  { product: 'veo', track: 'video_gen', pages: ['https://deepmind.google/models/veo/'], x: 'GoogleDeepMind', query: '("google veo" OR "veo 3" OR "veo 3.1" OR "google flow" video)' },
+  { product: 'google-veo', track: 'video_gen', pages: ['https://deepmind.google/models/veo/'], x: 'GoogleDeepMind', query: '("google veo" OR "veo 3" OR "veo 3.1" OR "google flow" video)' },
   { product: 'kling', track: 'video_gen', pages: ['https://kling.ai/release-notes'], x: 'Kling_ai', query: '("kling ai" OR "kling 3" OR @Kling_ai OR 可灵)' },
   { product: 'runway', track: 'video_gen', pages: ['https://runway.com/changelog', 'https://runway.com/news'], x: 'runwayml', linkedin: 'runwayml', query: '(runwayml OR "runway gen" OR "runway aleph" OR @runwayml)' },
   { product: 'luma', track: 'video_gen', pages: ['https://lumalabs.ai/changelog', 'https://lumalabs.ai/news'], x: 'LumaLabsAI', linkedin: 'luma-ai', query: '("luma ai" OR "dream machine" OR "luma ray" OR @LumaLabsAI)' },
@@ -150,7 +150,7 @@ const EXTENDED: { product: string; name: string; track: string }[] = [
   ...['Captions', 'Hedra', 'Arcads', 'Creatify', 'Argil', 'Vidnoz', 'Jogg', 'Pippit', 'Topview'].map((name) => ({ name, track: 'avatar_video' })),
   ...['Sora', 'Pika', 'Hailuo', 'Vidu', 'PixVerse', 'Higgsfield', 'Wan', 'OpenArt', 'Pollo AI', 'DeeVid AI', 'Leonardo.Ai', 'invideo AI', 'Flova'].map((name) => ({ name, track: 'video_gen' })),
   ...['Rask', 'ElevenLabs Dubbing', 'Vozo', 'Perso.ai'].map((name) => ({ name, track: 'other_virtual' })),
-].map((x) => ({ ...x, product: /[^\x00-\x7f]/.test(x.name) ? ({ 硅基智能: 'guiji', 腾讯智影: 'tencent-zenvideo' } as Record<string, string>)[x.name] : slug(x.name) }));
+].map((x) => ({ ...x, product: /[^\x00-\x7f]/.test(x.name) ? ({ 硅基智能: 'guiji', 腾讯智影: 'zenvideo' } as Record<string, string>)[x.name] : slug(x.name) }));
 /** 扩展监控产品名后面跟的限定词：名字是常用词的（Captions、Wan、Sora…）不加限定会抓回大量无关新闻 */
 const EXT_QUALIFIER = '(AI video OR avatar OR "AI live")';
 
@@ -209,7 +209,7 @@ export const WIZSTAR_SOURCES: Source[] = [
   // ===== 竞品与行业（product_intel） =====
   // 竞品产品页、更新日志、博客
   ...COMPETITORS.flatMap((c) => c.pages.map((u) => cpage(u, c.product, c.track))),
-  cfeed('https://blog.google/innovation-and-ai/models-and-research/google-deepmind/rss/', 'Google DeepMind 博客', { product: 'veo', track: 'video_gen' }),
+  cfeed('https://blog.google/innovation-and-ai/models-and-research/google-deepmind/rss/', 'Google DeepMind 博客', { product: 'google-veo', track: 'video_gen' }),
   cfeed('https://blog.google/innovation-and-ai/technology/ai/rss/', 'Google AI 博客', { track: 'video_gen' }),
   // 官方 X 账号
   ...COMPETITORS.filter((c) => c.x).map((c) => wz('x_account', `X 官号 @${c.x}`, { handle: c.x! }, { product: c.product, track: c.track, cap: 20 })),
@@ -226,13 +226,13 @@ export const WIZSTAR_SOURCES: Source[] = [
   wz('x_search', 'X · 实时数字人话题', { query: '("interactive avatar" OR "real-time avatar" OR "conversational video" OR "AI kiosk") -is:retweet' }, { ...COMMUNITY, track: 'realtime_avatar', language: 'en', cap: 30 }),
   wz('x_search', 'X · 视频生成话题', { query: '("AI video generator" OR "text to video" OR "image to video") (consistent OR character OR brand) -is:retweet' }, { ...COMMUNITY, track: 'video_gen', language: 'en', cap: 40 }),
   // 社区讨论：Reddit 版块与关键词（每天 4 轮）
-  ...([['aivideo', '', 'video_gen'], ['runwayml', 'runway', 'video_gen'], ['KlingAI_Videos', 'kling', 'video_gen'], ['LumaAI', 'luma', 'video_gen'], ['VEO3', 'veo', 'video_gen'], ['SoraAi', 'sora', 'video_gen'], ['HeyGen', 'heygen', 'avatar_video']] as const)
+  ...([['aivideo', '', 'video_gen'], ['runwayml', 'runway', 'video_gen'], ['KlingAI_Videos', 'kling', 'video_gen'], ['LumaAI', 'luma', 'video_gen'], ['VEO3', 'google-veo', 'video_gen'], ['SoraAi', 'sora', 'video_gen'], ['HeyGen', 'heygen', 'avatar_video']] as const)
     .map(([sub, product, track]) => wz('reddit_subreddit', `r/${sub}`, { subreddit: sub }, { ...COMMUNITY, product, track, language: 'en', cap: 25 })),
   ...([['heygen', 'heygen', 'avatar_video'], ['synthesia', 'synthesia', 'avatar_video'], ['ai avatar video', '', 'avatar_video'], ['ai live streaming', '', 'live_avatar'], ['interactive avatar', '', 'realtime_avatar']] as const)
     .map(([kw, product, track]) => wz('reddit_keyword', `Reddit 关键词 ${kw}`, { keyword: kw }, { ...COMMUNITY, product, track, language: 'en', cap: 15 })),
   // 社区讨论：Hacker News（免费，主要服务视频生成和实时互动）
   ...([['heygen', 'heygen', 'avatar_video'], ['synthesia', 'synthesia', 'avatar_video'], ['tavus', 'tavus', 'realtime_avatar'], ['ai avatar', '', 'avatar_video'], ['real-time avatar', '', 'realtime_avatar'], ['video generation model', '', 'video_gen'],
-    ['veo', 'veo', 'video_gen'], ['kling', 'kling', 'video_gen'], ['runway', 'runway', 'video_gen'], ['luma ai', 'luma', 'video_gen'], ['seedance', 'seedance', 'video_gen']] as const)
+    ['veo', 'google-veo', 'video_gen'], ['kling', 'kling', 'video_gen'], ['runway', 'runway', 'video_gen'], ['luma ai', 'luma', 'video_gen'], ['seedance', 'seedance', 'video_gen']] as const)
     .map(([q, product, track]) => wz('hn_query', `HN · ${q}`, { query: q }, { ...COMMUNITY, product, track, language: 'en', cap: 50 })),
   // 社区讨论：YouTube 与 TikTok 搜索（各采集语言）
   ...LEAD_TERMS.map((t) => mon(`YouTube 搜索 · ${t.youtube}`, 'litescrape', '/youtube/search', { q: t.youtube, upload_date: 'this_week', type: 'video' }, 'youtube', '视频', { ...COMMUNITY, track: 'live_avatar', language: t.language })),
@@ -318,7 +318,6 @@ export const WIZSTAR_SOURCES: Source[] = [
 ];
 
 /** 第一次启动写进策略 v1 的信源：Wizstar 出厂名单 */
-export const DEFAULT_SOURCES: Source[] = WIZSTAR_SOURCES;
 
 // ---------- 竞品在投广告（产品情报，2026-12） ----------
 /** 广告源出厂名单的批次号：同 SEED_BATCH，每个环境只自动补一次。 */
@@ -333,21 +332,23 @@ const adSource = (product: string, advertiser: string, params: Record<string, st
  * Google 广告透明度中心按域名查。
  */
 export const AD_SOURCES: Source[] = [
-  adSource('lovable', 'Lovable', { network: 'meta', page_id: '544022015466938' }, '2026-12-07 反查并核对落地页为 lovable.dev'),
-  adSource('bolt', 'Bolt', { network: 'meta', page_id: '576758425523479' }, '2026-12-07 反查：主页 Bolt.new，在投广告落地页为 bolt.new 与 stackblitz.com'),
-  adSource('base44', 'Base44', { network: 'meta', page_id: '585615734640190' }, '2026-12-07 反查：主页 Base44，在投广告落地页全是 base44.com'),
-  adSource('replit', 'Replit', { network: 'meta', page_id: '918361448197040' }, '2026-12-07 反查：主页 Replit，历史广告落地页为 replit.com；当天美国没有在投广告'),
-  adSource('v0', 'Vercel', { network: 'meta', page_id: '100149261684127' }, '2026-12-07 反查：v0 没有单独的主页，广告挂在 Vercel 主页下，在投广告落地页为 vercel.com'),
-  ...([['lovable.dev', 'lovable', 'Lovable'], ['replit.com', 'replit', 'Replit'], ['bolt.new', 'bolt', 'Bolt'], ['base44.com', 'base44', 'Base44'], ['v0.app', 'v0', 'v0']] as const)
-    .map(([domain, product, advertiser]) => adSource(product, advertiser, { network: 'google', domain })),
+  ...([
+    ['heygen.com', 'heygen', 'HeyGen'], ['synthesia.io', 'synthesia', 'Synthesia'], ['d-id.com', 'd-id', 'D-ID'], ['akool.com', 'akool', 'Akool'],
+    ['tavus.io', 'tavus', 'Tavus'], ['colossyan.com', 'colossyan', 'Colossyan'], ['aistudios.com', 'deepbrain', 'DeepBrain AI'],
+    ['runwayml.com', 'runway', 'Runway'], ['lumalabs.ai', 'luma', 'Luma'], ['klingai.com', 'kling', 'Kling'],
+    ['anymindgroup.com', 'anylive', 'AnyLive'], ['byteplus.com', 'byteplus-ai-live', 'BytePlus AI Live'],
+    ['arcads.ai', 'arcads', 'Arcads'], ['creatify.ai', 'creatify', 'Creatify'], ['vidnoz.com', 'vidnoz', 'Vidnoz'],
+  ] as const).map(([domain, product, advertiser]) => adSource(product, advertiser, { network: 'google', domain })),
 ];
 
 /** Wizstar 出厂名单的批次号：每个环境只自动补一次（见 PipelineService.seedOnce），之后人删掉的不会再被加回来。 */
+export const DEFAULT_SOURCES: Source[] = [...WIZSTAR_SOURCES, ...AD_SOURCES];
+
 export const WIZSTAR_SEED_BATCH = '2026-12-wizstar';
 
 /** 出厂名单的全部批次，按顺序各补一次。MeDo 时期的批次（Agent 全赛道、行业博主、营销、机会帖）已停用。 */
 export const SEED_BATCHES: { id: string; sources: Source[]; products: boolean }[] = [
-  { id: WIZSTAR_SEED_BATCH, sources: WIZSTAR_SOURCES, products: true },
+  { id: WIZSTAR_SEED_BATCH, sources: [...WIZSTAR_SOURCES, ...AD_SOURCES], products: true },
 ];
 
 /**

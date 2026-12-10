@@ -4,6 +4,7 @@ import { Injectable } from '@nestjs/common';
 import { DATASET_DAILY_BUDGET_KEY, DATASET_MONTHLY_BUDGET_KEY, type Source } from '@medo-radar/shared';
 import { ChainError, GlasserService, runChain, type GlasserApi } from '../collectors/glasser';
 import { StoreService } from '../mentions/store.service';
+import { isUnlimited } from '../sources/source-rules';
 import { SourceStateService } from '../sources/source-state.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { AdsStore } from './ads.store';
@@ -31,16 +32,17 @@ export class AdsService {
     const own = (await this.strategy.ownProduct())?.name ?? '';
     const spent = await this.store.monthSpend({ dataset: 'product_intel' });
     const cap = Number(b[DATASET_MONTHLY_BUDGET_KEY.product_intel] || 0);
-    const stop = spent >= Number(b.competitor_stop_usd) || (cap > 0 && spent >= cap);
+    const compStop = Number(b.competitor_stop_usd ?? 0);
+    const stop = (!isUnlimited(compStop) && compStop > 0 && spent >= compStop) || (!isUnlimited(cap) && cap > 0 && spent >= cap);
     const dayCap = Number(b[DATASET_DAILY_BUDGET_KEY.product_intel] || 0);
-    let daySpent = dayCap > 0 ? await this.store.daySpend('glasser', 'product_intel', own) : 0;
+    let daySpent = !isUnlimited(dayCap) && dayCap > 0 ? await this.store.daySpend('glasser', 'product_intel', own) : 0;
     const api = opts.api ?? this.glasser.client();
     const res: Record<string, unknown> = {};
     for (const s of sources) {
       const network = s.params.network;
       if (!isAdNetwork(network)) { res[s.id] = { error: `不支持的广告库 ${network}` }; continue; }
       if (stop) { res[s.id] = 'skipped: budget'; continue; }
-      if (dayCap > 0 && daySpent >= dayCap) { res[s.id] = 'skipped: daily budget'; continue; }
+      if (!isUnlimited(dayCap) && dayCap > 0 && daySpent >= dayCap) { res[s.id] = 'skipped: daily budget'; continue; }
       let charge = 0, got = 0, fresh = 0, err: Error | undefined;
       try {
         const r = await runChain(api, adSteps(network, s.params));

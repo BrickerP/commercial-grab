@@ -246,17 +246,12 @@ test('总览的时间窗与简报一致：近 7 天截至今天 UTC 零点，今
   expect(day.total).toBeGreaterThanOrEqual(1);   // win-in 落在「今日」（昨天那一个 UTC 日）里
 });
 
-test('首页总览：营销卡与产品情报同一期；花费与待打标只给管理员', async () => {
-  const visitor = (await request(srv()).get('/api/datasets')).body.items;
-  expect(visitor.map((d: any) => d.id)).toEqual(['product_intel', 'marketing_ugc', 'opportunities']);
-  // 营销卡：库里还没有营销内容，条数为 0、没有精选；时间窗与产品情报同一期；信源是营销的出厂源；花费与待打标访客看不到
-  const mk = visitor[1];
-  expect(mk).toMatchObject({ name: '营销爆款内容', useful_label: '爆款', unlabeled: null, month_spend_usd: null, headline: '', highlights: [], last_collect_at: null });
-  expect(mk.week).toMatchObject({ label: visitor[0].week.label, start: visitor[0].week.start, end: visitor[0].week.end, total: 0, useful: 0 });
-  expect(mk.sources.total).toBe((await app.get(StrategyService).sources('marketing_ugc')).length);
+test('首页总览：产品情报的花费与待打标只给管理员', async () => {
+  const visitor = (await request(srv()).get('/api/datasets').set('Cookie', viewer)).body.items;
+  expect(visitor.map((d: any) => d.id)).toEqual(['product_intel']);
   expect(visitor[0].useful_label).toBe('有用');
   const pi = visitor[0];
-  expect(pi).toMatchObject({ name: 'Agent 领域产品情报', unlabeled: null, month_spend_usd: null });
+  expect(pi).toMatchObject({ name: 'Wizstar 竞品情报', unlabeled: null, month_spend_usd: null });
   const admins = (await request(srv()).get('/api/datasets').set('Cookie', cookie)).body.items;
   const admin = admins[0];
   expect(admin.month_spend_usd).toBeGreaterThanOrEqual(0.15); expect(typeof admin.unlabeled).toBe('number');
@@ -349,7 +344,7 @@ test('复盘只出提案：加产品、收窄查询、加 X 搜索全部留在�
   // 管理员批了才落地
   const add = items.find((p: any) => p.title === '把某产品加进名单');
   expect((await request(srv()).post('/api/admin/proposals/decide').set('Cookie', cookie).send({ proposal_id: add.proposal_id, decision: 'approve' })).status).toBe(200);
-  expect((await request(srv()).get('/api/strategy')).body.products.some((p: any) => p.name === 'autoprod')).toBe(true);
+  expect((await request(srv()).get('/api/strategy').set('Cookie', viewer)).body.products.some((p: any) => p.name === 'autoprod')).toBe(true);
 });
 
 test('写错 op 的提案不落成空改动，进 proposals_invalid 并回喂下一轮', async () => {
@@ -400,7 +395,7 @@ test('login: wrong passwords lock the IP for 15 minutes, even the right password
 
 test('source stats surface sources that are failing right now', async () => {
   const db = app.get(ClickHouseService);
-  await db.insert('tasks', [{ run_id: 'collecthourly-err', kind: 'collect_hourly', status: 'done', trigger: 'schedule', input: '{}', output: JSON.stringify({ x: { sources: { 'x_search-001': { error: 'Glasser 400: bad query' } } } }),
+  await db.insert('tasks', [{ run_id: 'collecthourly-err', kind: 'collect_community', status: 'done', trigger: 'schedule', input: '{}', output: JSON.stringify({ x: { sources: { 'x_search-001': { error: 'Glasser 400: bad query' } } } }),
     error: '', cost_usd: 0, tokens_in: 0, tokens_out: 0, started_at: new Date(), finished_at: new Date(), updated_at: new Date() }]);
   const st = (await app.get(AnalyticsService).sourceStats(7))['x_search-001'];
   expect(st).toMatchObject({ failed_runs: 1, last_error: 'Glasser 400: bad query' });
@@ -415,7 +410,7 @@ test('members see who changed what: strategy versions keep the actor email', asy
 test('every /api read needs a member session except health', async () => {
   expect((await request(srv()).get('/api/health')).status).toBe(200);
   const reads = ['/api/mentions', '/api/topics', '/api/topics/x', '/api/meta', '/api/datasets', '/api/brief', '/api/reports', '/api/strategy', '/api/strategy/versions/1',
-    '/api/weekly', '/api/weekly/w-2026-11-11', '/api/weekly/w-2026-11-11/download', '/api/marketing/items', '/api/opportunities/items'];
+    '/api/weekly', '/api/weekly/w-2026-11-11', '/api/weekly/w-2026-11-11/download', '/api/ads', '/api/leads'];
   for (const path of reads) expect([path, (await request(srv()).get(path)).status]).toEqual([path, 401]);
   expect((await request(srv()).post('/api/feedback').send({ kind: '信息源', text: '值得看看这个社区' })).status).toBe(401);
   // 伪造签名、过期会话都不算登录
@@ -466,7 +461,7 @@ test('a collect step that failed in the daily run stops alerting once the hourly
   const run = (run_id: string, kind: string, output: unknown, t: Date) => ({ run_id, kind, status: 'done', trigger: 'schedule', input: '{}', output: JSON.stringify(output), error: '', cost_usd: 0, tokens_in: 0, tokens_out: 0, started_at: t, finished_at: t, updated_at: t });
   await db.insert('tasks', [run('collectdaily-neg', 'collect_daily', { probe_step: { error: 'Unsigned type must not contain -' } }, at(30))]);
   expect((await analytics.pipelineErrors(7)).find((e) => e.step === 'probe_step')).toMatchObject({ failed_runs: 1, failing_now: true });
-  await db.insert('tasks', [run('collecthourly-ok', 'collect_hourly', { probe_step: { sources: {} } }, at(10))]);
+  await db.insert('tasks', [run('collecthourly-ok', 'collect_community', { probe_step: { sources: {} } }, at(10))]);
   expect((await analytics.pipelineErrors(7)).find((e) => e.step === 'probe_step')).toMatchObject({ failed_runs: 1, failing_now: false });
 });
 
