@@ -88,3 +88,17 @@ dialog.modal::backdrop {
     box-shadow: var(--shadow-pop);
     animation: var(--animate-fade);
 }
+
+/* 右侧抽屉：桌面贴右、最宽 44rem；手机全屏 */
+dialog.drawer {
+    @apply m-0 ml-auto h-dvh max-h-none w-full max-w-none border-0 bg-surface-elevated p-0 text-fg-primary sm:w-[min(46rem,100vw)] sm:border-l sm:border-border-l1;
+    box-shadow: var(--shadow-pop);
+}
+
+dialog.drawer[open] {
+    animation: var(--animate-fade);
+}
+
+dialog.drawer::backdrop {
+    background: var(--color-overlay);
+}

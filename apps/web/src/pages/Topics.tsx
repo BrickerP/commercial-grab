@@ -2,7 +2,6 @@ import { useQuery } from '@tanstack/react-query';
 import { Lightbulb } from 'kubai-icons-react/line';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Delta, Empty, ErrorBox, Loading, Page, Select, Sparkline, StatusBadge, Tabs } from '../components/ui';
-import { useAuth } from '../lib/auth';
 import { api, TOPIC_KINDS, TOPIC_STATUS, TRACKS, TRACK_LABEL, type Topic } from '../lib/api';
 import { useProductLabel, useProducts } from '../lib/products';
 import { spaced } from '../lib/format';
@@ -34,7 +33,16 @@ export function TopicRow({ t }: { t: Topic }) {
 }
 
 export function Topics({ blockers = false }: { blockers?: boolean }) {
-  const { user } = useAuth();
+  const intro = blockers ? '用户在哪一步卡住、报什么错。同一类问题归成一条，直接当文档、FAQ 或排期的选题。' : '同一个意思的话归成一个话题：多少人在说、趋势往哪走、来自哪些产品的用户。';
+  return (
+    <Page eyebrow={blockers ? '用户在哪里卡住' : '用户想要什么'} title={blockers ? '卡点' : '需求与话题'} intro={intro}>
+      <TopicsPanel blockers={blockers} />
+    </Page>
+  );
+}
+
+/** 话题列表本体：产品情报页的「用户话题」页签也用它 */
+export function TopicsPanel({ blockers = false }: { blockers?: boolean }) {
   const [sp, setSp] = useSearchParams();
   const kind = blockers ? '卡点' : sp.get('kind') || '需求';
   // 默认收起只有 1 条的长尾话题：它们多半还没被归并，看了也判断不了热度
@@ -48,9 +56,8 @@ export function Topics({ blockers = false }: { blockers?: boolean }) {
   const inTrack = new Set(products.filter((p) => p.track === track).map((p) => p.name));
   const items = (q.data?.items ?? []).filter((t) => !track || t.products.some((p) => inTrack.has(p)));
   const hidden = q.data?.hidden ?? 0;
-  const intro = blockers ? '用户在哪一步卡住、报什么错。同一类问题归成一条，直接当文档、FAQ 或排期的选题。' : '同一个意思的话归成一个话题：多少人在说、趋势往哪走、来自哪些产品的用户。';
   return (
-    <Page eyebrow={blockers ? '用户在哪里卡住' : '用户想要什么'} title={blockers ? '卡点' : '需求与话题'} intro={intro}>
+    <>
       {!blockers && <div className="mb-4"><Tabs label="话题类型" value={kind} onChange={(v) => set('kind', v)} items={TOPIC_KINDS.filter((k) => k !== '卡点').map((k) => ({ value: k, label: k }))} /></div>}
       <form className="mb-4 flex flex-wrap items-center gap-2" role="search" onSubmit={(e) => e.preventDefault()}>
         <input className="input w-full sm:w-64" type="search" placeholder="搜话题，回车搜索" aria-label="搜索话题" defaultValue={f.q} key={f.q} onKeyDown={(e) => { if (e.key === 'Enter') set('q', (e.target as HTMLInputElement).value.trim()); }} />
@@ -62,12 +69,12 @@ export function Topics({ blockers = false }: { blockers?: boolean }) {
       </form>
       {q.error && <ErrorBox error={q.error} />}
       {q.isLoading ? <div className="card p-6"><Loading lines={6} /></div> : items.length ? <ul className="space-y-2.5">{items.map((t) => <TopicRow key={t.topic_id} t={t} />)}</ul>
-        : <Empty icon={<Lightbulb size={18} />} text={hidden ? '还没有被 2 条以上内容提到的话题' : '还没有话题'} hint={user ? '打标后由归并任务生成；每天早上还会自动去重合并' : '有用的内容会自动归并成话题，每小时更新'} />}
+        : <Empty icon={<Lightbulb size={18} />} text={hidden ? '还没有被 2 条以上内容提到的话题' : '还没有话题'} hint="打标后由归并任务生成；每天早上还会自动去重合并" />}
       {(hidden > 0 || tail) && (
         <div className="mt-4 text-center">
           <button type="button" className="btn-ghost" onClick={() => set('tail', tail ? '' : '1')}>{tail ? '收起只有 1 条的话题' : `还有 ${hidden} 个只被提到 1 次的话题，展开看看`}</button>
         </div>
       )}
-    </Page>
+    </>
   );
 }

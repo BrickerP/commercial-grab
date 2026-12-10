@@ -3,7 +3,7 @@
 @import "./styles/components.css" layer(components);
 
 /*
-  MeDo 雷达 设计系统 · 令牌
+  Wizstar 雷达 设计系统 · 令牌
   色板 / 圆角 / 字体参考 grok.com（暖灰中性色、按层级命名的 surface / border / fg、透明底按钮）。
   尺寸层级按 C 端产品定：正文 16px、侧栏项 44px 高 + 20px 图标、卡片留白 20/24、页面最大宽 1200。
   字体用 Inter（系统回退），等宽 IBM Plex Mono。颜色统一 HSL，方便透明度变体。
@@ -66,7 +66,7 @@
     --color-danger: hsl(4 72% 50%);
     --color-warning: hsl(38 95% 40%);
     --color-info: hsl(222 100% 55%);
-    /* grok --solar：强调与 MeDo 自有品牌 */
+    /* grok --solar：强调色 */
     --color-accent: hsl(22 100% 52%);
     /* 信号类型色 */
     --color-signal-demand: hsl(222 90% 56%);

@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Distribution, Empty, ErrorBox, Loading, Page, Section, Stat } from '../components/ui';
+import { Distribution, Empty, ErrorBox, Loading, Section, Stat } from '../components/ui';
 import { api, TASK_LABEL, type Task, type UsageView } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDateTime, fmtDuration, fmtUsd } from '../lib/format';
 
-const RUNNABLE = ['collect_hourly', 'collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'review', 'audit', 'source_state', 'seed_defaults', 'recluster'] as const;
+const RUNNABLE = ['collect_daily', 'collect_community', 'label', 'lead_judge', 'lead_merge', 'cluster', 'consolidate', 'cards', 'suggest', 'capability_diff', 'digest', 'weekly_report', 'review', 'audit', 'source_state', 'seed_defaults', 'backup'] as const;
 const STATUS_CLS: Record<string, string> = { running: 'text-info', done: 'text-success', failed: 'text-danger' };
 
 function TaskRow({ t }: { t: Task }) {
@@ -68,15 +68,14 @@ function summarize(kind: string, o: any): string {
   return '';
 }
 
-export function Tasks() {
-  const { user, loading } = useAuth();
-  if (loading) return <Page title="任务与费用"><Loading /></Page>;
-  if (!user) return <Page title="任务与费用"><Empty text="这一页只对管理员开放" hint="左下角的钥匙图标可以登录" /></Page>;
+/** 任务与花费：只对管理员（花费只给管理员看） */
+export function TasksPanel() {
+  const { can } = useAuth();
+  if (!can('admin')) return <Empty text="这一页只对管理员开放" />;
   return <TasksAdmin />;
 }
 
 function TasksAdmin() {
-  const { user } = useAuth();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ['tasks'], queryFn: () => api.tasks({ limit: 80 }), refetchInterval: 15_000 });
   const usage = useQuery({ queryKey: ['usage'], queryFn: api.usage });
@@ -84,7 +83,8 @@ function TasksAdmin() {
   const u = usage.data;
   const running = q.data?.running ?? [];
   return (
-    <Page eyebrow="管理" title="任务与费用" intro="每一轮采集、打标、归并、去重、简报、复盘都在这里；花了多少钱按来源和模型分开算。">
+    <>
+      <p className="mb-5 text-sm text-fg-secondary">每一轮采集、打标、线索判定、卡片、简报、复盘都在这里；花了多少钱按来源和模型分开算。</p>
       {usage.error && <ErrorBox error={usage.error} />}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label={`${u?.month ?? ''} 已花`} value={u ? fmtUsd(u.total_cost) : '—'} hint={u ? `全部数据集合计；产品情报月上限 ${fmtUsd(u.budget.monthly_cap_usd)}${u.budget.marketing_ugc_monthly_usd ? `，营销 ${fmtUsd(u.budget.marketing_ugc_monthly_usd)}` : ''}` : ''} />
@@ -96,12 +96,12 @@ function TasksAdmin() {
         <div>
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <h2 className="text-lg font-semibold">最近任务</h2>
-            {user && <span className="ml-auto flex flex-wrap gap-1">{RUNNABLE.map((k) => <button key={k} type="button" className="btn-secondary btn-sm" disabled={run.isPending || running.includes(k)} onClick={() => run.mutate(k)}>{TASK_LABEL[k]}</button>)}</span>}
+            <span className="ml-auto flex flex-wrap gap-1">{RUNNABLE.map((k) => <button key={k} type="button" className="btn-secondary btn-sm" disabled={run.isPending || running.includes(k)} onClick={() => run.mutate(k)}>{TASK_LABEL[k]}</button>)}</span>
           </div>
           {run.error && <ErrorBox error={run.error} />}
           {run.isPending && <p className="mb-3 text-sm text-fg-tertiary">任务在跑，采集类可能要几分钟…</p>}
           {q.error && <ErrorBox error={q.error} />}
-          {q.isLoading ? <Loading /> : q.data?.items.length ? <ul className="space-y-3">{q.data.items.map((t) => <TaskRow key={t.run_id} t={t} />)}</ul> : <Empty text="还没跑过任务" hint="线上每小时 :07 自动采集打标，每天 08:30（北京）出简报和复盘" />}
+          {q.isLoading ? <Loading /> : q.data?.items.length ? <ul className="space-y-3">{q.data.items.map((t) => <TaskRow key={t.run_id} t={t} />)}</ul> : <Empty text="还没跑过任务" hint="定时任务按北京时间跑，见下方时刻表" />}
         </div>
         <div className="space-y-4">
           <Section title="本月花费按来源">
@@ -109,11 +109,11 @@ function TasksAdmin() {
             <p className="mt-3 text-xs text-fg-tertiary">X 与 Reddit 经 Glasser 按次实收（一页约 20 条，约 $0.0005），模型按 token；HN、更新页、RSS、Product Hunt 免费。</p>
           </Section>
           <div className="card p-5 text-sm text-fg-secondary">
-            <p>定时：每小时 :07 采集 MeDo 提及并打标、归并；每天北京 00:00 跑全部每日源；08:30 话题去重、出简报、跑策略复盘。</p>
-            <p className="mt-2">信息源与预算在 <Link to="/strategy" className="text-fg-link">策略中心</Link> 改。</p>
+            <p>定时（北京时间）：00:00 每日源；01:00、07:00、13:00、19:00 社区四轮；03:00 备份；08:00 晨间流水线（话题、卡片、建议）；09:00 每日简报；周一 09:00 周报、10:00 复盘。</p>
+            <p className="mt-2">信息源与预算在 <Link to="/config/strategy" className="text-fg-link">信息源与策略</Link> 改。</p>
           </div>
         </div>
       </div>
-    </Page>
+    </>
   );
 }

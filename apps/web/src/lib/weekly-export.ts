@@ -8,7 +8,7 @@ const IMAGE_WIDTH = 760;
 const MAX_PIXELS = 16000;
 
 export const exportName = (doc: Pick<WeeklyDoc, 'kind' | 'period_start' | 'period_end'>, ext: 'png' | 'html') =>
-  `MeDo雷达${doc.kind === 'summary' ? '汇总' : '周报'}-${doc.period_start}_${doc.period_end}.${ext}`;
+  `Wizstar雷达${doc.kind === 'summary' ? '汇总' : '周报'}-${doc.period_start}_${doc.period_end}.${ext}`;
 
 /** 倍率：默认 2 倍；整图太高时往下降，最低 1 倍 */
 export function pixelRatioFor(height: number): number {

@@ -1,4 +1,6 @@
-/** 秒小哒标：拱形身体 + 头顶小环天线 + 招牌表情，天线上方橙点是雷达信号（MeDo 强调色）。与 favicon 同源，品牌色不随主题变。 */
+export const BRAND = 'Wizstar 雷达';
+
+/** 雷达标：拱形身体 + 头顶小环天线 + 招牌表情，天线上方橙点是雷达信号。与 favicon 同源，品牌色不随主题变。 */
 export function LogoMark({ size = 32 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true" className="shrink-0">
