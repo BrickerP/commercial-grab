@@ -416,15 +416,15 @@ Wizstar 雷达是面向 B 端增长和产品迭代的线索与决策系统：从
 | 模型档 | 模型 | 用在哪 | 为什么 |
 | --- | --- | --- | --- |
 | 快速 | DeepSeek V4.1 Flash | `enrich`、`lead_judge` 初判、`cluster`、`consolidate`、`merge_check` | 量大（每天数千条），要便宜 |
-| 重活 | Claude Opus 5.5（公司 OneAPI，Anthropic 协议） | `lead_judge` 复核（含建联草稿）、`cards`、`suggest`、`capability_diff`、`digest`、`weekly`、`review`、`audit` | 每天几十到几百次调用，要综合多条证据、对照能力基线、写给人看 |
+| 重活 | 4 级降级链（公司 OneAPI，统一 OpenAI 兼容协议）：`Gemini 4 Neon` → `Kimi K3.1 Pro` → `MiniMax-M4` → `DeepSeek-V4.1-Flash` | `lead_judge` 复核（含建联草稿）、`cards`、`suggest`、`capability_diff`、`digest`、`weekly`、`review`、`audit`、经验条目整理 | 每天几十到几百次调用，要综合多条证据、对照能力基线、写给人看；前一级限流或不可用时自动切下一级 |
 
 - 每个提示词归哪一档写在共享包的常量里（和 `PROMPT_NAMES` 放一起），评测可以按调用覆盖模型；改档位是代码改动，不放进策略。
-- `apps/api/src/llm/providers.ts` 加第二个适配器，用 `@ai-sdk/anthropic`（`apps/api` 新增依赖）。配置是三个新环境变量 `MEDO_RADAR_LLM_HEAVY_API_KEY`、`MEDO_RADAR_LLM_HEAVY_ENDPOINT`、`MEDO_RADAR_LLM_HEAVY_MODEL`（OneAPI 上的模型 id 是 `Opus 5.5`），只放本机环境变量。
-- 思考档位翻译：`off` 关思考；`low`、`high`、`max` 开自适应思考，强度同名透传。业务调用沿用 `EFFORT_MID`（`high`）；`review`、`capability_diff` 用 `max`。开思考时不传温度。
-- **按模型档限并发**：所有任务共用两个上限，同一时刻调快速模型的最多 4 个、重活模型最多 2 个（`LlmService` 里按模型档各一个信号量），不只限任务内部；网关返回 429、503 时按现有重试退避。上限放在策略的预算段，上线后按实测调。
-- 重活模型没配或调用失败时任务失败、进任务页、下一轮或补跑时重试，**不自动降到快速模型**：两档输出质量不同，混着用会让标注统计和回放失真。
-- 结构化输出：Anthropic 适配器用工具调用出 JSON，和现有 zod schema 的兼容在上线前用各提示词的评测集跑一遍确认。
-- 记账：`llm_calls` 已经按调用记 `model`；单价从一套改成按模型档各一套，策略的预算里加重活模型的输入、输出、缓存命中单价（按 OneAPI 公布价填，没有公布价就按 Anthropic 官方价）；DeepSeek 的高峰时段翻倍只算快速模型。
+- 重活档与快速档共用同一套 OpenAI 兼容端点和协议（`response_format: json_object` + 宽松 JSON 解析），不需要单独的 Anthropic 协议适配。配置是 `MEDO_RADAR_LLM_HEAVY_API_KEY`、`MEDO_RADAR_LLM_HEAVY_ENDPOINT`（未配时复用 `MEDO_RADAR_LLM_API_KEY` / `ENDPOINT`）与 `MEDO_RADAR_LLM_HEAVY_MODELS`（逗号分隔的降级链，默认 `Gemini 4 Neon,Kimi K3.1 Pro,MiniMax-M4,DeepSeek-V4.1-Flash`），只放本机环境变量。
+- **思考档位翻译（2026-12-10 OneAPI 实测）**：四个模型都支持 `reasoning_effort: high / max`；`off` 时除 `MiniMax-M4` 外发 `reasoning_effort: "none"`，`MiniMax-M4` 不支持 `"none"`（报 400），自动改为 `low`。业务调用沿用 `EFFORT_MID`（`high`）；`review`、`capability_diff` 用 `max`。开思考时不传温度。
+- **故障降级链**：仅在 429、5xx、超时、网络错误、无可用账号或连续 schema 失败时按序切下一级；401/402/403 鉴权错误直接失败，不切链。全链都失败时任务失败、进任务页并进入退避重试。
+- **按真实命中模型记录**：`llm_calls.model`、`leads.judged_by`、`annotations` 与卡片/建议如实记录**实际命中的模型名**（如 `heavy:Gemini 4 Neon` 或 `heavy:Kimi K3.1 Pro`），标注统计和回放按真实模型拆看，不会把不同模型的质量混在一起。
+- **按模型档限并发**：所有任务共用两个上限，同一时刻调快速模型的最多 4 个、重活模型最多 2 个（`LlmService` 里按模型档各一个信号量），不只限任务内部；网关返回 429、503 时按重试退避或切链。上限放在策略的预算段，上线后按实测调。
+- 记账：`llm_calls` 已经按调用记 `model`；单价按实际命中模型查表（快速档 DeepSeek 价、重活各模型单独单价或兜底到重活默认价，策略预算可改）；DeepSeek 的高峰时段翻倍只算命中 DeepSeek 的调用。
 - 回放验证用该提示词在线上实际用的模型档跑，测的是上线后真会跑的组合。
 - 重活模型可以给新评测样本出「参考答案草稿」，由人确认后才进评测集；它的输出不写进 `annotations`，不算人工标注。
 - 快速模型在 Mac 上也走公司 OneAPI 的 `DeepSeek-V4.1-Flash`，沿用 DeepSeek 适配器。现有的请求改写（关思考换成 `reasoning_effort: "none"`、补缓存命中数）是对 Databricks 网关实测的，OneAPI 要在上线前重测这两处，按实测改。
@@ -603,7 +603,7 @@ Mac 会休眠或关机，模型网关会临时不可用。现在的调度器只�
 
 ## 部署
 
-- 部署在办公网内的一台 Mac 上（2026-12-10 用户决定），销售在办公网内用「Mac 的固定 IP 或主机名加端口」访问，地址落地时写进部署文档。
+- 部署在办公网内的一台 Mac 上（2026-12-10 用户决定），API 监听 `127.0.0.1`，经本机 `cloudflared` 隧道对外暴露 HTTPS 访问地址；启用 `MEDO_RADAR_COOKIE_SECURE=1` 与 `MEDO_RADAR_CLIENT_IP_HEADER=cf-connecting-ip`（仅在连接来自本机回环时采信该头做登录限流；简报只读接口见到 `cf-connecting-ip` 或代理头时仍要求令牌）。上线前执行 `backfill --days 30` 回灌近 30 天公开数据。
 - 常驻：服务和本机 ClickHouse 都用 launchd 托管（开机自启、崩溃拉起）；关掉自动休眠（`pmset` 设置 `sleep 0`，接电源）；关机或断电期间错过的任务按「运行机制与定时」「失败与补跑」的规则补跑。
 - 数据库是本机 ClickHouse，单机，`MEDO_CH_SECURE` 关 TLS、只监听本机。建表沿用启动时自动执行 `apps/api/ddl` 的做法。
 - 环境变量只放本机，不进仓库：数据库连接（`MEDO_CH_HOST` 等）、Monid（`MEDO_MONID_API_KEY`）、快速模型（`MEDO_RADAR_LLM_API_KEY`、`MEDO_RADAR_LLM_ENDPOINT`、`MEDO_RADAR_LLM_MODEL`）、重活模型（`MEDO_RADAR_LLM_HEAVY_*` 三个）、会话签名（`MEDO_RADAR_SESSION_SECRET`）、首个管理员（`MEDO_RADAR_ADMIN_USER`、`MEDO_RADAR_ADMIN_PASSWORD`）、`MEDO_RADAR_OFFICE_HOSTS` 置空、`MEDO_RADAR_TRUST_PROXY` 关、可选的 `MEDO_RADAR_DIGEST_TOKEN`。
@@ -657,7 +657,7 @@ Mac 会休眠或关机，模型网关会临时不可用。现在的调度器只�
 - **能力基线与政策**：改动一个被监控的 Wizstar 页面或政策页后，下一轮出变更建议并附新旧对照，批准前基线不变。
 - **底线规则**：简报和卡片里没有无链接的内容；推广帖和官方内容没有被算成用户反馈；人工改过的字段在下一轮重算后不变；代码里没有调用白名单外的付费端点。
 - **自进化**：人工标注后，下一轮复盘能产出改法，回放结果写在改法里，批准前不生效，可回滚。
-- **模型分档**：`llm_calls` 里快速档的提示词只出现 DeepSeek，重活档的只出现 Opus；重活模型断开时对应任务失败并在任务页可见，没有静默降级。
+- **模型分档**：`llm_calls` 里快速档的提示词只出现 DeepSeek，重活档按 `Gemini 4 Neon → Kimi K3.1 Pro → MiniMax-M4 → DeepSeek-V4.1-Flash` 顺序命中并如实记录实际模型名；模拟前三级 429/503 时能切到下一级，`MiniMax-M4` 关思考不报 400；全链失败时任务失败并在任务页可见。
 - **下线**：营销爆款、机会帖的定时任务不再运行，页面入口和 `/v1/marketing`、`/v1/opportunities` 不可访问；`/v1` 和 `/v1/sql` 读不到线索和建议；空库首次启动后策略里没有 MeDo 的信源和产品。
 - **简报**：09:00 生成；两个只读接口返回当天内容，当天没有简报时返回空；非本机地址不带令牌访问被拒绝。
 - **建联草稿**：任取 20 条优先队列的线索，每条都有草稿，语言和所引证据一致并附中文释义，渠道和 `contact_permission` 一致；草稿里提到的 Wizstar 能力都在能力基线里且为官方确认；「仅观察」的档案没有草稿。
@@ -693,7 +693,7 @@ Mac 会休眠或关机，模型网关会临时不可用。现在的调度器只�
 - 2026-12-10：联系方式按 KU 口径，允许公开企业信息和公开商务联系方式，不采集私人联系方式；付费端点按源类型白名单，返回私人联系方式的端点不接。
 - 2026-12-10：能力基线按 wizstar.com 全站重新核验，加「官方宣传」状态和出处类型，靠 sitemap 发现新页面。修正：Shopee 直播从「公开资料未观察到」改为官方确认（台湾、印尼、泰国）；Agent 的「复用同一角色」拆成两项，同一项目内跨镜头一致是官方宣传，跨视频、跨剧集复用仍未观察到；模型清单补上 Kling 4.0、Veo 3.1、Gemini Omni、Seedream 5.0、GPT Image 2.5；补图片工具、短剧限制、直播生成和实时互动 API、企业案例。先前只读了帮助中心和首页。
 - 2026-12-10：新增平台 AI 直播政策表：Shopee 泰国和印尼要申请、菲律宾要申报、TikTok Shop 美国禁止 AI 合成语音直播，直接影响线索能不能转化。
-- 2026-12-10：模型分两档，量大的打标、初判用 DeepSeek V4.1 Flash，低量的综合判断（线索复核含建联草稿、卡片、建议、变更建议、简报、复盘）用公司 OneAPI 上的 Claude Opus 5.5；重活模型失败不自动降级。先前「模型只接 DeepSeek」被推翻：上线后快速模型的判断力不够做这些环节（用户提出）。仍不接 ERNIE。
+- 2026-12-10：模型分两档，快速档用 DeepSeek V4.1 Flash，重活档改为公司 OneAPI 上统一 OpenAI 兼容协议的 4 级故障降级链：`Gemini 4 Neon → Kimi K3.1 Pro → MiniMax-M4 → DeepSeek-V4.1-Flash`（用户决定，2026-12-10 实测四模型全通）。替代先前的 Claude Opus 5.5：Opus 需维护单独的 Anthropic 协议兼容补丁且网关 TPM 限流密；降级链如实记录实际命中模型名，避免质量统计混肴。仍不接 ERNIE。
 - 2026-12-10：建联草稿在线索判定时一并生成并存库，不在打开抽屉时现生成（用户决定）：多出的 token 很少，销售打开就能看。两档模型引入后，草稿在重活模型复核那次调用里生成。
 - 2026-12-10：时刻按北京时间：每天 1 次的源 00:00，社区 01:00、07:00、13:00、19:00，09:00 简报，周一 09:00 周报；补跑按最近应跑时刻判断，因为 Mac 会休眠，现有的整分钟触发会漏跑。
 - 2026-12-10：调度不改成全面事件驱动，不加 Redis。公开渠道只能定时拉，滞后的下限是拉取间隔；每轮采完把整条链跑完、去掉 08:00 等 07:00 那轮的晨间流水线，就消掉了拉回之后的等待。出现推送型信源、拉取间隔要缩到 1 小时以内、要拆成多进程或量涨到 10 倍时再改成队列驱动。先前「08:00 晨间流水线」作废；先前「那个时刻之后有记录就不补」改为只认成功：失败的那次也算记录，简报失败当天就补不出。
