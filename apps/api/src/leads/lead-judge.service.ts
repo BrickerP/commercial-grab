@@ -383,10 +383,11 @@ export class LeadJudgeService {
     if (next.business_contacts.length && next.contact_permission === '仅观察' && !prev.locked_fields.includes('contact_permission')) {
       next.contact_permission = '商务联系';
     }
-    if (next.business_contacts.length && (next.reachability === '低' || next.reachability === '待定') && !prev.locked_fields.includes('reachability')) {
-      // 有公开商务邮箱或合作入口/LinkedIn 企业公开账号，可建联性至少为「高」
+    if (next.business_contacts.length && next.reachability !== '高' && !prev.locked_fields.includes('reachability')) {
+      // 已核验公开商务邮箱、官网合作入口或企业 LinkedIn 官方主页时，可建联性为「高」；仅有企业官网首页时至少「中」
       const hasDirect = next.business_contacts.some((c) => c.kind === '商务邮箱' || c.kind === '合作入口' || c.kind === '企业公开账号');
-      next.reachability = hasDirect ? '高' : '中';
+      if (hasDirect) next.reachability = '高';
+      else if (next.reachability === '低' || next.reachability === '待定') next.reachability = '中';
     }
     next = { ...next, ...applyFloor(next, [...w.evidence.values()]) };
     next.wizstar_support = computeSupport(next.platforms, next.markets, ctx.caps);
