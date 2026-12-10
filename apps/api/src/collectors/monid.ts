@@ -234,7 +234,7 @@ export function monidMention(rec: Raw, ctx: MonidMentionCtx, now = new Date()): 
   const author = nameOf(first(r, ['author', 'authorName', 'user', 'channel', 'company_name', 'company', 'brandName', 'brand_name', 'advertiser', 'username']));
   const authorId = str(first(r, ['authorId', 'authorUserId', 'author_id'])) || (isObj(r.author) ? str(first(r.author, ['id', 'url'])) : '') || (isObj(r.channel) ? str(first(r.channel, ['channel_id', 'id'])) : '') || (isObj(r.user) ? str(first(r.user, ['id', 'uniqueId'])) : '');
   const id = str(first(r, ['id', 'post_id', 'postId', 'video_id', 'job_id', 'adId', 'ad_id', 'review_id', 'activityUrn', 'share_urn', 'urn', 'page_id', 'shop_id']));
-  const published = parseWhen(first(r, ['createdUtc', 'datePublished', 'published_at', 'publishTime', 'creation_time', 'posted_at', 'published_date', 'date', 'created_at', 'createdAt', 'firstShownUtc', 'startTime', 'timestamp']), now);
+  const published = parseWhen(first(r, ['createdUtc', 'datePublished', 'published_at', 'publishTime', 'creation_time', 'posted_at', 'published_date', 'review_date', 'date', 'created_at', 'createdAt', 'firstShownUtc', 'startTime', 'timestamp']), now);
   return {
     platform: ctx.platform, external_id: (id || sha1(url || `${title}|${text}`).slice(0, 24)).slice(0, 200), kind: ctx.kind, brand_hint: ctx.brand, keyword: ctx.keyword.slice(0, 200), source_id: ctx.sourceId,
     author: author.slice(0, 200), author_id: authorId.slice(0, 200), title, text, url, lang: ctx.lang || str(r.language).slice(0, 10), community: ctx.community.slice(0, 80),

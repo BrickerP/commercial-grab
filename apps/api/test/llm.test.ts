@@ -272,7 +272,7 @@ describe('两档模型', () => {
     expect(llm.seen[0].temperature).toBeUndefined();
     expect(llm.seen[1].providerOptions).toEqual({ anthropic: { thinking: { type: 'disabled' }, structuredOutputMode: 'outputFormat' } });
     expect(llm.seen[1].temperature).toBe(0.3);
-    expect(llm.seen[0].prompt.startsWith('正文\n\n---\n输出要求')).toBe(true);
+    expect(llm.seen[0].prompt.startsWith('s\n\n---\n输入数据：\n正文\n\n---\n输出要求')).toBe(true);
     expect(llm.seen[0].prompt).toContain('"ok"');
     expect(r.state.calls.map((c) => [c.model, c.effort])).toEqual([['heavy-model', 'high'], ['heavy-model', 'off']]);
     // 快速档的 schema 由 DeepSeek provider 自己写进 system，user 原样

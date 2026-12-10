@@ -179,7 +179,8 @@ export class LlmService implements LlmApi {
     const p = this.need(tier);
     const id = opts.model || p.model;
     let effort = effortOf(opts);
-    const prompt = p.schemaInPrompt ? user + schemaPrompt(schema) : user;
+    // 重活档网关会用自己的系统提示压过 system：把业务指令（system）和输出 schema 一并放进 user 消息，保证按我们的口径和字段名输出。
+    const prompt = p.schemaInPrompt ? `${system}\n\n---\n输入数据：\n${user}${schemaPrompt(schema)}` : user;
     const sha = createHash('sha1').update(system).digest('hex').slice(0, 8);
     let lastErr: unknown;
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {

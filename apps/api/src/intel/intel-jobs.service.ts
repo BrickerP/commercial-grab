@@ -92,6 +92,7 @@ export class IntelJobsService {
     const today = bjDate(now);
     let newcomerSlots = Math.max(0, NEWCOMER_PER_DAY - existing.filter((c) => c.kind === 'newcomer' && bjDate(chTime(c.created_at)) === today).length);
     let cost = 0, written = 0, newcomers = 0;
+    const dropped: Record<string, number> = {};
 
     for (const [track, items] of byTrack) {
       const topicIds = new Set(items.map((r) => String(r.topic_id || '')).filter(Boolean));
@@ -121,7 +122,7 @@ export class IntelJobsService {
       const out: IntelCard[] = [];
       for (const draft of drafts) {
         const checked = checkCard(draft, { evidence, capabilities: capIds, knownProducts: known, now });
-        if (!checked.ok) continue;
+        if (!checked.ok) { dropped[checked.reason] = (dropped[checked.reason] ?? 0) + 1; continue; }
         const c = checked.value;
         const dup = findDuplicateCard(c, existing) ?? existing.find((x) => x.card_id === cardId(c));
         if (dup) {
@@ -139,7 +140,7 @@ export class IntelJobsService {
       }
       if (out.length) written += await this.intel.writeCards(out.map((c) => ({ ...c, created_at: chTime(c.created_at), updated_at: now }) as unknown as IntelCard));
     }
-    return { cards: written, newcomers, cost: Math.round(cost * 1e5) / 1e5 };
+    return { cards: written, newcomers, cost: Math.round(cost * 1e5) / 1e5, ...(Object.keys(dropped).length ? { dropped } : {}) };
   }
 
   /** 相近的已有卡片：补上新证据和对照能力，差异点重算去重独立用户数；状态和人的处理不动 */
@@ -172,6 +173,7 @@ export class IntelJobsService {
     const template = await this.strategy.prompt('suggest');
     const cardIds = new Set(cards.map((c) => c.card_id));
     let cost = 0, written = 0;
+    const dropped: Record<string, number> = {};
 
     const byTrack = new Map<string, IntelCard[]>();
     for (const c of cards) byTrack.set(c.track, [...(byTrack.get(c.track) ?? []), c]);
@@ -191,7 +193,7 @@ export class IntelJobsService {
         const out: Suggestion[] = [];
         for (const raw of r.value.suggestions) {
           const checked = checkSuggestion({ ...raw, track }, { evidence, capabilities: capMap, cards: cardIds });
-          if (!checked.ok) continue;
+          if (!checked.ok) { dropped[checked.reason] = (dropped[checked.reason] ?? 0) + 1; continue; }
           const v = checked.value;
           const dup = existing.find((x) => x.track === track && titleSimilar(x.title, v.title));
           if (dup && dup.status !== '待评审') continue;
@@ -207,7 +209,7 @@ export class IntelJobsService {
       }
     }
     await this.store.setState(STATE_SCOPE, 'suggest_cursor', started.toISOString());
-    return { suggestions: written, cost: Math.round(cost * 1e5) / 1e5 };
+    return { suggestions: written, cost: Math.round(cost * 1e5) / 1e5, ...(Object.keys(dropped).length ? { dropped } : {}) };
   }
 
   /** 原文片段：建议要引用用户原话 */

@@ -44,7 +44,7 @@ export class MonidCollectService {
     const run = newRunId('mon');
     const keyword = str(base.query ?? base.q ?? base.keyword ?? base.keywords);
     const community = str(s.params.community || base.subreddit || base.company || base.handle || base.product || base.url || base.category || keyword);
-    const ctx = { platform: s.params.platform, kind: s.params.official === '1' ? 'official' : s.params.kind || 'mention', brand: s.product, keyword, community, lang: s.language ?? '', sourceId: s.id, run, fallbackUrl: str(base.url) };
+    const ctx = { platform: s.params.platform, kind: s.params.official === '1' ? 'official' : s.params.kind || 'mention', brand: s.product, keyword, community, lang: s.language ?? '', sourceId: s.id, run, fallbackUrl: str(base.url) || (s.params.platform === 'app_store' && base.product_id ? `https://apps.apple.com/${str(base.country) || 'us'}/app/id${str(base.product_id)}?see-all=reviews` : s.params.platform === 'google_play' && base.product_id ? `https://play.google.com/store/apps/details?id=${str(base.product_id)}&showAllReviews=true` : '') };
     const seen = new Set<string>();
     const items: Mention[] = [];
     let charge = 0, calls = 0, fetched = 0;
