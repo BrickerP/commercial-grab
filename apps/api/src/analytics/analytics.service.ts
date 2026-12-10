@@ -306,7 +306,7 @@ export function stepErrors(o: unknown): [string, string][] {
  * 因预算或额度被跳过的（值是字符串）不算成功也不算失败。
  */
 /** 输出里带每个源成败（{…: {sources: {id: {error?}}}}）的采集任务。 */
-export const COLLECT_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 'ugc_collect', 'opp_collect'].map((k) => `'${k}'`).join(', ');
+export const COLLECT_KINDS = ['collect_hourly', 'collect_daily', 'collect_community', 'collect_reddit', 'ugc_collect', 'opp_collect'].map((k) => `'${k}'`).join(', ');
 
 export function sourceOutcomes(o: unknown, out: [string, string | null][] = []): [string, string | null][] {
   if (!o || typeof o !== 'object') return out;

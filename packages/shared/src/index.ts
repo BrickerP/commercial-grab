@@ -49,8 +49,10 @@ export const LABEL_OVERRIDE_FIELDS = ['relevant', 'useful', 'brand', 'sentiment'
 /**
  * ugc_ 开头的三类属于营销爆款数据集：主题搜索（params.platform + query）、对标账号（platform + handle）、竞品广告（network + page_id / domain）。
  * opp_search 属于机会帖数据集：一个 Reddit 版块（params.subreddit）× 几个搜索短语（queries，| 分隔），版规口径写在 reply_policy。
+ * monid 是通用的 Monid 端点源：params.provider + endpoint 必须在端点白名单里（apps/api/src/collectors/monid.ts），input 是端点参数的 JSON 字符串，
+ * platform 是入库的 platform 名（linkedin / tiktok / youtube / facebook / g2 …），kind 是内容类别（帖子 / 资料 / 招聘 / 评论 / 广告 …）。
  */
-export const SOURCE_TYPES = ['x_search', 'x_account', 'reddit_subreddit', 'reddit_keyword', 'hn_query', 'feed', 'changelog', 'producthunt', 'ugc_search', 'ugc_creator', 'ugc_ads', 'opp_search'] as const;
+export const SOURCE_TYPES = ['x_search', 'x_account', 'reddit_subreddit', 'reddit_keyword', 'hn_query', 'feed', 'changelog', 'producthunt', 'ugc_search', 'ugc_creator', 'ugc_ads', 'opp_search', 'monid'] as const;
 export type SourceType = (typeof SOURCE_TYPES)[number];
 /**
  * 行业博主：个人账号，不是产品官号。类型仍是 x_account（抓取方式一样），但 id 以 x_blogger- 开头：
@@ -98,12 +100,12 @@ export const PLATFORM_LABEL: Record<string, string> = {
 export const SENTIMENT_LABEL: Record<string, string> = { positive: '正面', negative: '负面', neutral: '中性', mixed: '褒贬不一' };
 export const SOURCE_TYPE_LABEL: Record<SourceType, string> = {
   x_search: 'X 搜索', x_account: 'X 账号', reddit_subreddit: 'Reddit 社区', reddit_keyword: 'Reddit 关键词', hn_query: 'Hacker News 搜索', feed: 'RSS / Atom', changelog: '更新日志页', producthunt: 'Product Hunt',
-  ugc_search: '营销 · 主题搜索', ugc_creator: '营销 · 对标账号', ugc_ads: '营销 · 竞品广告', opp_search: '机会帖 · 版块搜索',
+  ugc_search: '营销 · 主题搜索', ugc_creator: '营销 · 对标账号', ugc_ads: '营销 · 竞品广告', opp_search: '机会帖 · 版块搜索', monid: 'Monid 端点',
 };
 /** 计费方：X 与 Reddit 都经 Glasser（按次实收），其余是免费直连。 */
 export const SOURCE_PROVIDER: Record<SourceType, 'glasser' | 'free'> = {
   x_search: 'glasser', x_account: 'glasser', reddit_subreddit: 'glasser', reddit_keyword: 'glasser', hn_query: 'free', feed: 'free', changelog: 'free', producthunt: 'free',
-  ugc_search: 'glasser', ugc_creator: 'glasser', ugc_ads: 'glasser', opp_search: 'glasser',
+  ugc_search: 'glasser', ugc_creator: 'glasser', ugc_ads: 'glasser', opp_search: 'glasser', monid: 'glasser',
 };
 /** 自动采纳时可以直接加的付费源：按账号 / 社区抓，单次几分之一美分、量有上界。X 关键词搜索的量没有上界，留给人。 */
 export const AUTO_ADD_PAID_TYPES: readonly SourceType[] = ['x_account', 'reddit_subreddit', 'reddit_keyword'];
@@ -151,15 +153,23 @@ export const FEEDBACK_HIGHLIGHT_MIN_PEOPLE = { daily: 3, weekly: 5 } as const;
 export const HIGHLIGHTS_MIN = 3;
 
 export type Product = { name: string; label: string; is_own: boolean; enabled: boolean; track: Track; aliases: string[]; website: string; note: string };
+/** 抓取频率：daily 每天 1 次；community 每天 4 轮（社区讨论、东南亚卖家社区、Facebook 群组） */
+export const SOURCE_SCHEDULES = ['daily', 'community'] as const;
+export type SourceSchedule = (typeof SOURCE_SCHEDULES)[number];
 export type Source = {
   id: string; type: SourceType; name: string; enabled: boolean;
   /** 属于哪个数据集：决定由哪条流水线采集、内容进哪张表、花哪份预算。早于数据集的策略快照里没有，读取时按产品情报补上 */
   dataset: DatasetId;
-  /** 类型相关参数：x_search.query / x_account.handle / reddit_subreddit.subreddit / reddit_keyword.keyword / hn_query.query / feed.url / changelog.url */
+  /**
+   * 类型相关参数：x_search.query / x_account.handle / reddit_subreddit.subreddit / reddit_keyword.keyword / hn_query.query / feed.url / changelog.url /
+   * monid.provider + endpoint + input + platform + kind。changelog 的 role = wizstar_official | policy 标出 Wizstar 官方页面与平台政策页（能力与政策变更建议按它找变化）
+   */
   params: Record<string, string>;
   product: string;            // 归属产品 slug；'' = 领域
-  cap: number;                // 人手工设的硬上限，0 = 不设。付费源每天抓多少条由预算分配器算（SourceState.quota），这里只是封顶；免费的页面源是每轮最多收几条新条目
-  schedule: 'hourly' | 'daily';
+  cap: number;                // 人手工设的硬上限，0 = 不设。付费源每天抓多少条由预算分配器算（SourceState.quota），这里只是封顶；免费的页面源是每轮最多收几条新条目；按条计费的 Monid 源必须设
+  schedule: SourceSchedule;
+  /** 赛道（TRACKS 之一，'' = 不限）与采集语种（en / id / vi / th / zh-TW / ms，'' = 不限）：信源台账按它们看效果 */
+  track?: string; language?: string;
   note: string; added_by: string; added_at: string;
 };
 export type Budget = Record<string, number>;

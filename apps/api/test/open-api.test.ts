@@ -3,6 +3,7 @@ import type { INestApplication } from '@nestjs/common';
 import { RequestMethod } from '@nestjs/common';
 import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import request from 'supertest';
+import { DATASET_IDS } from '@medo-radar/shared';
 import { apiApp } from './helpers';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { StoreService } from '../src/mentions/store.service';
@@ -360,7 +361,7 @@ test('budget: 要带 Key（办公网匿名也不行）；黄 / 红两档跟各�
   const get = async () => (await request(srv()).get('/v1/budget').set('X-API-Key', readKey)).body;
   const ok = await get();
   expect(ok).toMatchObject({ level: 'ok', warn_ratio: 0.8 });
-  expect(ok.items.map((x: { dataset: string }) => x.dataset)).toEqual(['product_intel', 'marketing_ugc', 'opportunities']);
+  expect(ok.items.map((x: { dataset: string }) => x.dataset)).toEqual([...DATASET_IDS]);
   expect(ok.items.every((x: { level: string; message: string }) => x.level === 'ok' && x.message === '')).toBe(true);
 
   const use = (dataset: 'product_intel' | 'marketing_ugc' | 'opportunities', provider: string, costUsd: number, runId: string, brand = '') =>
@@ -392,7 +393,7 @@ test('budget: 要带 Key（办公网匿名也不行）；黄 / 红两档跟各�
   // 管理员页面读同一份
   const admin = await request(srv()).get('/api/admin/budget-status').set('Cookie', cookie);
   expect(admin.status).toBe(200);
-  expect(admin.body.items).toHaveLength(3);
+  expect(admin.body.items).toHaveLength(DATASET_IDS.length);
 });
 
 test('invalid keys are rate limited per IP before hitting the database', async () => {

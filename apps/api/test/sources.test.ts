@@ -6,12 +6,12 @@ import { XService } from '../src/collectors/x.service';
 import { dupKeys, foldDuplicates, RULE_DUP_MODEL } from '../src/labeling/labeling.service';
 import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
-import { COST_MIN_LABELED, DEGRADED_AFTER_FAILURES, EXPLORE_QUOTA, FAILED_AFTER_DAYS, MAX_CADENCE_DAYS, SLOW_STOP_DAYS, allocate, dueToday, healthOf, qualityOf, type PaidSource } from '../src/sources/source-rules';
+import { COST_MIN_LABELED, DEGRADED_AFTER_FAILURES, EXPLORE_QUOTA, FAILED_AFTER_DAYS, MAX_CADENCE_DAYS, SLOW_STOP_DAYS, allocate, dueToday, healthOf, isUnlimited, qualityOf, type PaidSource } from '../src/sources/source-rules';
 import { MUTE_MIN_LABELED, SourceStateService } from '../src/sources/source-state.service';
 import { StrategyService } from '../src/strategy/strategy.service';
 import { PipelineService } from '../src/tasks/pipeline.service';
 import { TasksService } from '../src/tasks/tasks.service';
-import { coreModule } from './helpers';
+import { coreModule, seedFixtures } from './helpers';
 
 const DAY = 86400_000;
 const now = new Date('2026-10-12T08:00:00Z');   // 周一
@@ -84,6 +84,16 @@ describe('预算分配器', () => {
     expect(a.quiet.quota).toBe(10);   // 想要 4 条，但 X 一页最少按 10 条计费
     expect(a.bd.quota).toBe(5);
     expect(a.busy.cadence_days).toBe(1);
+  });
+
+  test('预算 -1 表示不限：每个源按 cap 拿满，没设 cap 按真实新增量，不降频；0 仍然分不到额度', () => {
+    const a = allocate([src('capped', { manualCap: 300, itemsPerDay: 5 }), src('busy', { itemsPerDay: 100, cost: 50, useful: 1 }), src('quiet', { itemsPerDay: 0 }), src('dead', { failed: true })], { glasser: -1 }, today);
+    expect(a.capped).toMatchObject({ quota: 300, cadence_days: 1 });
+    expect(a.busy).toMatchObject({ quota: 132, cadence_days: 1 });    // 100 × 1.3 + 2，单条成本再高也不降频
+    expect(a.quiet.quota).toBe(Math.max(EXPLORE_QUOTA, 10));
+    expect(a.dead.quota).toBe(0);
+    expect(allocate([src('z')], { glasser: 0 }, today).z.quota).toBe(0);
+    expect([isUnlimited(-1), isUnlimited('-1'), isUnlimited(0), isUnlimited(5)]).toEqual([true, true, false, false]);
   });
 
   test('每个数据集一个预算池：营销的源再多也不挤占产品情报的额度，没配预算的池分不到额度', () => {
@@ -217,6 +227,7 @@ describe('db-backed', () => {
   beforeAll(async () => {
     mod = await coreModule('radar_test_sources');
     store = mod.get(StoreService); strategy = mod.get(StrategyService); state = mod.get(SourceStateService); tasks = mod.get(TasksService);
+    await seedFixtures(strategy);
   });
   afterAll(async () => { await mod.close(); });
   const byName = async (name: string) => (await strategy.sources('product_intel', false)).find((s) => s.name === name)!;

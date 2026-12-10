@@ -7,7 +7,9 @@ import { AnalyticsService } from './analytics/analytics.service';
 import { DatasetOverviewService } from './analytics/dataset-overview.service';
 import { ClickHouseModule } from './clickhouse/clickhouse.module';
 import { GlasserService } from './collectors/glasser';
+import { BackfillService } from './collectors/backfill.service';
 import { FreeSourcesService } from './collectors/free-sources.service';
+import { MonidCollectService } from './collectors/monid.service';
 import { RedditService } from './collectors/reddit.service';
 import { XService } from './collectors/x.service';
 import { AppConfigModule } from './config/config.module';
@@ -52,7 +54,7 @@ import { TopicsService } from './topics/topics.service';
 import { WeeklyService } from './weekly/weekly.service';
 
 export const CORE_PROVIDERS = [TaskContext, StrategyService, StoreService, AnalyticsService, LlmService, LabelingService, TopicsService, DigestService, ReviewService,
-  GlasserService, XService, FreeSourcesService, RedditService, SourceStateService, TasksService, PipelineService, SessionService, AdminSessionGuard, FeedbackService, EvalService, WeeklyService,
+  GlasserService, XService, FreeSourcesService, RedditService, MonidCollectService, BackfillService, SourceStateService, TasksService, PipelineService, SessionService, AdminSessionGuard, FeedbackService, EvalService, WeeklyService,
   ApiKeysService, RequestLogService, V1Service, SqlService, DatasetOverviewService, PurseService, UgcStore, UgcCollectService, UgcCurateService, UgcQueryService,
   OppStore, OppService, OppQueryService, MemberGuard, ...LEADS_PROVIDERS, ...INTEL_PROVIDERS, ...AUTH_PROVIDERS];
 

@@ -4,7 +4,7 @@ import { DigestService, cleanHighlights } from '../src/digest/digest.service';
 import { LabelingService } from '../src/labeling/labeling.service';
 import { RELABEL_DAYS, StoreService } from '../src/mentions/store.service';
 import { label, labelRow, mention } from '../src/mentions/types';
-import { DEFAULT_SOURCES, V4_SOURCES } from '../src/strategy/defaults';
+import { WIZSTAR_SOURCES } from '../src/strategy/defaults';
 import { StrategyService, sourceKey } from '../src/strategy/strategy.service';
 import { PipelineService } from '../src/tasks/pipeline.service';
 import { FakeLlm, coreModule } from './helpers';
@@ -108,22 +108,20 @@ describe('赛道改版', () => {
   test('补齐出厂名单：只补这一批新增的；已有的（写法不同、被停用的）不重复、不重新启用；更早的出厂项被人删了不加回来', async () => {
     expect(await strategy.seedDefaults('u')).toEqual({ version: null, products: [], sources: [] });   // 新库本来就是出厂值
     const cur = await strategy.get();
-    const dropP = 'openclaw', dropS = V4_SOURCES.find((s) => s.type === 'feed' && s.id.startsWith('feed-simonwillison'))!;
-    const off = V4_SOURCES.find((s) => s.type === 'x_account' && s.params.handle === 'cognition')!;
-    const sub = V4_SOURCES.find((s) => s.type === 'reddit_subreddit' && s.params.subreddit === 'LocalLLaMA')!;
-    const blog = V4_SOURCES.find((s) => s.type === 'changelog' && s.params.url === 'https://zed.dev/blog.rss')!;
-    const legacyS = DEFAULT_SOURCES.find((s) => s.type === 'x_search' && !V4_SOURCES.includes(s))!;   // 更早的出厂源：按条计费，人删掉就是不要了
+    const dropP = 'openclaw', dropS = WIZSTAR_SOURCES.find((s) => s.type === 'feed' && s.params.url.includes('google-deepmind/rss'))!;
+    const off = WIZSTAR_SOURCES.find((s) => s.type === 'x_account' && s.params.handle === 'HeyGen_Official')!;
+    const sub = WIZSTAR_SOURCES.find((s) => s.type === 'reddit_subreddit' && s.params.subreddit === 'aivideo')!;
+    const blog = WIZSTAR_SOURCES.find((s) => s.type === 'changelog' && s.params.url === 'https://www.synthesia.io/blog')!;
     await strategy.setMany({ products: cur.products.filter((p) => p.name !== dropP && p.name !== 'bubble'),
-      sources: cur.sources.filter((s) => s.id !== dropS.id && s.id !== legacyS.id).map((s) =>
-        s.id === off.id ? { ...s, id: 'renamed-by-admin', enabled: false, params: { handle: '@Cognition' } }          // 同一个账号，带 @、大小写不同
-          : s.id === sub.id ? { ...s, id: 'sub-by-admin', params: { subreddit: 'r/localllama' } }                       // 同一个社区，带 r/
-            : s.id === blog.id ? { ...s, id: 'feed-by-admin', type: 'feed' as const, params: { url: 'http://www.zed.dev/blog.rss/' } } : s) }, 'u', '模拟线上的旧策略');
+      sources: cur.sources.filter((s) => s.id !== dropS.id).map((s) =>
+        s.id === off.id ? { ...s, id: 'renamed-by-admin', enabled: false, params: { handle: '@heygen_official' } }    // 同一个账号，带 @、大小写不同
+          : s.id === sub.id ? { ...s, id: 'sub-by-admin', params: { subreddit: 'r/AIVideo' } }                         // 同一个社区，带 r/
+            : s.id === blog.id ? { ...s, id: 'feed-by-admin', type: 'feed' as const, params: { url: 'http://synthesia.io/blog/' } } : s) }, 'u', '模拟线上的旧策略');
     const out = await strategy.seedDefaults('u');
     expect(out.products).toEqual([dropP]);          // bubble 是更早的出厂产品，不加回来
-    expect(out.sources).toEqual([dropS.id]);        // 被删的旧出厂源不加回来；写法不同的三个都认得出是同一个
+    expect(out.sources).toEqual([dropS.id]);        // 写法不同的三个都认得出是同一个
     const after = await strategy.get();
     expect(after.products.some((p) => p.name === 'bubble')).toBe(false);
-    expect(after.sources.some((s) => s.id === legacyS.id)).toBe(false);
     expect(after.sources.filter((s) => sourceKey(s) === sourceKey(off))).toEqual([expect.objectContaining({ id: 'renamed-by-admin', enabled: false })]);
     expect(after.sources.filter((s) => sourceKey(s) === sourceKey(sub)).map((s) => s.id)).toEqual(['sub-by-admin']);
     expect(after.sources.filter((s) => sourceKey(s) === sourceKey(blog)).map((s) => s.id)).toEqual(['feed-by-admin']);
@@ -141,9 +139,9 @@ describe('赛道改版', () => {
     expect(read.sources.length).toBe(cur.sources.length);
     expect(read.sources.every((s) => s.dataset === 'product_intel')).toBe(true);
     // 营销里加一个和产品情报官号同名的账号：补齐出厂名单不把它当成产品情报已有的那个
-    const off = V4_SOURCES.find((s) => s.type === 'x_account' && s.params.handle === 'cognition')!;
-    expect(sourceKey({ ...off, dataset: 'marketing_ugc' })).not.toBe(sourceKey(off));
-    await strategy.setMany({ sources: [...read.sources.filter((s) => sourceKey(s) !== sourceKey(off)), { ...off, id: 'mkt-cognition', dataset: 'marketing_ugc' }] }, 'u', '营销也看 cognition');
+    const off = WIZSTAR_SOURCES.find((s) => s.type === 'x_account' && s.params.handle === 'HeyGen_Official')!;
+    expect(sourceKey({ ...off, dataset: 'leads' })).not.toBe(sourceKey(off));
+    await strategy.setMany({ sources: [...read.sources.filter((s) => sourceKey(s) !== sourceKey(off)), { ...off, id: 'lead-heygen', dataset: 'leads' }] }, 'u', '线索也看 HeyGen');
     expect((await strategy.seedDefaults('u', [off], false)).sources).toEqual([off.id]);
   });
 
@@ -152,9 +150,9 @@ describe('赛道改版', () => {
     const cur = await strategy.get();
     await strategy.setMany({ products: cur.products.filter((p) => p.name !== 'hark') }, 'u', '线上还没有 hark');
     const first = await pipeline.seedOnce() as Record<string, { products: string[] }>;
-    expect(first['2026-10'].products).toEqual(['hark']);
+    expect(first['2026-12-wizstar'].products).toEqual(['hark']);
     await strategy.setMany({ products: (await strategy.get()).products.filter((p) => p.name !== 'hark') }, 'u', '人把 hark 删了');
-    expect(await pipeline.seedOnce()).toEqual({ '2026-10': { skipped: 'already seeded' }, '2026-11-bloggers': { skipped: 'already seeded' }, '2026-12-bloggers': { skipped: 'already seeded' }, '2026-12-marketing': { skipped: 'already seeded' }, '2026-12-creators-1': { skipped: 'already seeded' }, '2026-12-opportunities': { skipped: 'already seeded' } });
+    expect(await pipeline.seedOnce()).toEqual({ '2026-12-wizstar': { skipped: 'already seeded' } });
     expect((await strategy.get()).products.some((p) => p.name === 'hark')).toBe(false);
   });
 

@@ -1,9 +1,7 @@
 // 策略默认值：产品名单、信息源、预算。第一次启动写成第 1 版；之后只从 config 表读，这里的改动不会覆盖线上。
-// 关键词要精确：裸 lovable 是英文常用词，一周 8800 条几乎全是噪音；用域名和带产品限定的词组。
-// Reddit 主要按社区发现：按关键词发现的帖子只有约 30% 正文含品牌词，按社区拉最新帖 10/10 相关（2026-09-17 实测）。
-// 官号 handle 以 X counts 接口实测为准（2026-09-17）。信息源在 2026-09-17 逐个探测过可达性，403 / 404 的没收。
-import { UGC_CREATOR_BATCHES } from './ugc-creators';
-import { BLOGGER_ID_PREFIX, type Budget, type Product, type ReplyPolicy, type Source, type SourceType, type Track } from '@medo-radar/shared';
+// 关键词要精确：常用词做产品名的（Captions、Wan、Sora…）一定带限定词；用域名和带产品限定的词组。
+import { createHash } from 'node:crypto';
+import { type Budget, type DatasetId, type Product, type ReplyPolicy, type Source, type SourceSchedule, type SourceType, type Track } from '@medo-radar/shared';
 
 const P = (name: string, label: string, aliases: string[], website: string, extra: Partial<Product> = {}): Product =>
   ({ name, label, is_own: false, enabled: true, track: TRACK_SEED[name] ?? 'app_builder', aliases, website, note: '', ...extra });
@@ -125,226 +123,233 @@ export const DEFAULT_PRODUCTS: Product[] = [
  */
 export const AMBIGUOUS_NAMES = new Set(['today', 'instinct', 'poke', 'hark', 'amp', 'factory', 'warp', 'zed', 'cua', 'alfred', 'alfred_']);
 
-// 这一段的 id 由位置计数器生成，往中间插一条会让后续 id 整体错位，只能往末尾加；新增的源写到下面的 V4_SOURCES（id 由类型 + 关键参数生成）。
-let n = 0;
-const S = (type: SourceType, name: string, params: Record<string, string>, product = '', cap = 0, schedule: 'hourly' | 'daily' = 'daily'): Source =>
-  ({ id: `${type}-${String(++n).padStart(3, '0')}`, type, name, enabled: true, dataset: 'product_intel', params, product, cap, schedule, note: '', added_by: 'system', added_at: '2026-09-17' });
-
-export const DEFAULT_SOURCES: Source[] = [
-  // X：MeDo 每小时全抓；竞品与领域话题每天取最新 cap 条（X 不支持按互动过滤）
-  S('x_search', 'X · MeDo 提及', { query: '(medo.dev OR "medo ai" OR miaoda OR @Medo_CodeFree) -lang:pt -lang:es -lang:in' } /* "medo ai" 在葡语里是常见短语（medo=害怕），不排除语言会抓回大量噪音 */, 'medo', 0, 'hourly'),
-  S('x_search', 'X · Lovable 提及', { query: '(lovable.dev OR "lovable ai" OR "lovable app" OR "lovable dev" OR @Lovable)' }, 'lovable', 60),
-  S('x_search', 'X · Bolt 提及', { query: '(bolt.new OR @boltdotnew)' }, 'bolt', 60),
-  S('x_search', 'X · v0 提及', { query: '(v0.dev OR v0.app OR "v0 by vercel" OR "vercel v0")' }, 'v0', 60),
-  S('x_search', 'X · Replit Agent 提及', { query: '("replit agent" OR @Replit)' }, 'replit', 60),
-  S('x_search', 'X · Base44 提及', { query: '(base44 OR base44.com)' }, 'base44', 60),
-  S('x_search', 'X · Manus 提及', { query: '(manus.im OR "manus ai" OR "manus agent")' }, 'manus', 60),
-  S('x_search', 'X · Emergent 提及', { query: '(emergent.sh OR "emergent ai")' }, 'emergent', 40),
-  S('x_search', 'X · vibe coding 话题', { query: '("vibe coding" OR "vibe coded" OR vibecoding) -is:reply' }, '', 60),
-  S('x_search', 'X · AI app builder 话题', { query: '("ai app builder" OR "build an app with ai" OR "no-code ai" OR "app generator") -is:reply' }, '', 40),
-  S('x_search', 'X · built with 话题', { query: '("built with lovable" OR "built with bolt" OR "built with v0" OR "built with replit" OR "built with cursor")' }, '', 40),
-  // X 官号
-  ...[['Medo_CodeFree', 'medo'], ['Lovable', 'lovable'], ['boltdotnew', 'bolt'], ['v0', 'v0'], ['Replit', 'replit'], ['base44', 'base44'], ['ManusAI', 'manus'], ['EmergentLabs', 'emergent'], ['cursor_ai', 'cursor'], ['windsurf', 'windsurf'], ['kirodotdev', 'kiro']]
-    .map(([h, p]) => S('x_account', `X 官号 @${h}`, { handle: h }, p, 20)),
-  // Reddit 社区（经 Glasser，每天两轮最新帖）：产品社区 + 领域社区
-  ...[['lovable', 'lovable'], ['boltnewbuilders', 'bolt'], ['replit', 'replit'], ['Base44', 'base44'], ['ManusOfficial', 'manus'], ['cursor', 'cursor'], ['ClaudeAI', 'claude-code'], ['webflow', 'webflow'], ['framer', 'framer'], ['Bubble', 'bubble'],
-    ['vibecoding', ''], ['nocode', ''], ['ChatGPTCoding', ''], ['AI_Agents', ''], ['SaaS', ''], ['indiehackers', ''], ['SideProject', ''], ['nocodesaas', '']]
-    .map(([sub, p]) => S('reddit_subreddit', `r/${sub}`, { subreddit: sub }, p, 25)),
-  // Reddit 域名级关键词兜底
-  ...[['medo.dev', 'medo'], ['lovable.dev', 'lovable'], ['bolt.new', 'bolt'], ['v0.dev', 'v0'], ['base44.com', 'base44'], ['manus.im', 'manus'], ['emergent.sh', 'emergent']]
-    .map(([kw, p]) => S('reddit_keyword', `Reddit 关键词 ${kw}`, { keyword: kw }, p, 10)),
-  // Hacker News（免费）
-  ...[['medo.dev', 'medo'], ['lovable', 'lovable'], ['bolt.new', 'bolt'], ['v0.dev', 'v0'], ['replit agent', 'replit'], ['base44', 'base44'], ['manus', 'manus'], ['cursor', 'cursor'], ['claude code', 'claude-code'], ['windsurf', 'windsurf'], ['vibe coding', ''], ['app builder', ''], ['no-code', '']]
-    .map(([q, p]) => S('hn_query', `HN · ${q}`, { query: q }, p, 50)),
-  S('producthunt', 'Product Hunt 首页', {}, '', 0),
-  // 官方更新日志 / 博客（HTML 逐日对比，首次入库最新 cap 条）
-  ...[['https://lovable.dev/changelog', 'lovable'], ['https://lovable.dev/blog', 'lovable'], ['https://bolt.new/blog', 'bolt'], ['https://v0.app/changelog', 'v0'], ['https://replit.com/changelog', 'replit'], ['https://replit.com/blog', 'replit'],
-    ['https://base44.com/changelog', 'base44'], ['https://manus.im/blog', 'manus'], ['https://cursor.com/changelog', 'cursor'], ['https://windsurf.com/changelog', 'windsurf'], ['https://kiro.dev/changelog/', 'kiro'],
-    ['https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md', 'claude-code'], ['https://softgen.ai/changelog', 'softgen'], ['https://www.tempo.new/changelog', 'tempo'], ['https://rork.com/changelog', 'rork'],
-    ['https://www.magicpatterns.com/changelog', 'magicpatterns'], ['https://www.figma.com/release-notes/', 'figma-make'], ['https://webflow.com/updates', 'webflow'], ['https://www.framer.com/updates/', 'framer'],
-    ['https://www.glideapps.com/updates', 'glide'], ['https://www.softr.io/changelog', 'softr'], ['https://vercel.com/blog', 'v0'], ['https://www.anthropic.com/news', 'claude-code']]
-    .map(([url, p]) => S('changelog', url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, ''), { url }, p, 10)),
-  // RSS / Atom（免费）
-  ...[['https://github.blog/changelog/label/copilot/feed/', 'copilot'], ['https://dev.to/feed/tag/nocode', ''], ['https://dev.to/feed/tag/vibecoding', ''], ['https://dev.to/feed/tag/lowcode', ''],
-    ['https://www.latent.space/feed', ''], ['https://openai.com/news/rss.xml', ''], ['https://blog.google/technology/ai/rss/', '']]
-    .map(([url, p]) => S('feed', url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, ''), { url }, p, 20)),
-];
-
-// ---------- 2026-10 范围扩到 Agent 全赛道时加的源 ----------
-// id 由类型 + 关键参数生成（不靠位置），所以这一段可以随意增删、调顺序。
-// 地址与账号都在 2026-10-09 从线上集群试抓过：订阅源与页面返回 200 且有条目，X 官号能取到近 12 天的帖子。
+// ---------- Wizstar 出厂信源（2026-12-10） ----------
+// 按 PRD「信源」两张表配：竞品与行业进产品情报（product_intel），目标用户与线索进线索（leads）。
+// 社区讨论（Reddit、X 关键词、YouTube / TikTok 搜索、Hacker News）、东南亚卖家社区与 Facebook 群组每天 4 轮（schedule: community），其余每天 1 次。
+// 免费的网页与订阅源在 2026-12-10 直连试抓过（200）；wizstar.com 对本机网络回 403（AWS 负载均衡拦截），上线后看信源状态，不通就改走 Monid 网页抓取端点。
+// 付费采集全部走 Monid 白名单端点（collectors/monid.ts），按条计费的源都设了 cap。按线索查的端点（Shopee 店铺、TikTok 直播状态、公司基础信息、LinkedIn 个人资料）由线索流程按需调用，不在这里配固定源。
+// 产品按名字引用（产品名单以策略中心为准）；id 由类型 + 关键参数生成，可以随意增删、调顺序。
 const slug = (s: string) => s.toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
-const N = (type: SourceType, key: string, name: string, params: Record<string, string>, product = ''): Source =>
-  ({ id: `${type}-${slug(key)}`, type, name, enabled: true, dataset: 'product_intel', params, product, cap: 0, schedule: 'daily', note: '', added_by: 'system', added_at: '2026-10-09' });
-const feed = (url: string, product = '', name = '') => N('feed', url, name || url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '').slice(0, 100), { url }, product);
-/** 有产品归属的官方博客订阅源：记成更新页类型，打标时算官方来源（订阅源类型的官方内容会被当成用户说法降权）。 */
-const blog = (url: string, product: string) => N('changelog', url, url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '').slice(0, 100), { url }, product);
-const page = (url: string, product = '') => N('changelog', url, url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '').slice(0, 100), { url }, product);
-const gh = (repo: string, product = '') => N(product ? 'changelog' : 'feed', `gh-${repo}`, `GitHub releases · ${repo}`, { url: `https://github.com/${repo}/releases.atom` }, product);
-/** Google News 关键词订阅：没有自己社区和订阅源的产品（Personal Agent 赛道的大多数）靠它覆盖媒体报道。 */
-const news = (q: string, product = '') => N('feed', `gnews-${q}`, `Google News · ${q.replace(/"/g, '')}`, { url: `https://news.google.com/rss/search?q=${encodeURIComponent(`${q} when:7d`)}&hl=en-US&gl=US&ceid=US:en` }, product);
-const yt = (channel: string, name: string) => N('feed', `yt-${channel}`, `YouTube · ${name}`, { url: `https://www.youtube.com/feeds/videos.xml?channel_id=${channel}` });
+/** 关键参数含非 ASCII（泰语、中文等会被 slug 吃掉）或过长时，带上 8 位摘要防撞 */
+const wzId = (type: SourceType, key: string): string => {
+  const base = slug(key);
+  if (base && base.length < 48 && !/[^\x00-\x7f]/.test(key) && type.length + 1 + base.length <= 61) return `${type}-${base}`;
+  return `${type}-${base.slice(0, Math.max(0, 50 - type.length - 1))}-${createHash('sha1').update(key).digest('hex').slice(0, 8)}`.replace(/--+/g, '-');
+};
+type WzOpt = { dataset?: DatasetId; schedule?: SourceSchedule; track?: string; language?: string; product?: string; cap?: number; note?: string; key?: string };
+const wz = (type: SourceType, name: string, params: Record<string, string>, o: WzOpt = {}): Source => ({
+  id: wzId(type, o.key ?? Object.values(params).join(' ')), type, name, enabled: true, dataset: o.dataset ?? 'product_intel', params, product: o.product ?? '', cap: o.cap ?? 0,
+  schedule: o.schedule ?? 'daily', track: o.track ?? '', language: o.language ?? '', note: o.note ?? '', added_by: 'system', added_at: '2026-12-10',
+});
+const LEAD: WzOpt = { dataset: 'leads' };
+const COMMUNITY: WzOpt = { schedule: 'community' };
+const urlName = (url: string) => url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '').slice(0, 100);
+/** 竞品官网的产品页、更新日志、博客：changelog 逐日对比，打标时算官方来源 */
+const cpage = (url: string, product: string, track: string) => wz('changelog', urlName(url), { url }, { product, track, cap: 10 });
+const cfeed = (url: string, name: string, o: WzOpt = {}) => wz('feed', name, { url }, { cap: 20, ...o });
+/** Google News 关键词订阅：每种采集语言分别订阅 */
+const GNEWS_LOCALE: Record<string, string> = { en: 'hl=en-US&gl=US&ceid=US:en', id: 'hl=id&gl=ID&ceid=ID:id', vi: 'hl=vi&gl=VN&ceid=VN:vi', th: 'hl=th&gl=TH&ceid=TH:th', 'zh-TW': 'hl=zh-TW&gl=TW&ceid=TW:zh-Hant', ms: 'hl=ms&gl=MY&ceid=MY:ms', 'zh-CN': 'hl=zh-CN&gl=CN&ceid=CN:zh-Hans' };
+const gnews = (q: string, language: string, o: WzOpt = {}) =>
+  wz('feed', `Google News · ${q.replace(/"/g, '')}（${language}）`, { url: `https://news.google.com/rss/search?q=${encodeURIComponent(`${q} when:7d`)}&${GNEWS_LOCALE[language]}` }, { language, cap: 20, key: `gnews ${language} ${q}`, ...o });
+/** Monid 端点源：input 是端点入参（JSON），platform 是入库的平台名，kind 是内容类别 */
+const mon = (name: string, provider: string, endpoint: string, input: Record<string, unknown>, platform: string, kind: string, o: WzOpt = {}, extra: Record<string, string> = {}) =>
+  wz('monid', name, { provider, endpoint, input: JSON.stringify(input), platform, kind, ...extra }, { key: `${provider}${endpoint} ${JSON.stringify(input)}`, ...o });
 
-/** 出厂名单的批次号：每个环境对每个批次只自动补一次（见 PipelineService.seedOnce），之后人删掉的不会再被加回来。 */
-export const SEED_BATCH = '2026-10';
-
-/** 行业博主名单的批次号：同 SEED_BATCH，每个环境只自动补一次，之后人删掉的不会再被加回来。 */
-export const BLOGGER_SEED_BATCH = '2026-11-bloggers';
-
-/**
- * 行业博主（2026-11-18）：个人账号，发的是评测、实测、观点和对产品的评价，不是产品官方动态。
- * 名单取自内部「大佬说」关注名单，再挑出在 Agent 产品、应用生成与 AI 编程上持续有产出的人；公司掌门与评论员（马斯克、Marcus 等）内容多与产品无关，不放。
- * 周报的「博主观点」就是这批人。每人每天几条，经 Glasser 按页计费，一个月不到一美元。
- */
-type Blogger = { handle: string; name: string; group: '中文博主' | '英文实践派'; about: string };
-export const BLOGGERS: Blogger[] = [
-  { handle: 'dotey', name: '宝玉', group: '中文博主', about: '翻译与解读海外 AI 动态，Prompt 与 Agent 实践' },
-  { handle: 'vista8', name: '向阳乔木', group: '中文博主', about: 'AI 产品体验与小工具实践' },
-  { handle: 'op7418', name: '歸藏', group: '中文博主', about: 'AI 产品评测与新模型 / 新产品速递' },
-  { handle: 'shao__meng', name: 'meng shao', group: '中文博主', about: 'Agent 与大模型应用的技术解读' },
-  { handle: 'oran_ge', name: '橘子（Orange AI）', group: '中文博主', about: 'AI 产品与工具实测' },
-  { handle: 'xiaohu', name: '小互', group: '中文博主', about: 'AI 新闻与产品动态' },
-  { handle: 'Gorden_Sun', name: 'Gorden Sun', group: '中文博主', about: 'AI 工具与开源项目推荐' },
-  { handle: 'simonw', name: 'Simon Willison', group: '英文实践派', about: 'LLM 与 Agent 的第一手实测，Claude Code / MCP 用法' },
-  { handle: 'swyx', name: 'swyx', group: '英文实践派', about: 'AI 工程师社区，Agent 与 Coding Agent 观察' },
-  { handle: 'rauchg', name: 'Guillermo Rauch', group: '英文实践派', about: 'Vercel CEO，v0 与 AI SDK' },
-  { handle: 'amasad', name: 'Amjad Masad', group: '英文实践派', about: 'Replit CEO，应用生成与 Agent' },
-  { handle: 'levelsio', name: 'Pieter Levels', group: '英文实践派', about: '独立开发者，用 AI 做产品的真实用法' },
-  { handle: 'mckaywrigley', name: 'Mckay Wrigley', group: '英文实践派', about: 'AI 编程与 Agent 工作流实测' },
-  { handle: 'hwchase17', name: 'Harrison Chase', group: '英文实践派', about: 'LangChain，Agent 框架与最佳实践' },
-  { handle: 'garrytan', name: 'Garry Tan', group: '英文实践派', about: 'YC 总裁，AI 创业与应用生成趋势' },
+/** 固定竞品：产品名、主赛道、官网动态页（2026-12-10 直连 200）、X 官号、LinkedIn 公司页 */
+const COMPETITORS: { product: string; track: string; pages: string[]; x?: string; linkedin?: string; query: string }[] = [
+  { product: 'byteplus-ai-live', track: 'live_avatar', pages: ['https://www.byteplus.com/en/product/ai-live', 'https://www.byteplus.com/en/blog'], x: 'BytePlusGlobal', linkedin: 'byteplus', query: '("byteplus" (live OR livestream OR avatar))' },
+  { product: 'anylive', track: 'live_avatar', pages: ['https://anylive.jp/', 'https://anymindgroup.com/news/'], x: 'AnyMindGroup', linkedin: 'anymind-group', query: '(anylive OR "anymind" live)' },
+  { product: 'heygen', track: 'avatar_video', pages: ['https://www.heygen.com/blog', 'https://www.liveavatar.com/'], x: 'HeyGen_Official', linkedin: 'heygen', query: '(heygen OR @HeyGen_Official OR liveavatar)' },
+  { product: 'tavus', track: 'realtime_avatar', pages: ['https://www.tavus.io/blog', 'https://www.tavus.io/updates'], x: 'heytavus', linkedin: 'tavus', query: '(tavus OR @heytavus)' },
+  { product: 'synthesia', track: 'avatar_video', pages: ['https://www.synthesia.io/blog'], x: 'synthesiaIO', linkedin: 'synthesia', query: '(synthesia OR @synthesiaIO)' },
+  { product: 'd-id', track: 'avatar_video', pages: ['https://www.d-id.com/blog/'], x: 'D_ID_', linkedin: 'd-id', query: '("d-id" OR @D_ID_) (avatar OR video OR agent)' },
+  { product: 'akool', track: 'avatar_video', pages: ['https://akool.com/blog'], linkedin: 'akool', query: '(akool)' },
+  { product: 'deepbrain', track: 'avatar_video', pages: ['https://www.aistudios.com/blog'], linkedin: 'deepbrainai', query: '("deepbrain ai" OR "ai studios" avatar)' },
+  { product: 'colossyan', track: 'avatar_video', pages: ['https://www.colossyan.com/blog/'], x: 'colossyan', linkedin: 'colossyan', query: '(colossyan)' },
+  { product: 'veo', track: 'video_gen', pages: ['https://deepmind.google/models/veo/'], x: 'GoogleDeepMind', query: '("google veo" OR "veo 3" OR "veo 3.1" OR "google flow" video)' },
+  { product: 'kling', track: 'video_gen', pages: ['https://kling.ai/release-notes'], x: 'Kling_ai', query: '("kling ai" OR "kling 3" OR @Kling_ai OR 可灵)' },
+  { product: 'runway', track: 'video_gen', pages: ['https://runway.com/changelog', 'https://runway.com/news'], x: 'runwayml', linkedin: 'runwayml', query: '(runwayml OR "runway gen" OR "runway aleph" OR @runwayml)' },
+  { product: 'luma', track: 'video_gen', pages: ['https://lumalabs.ai/changelog', 'https://lumalabs.ai/news'], x: 'LumaLabsAI', linkedin: 'luma-ai', query: '("luma ai" OR "dream machine" OR "luma ray" OR @LumaLabsAI)' },
+  { product: 'seedance', track: 'video_gen', pages: ['https://seed.bytedance.com/en/seedance', 'https://seed.bytedance.com/en/blog', 'https://www.byteplus.com/en/product/seedance', 'https://docs.byteplus.com/en/docs/modelark/model-release-announcement'], query: '(seedance)' },
+  { product: 'iriam', track: 'other_virtual', pages: ['https://iriam.com/news'], query: '(iriam)' },
 ];
-const bloggerSources = (list: Blogger[], addedAt: string): Source[] => list.map((b) => ({
-  id: `${BLOGGER_ID_PREFIX}${slug(b.handle)}`, type: 'x_account', name: `X 博主 @${b.handle}（${b.name}）`, enabled: true, dataset: 'product_intel',
-  params: { handle: b.handle, kind: 'blogger', display: b.name, group: b.group }, product: '', cap: 15, schedule: 'daily', note: b.about, added_by: 'system', added_at: addedAt,
-}));
-/** id 以 x_blogger- 开头：打标按 id 前缀认官方来源（x_account-），博主不能落进去。 */
-export const BLOGGER_SOURCES: Source[] = bloggerSources(BLOGGERS, '2026-11-18');
 
-/** 第二批行业博主的批次号（2026-12-08）。 */
-export const BLOGGER_SEED_BATCH_2 = '2026-12-bloggers';
+/** 扩展监控：Google News 与 X 关键词覆盖（名单外产品先靠媒体与讨论发现动态，官网动态页由人按需加） */
+const EXTENDED: { product: string; name: string; track: string }[] = [
+  ...['Genpio', 'Syntopia', 'UpperLive', '硅基智能', '腾讯智影'].map((name) => ({ name, track: 'live_avatar' })),
+  ...['Soul Machines', 'UneeQ', 'Simli', 'Anam'].map((name) => ({ name, track: 'realtime_avatar' })),
+  ...['Captions', 'Hedra', 'Arcads', 'Creatify', 'Argil', 'Vidnoz', 'Jogg', 'Pippit', 'Topview'].map((name) => ({ name, track: 'avatar_video' })),
+  ...['Sora', 'Pika', 'Hailuo', 'Vidu', 'PixVerse', 'Higgsfield', 'Wan', 'OpenArt', 'Pollo AI', 'DeeVid AI', 'Leonardo.Ai', 'invideo AI', 'Flova'].map((name) => ({ name, track: 'video_gen' })),
+  ...['Rask', 'ElevenLabs Dubbing', 'Vozo', 'Perso.ai'].map((name) => ({ name, track: 'other_virtual' })),
+].map((x) => ({ ...x, product: /[^\x00-\x7f]/.test(x.name) ? ({ 硅基智能: 'guiji', 腾讯智影: 'tencent-zenvideo' } as Record<string, string>)[x.name] : slug(x.name) }));
+/** 扩展监控产品名后面跟的限定词：名字是常用词的（Captions、Wan、Sora…）不加限定会抓回大量无关新闻 */
+const EXT_QUALIFIER = '(AI video OR avatar OR "AI live")';
 
-/**
- * 第二批行业博主（2026-12-08）：按近 30 天原创帖的互动量与发帖频率筛出、负责人审过的 X 账号里，用途是产品情报的个人账号。
- * 多是各家产品与模型的负责人和一线工程师（产品动作第一手），以及长期写实测与观点的开发者；规则同第一批。
- */
-export const BLOGGERS_2: Blogger[] = [
-  { handle: 'antonosika', name: 'Anton Osika', group: '英文实践派', about: 'Lovable CEO，应用生成头号竞品的产品动作' },
-  { handle: 'thsottiaux', name: 'Tibo', group: '英文实践派', about: 'Codex 负责人，额度与产品动作第一手' },
-  { handle: 'bcherny', name: 'Boris Cherny', group: '英文实践派', about: 'Claude Code 负责人，产品动作第一手' },
-  { handle: '_mohansolo', name: 'Varun Mohan', group: '英文实践派', about: 'Antigravity 负责人，增长数据与产品动作' },
-  { handle: 'kevinhou22', name: 'Kevin Hou', group: '英文实践派', about: 'Antigravity 产品工程负责人' },
-  { handle: 'mitchellh', name: 'Mitchell Hashimoto', group: '英文实践派', about: '知名开发者，开发工具与 Agent 观点' },
-  { handle: 'ryolu_', name: 'Ryo Lu', group: '英文实践派', about: 'Cursor 设计负责人，常谈「人人能做软件」' },
-  { handle: 'OfficialLoganK', name: 'Logan Kilpatrick', group: '英文实践派', about: 'Gemini / AI Studio 负责人，模型发布第一手' },
-  { handle: 'leerob', name: 'Lee Robinson', group: '英文实践派', about: '前 Cursor / Vercel，产品观点' },
-  { handle: 'steipete', name: 'Peter Steinberger', group: '英文实践派', about: 'OpenClaw 作者，Agent 工具' },
-  { handle: 'trq212', name: 'Thariq', group: '英文实践派', about: '前 Claude Code、现 OpenAI，行业动态' },
-  { handle: 'addyosmani', name: 'Addy Osmani', group: '英文实践派', about: 'Claude Code 团队，工程实践' },
-  { handle: 'lydiahallie', name: 'Lydia Hallie', group: '英文实践派', about: 'Claude Code 团队，额度与界面变化' },
-  { handle: 'mattpocockuk', name: 'Matt Pocock', group: '英文实践派', about: '开发者教育，Agent 工作流' },
-  { handle: 'theo', name: 'Theo', group: '英文实践派', about: '开发者 YouTuber（t3.gg），观点帖互动高' },
-  { handle: 'osanseviero', name: 'Omar Sanseviero', group: '英文实践派', about: 'Gemini / Gemma 团队' },
-  { handle: 'Steve_Yegge', name: 'Steve Yegge', group: '英文实践派', about: 'Agent 编程长期观点' },
-  { handle: 'ArtificialAnlys', name: 'Artificial Analysis', group: '英文实践派', about: '独立模型评测，发布对比数据' },
-  { handle: 'adamwathan', name: 'Adam Wathan', group: '英文实践派', about: 'Tailwind 作者，前端与 AI 编码' },
-  { handle: 'rasbt', name: 'Sebastian Raschka', group: '英文实践派', about: 'LLM 研究与科普' },
-  { handle: 'emollick', name: 'Ethan Mollick', group: '英文实践派', about: 'AI 研究者，使用观察' },
-  { handle: '_philschmid', name: 'Philipp Schmid', group: '英文实践派', about: 'Gemini API / Agent 实践' },
-  { handle: 'dhh', name: 'DHH', group: '英文实践派', about: 'Rails 作者，AI 观点' },
-  { handle: 'goodside', name: 'Riley Goodside', group: '英文实践派', about: '提示词与模型行为' },
-  { handle: 'stephenhaney', name: 'Stephen Haney', group: '英文实践派', about: 'Paper（设计工具）CEO' },
-  { handle: 'testingcatalog', name: 'TestingCatalog', group: '英文实践派', about: 'AI 产品泄露与灰度追踪' },
-  { handle: 'tobi', name: 'Tobi Lütke', group: '英文实践派', about: 'Shopify CEO，亲自用新模型做项目' },
-  { handle: 'ThePrimeagen', name: 'ThePrimeagen', group: '英文实践派', about: '开发者 YouTuber，AI 编码观点' },
-  { handle: 'romainhuet', name: 'Romain Huet', group: '英文实践派', about: 'OpenAI 开发者体验负责人' },
-  { handle: 'jayair', name: 'Jay', group: '英文实践派', about: 'opencode CEO' },
-  { handle: 'omarsar0', name: 'elvis', group: '英文实践派', about: '论文与 Agent 研究解读' },
-  { handle: 'mikeyk', name: 'Mike Krieger', group: '英文实践派', about: 'Anthropic Labs' },
-  { handle: 'mattshumer_', name: 'Matt Shumer', group: '英文实践派', about: 'Agent 观点' },
-  { handle: 'thisisgrantlee', name: 'Grant Lee', group: '英文实践派', about: 'Gamma 联创，模型排行榜' },
-  { handle: 'jsngr', name: 'Jordan Singer', group: '英文实践派', about: 'Mainframe CEO，前 Figma' },
-  { handle: 'legit_api', name: 'Legit', group: '英文实践派', about: 'AI 泄露与新闻' },
-  { handle: '_akhaliq', name: 'AK', group: '英文实践派', about: '论文与模型发布' },
-  { handle: 'DerekNee', name: 'Derek Nee', group: '英文实践派', about: 'Flowith CEO' },
-  { handle: 'btibor91', name: 'Tibor Blaho', group: '英文实践派', about: '新模型日常实测' },
-  { handle: 'Dimillian', name: 'Thomas Ricouard', group: '英文实践派', about: 'Codex 开发者体验' },
-  { handle: 'Khazix0918', name: '数字生命卡兹克', group: '中文博主', about: '中文 AI 头部创作者' },
-  { handle: 'Barret_China', name: 'Barret李靖', group: '中文博主', about: '中文 AI 工程' },
-  { handle: 'HiTw93', name: 'Tw93', group: '中文博主', about: '独立开源工具' },
-  { handle: 'lifesinger', name: '玉伯', group: '中文博主', about: '中文产品与 AI' },
-  { handle: 'yetone', name: 'yetone', group: '中文博主', about: 'avante.nvim 作者' },
-  { handle: 'DIYgod', name: 'DIYgod', group: '中文博主', about: 'RSSHub 作者' },
-  { handle: 'Jason_Young1231', name: 'Jason Young', group: '中文博主', about: 'CC Switch 作者' },
-  { handle: 'tianyi', name: 'Tianyi Cui', group: '中文博主', about: 'DeepSeek 产品，中文第一手' },
-  { handle: 'karminski3', name: 'karminski-牙医', group: '中文博主', about: '模型与硬件实测' },
-  { handle: 'goocarlos', name: 'Luyu Zhang', group: '中文博主', about: 'Dify 创始人' },
-  { handle: 'chenchengpro', name: '陈成', group: '中文博主', about: 'Qoder 工程，umijs 作者' },
-  { handle: '9hills', name: '九原客', group: '中文博主', about: 'AI coding 模式与反模式' },
-  { handle: 'CuiMao', name: 'CuiMao', group: '中文博主', about: '本地 AI 实践' },
-  { handle: 'jiayuan_jy', name: 'Jiayuan Zhang', group: '中文博主', about: 'Multica 创始人' },
+/** 外部提及 Wizstar：各渠道单列关键词 */
+const WIZSTAR_X = '(wizstar OR "wizstar.com" OR 百度一镜 OR 慧播星)';
+
+/** Wizstar 官网：sitemap 发现新页面，帮助中心与各功能、模型、企业方案、定价、对比页每天抓正文，变化出能力变更建议 */
+const WIZSTAR_PAGES = ['sitemap.xml', 'help-guide', 'help-guide/tool-user-guide', 'help-guide/faq', 'help-guide/live-operation-manual', 'help-guide/realtime-interaction-guide', 'help-guide/image-user-guide',
+  'help-guide/drama-user-guide', 'help-guide/api-access-doc', 'features', 'features/ai-video-agent', 'features/ai-avatar', 'enterprise', 'enterprise/sales', 'enterprise/off-market-services', 'enterprise/e-commerce',
+  'compare', 'pricing', 'pricing/api', 'models', 'models/wizstar-r1'].map((p) => `https://www.wizstar.com/${p}`);
+
+/** 平台 AI 直播政策页（PRD「平台 AI 直播政策」首批出处），变化出政策变更建议 */
+const POLICY_PAGES: [string, string][] = [
+  ['https://help.shopee.co.th/portal/4/article/198745', 'Shopee 泰国 · Shopee Live 条款（第 11 节 AI 直播）'],
+  ['https://help.shopee.co.id/portal/4/article/130278', 'Shopee 印尼 · Shopee Live 直播规则'],
+  ['https://seller.shopee.ph/edu/article/25213', 'Shopee 菲律宾 · Guidelines for Using AI on Shopee Live'],
+  ['https://help.shopee.ph/portal/4/article/188873-Shopee-Live-Terms-of-Service', 'Shopee 菲律宾 · Shopee Live 条款'],
+  ['https://seller-us.tiktok.com/university/course?content_id=4581457528243969&learning_id=4357891188557610', 'TikTok Shop 美国 · Requirements for High-Quality Videos and LIVEs'],
+  ['https://seller-id.tokopedia.com/university/essay?knowledge_id=7470993900914449&lang=en', 'TikTok Shop 印尼 · AI-Generated Content'],
+  ['https://pages.lazada.sg/wow/i/sg/corp/lazada-content-terms-of-service?hybrid=1', 'Lazada · Content Terms of Service'],
 ];
-export const BLOGGER_SOURCES_2: Source[] = bloggerSources(BLOGGERS_2, '2026-12-08');
 
-/** 同一批审过的名单里、雷达还没跟的竞品官号：按官方来源抓（产品动作）。 */
-export const OFFICIAL_X_2: Source[] = ([['figma', 'figma-make'], ['framer', 'framer'], ['bubble', 'bubble'], ['rork', 'rork']] as const)
-  .map(([h, p]) => ({ ...N('x_account', h, `X 官号 @${h}`, { handle: h }, p), added_at: '2026-12-08' }));
-
-export const V4_SOURCES: Source[] = [
-  // X 官号（经 Glasser 按账号抓时间线，游标是已入库的最新帖子 id）
-  ...([['magicpatterns', 'magicpatterns'], ['genspark_ai', 'genspark'], ['OpenAI', 'chatgpt'], ['claudeai', 'claude'], ['AnthropicAI', 'claude'], ['perplexity_ai', 'perplexity'], ['MSFTCopilot', 'ms-copilot'],
-    ['GeminiApp', 'gemini'], ['GoogleLabs', 'gemini'], ['OpenAIDevs', 'codex'], ['cognition', 'devin'], ['ampcode', 'amp'], ['opencode', 'opencode'], ['cline', 'cline'], ['OpenHandsDev', 'openhands'],
-    ['FactoryAI', 'factory'], ['augmentcode', 'augment'], ['zeddotdev', 'zed'], ['warpdotdev', 'warp'], ['code', 'copilot'], ['xai', 'grok-bot'], ['AIatMeta', 'meta-muse'], ['interaction', 'poke'],
-    ['openclaw', 'openclaw'], ['NousResearch', 'hermes-agent'], ['SimularAI', 'simular'], ['llama_index', 'llamaindex'], ['mem0ai', 'mem0'], ['Letta_AI', 'letta'], ['browser_use', 'browser-use'],
-    ['trycua', 'cua'], ['e2b', 'e2b'], ['composio', 'composio'], ['aisdk', 'ai-sdk'], ['dify_ai', 'dify'], ['n8n_io', 'n8n'], ['GoogleDeepMind', ''], ['MistralAI', ''], ['ollama', '']] as const)
-    .map(([h, p]) => N('x_account', h, `X 官号 @${h}`, { handle: h }, p)),
-  // Reddit 社区（经 Glasser）
-  ...([['mcp', 'mcp'], ['LocalLLaMA', ''], ['openclaw', 'openclaw'], ['OpenAI', 'chatgpt'], ['ClaudeCode', 'claude-code'], ['GeminiAI', 'gemini'], ['perplexity_ai', 'perplexity'], ['AgentsOfAI', ''], ['codex', 'codex']] as const)
-    .map(([sub, p]) => ({ ...N('reddit_subreddit', sub, `r/${sub}`, { subreddit: sub }, p), cap: 25 })),
-  // Hacker News 关键词
-  ...([['openclaw', 'openclaw'], ['claude cowork', 'claude'], ['mcp server', 'mcp'], ['agent skills', 'agent-skills'], ['personal agent', ''], ['computer use', ''], ['codex', 'codex'], ['gemini cli', 'gemini-cli'], ['devin', 'devin'], ['genspark', 'genspark']] as const)
-    .map(([q, p]) => ({ ...N('hn_query', q, `HN · ${q}`, { query: q }, p), cap: 50 })),
-  // 官方博客与更新（有订阅源的）
-  feed('https://deepmind.google/blog/rss.xml'), feed('https://huggingface.co/blog/feed.xml'), blog('https://www.langchain.com/blog/rss.xml', 'langgraph'), blog('https://www.augmentcode.com/blog/rss.xml', 'augment'),
-  blog('https://ampcode.com/news.rss', 'amp'), feed('https://sourcegraph.com/blog/rss.xml'), blog('https://github.blog/ai-and-ml/feed/', 'copilot'), blog('https://code.visualstudio.com/feed.xml', 'copilot'),
-  feed('https://blog.jetbrains.com/ai/feed/'), feed('https://ollama.com/blog/rss.xml'), feed('https://blog.cloudflare.com/tag/ai/rss/'), feed('https://developers.googleblog.com/feeds/posts/default'),
-  blog('https://zed.dev/blog.rss', 'zed'), blog('https://n8n.io/blog/rss/', 'n8n'), blog('https://blog.modelcontextprotocol.io/index.xml', 'mcp'), blog('https://blog.google/products/gemini/rss/', 'gemini'),
-  // 官方博客与更新（没有订阅源，解析页面）
-  page('https://cursor.com/blog', 'cursor'), page('https://cognition.com/blog', 'devin'), page('https://docs.devin.ai/release-notes/overview', 'devin'), page('https://factory.com/news', 'factory'),
-  page('https://www.augmentcode.com/changelog', 'augment'), page('https://www.warp.dev/blog', 'warp'), page('https://kiro.dev/blog/', 'kiro'), page('https://learn.chatgpt.com/docs/changelog', 'codex'),
-  page('https://www.anthropic.com/engineering', 'claude'), page('https://support.claude.com/en/articles/12138966-release-notes', 'claude'), page('https://gemini.google/release-notes/', 'gemini'),
-  page('https://www.genspark.ai/blog', 'genspark'), page('https://flowith.io/blog/', 'flowith'), page('https://skywork.ai/blog', 'skywork'), page('https://openclaw.ai/blog', 'openclaw'),
-  page('https://www.simular.ai/blog', 'simular'), page('https://rork.com/blog', 'rork'), page('https://e2b.dev/resources', 'e2b'), page('https://composio.dev/blog', 'composio'),
-  page('https://mem0.ai/blog', 'mem0'), page('https://dify.ai/blog', 'dify'), page('https://mistral.ai/news/'), page('https://openrouter.ai/blog/'),
-  // GitHub releases：名单内产品的算官方更新，其余算领域订阅源
-  gh('google-gemini/gemini-cli', 'gemini-cli'), gh('sst/opencode', 'opencode'), gh('All-Hands-AI/OpenHands', 'openhands'), gh('cline/cline', 'cline'), gh('browser-use/browser-use', 'browser-use'),
-  gh('langchain-ai/langgraph', 'langgraph'), gh('openai/openai-agents-python', 'openai-agents-sdk'), gh('anthropics/claude-agent-sdk-python', 'claude-agent-sdk'), gh('modelcontextprotocol/modelcontextprotocol', 'mcp'),
-  gh('mem0ai/mem0', 'mem0'), gh('letta-ai/letta', 'letta'), gh('langgenius/dify', 'dify'), gh('zed-industries/zed', 'zed'), gh('vercel/ai', 'ai-sdk'), gh('openclaw/openclaw', 'openclaw'),
-  gh('NousResearch/hermes-agent', 'hermes-agent'), gh('trycua/cua', 'cua'), gh('microsoft/playwright-mcp', 'mcp'),
-  gh('block/goose'), gh('RooCodeInc/Roo-Code'), gh('Aider-AI/aider'), gh('continuedev/continue'), gh('microsoft/autogen'), gh('crewAIInc/crewAI'), gh('FoundationAgents/OpenManus'), gh('browserbase/stagehand'),
-  gh('huggingface/smolagents'), gh('google/adk-python'), gh('pydantic/pydantic-ai'), gh('mastra-ai/mastra'), gh('QwenLM/qwen-code'), gh('charmbracelet/crush'), gh('paperclipai/paperclip'), gh('badlogic/pi-mono'), gh('Kilo-Org/kilocode'),
-  // Newsletter、个人博客与媒体
-  ...['https://simonwillison.net/atom/everything/', 'https://news.smol.ai/rss.xml', 'https://importai.substack.com/feed', 'https://www.bensbites.com/feed', 'https://rss.beehiiv.com/feeds/2R3C6Bt5wj.xml',
-    'https://lastweekin.ai/feed', 'https://www.interconnects.ai/feed', 'https://www.oneusefulthing.org/feed', 'https://thezvi.substack.com/feed', 'https://diamantai.substack.com/feed',
-    'https://newsletter.pragmaticengineer.com/feed', 'https://hamel.dev/index.xml', 'https://addyosmani.com/rss.xml', 'https://www.testingcatalog.com/rss/', 'https://the-decoder.com/feed/',
-    'https://techcrunch.com/category/artificial-intelligence/feed/', 'https://www.theverge.com/rss/ai-artificial-intelligence/index.xml', 'https://www.wired.com/feed/tag/ai/latest/rss',
-    'https://nlp.elvissaravia.com/feed', 'https://www.ai-supremacy.com/feed', 'https://thesequence.substack.com/feed', 'https://www.lennysnewsletter.com/feed', 'https://www.seangoedecke.com/rss.xml',
-    'https://martinalderson.com/feed.xml', 'https://newsletter.claudecodemasterclass.com/feed', 'https://steipete.me/rss.xml', 'https://ghuntley.com/rss/', 'https://lucumr.pocoo.org/feed.atom',
-    'https://mitchellh.com/feed.xml', 'https://www.swyx.io/rss.xml', 'https://eugeneyan.com/rss/', 'https://www.qbitai.com/feed', 'https://www.leiphone.com/feed', 'https://quaily.com/op7418/feed/atom',
-    'https://baoyu.io/feed.xml', 'https://www.techmeme.com/feed.xml', 'https://lobste.rs/t/ai.rss'].map((u) => feed(u)),
-  // 新品发现
-  feed('https://www.producthunt.com/feed?category=artificial-intelligence', '', 'Product Hunt · AI 类目'), feed('https://mshibanami.github.io/GitHubTrendingRSS/daily/all.xml', '', 'GitHub Trending · 每日'),
-  feed('https://hnrss.org/frontpage?points=200', '', 'Hacker News · 首页高分'),
-  // 播客与 YouTube
-  feed('https://feeds.megaphone.fm/nopriors', '', 'No Priors（播客）'), feed('https://changelog.com/practicalai/feed', '', 'Practical AI（播客）'),
-  yt('UCXZCJLdBC09xxGZ6gcdrc6A', 'OpenAI'), yt('UCrDwWp7EBBv4NwvScIpBDOA', 'Anthropic'), yt('UCP7jMXSY2xbc3KCAE0MHQ-A', 'Google DeepMind'), yt('UCcefcZRL2oaA_uBNeo5UOWg', 'Y Combinator'),
-  yt('UCawZsQWqfGSbCI5yjkdVkTA', 'Matthew Berman'), yt('UCNJ1Ymd5yFuUPtn21xtRbbw', 'AI Explained'), yt('UCbRP3c757lWg9M-U7TyEkXA', 'Theo - t3.gg'), yt('UCXl4i9dYBrFOabk0xGmbkRA', 'Dwarkesh Patel'),
-  // Google News 关键词：没有自己社区的产品
-  news('"Meta Muse" agent', 'meta-muse'), news('"OpenAI dots"', 'openai-dots'), news('"Gemini Spark"', 'gemini-spark'), news('"Grok Bot" xAI', 'grok-bot'), news('"Manus Cue"', 'manus-cue'),
-  news('"Alexa+" agent', 'alexa-plus'), news('"Hark" AI assistant', 'hark'), news('Instinct AI agent startup', 'instinct'), news('"Poke" AI assistant', 'poke'), news('"personal agent" AI'),
-  news('"OpenClaw"', 'openclaw'), news('"Hermes Agent"', 'hermes-agent'), news('"Genspark"', 'genspark'), news('"Claude Cowork"', 'claude'), news('"ChatGPT agent"', 'chatgpt'),
+/** 各采集语言的线索关键词（数字人直播为主，招聘与合作帖另列） */
+const LEAD_TERMS: { language: string; x: string; linkedin: string[]; tiktok: string; youtube: string; news: string[] }[] = [
+  { language: 'en', x: '("AI live host" OR "AI livestream host" OR "AI live selling" OR "AI avatar livestream" OR "virtual host" live) (shopee OR "tiktok shop" OR lazada)', linkedin: ['AI live host', 'AI livestream TikTok Shop', 'live commerce agency Southeast Asia', 'digital human livestream'], tiktok: 'AI live host shopee', youtube: 'AI live streaming avatar shopee tiktok shop', news: ['"AI live streaming" ecommerce', '"AI avatar" livestream shopping', '"digital human" live commerce', '"AI video generator"', '"interactive avatar" AI'] },
+  { language: 'id', x: '("live AI" OR "host AI" OR "avatar AI" OR "live streaming AI") (shopee OR "tiktok shop") lang:in', linkedin: ['host live streaming AI', 'agensi live streaming shopee'], tiktok: 'live streaming AI shopee', youtube: 'live streaming AI shopee tiktok', news: ['"live streaming AI" shopee', '"host AI" live'] },
+  { language: 'vi', x: '("livestream AI" OR "MC ảo" OR "người dẫn AI") lang:vi', linkedin: ['livestream bán hàng AI'], tiktok: 'livestream AI bán hàng', youtube: 'livestream AI bán hàng tiktok shop', news: ['"livestream AI"', '"MC ảo" livestream'] },
+  { language: 'th', x: '("ไลฟ์สด AI" OR "พิธีกร AI" OR "ไลฟ์ AI") lang:th', linkedin: ['ไลฟ์สด ขายของ AI'], tiktok: 'ไลฟ์สด AI', youtube: 'ไลฟ์สด AI shopee', news: ['"ไลฟ์สด AI"', 'อวตาร AI ไลฟ์'] },
+  { language: 'zh-TW', x: '("AI 直播" OR 數位人直播 OR 虛擬主播 帶貨 OR 數字人直播) lang:zh', linkedin: ['AI 直播 蝦皮', '數位人直播', '直播带货 招聘'], tiktok: 'AI直播 蝦皮', youtube: 'AI 直播 蝦皮 數位人', news: ['AI 直播 蝦皮', '數位人 直播帶貨'] },
+  { language: 'ms', x: '("live AI" OR "hos AI" OR "live streaming AI") (shopee OR "tiktok shop") lang:ms', linkedin: ['hos live streaming AI'], tiktok: 'live AI shopee malaysia', youtube: 'live streaming AI shopee malaysia', news: ['"live streaming AI" shopee', '"hos AI" live'] },
 ];
-DEFAULT_SOURCES.push(...V4_SOURCES);
+
+/** 招聘：直播运营、主播、短视频制作（按国家查） */
+const JOB_MARKETS: { country: string; gl: string; location: string; language: string; q: string; indeed: string }[] = [
+  { country: 'Indonesia', gl: 'id', location: 'Indonesia', language: 'id', q: 'host live streaming', indeed: 'host live' },
+  { country: 'Thailand', gl: 'th', location: 'Thailand', language: 'th', q: 'ไลฟ์สด', indeed: 'livestream host' },
+  { country: 'Vietnam', gl: 'vn', location: 'Vietnam', language: 'vi', q: 'nhân viên livestream', indeed: 'livestream' },
+  { country: 'Philippines', gl: 'ph', location: 'Philippines', language: 'en', q: 'livestream host', indeed: 'livestream host' },
+  { country: 'Malaysia', gl: 'my', location: 'Malaysia', language: 'ms', q: 'live streaming host', indeed: 'live host' },
+  { country: 'Taiwan', gl: 'tw', location: 'Taiwan', language: 'zh-TW', q: '直播主', indeed: '直播 主播' },
+];
+
+/** AI 搜索答案：每条赛道、每种语言一组买家会问的问题，只入库答案引用的原文 */
+const AI_QUESTIONS: [string, string, string][] = [
+  ['live_avatar', 'en', 'What AI live streaming host tools do Shopee and TikTok Shop sellers in Southeast Asia use?'],
+  ['live_avatar', 'id', 'Aplikasi AI live streaming apa yang bagus untuk jualan di Shopee Indonesia?'],
+  ['live_avatar', 'th', 'เครื่องมือไลฟ์สด AI สำหรับขายของบน Shopee ตัวไหนดี'],
+  ['live_avatar', 'vi', 'Công cụ livestream AI nào tốt cho bán hàng trên TikTok Shop?'],
+  ['live_avatar', 'zh-TW', '蝦皮直播可以用哪些 AI 虛擬主播工具？'],
+  ['realtime_avatar', 'en', 'Best real-time interactive AI avatar API for customer service or sales kiosks'],
+  ['avatar_video', 'en', 'Best AI avatar video generator for marketing and training videos'],
+  ['video_gen', 'en', 'Best AI video generator for ecommerce product videos'],
+];
+
+export const WIZSTAR_SOURCES: Source[] = [
+  // ===== 竞品与行业（product_intel） =====
+  // 竞品产品页、更新日志、博客
+  ...COMPETITORS.flatMap((c) => c.pages.map((u) => cpage(u, c.product, c.track))),
+  cfeed('https://blog.google/innovation-and-ai/models-and-research/google-deepmind/rss/', 'Google DeepMind 博客', { product: 'veo', track: 'video_gen' }),
+  cfeed('https://blog.google/innovation-and-ai/technology/ai/rss/', 'Google AI 博客', { track: 'video_gen' }),
+  // 官方 X 账号
+  ...COMPETITORS.filter((c) => c.x).map((c) => wz('x_account', `X 官号 @${c.x}`, { handle: c.x! }, { product: c.product, track: c.track, cap: 20 })),
+  // LinkedIn 公司页与公司帖子（官方）
+  ...COMPETITORS.filter((c) => c.linkedin).flatMap((c) => [
+    mon(`LinkedIn 公司页 · ${c.linkedin}`, 'litescrape', '/linkedin/company', { company: c.linkedin }, 'linkedin', '资料', { product: c.product, track: c.track }, { official: '1' }),
+    mon(`LinkedIn 公司帖子 · ${c.linkedin}`, 'litescrape', '/linkedin/company-posts', { company: c.linkedin, limit: 20 }, 'linkedin', '帖子', { product: c.product, track: c.track, cap: 20 }, { official: '1' }),
+  ]),
+  // 社区讨论：X 关键词（每天 4 轮）
+  ...COMPETITORS.map((c) => wz('x_search', `X · ${c.product} 提及`, { query: `${c.query} -is:retweet` }, { ...COMMUNITY, product: c.product, track: c.track, cap: 40 })),
+  ...EXTENDED.map((e) => wz('x_search', `X · ${e.name} 提及（扩展监控）`, { query: `"${e.name}" ${EXT_QUALIFIER} -is:retweet` }, { ...COMMUNITY, product: e.product, track: e.track, cap: 20 })),
+  wz('x_search', 'X · AI 直播话题', { query: '("AI livestream" OR "AI live streaming" OR "AI live host" OR "digital human livestream") -is:retweet' }, { ...COMMUNITY, track: 'live_avatar', language: 'en', cap: 40 }),
+  wz('x_search', 'X · 数字人视频话题', { query: '("AI avatar video" OR "talking avatar" OR "AI presenter" OR "lip sync" avatar) -is:retweet' }, { ...COMMUNITY, track: 'avatar_video', language: 'en', cap: 40 }),
+  wz('x_search', 'X · 实时数字人话题', { query: '("interactive avatar" OR "real-time avatar" OR "conversational video" OR "AI kiosk") -is:retweet' }, { ...COMMUNITY, track: 'realtime_avatar', language: 'en', cap: 30 }),
+  wz('x_search', 'X · 视频生成话题', { query: '("AI video generator" OR "text to video" OR "image to video") (consistent OR character OR brand) -is:retweet' }, { ...COMMUNITY, track: 'video_gen', language: 'en', cap: 40 }),
+  // 社区讨论：Reddit 版块与关键词（每天 4 轮）
+  ...([['aivideo', '', 'video_gen'], ['runwayml', 'runway', 'video_gen'], ['KlingAI_Videos', 'kling', 'video_gen'], ['LumaAI', 'luma', 'video_gen'], ['VEO3', 'veo', 'video_gen'], ['SoraAi', 'sora', 'video_gen'], ['HeyGen', 'heygen', 'avatar_video']] as const)
+    .map(([sub, product, track]) => wz('reddit_subreddit', `r/${sub}`, { subreddit: sub }, { ...COMMUNITY, product, track, language: 'en', cap: 25 })),
+  ...([['heygen', 'heygen', 'avatar_video'], ['synthesia', 'synthesia', 'avatar_video'], ['ai avatar video', '', 'avatar_video'], ['ai live streaming', '', 'live_avatar'], ['interactive avatar', '', 'realtime_avatar']] as const)
+    .map(([kw, product, track]) => wz('reddit_keyword', `Reddit 关键词 ${kw}`, { keyword: kw }, { ...COMMUNITY, product, track, language: 'en', cap: 15 })),
+  // 社区讨论：Hacker News（免费，主要服务视频生成和实时互动）
+  ...([['heygen', 'heygen', 'avatar_video'], ['synthesia', 'synthesia', 'avatar_video'], ['tavus', 'tavus', 'realtime_avatar'], ['ai avatar', '', 'avatar_video'], ['real-time avatar', '', 'realtime_avatar'], ['video generation model', '', 'video_gen'],
+    ['veo', 'veo', 'video_gen'], ['kling', 'kling', 'video_gen'], ['runway', 'runway', 'video_gen'], ['luma ai', 'luma', 'video_gen'], ['seedance', 'seedance', 'video_gen']] as const)
+    .map(([q, product, track]) => wz('hn_query', `HN · ${q}`, { query: q }, { ...COMMUNITY, product, track, language: 'en', cap: 50 })),
+  // 社区讨论：YouTube 与 TikTok 搜索（各采集语言）
+  ...LEAD_TERMS.map((t) => mon(`YouTube 搜索 · ${t.youtube}`, 'litescrape', '/youtube/search', { q: t.youtube, upload_date: 'this_week', type: 'video' }, 'youtube', '视频', { ...COMMUNITY, track: 'live_avatar', language: t.language })),
+  ...([['heygen review', 'heygen', 'avatar_video'], ['AI avatar video generator', '', 'avatar_video'], ['interactive AI avatar demo', '', 'realtime_avatar'], ['AI video generator review', '', 'video_gen']] as const)
+    .map(([q, product, track]) => mon(`YouTube 搜索 · ${q}`, 'litescrape', '/youtube/search', { q, upload_date: 'this_week', type: 'video' }, 'youtube', '视频', { ...COMMUNITY, product, track, language: 'en' })),
+  ...LEAD_TERMS.map((t) => mon(`TikTok 搜索 · ${t.tiktok}`, 'anyapi', '/tiktok.search_keyword', { query: t.tiktok, sortBy: 'date-posted', datePosted: 7 }, 'tiktok', '视频', { ...COMMUNITY, track: 'live_avatar', language: t.language, cap: 20 })),
+  ...([['heygen', 'heygen', 'avatar_video'], ['AI avatar video', '', 'avatar_video'], ['AI video generator', '', 'video_gen']] as const)
+    .map(([q, product, track]) => mon(`TikTok 搜索 · ${q}`, 'anyapi', '/tiktok.search_keyword', { query: q, sortBy: 'date-posted', datePosted: 7 }, 'tiktok', '视频', { ...COMMUNITY, product, track, language: 'en', cap: 20 })),
+  // 产品评价
+  wz('producthunt', 'Product Hunt 首页', {}, { cap: 0 }),
+  ...([['heygen', 'heygen', 'avatar_video'], ['synthesia', 'synthesia', 'avatar_video'], ['d-id', 'd-id', 'avatar_video'], ['colossyan-creator', 'colossyan', 'avatar_video'], ['tavus', 'tavus', 'realtime_avatar']] as const)
+    .map(([g2, product, track]) => mon(`G2 评价 · ${g2}`, 'anyapi', '/g2.reviews', { product: g2, limit: 50, sortBy: 'recent' }, 'g2', '评论', { product, track, cap: 50 })),
+  ...([['https://www.capterra.com/p/10015133/HeyGen/', 'heygen'], ['https://www.capterra.com/p/198045/Enact/', 'synthesia']] as const)
+    .map(([url, product]) => mon(`Capterra 评价 · ${product}`, 'anyapi', '/capterra.reviews', { product: url, limit: 10, sortBy: 'recent' }, 'capterra', '评论', { product, track: 'avatar_video', cap: 10 })),
+  ...([['heygen.com', 'heygen', 'avatar_video'], ['synthesia.io', 'synthesia', 'avatar_video'], ['d-id.com', 'd-id', 'avatar_video'], ['akool.com', 'akool', 'avatar_video'], ['runwayml.com', 'runway', 'video_gen'], ['klingai.com', 'kling', 'video_gen'], ['lumalabs.ai', 'luma', 'video_gen']] as const)
+    .map(([domain, product, track]) => mon(`Trustpilot 评价 · ${domain}`, 'anyapi', '/trustpilot.reviews', { company: `https://www.trustpilot.com/review/${domain}`, limit: 20, sortBy: 'recent' }, 'trustpilot', '评论', { product, track, cap: 20 })),
+  ...([['6711356409', 'heygen', 'avatar_video'], ['6463755563', 'd-id', 'avatar_video'], ['6744886059', 'akool', 'avatar_video'], ['6738049229', 'kling', 'video_gen'], ['1665024375', 'runway', 'video_gen'], ['6478852867', 'luma', 'video_gen']] as const)
+    .map(([id, product, track]) => mon(`App Store 评价 · ${product}`, 'litescrape', '/app-store/reviews', { product_id: id, country: 'us', sort: 'mostrecent' }, 'app_store', '评论', { product, track })),
+  ...([['com.heygen.app', 'heygen', 'avatar_video'], ['kling.ai.video.chat', 'kling', 'video_gen']] as const)
+    .map(([id, product, track]) => mon(`Google Play 评价 · ${product}`, 'litescrape', '/google-play/reviews', { product_id: id, sort_by: 2, num: 40 }, 'google_play', '评论', { product, track })),
+  // 公开广告库：TikTok 广告库（只收欧洲投放）与 Creative Center 热门广告（Meta / Google 在投广告走 ugc_ads，由广告采集配置）
+  ...COMPETITORS.filter((c) => ['heygen', 'synthesia', 'akool', 'd-id', 'kling', 'runway'].includes(c.product))
+    .map((c) => mon(`TikTok 广告库 · ${c.product}`, 'anyapi', '/tiktok.ad_library_search', { query: c.product === 'd-id' ? 'D-ID' : c.product, days: 30 }, 'tiktok', '广告', { product: c.product, track: c.track, cap: 20 })),
+  ...['ID', 'TH', 'VN', 'MY', 'PH'].map((country) => mon(`TikTok 热门广告 · ${country}`, 'everyinfra', '/tiktok/top_ads', { country, time_window: '7d' }, 'tiktok', '广告', { track: 'video_gen' })),
+  // 行业媒体与新品：Google News 关键词（每种采集语言分别订阅）
+  ...COMPETITORS.map((c) => gnews(c.query.replace(/\s*@\w+/g, '').replace(/\bOR\s*\)/g, ')').replace(/\(\s*OR\s+/g, '('), 'en', { product: c.product, track: c.track })),
+  ...EXTENDED.map((e) => gnews(`"${e.name}" ${EXT_QUALIFIER}`, /[^\x00-\x7f]/.test(e.name) ? 'zh-CN' : 'en', { product: e.product, track: e.track })),
+  ...LEAD_TERMS.flatMap((t) => t.news.map((q) => gnews(q, t.language, { track: 'live_avatar' }))),
+  // AI 搜索答案：只把答案引用的原文入库
+  ...AI_QUESTIONS.flatMap(([track, language, q]) => [
+    mon(`ChatGPT 搜索 · ${q}`, 'mrscraper', '/gpt/web-search', { query: q }, 'web', '引用', { track, language }),
+    mon(`Google AI 模式 · ${q}`, 'mrscraper', '/google/ai-mode', { keyword: q }, 'web', '引用', { track, language }),
+  ]),
+  // 平台 AI 直播政策页
+  ...POLICY_PAGES.map(([url, name]) => wz('changelog', name, { url, role: 'policy' }, { track: 'live_avatar', cap: 5, key: url })),
+  // Wizstar 官方
+  ...WIZSTAR_PAGES.map((url) => wz('changelog', `Wizstar · ${url.replace('https://www.wizstar.com/', '')}`, { url, role: 'wizstar_official' }, { product: 'wizstar', cap: 10, key: url })),
+  // 外部提及 Wizstar
+  wz('x_search', 'X · Wizstar 提及', { query: `${WIZSTAR_X} -is:retweet` }, { ...COMMUNITY, product: 'wizstar', cap: 40 }),
+  wz('reddit_keyword', 'Reddit 关键词 wizstar', { keyword: 'wizstar' }, { ...COMMUNITY, product: 'wizstar', cap: 15 }),
+  wz('hn_query', 'HN · wizstar', { query: 'wizstar' }, { ...COMMUNITY, product: 'wizstar', cap: 50 }),
+  gnews('wizstar AI', 'en', { product: 'wizstar' }),
+  gnews('百度一镜 OR 慧播星', 'zh-CN', { product: 'wizstar' }),
+  mon('YouTube 搜索 · wizstar', 'litescrape', '/youtube/search', { q: 'wizstar AI', upload_date: 'this_week' }, 'youtube', '视频', { ...COMMUNITY, product: 'wizstar' }),
+  mon('TikTok 搜索 · wizstar', 'anyapi', '/tiktok.search_keyword', { query: 'wizstar', sortBy: 'date-posted', datePosted: 7 }, 'tiktok', '视频', { ...COMMUNITY, product: 'wizstar', cap: 20 }),
+
+  // ===== 目标用户与线索（leads） =====
+  // LinkedIn 关键词帖子（多语言）
+  ...LEAD_TERMS.flatMap((t) => t.linkedin.map((q) => mon(`LinkedIn 帖子 · ${q}`, 'scrapecreators', '/linkedin/search-posts', { query: q, date_posted: 'last-day' }, 'linkedin', '帖子', { ...LEAD, track: 'live_avatar', language: t.language }))),
+  ...([['AI avatar video agency', 'avatar_video'], ['interactive avatar kiosk', 'realtime_avatar'], ['AI video production agency', 'video_gen']] as const)
+    .map(([q, track]) => mon(`LinkedIn 帖子 · ${q}`, 'scrapecreators', '/linkedin/search-posts', { query: q, date_posted: 'last-day' }, 'linkedin', '帖子', { ...LEAD, track, language: 'en' })),
+  // X 线索关键词（多语言）
+  ...LEAD_TERMS.map((t) => wz('x_search', `X · AI 直播线索（${t.language}）`, { query: `${t.x} -is:retweet` }, { ...LEAD, ...COMMUNITY, track: 'live_avatar', language: t.language, cap: 30 })),
+  // Facebook：东南亚卖家公开群组（每天 4 轮）与电商机构、MCN 公开主页（按名称找主页）
+  ...([['https://www.facebook.com/groups/614751765653533/', 'Shopee Malaysia Seller Community', 'ms'], ['https://www.facebook.com/groups/7755062504547911/', '虾皮 Shopee Lazada TikTok MY 卖家交流群', 'zh-TW']] as const)
+    .map(([url, name, language]) => mon(`Facebook 群组 · ${name}`, 'anyapi', '/facebook.group_posts', { url, sort: 'CHRONOLOGICAL' }, 'facebook', '帖子', { ...LEAD, ...COMMUNITY, track: 'live_avatar', language, cap: 30 })),
+  ...([['live streaming agency Indonesia', 'ID', 'id'], ['livestream agency Thailand', 'TH', 'th'], ['livestream agency Vietnam', 'VN', 'vi'], ['live selling agency Philippines', 'PH', 'en'], ['live streaming agency Malaysia', 'MY', 'ms'], ['直播代播 台灣', 'TW', 'zh-TW']] as const)
+    .map(([query, country, language]) => mon(`Facebook 主页搜索 · ${query}`, 'litescrape', '/facebook/search-pages', { query, country, limit: 20 }, 'facebook', '资料', { ...LEAD, track: 'live_avatar', language })),
+  // TikTok 与 YouTube 上的线索关键词（卖家视角）
+  ...([['agency live streaming shopee', 'id'], ['agency livestream tiktok shop', 'vi'], ['เอเจนซี่ไลฟ์สด', 'th'], ['直播代播', 'zh-TW'], ['agensi live streaming', 'ms']] as const)
+    .map(([q, language]) => mon(`TikTok 搜索 · ${q}`, 'anyapi', '/tiktok.search_keyword', { query: q, sortBy: 'date-posted', datePosted: 7 }, 'tiktok', '视频', { ...LEAD, ...COMMUNITY, track: 'live_avatar', language, cap: 20 })),
+  // 平台服务商名录（直连，需渲染才出内容的由人改走 Monid 网页抓取端点）
+  wz('changelog', 'TikTok Shop Partner 名录', { url: 'https://partner.tiktokshop.com/partner-directory' }, { ...LEAD, track: 'live_avatar', cap: 50 }),
+  wz('changelog', 'TikTok Shop Partner 首页（优秀服务商）', { url: 'https://partner.tiktokshop.com/' }, { ...LEAD, track: 'live_avatar', cap: 50 }),
+  wz('changelog', 'Shopee 跨境服务市场', { url: 'https://shopee.cn/sm' }, { ...LEAD, track: 'live_avatar', cap: 50 }),
+  // 服务商目录：Clutch 视频制作与电商营销代理
+  ...['video-production', 'ecommerce-marketing'].map((category) => mon(`Clutch · ${category}`, 'clutch', '/search_companies', { category }, 'web', '资料', { ...LEAD, track: 'video_gen' })),
+  // 招聘：LinkedIn、Indeed、Google Jobs（JobStreet、Glints、Kalibrr 经 Google Jobs 聚合）
+  ...JOB_MARKETS.flatMap((m) => [
+    mon(`LinkedIn 招聘 · ${m.q}（${m.country}）`, 'litescrape', '/linkedin/jobs', { q: m.q, location: m.location }, 'jobs', '招聘', { ...LEAD, track: 'live_avatar', language: m.language }),
+    ...(m.q === 'livestream host' ? [] : [mon(`LinkedIn 招聘 · livestream host（${m.country}）`, 'litescrape', '/linkedin/jobs', { q: 'livestream host', location: m.location }, 'jobs', '招聘', { ...LEAD, track: 'live_avatar', language: 'en' })]),
+    mon(`Indeed 招聘 · ${m.indeed}（${m.country}）`, 'litescrape', '/indeed/search', { q: m.indeed, country: m.gl, sort: 'date', fromage: 3 }, 'jobs', '招聘', { ...LEAD, track: 'live_avatar', language: m.language }),
+    mon(`Google Jobs · ${m.q}（${m.country}）`, 'serpapi', '/google/jobs', { q: `${m.q} ${m.location}`, gl: m.gl, hl: 'en' }, 'jobs', '招聘', { ...LEAD, track: 'live_avatar', language: m.language }),
+  ]),
+  mon('LinkedIn 招聘 · 直播运营（Taiwan）', 'litescrape', '/linkedin/jobs', { q: '直播運營', location: 'Taiwan' }, 'jobs', '招聘', { ...LEAD, track: 'live_avatar', language: 'zh-TW' }),
+  // 东南亚卖家社区：Reddit 卖家版块与关键词（每天 4 轮）
+  ...['TikTokshop', 'Shopee', 'ShopeePH', 'lazada', 'ecommerce'].map((sub) => wz('reddit_subreddit', `r/${sub}`, { subreddit: sub }, { ...LEAD, ...COMMUNITY, track: 'live_avatar', language: 'en', cap: 25 })),
+  ...['AI live host', 'AI livestream shopee', 'tiktok shop AI live'].map((kw) => wz('reddit_keyword', `Reddit 关键词 ${kw}`, { keyword: kw }, { ...LEAD, ...COMMUNITY, track: 'live_avatar', language: 'en', cap: 15 })),
+  // 东南亚卖家社区：本地论坛与公开合作 / 采购帖（Google 站内搜索，每天 4 轮）
+  ...([['site:kaskus.co.id live streaming (AI OR host OR agensi)', 'id'], ['site:pantip.com ไลฟ์สด (AI OR ขายของ)', 'th'], ['site:voz.vn livestream (AI OR bán hàng)', 'vi'], ['site:dcard.tw AI 直播 蝦皮', 'zh-TW'], ['site:lowyat.net live streaming shopee', 'ms'],
+    ['site:facebook.com/groups ("AI live" OR "live AI") (shopee OR "tiktok shop")', 'en'], ['("looking for" OR "hiring") ("live streaming agency" OR "livestream agency") (shopee OR "tiktok shop")', 'en'], ['("cari" OR "butuh") ("jasa live streaming" OR "host live") shopee', 'id']] as const)
+    .map(([q, language]) => mon(`Google 站内搜索 · ${q}`, 'litescrape', '/google/search', { q, as_qdr: 'w' }, 'web', '帖子', { ...LEAD, ...COMMUNITY, track: 'live_avatar', language })),
+];
+
+/** 第一次启动写进策略 v1 的信源：Wizstar 出厂名单 */
+export const DEFAULT_SOURCES: Source[] = WIZSTAR_SOURCES;
 
 // ---------- 营销爆款（marketing_ugc，2026-12） ----------
 /** 营销出厂名单的批次号：同 SEED_BATCH，每个环境只自动补一次。 */
@@ -420,29 +425,30 @@ export const OPP_SOURCES: Source[] = [
   oppSource('smallbusinesscanada', 'no_reply', '试采（未实测）：先只读；分配器按单条合格成本降频、停抓，转正由负责人决定', { trial: '1' }),
 ];
 
-/** 出厂名单的全部批次，按顺序各补一次。2026-10 是 Agent 全赛道的产品与信息源；2026-11-bloggers 与 2026-12-bloggers 补行业博主（后者另带 4 个竞品官号）；其余 2026-12 批次是营销与机会帖的源。 */
+/** Wizstar 出厂名单的批次号：每个环境只自动补一次（见 PipelineService.seedOnce），之后人删掉的不会再被加回来。 */
+export const WIZSTAR_SEED_BATCH = '2026-12-wizstar';
+
+/** 出厂名单的全部批次，按顺序各补一次。MeDo 时期的批次（Agent 全赛道、行业博主、营销、机会帖）已停用。 */
 export const SEED_BATCHES: { id: string; sources: Source[]; products: boolean }[] = [
-  { id: SEED_BATCH, sources: V4_SOURCES, products: true },
-  { id: BLOGGER_SEED_BATCH, sources: BLOGGER_SOURCES, products: false },
-  { id: BLOGGER_SEED_BATCH_2, sources: [...BLOGGER_SOURCES_2, ...OFFICIAL_X_2], products: false },
-  { id: UGC_SEED_BATCH, sources: [...UGC_THEME_SOURCES, ...UGC_AD_SOURCES], products: false },
-  ...UGC_CREATOR_BATCHES,
-  { id: OPP_SEED_BATCH, sources: OPP_SOURCES, products: false },
+  { id: WIZSTAR_SEED_BATCH, sources: WIZSTAR_SOURCES, products: true },
 ];
 
 /**
- * 预算。月度按数据集各算各的（DATASET_MONTHLY_BUDGET_KEY，各数据集当月花费含模型费）：
- * monthly_cap_usd 是产品情报的月上限，到了产品情报只留自家产品的采集、停掉打标；competitor_stop_usd 到了先停竞品与领域的付费采集。
- * marketing_ugc_monthly_usd 是营销爆款的月上限，到了营销的采集、快照、基线、打标都停；marketing_ugc_daily_usd 是营销当天的上限。
- * opportunities_daily_usd / opportunities_monthly_usd 是机会帖的当天与月上限（7 个版块 × 10 个短语 × 每天两轮约 $0.05/天，留约一倍余量给回补与加版块）。
- * 当日：glasser_daily_usd 是竞品与领域每天能花在 Glasser 上的钱，预算分配器按它给各付费源分当日额度，采集时再封一次顶。
- * glasser_price_per_item：估算额度时每条内容的单价（一页约 20 条、约 $0.0005），实际费用按每次 Run 实收记账。
- * glasser_low_balance_usd：Glasser 余额低于它时，管理员页面标红提醒充值。
+ * 预算。2026-12-10 用户决定采集不设花费上限：预算值 -1 表示「不限」，0 表示这个数据集分不到付费额度（见 sources/source-rules.ts 的 isUnlimited）。
+ * 月度按数据集各算各的（DATASET_MONTHLY_BUDGET_KEY，各数据集当月花费含模型费），当日按 DATASET_DAILY_BUDGET_KEY：
+ * 产品情报 monthly_cap_usd / glasser_daily_usd，线索 leads_monthly_usd / leads_daily_usd，产品建议 product_suggestions_*；competitor_stop_usd 到了先停竞品与领域的付费采集。
+ * 预算不限时，预算分配器按每个源的需要量给足，只受源上的 cap 约束；按条计费的 Monid 源必须设 cap。
+ * glasser_price_per_item：估算额度时每条内容的单价，实际费用按每次 Run 实收记账。glasser_low_balance_usd：Monid 余额低于它时，管理员页面标红提醒充值。
+ * 模型单价（美元 / 百万 token）：llm_fast_* 是快速模型，llm_heavy_* 是重活模型（Opus 级）；旧的 llm_in_per_1m 等保留，作快速模型单价缺省时的兜底。
  */
 export const DEFAULT_BUDGET: Budget = {
-  monthly_cap_usd: 45, competitor_stop_usd: 40, glasser_daily_usd: 1, marketing_ugc_monthly_usd: 30, marketing_ugc_daily_usd: 1,
-  opportunities_monthly_usd: 3, opportunities_daily_usd: 0.1, glasser_price_per_item: 0.00003, glasser_low_balance_usd: 20,
+  monthly_cap_usd: -1, competitor_stop_usd: -1, glasser_daily_usd: -1, leads_monthly_usd: -1, leads_daily_usd: -1,
+  marketing_ugc_monthly_usd: -1, marketing_ugc_daily_usd: -1, opportunities_monthly_usd: -1, opportunities_daily_usd: -1,
+  product_suggestions_monthly_usd: -1, product_suggestions_daily_usd: -1,
+  glasser_price_per_item: 0.00003, glasser_low_balance_usd: 20,
   llm_in_per_1m: 0.15, llm_out_per_1m: 0.6, llm_cache_in_per_1m: 0.003,
+  llm_fast_in_per_1m: 0.15, llm_fast_out_per_1m: 0.6, llm_fast_cache_in_per_1m: 0.003,
+  llm_heavy_in_per_1m: 15, llm_heavy_out_per_1m: 75, llm_heavy_cache_in_per_1m: 1.5,
   // 打标一次一批、每批 10 条、批与批之间停 2 秒：积压多时并发高会变慢；一批太多条输出会被截断
   reddit_comment_posts_per_day: 20, label_batch: 10, label_max_batches_per_run: 160, label_concurrency: 1, label_gap_ms: 2000,
 };

@@ -9,6 +9,37 @@ import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import type { GlasserApi, GlasserRun } from '../src/collectors/glasser';
 import { LlmService, type LlmApi, type LlmOpts, type LlmResult } from '../src/llm/llm.service';
 import { TaskContext } from '../src/tasks/task-context';
+import type { Source, SourceType } from '@medo-radar/shared';
+import type { StrategyService } from '../src/strategy/strategy.service';
+
+/** 采集与信源状态测试用的固定信源（沿用 MeDo 时期的名字与 id），不依赖出厂名单 */
+const fx = (id: string, type: SourceType, name: string, params: Record<string, string>, product: string, cap: number): Source =>
+  ({ id, type, name, enabled: true, dataset: 'product_intel', params, product, cap, schedule: 'daily', track: '', language: '', note: '', added_by: 'test', added_at: '2026-09-17' });
+export const FIXTURE_SOURCES: Source[] = [
+  fx('x_search-001', 'x_search', 'X · MeDo 提及', { query: '(medo.dev OR "medo ai" OR miaoda OR @Medo_CodeFree) -lang:pt -lang:es -lang:in' }, 'medo', 0),
+  fx('x_search-002', 'x_search', 'X · Lovable 提及', { query: '(lovable.dev OR "lovable ai" OR "lovable app" OR "lovable dev" OR @Lovable)' }, 'lovable', 60),
+  fx('x_search-003', 'x_search', 'X · Bolt 提及', { query: '(bolt.new OR @boltdotnew)' }, 'bolt', 60),
+  fx('x_search-004', 'x_search', 'X · Replit 提及', { query: '(replit.com OR "replit agent" OR "replit ai")' }, 'replit', 60),
+  fx('x_search-005', 'x_search', 'X · Cursor 提及', { query: '(cursor.com OR "cursor ai" OR "cursor agent")' }, 'cursor', 60),
+  fx('x_account-012', 'x_account', 'X 官号 @Medo_CodeFree', { handle: 'Medo_CodeFree' }, 'medo', 20),
+  fx('x_account-015', 'x_account', 'X 官号 @v0', { handle: 'v0' }, 'v0', 20),
+  fx('reddit_subreddit-023', 'reddit_subreddit', 'r/lovable', { subreddit: 'lovable' }, 'lovable', 25),
+  fx('reddit_subreddit-025', 'reddit_subreddit', 'r/boltnewbuilders', { subreddit: 'boltnewbuilders' }, 'bolt', 25),
+  fx('x_blogger-op7418', 'x_account', 'X 博主 @op7418（歸藏）', { handle: 'op7418', kind: 'blogger', display: '歸藏', group: '中文博主' }, '', 15),
+  fx('reddit_keyword-041', 'reddit_keyword', 'Reddit 关键词 medo.dev', { keyword: 'medo.dev' }, 'medo', 10),
+  fx('hn_query-049', 'hn_query', 'HN · lovable', { query: 'lovable' }, 'lovable', 50),
+  fx('changelog-063', 'changelog', 'lovable.dev/changelog', { url: 'https://lovable.dev/changelog' }, 'lovable', 10),
+  fx('feed-087', 'feed', 'dev.to/feed/tag/nocode', { url: 'https://dev.to/feed/tag/nocode' }, '', 20),
+  fx('feed-089', 'feed', 'dev.to/feed/tag/lowcode', { url: 'https://dev.to/feed/tag/lowcode' }, '', 20),
+  fx('feed-090', 'feed', 'latent.space/feed', { url: 'https://www.latent.space/feed' }, '', 20),
+];
+/** 有限预算：出厂预算是 -1（不限），测闸门的用例按这组值测 */
+export const LIMITED_BUDGET = { monthly_cap_usd: 45, competitor_stop_usd: 40, glasser_daily_usd: 1, marketing_ugc_monthly_usd: 30, marketing_ugc_daily_usd: 1, opportunities_monthly_usd: 3, opportunities_daily_usd: 0.1 };
+/** 把固定信源加进策略；budget 为真时预算改成 LIMITED_BUDGET */
+export async function seedFixtures(strategy: StrategyService, budget = true): Promise<void> {
+  const cur = await strategy.get();
+  await strategy.setMany({ sources: [...cur.sources, ...FIXTURE_SOURCES], ...(budget ? { budget: { ...cur.budget, ...LIMITED_BUDGET } } : {}) }, 'test', '测试用固定信源');
+}
 
 export function setTestEnv(dbName: string, extra: Record<string, string> = {}) {
   Object.assign(process.env, {

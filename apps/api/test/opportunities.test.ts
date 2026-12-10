@@ -11,7 +11,7 @@ import { OppService } from '../src/opportunities/opp.service';
 import { OppStore } from '../src/opportunities/opp.store';
 import { oppPrefilter, parseOppPosts, scrubContacts } from '../src/opportunities/parse';
 import { PurseService } from '../src/sources/purse.service';
-import { DEFAULT_BUDGET, OPP_SEED_BATCH, OPP_SOURCES, SEED_BATCHES } from '../src/strategy/defaults';
+import { DEFAULT_BUDGET, OPP_SOURCES, SEED_BATCHES } from '../src/strategy/defaults';
 import { StrategyService, proposalDataset, sourceKey, validateSource } from '../src/strategy/strategy.service';
 import { describeSchedules, type Schedule } from '../src/tasks/scheduler.service';
 import { TaskContext } from '../src/tasks/task-context';
@@ -74,8 +74,7 @@ describe('纯规则与解析', () => {
 
 describe('出厂名单与源校验', () => {
   test('机会帖出厂名单：7 个版块、都能通过校验；竞品社区不在里面；非美国版块默认只读', () => {
-    const b = SEED_BATCHES.find((x) => x.id === OPP_SEED_BATCH)!;
-    expect(b.sources).toBe(OPP_SOURCES);
+    expect(SEED_BATCHES.some((b) => b.sources.some((s) => s.dataset === 'opportunities'))).toBe(false);   // Wizstar 出厂批次不再带机会帖
     expect(OPP_SOURCES.map((s) => s.params.subreddit)).toEqual(['nocode', 'vibecoding', 'smallbusiness', 'squarespace', 'smallbusinessuk', 'AusSmallBusiness', 'smallbusinesscanada']);
     for (const s of OPP_SOURCES) expect([s.id, validateSource(s)]).toEqual([s.id, null]);
     expect(OPP_SOURCES.some((s) => /lovable|replit|bolt/i.test(s.params.subreddit))).toBe(false);
@@ -83,7 +82,7 @@ describe('出厂名单与源校验', () => {
     expect(OPP_SOURCES.find((s) => s.params.subreddit === 'smallbusiness')!.params.reply_policy).toBe('advice_only');
     expect(OPP_SOURCES.find((s) => s.params.subreddit === 'squarespace')!.params.must).toMatch(/embed/);
     expect(new Set(OPP_SOURCES.map(sourceKey)).size).toBe(OPP_SOURCES.length);
-    expect(DEFAULT_BUDGET).toMatchObject({ opportunities_daily_usd: 0.1, opportunities_monthly_usd: 3 });
+    expect(DEFAULT_BUDGET).toMatchObject({ opportunities_daily_usd: -1, opportunities_monthly_usd: -1 });
   });
   test('opp_search 只能放在机会帖数据集，版块、短语、版规口径都要写', () => {
     const base = OPP_SOURCES[0];

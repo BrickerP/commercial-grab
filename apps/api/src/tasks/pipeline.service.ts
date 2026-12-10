@@ -8,8 +8,9 @@
 // opp*：社区机会帖数据集（opportunities），每天两轮采集 + 判定，见 docs/design/features/opportunities.md。
 import { PROMPT_VERSION, UGC_PLATFORMS, type UgcPlatform } from '@medo-radar/shared';
 import { Injectable, Logger } from '@nestjs/common';
-import type { Source } from '@medo-radar/shared';
+import type { Source, SourceSchedule } from '@medo-radar/shared';
 import { FreeSourcesService } from '../collectors/free-sources.service';
+import { MonidCollectService } from '../collectors/monid.service';
 import { RedditService } from '../collectors/reddit.service';
 import { XService } from '../collectors/x.service';
 import { DigestService } from '../digest/digest.service';
@@ -33,7 +34,12 @@ export class PipelineService {
   private readonly log = new Logger('pipeline');
   constructor(private readonly tasks: TasksService, private readonly strategy: StrategyService, private readonly x: XService, private readonly free: FreeSourcesService, private readonly reddit: RedditService,
     private readonly labeling: LabelingService, private readonly topics: TopicsService, private readonly digest: DigestService, private readonly review: ReviewService, private readonly llm: LlmService, private readonly store: StoreService, private readonly sourceState: SourceStateService, private readonly weekly: WeeklyService,
-    private readonly ugcCollect: UgcCollectService, private readonly ugcCurate: UgcCurateService, private readonly opp: OppService) {}
+    private readonly ugcCollect: UgcCollectService, private readonly ugcCurate: UgcCurateService, private readonly opp: OppService, private readonly monid: MonidCollectService) {}
+
+  /** 有采集的数据集（产品情报与线索）的启用信源；schedule 只取每天 1 次或每天 4 轮的 */
+  private async collectable(schedule?: SourceSchedule): Promise<Source[]> {
+    return [...(await this.strategy.sources('product_intel', true, schedule)), ...(await this.strategy.sources('leads', true, schedule))];
+  }
 
   private async step<T>(kind: string, trigger: string, input: unknown, fn: () => Promise<T>): Promise<T | { error: string }> {
     try { return (await this.tasks.run(kind, trigger, input, fn)).output; } catch (e) { this.log.warn(`${kind} 失败: ${(e as Error).message}`); return { error: String((e as Error).message).slice(0, 300) }; }
@@ -51,6 +57,7 @@ export class PipelineService {
     if (has('hn_query')) res.hn = await safe(() => this.free.runHn(sources));
     if (has('producthunt')) res.producthunt = await safe(() => this.free.runProductHunt(sources.find((s) => s.type === 'producthunt')));
     if (has('changelog') || has('feed')) res.pages = await safe(() => this.free.runPages(sources));
+    if (has('monid')) res.monid = await safe(() => this.monid.runSources(sources, undefined, { quota: plan.quota }));
     return res;
   }
 
@@ -82,7 +89,7 @@ export class PipelineService {
   }
 
   async redditRun(comments: boolean, trigger = 'schedule'): Promise<Record<string, unknown>> {
-    return { collect: await this.step('collect_reddit', trigger, { comments }, async () => this.collectReddit(await this.strategy.sources('product_intel'), comments)) };
+    return { collect: await this.step('collect_reddit', trigger, { comments }, async () => this.collectReddit(await this.collectable(), comments)) };
   }
 
   async hourly(trigger = 'schedule'): Promise<Record<string, unknown>> {
@@ -90,7 +97,7 @@ export class PipelineService {
     await this.syncLlmPrice();
     await this.seedOnce();   // 启动时没补成（库抖了一下）就在这里再试：打标要用上补齐后的名单；补过了只多读一次状态
     out.collect = await this.step('collect_hourly', trigger, {}, async () => {
-      const sources = await this.strategy.sources('product_intel', true, 'hourly');
+      const sources = await this.collectable('community');
       return this.collectSources(sources);
     });
     out.label = await this.step('label', trigger, {}, () => this.labeling.labelPending());
@@ -103,7 +110,7 @@ export class PipelineService {
     await this.syncLlmPrice();
     await this.seedOnce();   // 启动时没补成（库抖了一下）就在这里再试：打标要用上补齐后的名单；补过了只多读一次状态
     out.collect = await this.step('collect_daily', trigger, {}, async () => {
-      const sources = await this.strategy.sources('product_intel', true, 'daily');
+      const sources = await this.collectable('daily');
       return this.collectSources(sources);
     });
     out.label = await this.step('label', trigger, {}, () => this.labeling.labelPending());
@@ -198,14 +205,14 @@ export class PipelineService {
     await this.seedOnce();   // 启动时没补成（库抖了一下）就在这里再试：打标要用上补齐后的名单；补过了只多读一次状态
     const run = <T>(fn: () => Promise<T>) => this.tasks.run(kind, trigger, params, fn, opts);
     switch (kind) {
-      case 'collect_hourly': return run(async () => this.collectSources(await this.strategy.sources('product_intel', true, 'hourly')));
+      case 'collect_hourly': return run(async () => this.collectSources(await this.collectable('community')));
       case 'collect_daily': return run(async () => {
-        const all = await this.strategy.sources('product_intel', true, 'daily');
+        const all = await this.collectable('daily');
         const sources = params.source_id ? all.filter((s) => s.id === params.source_id) : params.type ? all.filter((s) => s.type === params.type) : all;
         return this.collectSources(sources, { force: Boolean(params.source_id || params.type || params.force) });
       });
       case 'collect_reddit': return run(async () => {
-        const all = await this.strategy.sources('product_intel');
+        const all = await this.collectable();
         return this.collectReddit(params.source_id ? all.filter((s) => s.id === params.source_id) : all, Boolean(params.comments ?? true), { force: Boolean(params.source_id || params.force) });
       });
       case 'label': return run(() => (params.missed ? this.labeling.relabelMissed(params.days ? Number(params.days) : undefined) : this.labeling.labelPending(params.max_batches ? Number(params.max_batches) : undefined)));   // missed：把近几天模型漏判的补判一遍
@@ -270,6 +277,11 @@ export class PipelineService {
     if (s.type === 'ugc_ads') throw new Error('竞品广告源不支持试抓：保存后手动运行 ugc_collect 看结果');
     if (s.type === 'x_search' || s.type === 'x_account' || s.type === 'reddit_subreddit' || s.type === 'reddit_keyword') {
       const [items, charge] = s.type.startsWith('x_') ? await this.x.sample(s, cap) : await this.reddit.sample(s, cap);
+      await this.store.recordUsage({ provider: 'glasser', source: 'sample', brand: s.product, records: items.length, newRecords: 0, runId: `sample-${Date.now().toString(36)}`, costUsd: charge, dataset: s.dataset });
+      return items;
+    }
+    if (s.type === 'monid') {
+      const [items, charge] = await this.monid.sample(s, cap);
       await this.store.recordUsage({ provider: 'glasser', source: 'sample', brand: s.product, records: items.length, newRecords: 0, runId: `sample-${Date.now().toString(36)}`, costUsd: charge, dataset: s.dataset });
       return items;
     }

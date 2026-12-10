@@ -2,14 +2,15 @@
 // 提案（proposals）：复盘 Agent 或人提出的改动，批准时通过 applyChanges 落成新版本。
 // Agent 只能自己批准 autoApplyRule 认下的几类低风险改动（见 review.service），其余一律等人批。
 import { Inject, Injectable } from '@nestjs/common';
-import { DATASET_IDS, REPLY_POLICIES, isDatasetId, isReplyPolicy, oppQueries, TRACKS, TRACK_LABEL, PROMPT_FILES, UGC_CREATOR_PLATFORMS, UGC_PLATFORMS, isUgcPlatform, PROMPT_NAMES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type DatasetId, type Change, type Product, type Proposal, type Source, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
+import { DATASET_IDS, REPLY_POLICIES, isDatasetId, isReplyPolicy, oppQueries, TRACKS, TRACK_LABEL, PROMPT_FILES, UGC_CREATOR_PLATFORMS, UGC_PLATFORMS, isUgcPlatform, PROMPT_NAMES, SOURCE_SCHEDULES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type DatasetId, type Change, type Product, type Proposal, type Source, type SourceSchedule, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc, newRunId } from '../common/util';
 import { APP_CONFIG, type AppConfig } from '../config/config';
-import { DEFAULT_BUDGET, DEFAULT_PRODUCTS, DEFAULT_SOURCES, LEGACY_PRODUCTS, TRACK_SEED, V4_SOURCES } from './defaults';
+import { DEFAULT_BUDGET, DEFAULT_PRODUCTS, DEFAULT_SOURCES, LEGACY_PRODUCTS, TRACK_SEED, WIZSTAR_SOURCES } from './defaults';
+import { validateMonidSource } from '../collectors/monid';
 
 export { PROMPT_FILES };
 
@@ -22,10 +23,10 @@ export const SourceSchema = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,60}$/), type: z.enum(SOURCE_TYPES), name: z.string().min(1).max(120), enabled: z.boolean().default(true),
   dataset: z.enum(DATASET_IDS).default('product_intel'),
   params: z.record(z.string(), z.string()).default({}), product: z.string().max(40).default(''), cap: z.number().int().min(0).max(1000).default(0),
-  schedule: z.enum(['hourly', 'daily']).default('daily'), note: z.string().max(500).default(''), added_by: z.string().max(64).default(''), added_at: z.string().max(32).default(''),
+  schedule: z.enum(SOURCE_SCHEDULES).default('daily'), track: z.string().max(40).default(''), language: z.string().max(16).default(''), note: z.string().max(500).default(''), added_by: z.string().max(64).default(''), added_at: z.string().max(32).default(''),
 });
 const REQUIRED_PARAM: Record<string, string | null> = { x_search: 'query', x_account: 'handle', reddit_subreddit: 'subreddit', reddit_keyword: 'keyword', hn_query: 'query', feed: 'url', changelog: 'url', producthunt: null,
-  ugc_search: 'query', ugc_creator: 'handle', ugc_ads: 'network', opp_search: 'subreddit' };
+  ugc_search: 'query', ugc_creator: 'handle', ugc_ads: 'network', opp_search: 'subreddit', monid: 'endpoint' };
 const UGC_TYPES = new Set(['ugc_search', 'ugc_creator', 'ugc_ads']);
 /**
  * 赛道是后加的字段：存量策略的快照里没有（只有更早的 tier：竞品 / 相邻 / 参考），按出厂值补上；
@@ -87,6 +88,8 @@ export function validateSource(s: Source): string | null {
     if (!oppQueries(s.params.queries).length) return 'opp_search 需要参数 queries（搜索短语，| 分隔）';
     if (!isReplyPolicy(s.params.reply_policy)) return `reply_policy 只能是 ${REPLY_POLICIES.join(' / ')}`;
   }
+  // Monid 端点：白名单、禁用个人联系方式类端点、按条计费必须设 cap（见 collectors/monid.ts）
+  if (s.type === 'monid') return validateMonidSource(s);
   return null;
 }
 
@@ -119,7 +122,7 @@ export class StrategyService {
   }
   async products(enabledOnly = true): Promise<Product[]> { const p = (await this.get()).products; return enabledOnly ? p.filter((x) => x.enabled) : p; }
   /** 某个数据集的信息源。必须指明数据集：各数据集的源由各自的流水线采集，混在一起会把营销的源抓进产品情报的表。 */
-  async sources(dataset: DatasetId, enabledOnly = true, schedule?: 'hourly' | 'daily'): Promise<Source[]> {
+  async sources(dataset: DatasetId, enabledOnly = true, schedule?: SourceSchedule): Promise<Source[]> {
     let s = (await this.get()).sources.filter((x) => x.dataset === dataset);
     if (enabledOnly) s = s.filter((x) => x.enabled);
     if (schedule) s = s.filter((x) => (x.schedule || 'daily') === schedule);
@@ -249,7 +252,7 @@ export class StrategyService {
    * 只补这一批新增的：更早的出厂项线上没有，就是人删掉的，不加回来。
    * 产品按 slug 对齐；信息源按「类型 + 规范化后的关键参数」对齐（见 sourceKey），线上已经有的（哪怕 id 不同、被人停用了）不会重复加，也不会被重新启用。
    */
-  async seedDefaults(by: string, list: Source[] = V4_SOURCES, withProducts = true): Promise<{ version: number | null; products: string[]; sources: string[] }> {
+  async seedDefaults(by: string, list: Source[] = WIZSTAR_SOURCES, withProducts = true): Promise<{ version: number | null; products: string[]; sources: string[] }> {
     const cur = await this.get();
     const haveP = new Set(cur.products.map((p) => p.name));
     const haveS = new Set(cur.sources.map(sourceKey)), haveId = new Set(cur.sources.map((s) => s.id));

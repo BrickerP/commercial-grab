@@ -8,6 +8,7 @@ import { AnalyticsService } from '../analytics/analytics.service';
 import { fromRedditComment, fromRedditPost, redditCommentsFrom, redditPostsFrom } from '../mentions/normalize';
 import { StoreService } from '../mentions/store.service';
 import type { Mention } from '../mentions/types';
+import { isUnlimited } from '../sources/source-rules';
 import { StrategyService } from '../strategy/strategy.service';
 import { ChainError, GlasserService, runChain, unwrap, type GlasserApi, type Step } from './glasser';
 
@@ -17,10 +18,14 @@ export const POST_MAX_AGE_DAYS = 3;
 export const POSTS_NEW_PER_RUN = 30;
 /** 帖子至少有这么多评论才去抓评论 */
 export const COMMENTS_MIN = 3;
+/** 回灌时一个源最多收几条 */
+export const BACKFILL_POSTS_CAP = 100;
 
 const sub = (s: string) => s.replace(/^\/?r\//, '').replace(/\/$/, '');
 
-export function postSteps(s: Source): Step[] {
+/** 关键词搜索的时间范围：平时一周；回灌按天数放大 */
+export const searchTimeframe = (days = 7) => (days <= 1 ? 'day' : days <= 7 ? 'week' : days <= 31 ? 'month' : 'year');
+export function postSteps(s: Source, timeframe = 'week'): Step[] {
   if (s.type === 'reddit_subreddit') {
     const subreddit = sub(s.params.subreddit);
     return [
@@ -30,8 +35,8 @@ export function postSteps(s: Source): Step[] {
   }
   const query = `"${String(s.params.keyword).replace(/"/g, '')}"`;
   return [
-    { provider: 'anyapi', endpoint: '/reddit.search', input: { query, sort: 'new', timeframe: 'week' } },
-    { provider: 'scrapecreators', endpoint: '/reddit/search', input: { query, sort: 'new', timeframe: 'week', trim: true } },
+    { provider: 'anyapi', endpoint: '/reddit.search', input: { query, sort: 'new', timeframe } },
+    { provider: 'scrapecreators', endpoint: '/reddit/search', input: { query, sort: 'new', timeframe, trim: true } },
   ];
 }
 export function commentSteps(url: string): Step[] {
@@ -52,12 +57,15 @@ export class RedditService {
     const spent = await this.store.monthSpend({ dataset: 'product_intel' });
     const cap = Number(b[DATASET_MONTHLY_BUDGET_KEY.product_intel] || 0);
     const dayCap = Number(b[DATASET_DAILY_BUDGET_KEY.product_intel] || 0);
-    const stop = spent >= Number(b.competitor_stop_usd) || (cap > 0 && spent >= cap);
+    const stop = (!isUnlimited(b.competitor_stop_usd) && spent >= Number(b.competitor_stop_usd)) || (cap > 0 && spent >= cap);
     return { stop, dayCap, daySpent: dayCap > 0 ? await this.store.daySpend('glasser', 'product_intel', own) : 0, own };
   }
 
-  /** 社区最新帖与关键词搜索：每个源一次请求，只收近 POST_MAX_AGE_DAYS 天、库里还没有的，最多 cap 条。 */
-  async runPosts(sources: Source[], api: GlasserApi = this.glasser.client(), now = new Date()): Promise<Record<string, unknown>> {
+  /**
+   * 社区最新帖与关键词搜索：每个源一次请求，只收近 POST_MAX_AGE_DAYS 天、库里还没有的，最多 cap 条。
+   * backfillDays：回灌，收这么多天内的帖子（关键词搜索的时间范围跟着放大），每个源最多 BACKFILL_POSTS_CAP 条。社区最新帖一次最多 50 条，回不了更早。
+   */
+  async runPosts(sources: Source[], api: GlasserApi = this.glasser.client(), now = new Date(), backfillDays?: number): Promise<Record<string, unknown>> {
     const run = newRunId('rdr');
     const res: Record<string, any> = { run, sources: {} };
     const g = await this.budgetStop();
@@ -67,12 +75,12 @@ export class RedditService {
       if (!isOwn && g.dayCap > 0 && g.daySpent >= g.dayCap) { res.sources[s.id] = 'skipped: daily budget'; continue; }
       const keyword = s.type === 'reddit_subreddit' ? `r/${sub(s.params.subreddit)}` : s.params.keyword;
       try {
-        const r = await runChain(api, postSteps(s));
+        const r = await runChain(api, postSteps(s, searchTimeframe(backfillDays)));
         const posts = redditPostsFrom(r.step.provider === 'anyapi' ? unwrap(r.run.output) : ((r.run.output ?? {}) as Record<string, any>));
-        const cutoff = now.getTime() - POST_MAX_AGE_DAYS * 86400_000;
+        const cutoff = now.getTime() - (backfillDays ?? POST_MAX_AGE_DAYS) * 86400_000;
         const recent = posts.filter((p) => !p.createdAt || p.createdAt.getTime() >= cutoff).map((p) => fromRedditPost(p, s.product, keyword, run, s.id));
         const have = await this.store.existingKeys('reddit', recent.map((m) => m.external_id));
-        const fresh = recent.filter((m) => !have.has(m.external_id)).sort((a, b) => b.published_at.getTime() - a.published_at.getTime()).slice(0, s.cap || POSTS_NEW_PER_RUN);
+        const fresh = recent.filter((m) => !have.has(m.external_id)).sort((a, b) => b.published_at.getTime() - a.published_at.getTime()).slice(0, backfillDays ? Math.max(s.cap, BACKFILL_POSTS_CAP) : s.cap || POSTS_NEW_PER_RUN);
         const [, nw] = await this.store.upsertMentions(fresh);
         await this.store.recordUsage({ provider: 'glasser', source: 'reddit_posts', brand: s.product, records: posts.length, newRecords: nw, runId: `${run}:${s.id}`, costUsd: r.charge, sourceId: s.id, dataset: s.dataset });
         if (!isOwn) g.daySpent += r.charge;
