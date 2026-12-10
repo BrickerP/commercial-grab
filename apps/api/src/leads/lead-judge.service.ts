@@ -86,9 +86,14 @@ export class LeadJudgeService {
     res.candidates = rows.length;
     if (rows.length) {
       const ctx = await this.context();
-      for (let i = 0; i < rows.length; i += MENTION_BATCH) {
-        const r = await this.judgeMentions(rows.slice(i, i + MENTION_BATCH), ctx);
-        res.judged += r.judged; res.enriched = (res.enriched ?? 0) + r.enriched; res.rechecked += r.rechecked; res.cost += r.cost;
+      // 串行批次走 2 并发（LlmService 内部由 fast=4 / heavy=2 信号量限流，避免重复建档由最后的 mergeDuplicates 兜底）
+      const batches: Row[][] = [];
+      for (let i = 0; i < rows.length; i += MENTION_BATCH) batches.push(rows.slice(i, i + MENTION_BATCH));
+      for (let i = 0; i < batches.length; i += 2) {
+        const part = await Promise.all(batches.slice(i, i + 2).map((b) => this.judgeMentions(b, ctx)));
+        for (const r of part) {
+          res.judged += r.judged; res.enriched = (res.enriched ?? 0) + r.enriched; res.rechecked += r.rechecked; res.cost += r.cost;
+        }
       }
     }
     res.merged = await this.mergeDuplicates();
@@ -100,32 +105,41 @@ export class LeadJudgeService {
   async enrichPending(limit = ENRICH_DEFAULT_CAP): Promise<{ checked: number; enriched: number; rechecked: number; cost: number }> {
     if (!this.enricher) return { checked: 0, enriched: 0, rechecked: 0, cost: 0 };
     const ctx = await this.context();
-    const active = [...ctx.leads.values()].filter((l) => (l.domain || l.profile_urls.length) && (l.user_type === 'b2b' || l.intent === '高'));
+    const active = [...ctx.leads.values()].filter((l) => (l.domain || l.profile_urls.length || (l.name && l.name.trim().length >= 2)) && (l.user_type === 'b2b' || l.intent === '高'));
     const evMap = await this.store.eventsFor(active.map((l) => l.lead_id));
     let checked = 0, enriched = 0, rechecked = 0, cost = 0;
     const api = (() => { try { return this.glasser?.client(); } catch { return undefined; } })();
-    for (const lead of active) {
-      if (checked >= limit) break;
+    // 并发补资料（每次 4 个档案并行查网站/Monid 与重判，LLM 调用受全局 fast=4/heavy=2 信号量限流）
+    const todo = active.slice(0, limit * 2);
+    const runOne = async (lead: Lead) => {
       const w = await this.loadWork(lead);
       const events = evMap.get(lead.lead_id) ?? [];
-      const r = await this.enricher.enrichLead({ lead: w.lead, existingEvidence: [...w.evidence.values()], events, api });
-      if (r.skipped_cooldown || !r.steps_attempted.length) continue;
-      checked++;
-      cost += r.charge_usd;
-      if (!r.evidence_added.length && !r.contacts_found.length) continue;
+      const r = await this.enricher!.enrichLead({ lead: w.lead, existingEvidence: [...w.evidence.values()], events, api });
+      if (r.skipped_cooldown || !r.steps_attempted.length) return { checked: 0, enriched: 0, rechecked: 0, cost: 0 };
+      let c = r.charge_usd, rc = 0;
+      if (r.discovered_domain && !w.lead.domain) w.lead.domain = r.discovered_domain;
+      if (r.discovered_profile_urls.length) w.lead.profile_urls = uniq([...w.lead.profile_urls, ...r.discovered_profile_urls]);
+      if (!r.evidence_added.length && !r.contacts_found.length && !r.discovered_domain && !r.discovered_profile_urls.length) {
+        await this.store.addEvents([{ lead_id: w.lead.lead_id, action: 'enrich', from_status: w.lead.status, to_status: w.lead.status, invalid_reason: '', note: `补查 ${r.steps_attempted.join('、')}（无新增）`, actor: 'system' }]);
+        return { checked: 1, enriched: 0, rechecked: 0, cost: c };
+      }
       for (const e of r.evidence_added) { w.evidence.set(e.url_hash, e); w.dirty.add(e.url_hash); }
       if (r.contacts_found.length) {
-        const existing = new Set(w.lead.business_contacts.map((c) => c.value.toLowerCase()));
-        w.lead.business_contacts = [...w.lead.business_contacts, ...r.contacts_found.filter((c) => !existing.has(c.value.toLowerCase()))];
+        const existing = new Set(w.lead.business_contacts.map((x) => x.value.toLowerCase()));
+        w.lead.business_contacts = [...w.lead.business_contacts, ...r.contacts_found.filter((x) => !existing.has(x.value.toLowerCase()))];
       }
       await this.store.addEvents([{ lead_id: w.lead.lead_id, action: 'enrich', from_status: w.lead.status, to_status: w.lead.status, invalid_reason: '', note: `补查 ${r.steps_attempted.join('、')}（+${r.evidence_added.length} 证据）`, actor: 'system' }]);
-      cost += await this.judgeLeads([w], ctx, 'fast');
+      c += await this.judgeLeads([w], ctx, 'fast');
       if (needsDraft(w.lead)) {
-        cost += await this.judgeLeads([w], ctx, 'heavy');
-        if (w.lead.judged_by.startsWith('heavy:')) rechecked++;
+        c += await this.judgeLeads([w], ctx, 'heavy');
+        if (w.lead.judged_by.startsWith('heavy:')) rc++;
       }
       await this.persist([w]);
-      enriched++;
+      return { checked: 1, enriched: 1, rechecked: rc, cost: c };
+    };
+    for (let i = 0; i < todo.length && checked < limit; i += 4) {
+      const part = await Promise.all(todo.slice(i, i + 4).map(runOne));
+      for (const x of part) { checked += x.checked; enriched += x.enriched; rechecked += x.rechecked; cost += x.cost; }
     }
     return { checked, enriched, rechecked, cost: Math.round(cost * 1e5) / 1e5 };
   }
@@ -236,11 +250,13 @@ export class LeadJudgeService {
       const api = (() => { try { return this.glasser?.client(); } catch { return undefined; } })();
       const evMap = await this.store.eventsFor(list.map((w) => w.lead.lead_id));
       for (const w of list) {
-        if (!w.lead.domain && !w.lead.profile_urls.length) continue;
+        if (!w.lead.domain && !w.lead.profile_urls.length && !(w.lead.name && w.lead.name.trim().length >= 2 && (w.lead.user_type === 'b2b' || w.lead.intent === '高'))) continue;
         const r = await this.enricher.enrichLead({ lead: w.lead, existingEvidence: [...w.evidence.values()], events: evMap.get(w.lead.lead_id) ?? [], api });
         if (r.skipped_cooldown || !r.steps_attempted.length) continue;
         cost += r.charge_usd;
-        if (r.evidence_added.length || r.contacts_found.length) {
+        if (r.discovered_domain && !w.lead.domain) w.lead.domain = r.discovered_domain;
+        if (r.discovered_profile_urls.length) w.lead.profile_urls = uniq([...w.lead.profile_urls, ...r.discovered_profile_urls]);
+        if (r.evidence_added.length || r.contacts_found.length || r.discovered_domain || r.discovered_profile_urls.length) {
           for (const e of r.evidence_added) { w.evidence.set(e.url_hash, e); w.dirty.add(e.url_hash); }
           if (r.contacts_found.length) {
             const have = new Set(w.lead.business_contacts.map((c) => c.value.toLowerCase()));

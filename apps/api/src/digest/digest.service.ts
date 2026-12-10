@@ -128,7 +128,7 @@ export class DigestService {
     if (total) {
       const system = await this.strategy.prompt('digest');
       const user = JSON.stringify(input);
-      let r = await this.llm.object(BriefSchema, system, user, { maxOutputTokens: 32000, task: 'digest', thinking: EFFORT_MID });
+      let r = await this.llm.object(BriefSchema, system, user, { maxOutputTokens: 48000, task: 'digest', thinking: EFFORT_MID });
       // 思考吃光输出额度时正文会被截断：关掉思考再来一次
       if (!r.value.markdown.trim()) r = await this.llm.object(BriefSchema, system, user, { maxOutputTokens: 32000, task: 'digest', thinking: 'off' });
       raw = r.value; judged = r.usage.model;

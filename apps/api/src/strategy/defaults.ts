@@ -365,7 +365,7 @@ export const DEFAULT_BUDGET: Budget = {
   llm_fast_in_per_1m: 0.15, llm_fast_out_per_1m: 0.6, llm_fast_cache_in_per_1m: 0.003,
   llm_heavy_in_per_1m: 2, llm_heavy_out_per_1m: 12, llm_heavy_cache_in_per_1m: 0.2, llm_fast_concurrency: 4, llm_heavy_concurrency: 2,
   // 打标一次一批、每批 10 条、批与批之间停 2 秒：积压多时并发高会变慢；一批太多条输出会被截断
-  reddit_comment_posts_per_day: 20, label_batch: 10, label_max_batches_per_run: 160, label_concurrency: 1, label_gap_ms: 2000,
+  reddit_comment_posts_per_day: 20, label_batch: 10, label_max_batches_per_run: 240, label_concurrency: 4, label_gap_ms: 300,
 };
 
 /**

@@ -83,4 +83,17 @@ describe('lead-enrich', () => {
     expect(res.charge_usd).toBeCloseTo(0.01015, 5);
     expect(res.errors).toEqual([]);
   });
+
+  test('planEnrichSteps schedules company_search when B2B lead has name but no domain/profile_urls', () => {
+    const lead = {
+      ...blankLead('ld_2', '2026-12-10 00:00:00'),
+      kind: 'company' as const,
+      user_type: 'b2b' as const,
+      name: 'ORRO HOME Philippines',
+      country: 'PH',
+      intent: '高' as const,
+    };
+    const steps = planEnrichSteps(lead, new Set());
+    expect(steps.map((s) => s.step)).toEqual(['company_search']);
+  });
 });

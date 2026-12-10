@@ -94,7 +94,9 @@ export class IntelJobsService {
     let cost = 0, written = 0, newcomers = 0;
     const dropped: Record<string, number> = {};
 
-    for (const [track, items] of byTrack) {
+    // 各赛道并行跑卡片生成（受 LlmService 重活档 heavy=2 并发信号量限流，不再逐赛道干等）
+    const trackEntries = [...byTrack.entries()];
+    await Promise.all(trackEntries.map(async ([track, items]) => {
       const topicIds = new Set(items.map((r) => String(r.topic_id || '')).filter(Boolean));
       const brands = new Set(items.map((r) => String(r.brand || '')).filter(Boolean));
       const topics = allTopics.filter((t) => topicIds.has(t.topic_id) || t.products.some((p) => brands.has(p))).slice(0, 40)
@@ -139,7 +141,7 @@ export class IntelJobsService {
         existing.push(card);
       }
       if (out.length) written += await this.intel.writeCards(out.map((c) => ({ ...c, created_at: chTime(c.created_at), updated_at: now }) as unknown as IntelCard));
-    }
+    }));
     return { cards: written, newcomers, cost: Math.round(cost * 1e5) / 1e5, ...(Object.keys(dropped).length ? { dropped } : {}) };
   }
 
@@ -177,9 +179,11 @@ export class IntelJobsService {
 
     const byTrack = new Map<string, IntelCard[]>();
     for (const c of cards) byTrack.set(c.track, [...(byTrack.get(c.track) ?? []), c]);
+    const suggestJobs: { track: string; batch: IntelCard[] }[] = [];
     for (const [track, list] of byTrack) {
-      for (let i = 0; i < list.length; i += SUGGEST_CARDS_PER_CALL) {
-        const batch = list.slice(i, i + SUGGEST_CARDS_PER_CALL);
+      for (let i = 0; i < list.length; i += SUGGEST_CARDS_PER_CALL) suggestJobs.push({ track, batch: list.slice(i, i + SUGGEST_CARDS_PER_CALL) });
+    }
+    await Promise.all(suggestJobs.map(async ({ track, batch }) => {
         const input = {
           track,
           cards: batch.map((c) => ({ card_id: c.card_id, kind: c.kind, product: c.product, title: c.title, status: c.status, fields: c.fields, capability_ids: c.capability_ids,
@@ -206,8 +210,7 @@ export class IntelJobsService {
           out.push(row);
         }
         if (out.length) written += await this.intel.writeSuggestions(out.map((x) => ({ ...x, created_at: chTime(x.created_at), updated_at: now }) as unknown as Suggestion));
-      }
-    }
+    }));
     await this.store.setState(STATE_SCOPE, 'suggest_cursor', started.toISOString());
     return { suggestions: written, cost: Math.round(cost * 1e5) / 1e5, ...(Object.keys(dropped).length ? { dropped } : {}) };
   }
