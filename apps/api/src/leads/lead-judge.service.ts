@@ -92,21 +92,23 @@ export class LeadJudgeService {
     return res;
   }
 
-  /** 候选内容：近 days 天打过标、相关、还没用当前提示词版本判过 */
+  /** 候选内容：线索信源（招聘、LinkedIn 帖子、主页、名录等）抓到的全部内容（不要求产品情报打标判 relevant=1，避免招真人主播被当作无关过滤），加上产品情报里打标相关且命中线索信号的内容。 */
   async candidates(days: number, limit: number): Promise<Row[]> {
     const leadSources = (await this.strategy.sources('leads', false)).map((s) => `'${esc(s.id)}'`);
     const signals = LEAD_SIGNAL_TYPES.map((s) => `'${esc(s)}'`).join(',');
     const d = this.store.d;
+    const isLeadSrc = leadSources.length ? `m.source_id IN (${leadSources.join(',')})` : '0';
     return this.store.db.query(`
       SELECT m.platform AS platform, m.external_id AS external_id, m.url AS url, m.author AS author, m.title AS title, m.text AS text, m.lang AS lang, m.community AS community,
-             m.source_id AS source_id, m.published_at AS published_at, v.signal_type AS signal_type, v.summary_zh AS summary_zh, v.source_role AS source_role
-      FROM ${d}.mentions AS m
-      INNER JOIN ${this.analytics.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
-      WHERE v.relevant = 1 AND v.judged_at >= now() - INTERVAL ${Math.max(1, Math.trunc(days))} DAY
-        AND (${leadSources.length ? `m.source_id IN (${leadSources.join(',')}) OR ` : ''}v.signal_type IN (${signals}))
+             m.source_id AS source_id, m.published_at AS published_at, coalesce(v.signal_type, '') AS signal_type, coalesce(v.summary_zh, '') AS summary_zh, coalesce(v.source_role, '') AS source_role
+      FROM ${d}.mentions AS m FINAL
+      LEFT JOIN ${this.analytics.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
+      WHERE (
+          (${isLeadSrc} AND m.fetched_at >= now() - INTERVAL ${Math.max(1, Math.trunc(days))} DAY)
+          OR (v.relevant = 1 AND v.judged_at >= now() - INTERVAL ${Math.max(1, Math.trunc(days))} DAY AND v.signal_type IN (${signals}))
+        )
         AND concat(m.platform, ':', m.external_id) NOT IN ${this.store.judgedKeysSql(this.promptVersion)}
-      ORDER BY m.published_at DESC
-      LIMIT 1 BY m.platform, m.external_id
+      ORDER BY (${isLeadSrc}) DESC, m.published_at DESC
       LIMIT ${Math.max(1, Math.trunc(limit))}`);
   }
 
