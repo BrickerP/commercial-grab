@@ -16,7 +16,6 @@ import { DigestService } from './digest/digest.service';
 import { EvalService } from './evals/eval.service';
 import { FeedbackService } from './feedback/feedback.service';
 import { AdminController } from './http/admin.controller';
-import { AdminSessionGuard } from './http/guards';
 import { PublicController } from './http/public.controller';
 import { SessionService } from './http/session.service';
 import { SpaController } from './http/spa.controller';
@@ -52,7 +51,7 @@ import { TopicsService } from './topics/topics.service';
 import { WeeklyService } from './weekly/weekly.service';
 
 export const CORE_PROVIDERS = [TaskContext, StrategyService, StoreService, AnalyticsService, LlmService, LabelingService, TopicsService, DigestService, ReviewService,
-  GlasserService, XService, FreeSourcesService, RedditService, SourceStateService, TasksService, PipelineService, SessionService, AdminSessionGuard, FeedbackService, EvalService, WeeklyService,
+  GlasserService, XService, FreeSourcesService, RedditService, SourceStateService, TasksService, PipelineService, SessionService, FeedbackService, EvalService, WeeklyService,
   ApiKeysService, RequestLogService, V1Service, SqlService, DatasetOverviewService, PurseService, UgcStore, UgcCollectService, UgcCurateService, UgcQueryService,
   OppStore, OppService, OppQueryService, MemberGuard, ...LEADS_PROVIDERS, ...INTEL_PROVIDERS, ...AUTH_PROVIDERS];
 

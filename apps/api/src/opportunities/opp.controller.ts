@@ -3,6 +3,7 @@
 import { Controller, Get, NotFoundException, Param, Query, Res, UseFilters, UseGuards } from '@nestjs/common';
 import { OPP_SCENARIOS, REPLY_POLICIES } from '@medo-radar/shared';
 import type { Response } from 'express';
+import { MemberGuard } from '../http/roles';
 import { ApiAuthGuard, Dataset } from '../open-api/auth.guard';
 import * as P from '../open-api/params';
 import { ApiProblem, ProblemFilter } from '../open-api/problem';
@@ -53,6 +54,7 @@ export class V1OpportunitiesController {
 
 /** 雷达网页用：与 /v1/opportunities 同口径；ApiProblem 也是 HttpException，网页拿到的是 Nest 的普通错误 JSON。 */
 @Controller('api/opportunities')
+@UseGuards(MemberGuard)
 export class OpportunitiesController {
   constructor(private readonly q: OppQueryService) {}
 

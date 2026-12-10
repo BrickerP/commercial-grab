@@ -1,21 +1,28 @@
 // 测试基座：对着本地 Docker ClickHouse 建独立库，每个测试文件一个库名。LLM 用假实现，不出网。
 import 'reflect-metadata';
 import type { INestApplication } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
-import cookieParser from 'cookie-parser';
+import request from 'supertest';
 import type { z } from 'zod';
 import { AppModule, CoreModule } from '../src/app.module';
+import { MembersService } from '../src/auth/members.service';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import type { GlasserApi, GlasserRun } from '../src/collectors/glasser';
+import { APP_CONFIG, type AppConfig } from '../src/config/config';
 import { LlmService, type LlmApi, type LlmOpts, type LlmResult } from '../src/llm/llm.service';
+import { configureApp } from '../src/main';
 import { TaskContext } from '../src/tasks/task-context';
+
+/** setTestEnv 配的首个管理员，密码 pw；apiApp 建库后按它建号。 */
+export const ADMIN = 'admin@example.com';
 
 export function setTestEnv(dbName: string, extra: Record<string, string> = {}) {
   Object.assign(process.env, {
     NODE_ENV: 'test',
     MEDO_CH_HOST: process.env.MEDO_CH_HOST || '127.0.0.1', MEDO_CH_PORT: process.env.MEDO_CH_PORT || '18123',
     MEDO_CH_USER: process.env.MEDO_CH_USER || 'xm', MEDO_CH_PASS: process.env.MEDO_CH_PASS || 'xmpass', MEDO_CH_SECURE: '0',
-    MEDO_RADAR_DB_DATABASE: dbName, MEDO_RADAR_ADMIN_PASSWORD: 'pw', MEDO_RADAR_SESSION_SECRET: 's3', MEDO_RADAR_SCHEDULER: '0', MEDO_RADAR_AUTO_DDL: '0', MEDO_RADAR_LLM_API_KEY: 'test-key',
+    MEDO_RADAR_DB_DATABASE: dbName, MEDO_RADAR_ADMIN_USER: ADMIN, MEDO_RADAR_ADMIN_PASSWORD: 'pw', MEDO_RADAR_SESSION_SECRET: 's3', MEDO_RADAR_SCHEDULER: '0', MEDO_RADAR_AUTO_DDL: '0', MEDO_RADAR_LLM_API_KEY: 'test-key',
     ...extra,
   });
 }
@@ -53,19 +60,32 @@ export async function coreModule(dbName: string, llm?: FakeLlm) {
   return mod;
 }
 
-export async function apiApp(dbName: string, llm?: FakeLlm): Promise<INestApplication> {
-  setTestEnv(dbName);
+export async function apiApp(dbName: string, llm?: FakeLlm, env: Record<string, string> = {}): Promise<INestApplication> {
+  setTestEnv(dbName, env);
   const b = Test.createTestingModule({ imports: [AppModule] });
   if (llm) b.overrideProvider(LlmService).useValue(llm);
   const mod = await b.compile();
   if (llm) llm.ctx = mod.get(TaskContext);
-  const app = mod.createNestApplication();
-  app.use(cookieParser());
+  const app = configureApp(mod.createNestApplication<NestExpressApplication>(), mod.get<AppConfig>(APP_CONFIG));
   await app.init();
   const db = app.get(ClickHouseService);
   await db.command(`DROP DATABASE IF EXISTS ${dbName}`);
   await db.applyDdl();
+  await app.get(MembersService).ensureFirstAdmin();
   return app;
+}
+
+/** 登录拿会话 cookie（「radar_session=…」）。 */
+export async function login(app: INestApplication, user = ADMIN, password = 'pw'): Promise<string> {
+  const r = await request(app.getHttpServer()).post('/api/admin/login').send({ user, password });
+  if (r.status !== 200) throw new Error(`登录失败 ${r.status}: ${JSON.stringify(r.body)}`);
+  return String(r.headers['set-cookie'][0]).split(';')[0];
+}
+/** 管理员加一个成员并以他登录。 */
+export async function memberCookie(app: INestApplication, adminCookie: string, email: string, role: 'admin' | 'sales' | 'product', password = 'member-pass'): Promise<string> {
+  const r = await request(app.getHttpServer()).post('/api/admin/members').set('Cookie', adminCookie).send({ email, role, password });
+  if (r.status !== 200) throw new Error(`加成员失败 ${r.status}: ${JSON.stringify(r.body)}`);
+  return login(app, email, password);
 }
 
 /** 假 Glasser：按「服务商 + 端点」交给 handler 决定返回什么；handler 抛错或返回 { http } 模拟失败。 */

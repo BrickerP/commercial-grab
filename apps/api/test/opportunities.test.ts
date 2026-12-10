@@ -16,7 +16,7 @@ import { StrategyService, proposalDataset, sourceKey, validateSource } from '../
 import { describeSchedules, type Schedule } from '../src/tasks/scheduler.service';
 import { TaskContext } from '../src/tasks/task-context';
 import { TasksService } from '../src/tasks/tasks.service';
-import { FakeGlasser, FakeLlm, anyapi, apiApp } from './helpers';
+import { FakeGlasser, FakeLlm, anyapi, apiApp, login } from './helpers';
 
 const H = 3600_000;
 const unix = (d: Date) => Math.floor(d.getTime() / 1000);
@@ -233,10 +233,11 @@ describe('采集、判定与对外接口', () => {
   }, 20_000);
 
   test('网页接口与总览卡同口径', async () => {
-    const web = (await request(app.getHttpServer()).get('/api/opportunities/items?open=true')).body;
+    const cookie = await login(app);
+    const web = (await request(app.getHttpServer()).get('/api/opportunities/items?open=true').set('Cookie', cookie)).body;
     expect(ids(web)).toEqual(['os1', 'on1']);
-    expect((await request(app.getHttpServer()).get('/api/opportunities/communities')).body.data.map((c: { community: string }) => c.community).sort()).toEqual(['nocode', 'squarespace']);
-    const cards = (await request(app.getHttpServer()).get('/api/datasets')).body.items;
+    expect((await request(app.getHttpServer()).get('/api/opportunities/communities').set('Cookie', cookie)).body.data.map((c: { community: string }) => c.community).sort()).toEqual(['nocode', 'squarespace']);
+    const cards = (await request(app.getHttpServer()).get('/api/datasets').set('Cookie', cookie)).body.items;
     const card = cards.find((c: { id: string }) => c.id === 'opportunities');
     expect(card).toMatchObject({ name: '社区机会帖', useful_label: '合格' });
     // 合格且不是托帖的是 on1、on5、os1（on6 十天前、on2 不合格、on3 托帖不算）；近 7 天截至昨天，按发布时间落在窗口里的算

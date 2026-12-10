@@ -1,6 +1,6 @@
 // /v1 鉴权与限流。
 // - 带 Key（Authorization: Bearer rdr_… 或 X-API-Key）：按 Key 的权限范围与每分钟限额放行。
-// - 不带 Key：只有从办公网入口（MEDO_RADAR_OFFICE_HOSTS）进来的读请求放行，按 IP 每分钟限额；公网入口一律要 Key。
+// - 不带 Key：只有从办公网入口（MEDO_RADAR_OFFICE_HOSTS）进来的读请求放行，按 IP 每分钟限额；公网入口一律要 Key。不配办公网入口（默认）就一律要 Key。
 //   办公网入口挂在只对公司出口开放的负载均衡上（集群里另有一条同主机名、经 OAuth 门禁的公网 Ingress，目前没有 DNS 指向它）；公网入口的 Ingress 只转发 radar-api 主机名的 /v1。
 //   判断用发到应用的 Host 头，不用 X-Forwarded-Host（trust proxy 下 req.hostname 会读它）。控制器开着 use-forwarded-headers，客户端的 X-Forwarded-Host
 //   会被当成发给后端的 Host，所以公网 Ingress 用 upstream-vhost 把 Host 钉成 radar-api 主机名（deploy/kubernetes.yaml），两边缺一不可。
@@ -56,7 +56,7 @@ export class ApiAuthGuard implements CanActivate {
     const req = ctx.switchToHttp().getRequest<V1Request>();
     const res = ctx.switchToHttp().getResponse<Response>();
     req.startedAt = Date.now();
-    req.ipHash = this.session.hashIp(req.ip ?? '');
+    req.ipHash = this.session.ipKey(req);
     if (scope === 'public') return true;
     // 每次调用记一行（含被拒的）：谁、哪个接口、结果、耗时、返回条数（接口把条数写在 res.locals.rows）
     res.once('finish', () => this.requests.add({ ts: new Date(req.startedAt ?? Date.now()), key_id: req.apiClient?.key_id ?? '', ip_hash: req.ipHash ?? '', method: req.method,

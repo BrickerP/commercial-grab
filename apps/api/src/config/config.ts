@@ -17,15 +17,22 @@ export const ConfigSchema = z.object({
   MEDO_RADAR_LLM_API_KEY: z.string().default(''),
   MEDO_RADAR_LLM_ENDPOINT: z.string().default(''),
   MEDO_RADAR_LLM_MODEL: z.string().default('system.ai.deepseek-v4-1-flash-1017'),
-  MEDO_RADAR_ADMIN_USER: z.string().trim().default(''),      // 管理员账号（邮箱）；空 = 只校验口令
+  // 首个管理员（邮箱与密码）：members 表里没有启用的管理员时启动建号，之后改密码在页面上做，不再读这两项
+  MEDO_RADAR_ADMIN_USER: z.string().trim().default(''),
   MEDO_RADAR_ADMIN_PASSWORD: z.string().default(''),
   MEDO_RADAR_SESSION_SECRET: z.string().default(''),
+  MEDO_RADAR_COOKIE_SECURE: bool(false),   // 会话 cookie 带 Secure：经 https 隧道对外时开
+  // 网络：前面没有反向代理时 trust proxy 必须关，否则伪造 X-Forwarded-For 就能绕过按 IP 的登录锁定
+  MEDO_RADAR_TRUST_PROXY: bool(false),
+  // 隧道（如 cloudflared）写入的客户端地址头，如 cf-connecting-ip；只在连接来自本机回环时采信。空 = 只认连接地址
+  MEDO_RADAR_CLIENT_IP_HEADER: z.string().trim().toLowerCase().default(''),
+  MEDO_RADAR_HOST: z.string().trim().default('0.0.0.0'),   // 监听地址；只让本机隧道进来时设 127.0.0.1
   MEDO_RADAR_WEB_DIST: z.string().default(''),
   MEDO_RADAR_DDL_DIR: z.string().default(''),
   MEDO_RADAR_PROMPT_DIR: z.string().default(''),
   MEDO_RADAR_EVAL_DIR: z.string().default(''),
-  // 对外 API：办公网入口的主机名（逗号分隔），从这里进来的读请求可以不带 Key；公网入口的完整地址（文档与示例里用）
-  MEDO_RADAR_OFFICE_HOSTS: z.string().default('radar.dev.medo.dev'),
+  // 对外 API：办公网入口的主机名（逗号分隔），从这里进来的读请求可以不带 Key，默认空 = 一律要 Key；公网入口的完整地址（文档与示例里用）
+  MEDO_RADAR_OFFICE_HOSTS: z.string().default(''),
   MEDO_RADAR_PUBLIC_API_URL: z.string().default('https://radar-api.dev.medo.dev'),
   // SQL 接口用的只读账号：只授权了内容、标签、话题与去掉花费的报告，写不了库，也看不到花费与模型调用记录。不配就关掉 SQL 接口
   MEDO_RADAR_READER_USER: z.string().default(''),

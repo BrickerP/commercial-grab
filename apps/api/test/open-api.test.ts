@@ -172,7 +172,7 @@ test('revoked and expired keys stop working', async () => {
   const ch = await request(srv()).get('/v1/marketing/items/changes?since=2026-01-01&include_offtopic=true').set('Host', OFFICE);
   expect([ch.status, Array.isArray(ch.body.removed)]).toEqual([200, true]);
   expect((await request(srv()).get('/v1/marketing/items/x/nope').set('X-API-Key', exp.key)).body.code).toBe('not_found');
-  expect((await request(srv()).get('/api/marketing/items?days=99')).status).toBe(400);
+  expect((await request(srv()).get('/api/marketing/items?days=99').set('Cookie', cookie)).status).toBe(400);
 });
 
 test('per-key rate limit returns 429 with Retry-After', async () => {

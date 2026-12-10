@@ -7,7 +7,6 @@ import { sourceErrors, stepErrors } from '../src/analytics/analytics.service';
 import { RateLimiter } from '../src/common/rate-limit';
 import { stripTags } from '../src/common/util';
 import { decodeEntities, type Topic } from '@medo-radar/shared';
-import { SessionService } from '../src/http/session.service';
 import { xQuery } from '../src/collectors/x.service';
 import { capImpact, isOfficialSource, LabelBatchSchema, LabelingService, RULE_MODEL, RULE_RELEASE_NOISE_MODEL, rulePrefilter, termIn, toLabel } from '../src/labeling/labeling.service';
 import { isPublicHttpsUrl, AUTO_ADD_MAX_SPEND_RATIO, AUTO_APPLY_MAX, AUTO_DISABLE_MIN_LABELED, AUTO_NARROW_MIN_LABELED, HOT_MIN_REACH, TRACKS, TRACK_SLOTS, VALUE_MIN, trackOf, type Track, autoApplyRule, narrowsQuery, queryClauses, queryFilters, rawClauses, reachScore, valueScore, type AutoApplyCtx } from '@medo-radar/shared';
@@ -638,18 +637,6 @@ describe('db-backed', () => {
     const usage = await db.query<{ source: string; dataset: string }>(`SELECT DISTINCT source, dataset FROM ${db.database}.usage WHERE provider = 'llm' AND source IN ('label', 'cluster') ORDER BY source`);
     expect(usage).toEqual([{ source: 'cluster', dataset: 'product_intel' }, { source: 'label', dataset: 'product_intel' }]);
   });
-});
-
-test('session: admin account is fixed when configured, password compare never throws on multibyte input', () => {
-  const s = new SessionService({ MEDO_RADAR_ADMIN_USER: 'Admin@Example.com', MEDO_RADAR_ADMIN_PASSWORD: 'pw', MEDO_RADAR_SESSION_SECRET: 's' } as never);
-  expect(s.checkLogin('admin@example.com', 'pw')).toBe('Admin@Example.com');
-  expect(s.checkLogin('someone@example.com', 'pw')).toBeNull();
-  expect(s.checkLogin('admin@example.com', '密码')).toBeNull();
-  expect(s.verify(s.issue('Admin@Example.com'))).toBe('Admin@Example.com');
-  const open = new SessionService({ MEDO_RADAR_ADMIN_USER: '', MEDO_RADAR_ADMIN_PASSWORD: 'pw', MEDO_RADAR_SESSION_SECRET: 's' } as never);
-  expect(open.checkLogin(' u ', 'pw')).toBe('u');
-  expect(s.verify(open.issue('someone-else'))).toBeNull(); // 配了固定账号后，别的名字签发的旧会话作废
-  expect(new SessionService({ MEDO_RADAR_ADMIN_USER: '', MEDO_RADAR_ADMIN_PASSWORD: '', MEDO_RADAR_SESSION_SECRET: 's' } as never).checkLogin('u', '')).toBeNull();
 });
 
 test('rate limiter: blocks after limit within window, frees after window', () => {
