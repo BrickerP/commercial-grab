@@ -55,8 +55,8 @@ export const SENTIMENTS = ['positive', 'negative', 'neutral', 'mixed'] as const;
 export const MODULES = CAPABILITY_DOMAINS;
 export const TOPIC_STATUS = ['待评估', '已确认', '已排期', '已上线', '不做'] as const;
 export const LABEL_OVERRIDE_FIELDS = ['relevant', 'useful', 'brand', 'sentiment', 'signal_type', 'module', 'topic', 'source_role', 'track'] as const;
-/** ugc_ads 是竞品在投广告（产品情报数据集）：params.network（meta / google）+ page_id 或 domain，advertiser 是广告主名，product 必须指向一个竞品。 */
-export const SOURCE_TYPES = ['x_search', 'x_account', 'reddit_subreddit', 'reddit_keyword', 'hn_query', 'feed', 'changelog', 'producthunt', 'ugc_ads'] as const;
+/** ugc_ads 是竞品在投广告（产品情报数据集）；monid 是通用的 Monid 端点源（白名单见 apps/api/src/collectors/monid.ts）。 */
+export const SOURCE_TYPES = ['x_search', 'x_account', 'reddit_subreddit', 'reddit_keyword', 'hn_query', 'feed', 'changelog', 'producthunt', 'ugc_ads', 'monid'] as const;
 export type SourceType = (typeof SOURCE_TYPES)[number];
 /**
  * 行业博主：个人账号，不是产品官号。类型仍是 x_account（抓取方式一样），但 id 以 x_blogger- 开头：
@@ -100,12 +100,12 @@ export const PLATFORM_LABEL: Record<string, string> = {
 export const SENTIMENT_LABEL: Record<string, string> = { positive: '正面', negative: '负面', neutral: '中性', mixed: '褒贬不一' };
 export const SOURCE_TYPE_LABEL: Record<SourceType, string> = {
   x_search: 'X 搜索', x_account: 'X 账号', reddit_subreddit: 'Reddit 社区', reddit_keyword: 'Reddit 关键词', hn_query: 'Hacker News 搜索', feed: 'RSS / Atom', changelog: '更新日志页', producthunt: 'Product Hunt',
-  ugc_ads: '竞品广告',
+  ugc_ads: '竞品广告', monid: 'Monid 端点',
 };
 /** 计费方：X、Reddit 与竞品广告都经 Monid（按次实收，代码里沿用 glasser 这个名字），其余是免费直连。 */
 export const SOURCE_PROVIDER: Record<SourceType, 'glasser' | 'free'> = {
   x_search: 'glasser', x_account: 'glasser', reddit_subreddit: 'glasser', reddit_keyword: 'glasser', hn_query: 'free', feed: 'free', changelog: 'free', producthunt: 'free',
-  ugc_ads: 'glasser',
+  ugc_ads: 'glasser', monid: 'glasser',
 };
 
 // ---------- 策略（白盒配置） ----------
@@ -165,15 +165,23 @@ export const PRODUCT_TIER_LABEL: Record<ProductTier, string> = { fixed: '固定�
  * note 写关注重点。
  */
 export type Product = { name: string; label: string; is_own: boolean; enabled: boolean; tier: ProductTier; track: Track; tracks: Track[]; aliases: string[]; website: string; note: string };
+/** 抓取频率：daily 每天 1 次；community 每天 4 轮（社区讨论、东南亚卖家社区、Facebook 群组） */
+export const SOURCE_SCHEDULES = ['daily', 'community'] as const;
+export type SourceSchedule = (typeof SOURCE_SCHEDULES)[number];
 export type Source = {
   id: string; type: SourceType; name: string; enabled: boolean;
   /** 属于哪个数据集：决定由哪条流水线采集、内容进哪张表、花哪份预算。早于数据集的策略快照里没有，读取时按产品情报补上 */
   dataset: DatasetId;
-  /** 类型相关参数：x_search.query / x_account.handle / reddit_subreddit.subreddit / reddit_keyword.keyword / hn_query.query / feed.url / changelog.url */
+  /**
+   * 类型相关参数：x_search.query / x_account.handle / reddit_subreddit.subreddit / reddit_keyword.keyword / hn_query.query / feed.url / changelog.url /
+   * monid.provider + endpoint + input + platform + kind。changelog 的 role = wizstar_official | policy 标出 Wizstar 官方页面与平台政策页（能力与政策变更建议按它找变化）
+   */
   params: Record<string, string>;
   product: string;            // 归属产品 slug；'' = 领域
-  cap: number;                // 人手工设的硬上限，0 = 不设。付费源每天抓多少条由预算分配器算（SourceState.quota），这里只是封顶；免费的页面源是每轮最多收几条新条目
-  schedule: 'hourly' | 'daily';
+  cap: number;                // 人手工设的硬上限，0 = 不设。付费源每天抓多少条由预算分配器算（SourceState.quota），这里只是封顶；免费的页面源是每轮最多收几条新条目；按条计费的 Monid 源必须设
+  schedule: SourceSchedule;
+  /** 赛道（TRACKS 之一，'' = 不限）与采集语种（en / id / vi / th / zh-TW / ms，'' = 不限）：信源台账按它们看效果 */
+  track?: string; language?: string;
   note: string; added_by: string; added_at: string;
 };
 export type Budget = Record<string, number>;

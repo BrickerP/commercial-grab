@@ -5,7 +5,8 @@ import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
 import { PipelineService } from '../src/tasks/pipeline.service';
 import { WeeklyService, evidenceOf, weekDocId, weekRange, weekRangeOf } from '../src/weekly/weekly.service';
-import { FakeLlm, coreModule } from './helpers';
+import { FakeLlm, coreModule, seedFixtures } from './helpers';
+import { StrategyService } from '../src/strategy/strategy.service';
 
 describe('周报统计范围', () => {
   test('上周三到本周二；周三当天就是它前面那一整周，周二还在写上上周的', () => {
@@ -42,7 +43,7 @@ describe('周报生成与改稿', () => {
   beforeAll(async () => {
     mod = await coreModule('radar_test_weekly', llm);
     weekly = mod.get(WeeklyService); store = mod.get(StoreService); db = mod.get(ClickHouseService);
-    await mod.get(PipelineService).seedOnce();    // 博主名单
+    await seedFixtures(mod.get(StrategyService), false);    // 博主名单（固定信源里的 x_blogger-op7418）
     const at = new Date('2026-11-13T10:00:00Z');   // 11-11 ～ 11-17 这一周里
     const lab = (id: string, o: Record<string, unknown>) => label({ platform: 'x', external_id: id, relevant: true, useful: true, model: 'm', prompt_version: PROMPT_VERSION, ...o });
     await store.upsertMentions([

@@ -3,6 +3,7 @@ import type { INestApplication } from '@nestjs/common';
 import { RequestMethod } from '@nestjs/common';
 import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import request from 'supertest';
+import { DATASET_IDS } from '@medo-radar/shared';
 import { apiApp } from './helpers';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { StoreService } from '../src/mentions/store.service';
@@ -335,12 +336,9 @@ test('budget: 要带 Key（办公网匿名也不行）；黄 / 红两档跟各�
   await strategy.set('budget', { ...(await strategy.budget()), glasser_daily_usd: 5, monthly_cap_usd: 150, competitor_stop_usd: 140 }, 'test');
   const get = async () => (await request(srv()).get('/v1/budget').set('X-API-Key', readKey)).body;
   const ok = await get();
-  expect(ok).toMatchObject({ level: 'stopped', warn_ratio: 0.8 });
-  expect(ok.items.map((x: { dataset: string }) => x.dataset)).toEqual(['product_intel', 'leads', 'product_suggestions']);
-  // 还没配预算的数据集日预算为 0：闸门停着，整体是红；产品情报自己是绿
-  expect(ok.items.find((x: { dataset: string }) => x.dataset === 'product_intel')).toMatchObject({ level: 'ok', message: '' });
-  expect(ok.items.find((x: { dataset: string }) => x.dataset === 'leads')).toMatchObject({ level: 'stopped', stops: ['day'] });
-  expect(ok.items.find((x: { dataset: string }) => x.dataset === 'leads').message).toMatch(/线索日预算为 0/);
+  expect(ok).toMatchObject({ level: 'ok', warn_ratio: 0.8 });
+  expect(ok.items.map((x: { dataset: string }) => x.dataset)).toEqual([...DATASET_IDS]);
+  expect(ok.items.every((x: { level: string; message: string }) => x.level === 'ok' && x.message === '')).toBe(true);
 
   const use = (dataset: 'product_intel', provider: string, costUsd: number, runId: string, brand = '') =>
     store.recordUsage({ provider, source: 'test', brand, records: 0, newRecords: 0, runId, costUsd, dataset });
@@ -358,7 +356,7 @@ test('budget: 要带 Key（办公网匿名也不行）；黄 / 红两档跟各�
   // 管理员页面读同一份
   const admin = await request(srv()).get('/api/admin/budget-status').set('Cookie', cookie);
   expect(admin.status).toBe(200);
-  expect(admin.body.items).toHaveLength(3);
+  expect(admin.body.items).toHaveLength(DATASET_IDS.length);
 });
 
 test('invalid keys are rate limited per IP before hitting the database', async () => {

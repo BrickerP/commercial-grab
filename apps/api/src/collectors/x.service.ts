@@ -8,6 +8,7 @@ import { esc, newRunId } from '../common/util';
 import { fromXPost, xPostsFromAnyApi, xPostsFromScrapeCreators, type XPost } from '../mentions/normalize';
 import { StoreService } from '../mentions/store.service';
 import type { Mention } from '../mentions/types';
+import { isUnlimited } from '../sources/source-rules';
 import { StrategyService } from '../strategy/strategy.service';
 import { ChainError, GlasserService, runChain, unwrap, type GlasserApi, type Step } from './glasser';
 
@@ -21,6 +22,8 @@ export const OWN_MAX_PAGES = 10;
 export const FIRST_RUN_HOURS = 24;
 export const ACCOUNT_FIRST_DAYS = 2;
 export const BLOGGER_FIRST_DAYS = 7;
+/** 回灌一个源最多翻几页（约 200 条） */
+export const BACKFILL_PAGES = 10;
 
 /** 帖子 id 是 snowflake，按数值比新旧 */
 export const newer = (a: string, b: string | undefined) => !b || (/^\d+$/.test(a) && /^\d+$/.test(b) && BigInt(a) > BigInt(b));
@@ -113,15 +116,18 @@ export class XService {
     return ids;
   }
 
-  /** quota：源 id → 这一轮最多取几条（预算分配器给的当日额度），按页数折算；没给的用源自己的上限，再没有就一页。 */
-  async runSources(sources: Source[], api: GlasserApi = this.glasser.client(), quota: Record<string, number> = {}, now = new Date()): Promise<Record<string, unknown>> {
+  /**
+   * quota：源 id → 这一轮最多取几条（预算分配器给的当日额度），按页数折算；没给的用源自己的上限，再没有就一页。
+   * backfillDays：回灌，不看游标，从最新往回翻到这么多天前（关键词搜索另加 since:），最多 BACKFILL_PAGES 页。
+   */
+  async runSources(sources: Source[], api: GlasserApi = this.glasser.client(), quota: Record<string, number> = {}, now = new Date(), backfillDays?: number): Promise<Record<string, unknown>> {
     const b = await this.strategy.budget();
     const own = (await this.strategy.ownProduct())?.name ?? '';
     const run = newRunId('x');
     // 月度闸门只看产品情报自己的当月花费（含模型费）：别的数据集花多少都不挤占这里
     const spent = await this.store.monthSpend({ dataset: 'product_intel' });
     const cap = Number(b[DATASET_MONTHLY_BUDGET_KEY.product_intel] || 0);
-    const stop = spent >= Number(b.competitor_stop_usd) || (cap > 0 && spent >= cap);
+    const stop = (!isUnlimited(b.competitor_stop_usd) && spent >= Number(b.competitor_stop_usd)) || (cap > 0 && spent >= cap);
     const dayCap = Number(b[DATASET_DAILY_BUDGET_KEY.product_intel] || 0);
     let daySpent = dayCap > 0 ? await this.store.daySpend('glasser', 'product_intel', own) : 0;
     const result: Record<string, any> = { run, sources: {}, month_spend_before: Math.round(spent * 1000) / 1000, competitors_stopped: stop };
@@ -131,11 +137,13 @@ export class XService {
       if (!isOwn && dayCap > 0 && daySpent >= dayCap) { result.sources[s.id] = 'skipped: daily budget'; continue; }
       const cursor = await this.store.getState<{ newest_id?: string }>('x_cursor', s.id, {});
       const want = Number(quota[s.id] || s.cap || X_PAGE);
-      const pages = isOwn ? OWN_MAX_PAGES : Math.min(MAX_PAGES, Math.max(1, Math.ceil(want / X_PAGE)));
+      const back = backfillDays ? new Date(now.getTime() - backfillDays * 86400_000) : undefined;
+      const pages = back ? BACKFILL_PAGES : isOwn ? OWN_MAX_PAGES : Math.min(MAX_PAGES, Math.max(1, Math.ceil(want / X_PAGE)));
       const firstHours = s.type === 'x_search' ? FIRST_RUN_HOURS : 24 * (isBloggerSource(s) ? BLOGGER_FIRST_DAYS : ACCOUNT_FIRST_DAYS);
-      const since = cursor.newest_id ? undefined : new Date(now.getTime() - firstHours * 3600_000);
+      const since = back ?? (cursor.newest_id ? undefined : new Date(now.getTime() - firstHours * 3600_000));
+      const query = back && s.type === 'x_search' ? `${xQuery(s, isOwn)} since:${back.toISOString().slice(0, 10)}` : xQuery(s, isOwn);
       try {
-        const got = await this.pull(api, s, xQuery(s, isOwn), pages, cursor.newest_id, since);
+        const got = await this.pull(api, s, query, pages, back ? undefined : cursor.newest_id, since);
         const handle = String(s.params.handle ?? '').replace(/^@/, '');
         let keep = got.posts;
         if (s.type === 'x_account') { const mine = await this.ownConversationIds(handle, keep); keep = keep.filter((p) => keepAccountPost(p, mine)); }

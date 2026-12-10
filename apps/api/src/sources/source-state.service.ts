@@ -68,8 +68,8 @@ export class SourceStateService {
       if (!x || (own && s.product === own)) { run.push(s); continue; }
       const probing = x.health === 'failed' && (probeDay || force);
       if (x.health === 'failed' && !probing) { skipped[s.id] = '失效，等每周一试抓'; continue; }
-      // 连续失败的源隔天再试：对方在限流或维护时，天天撞只会更糟。每小时跑的源不退避
-      if (!force && x.health !== 'failed' && x.consecutive_failures >= DEGRADED_AFTER_FAILURES && s.schedule !== 'hourly' && !dueToday(s.id, 2, now)) { skipped[s.id] = `连续失败 ${x.consecutive_failures} 轮，隔天再试`; continue; }
+      // 连续失败的源隔天再试：对方在限流或维护时，天天撞只会更糟。一天跑多轮的社区源不退避
+      if (!force && x.health !== 'failed' && x.consecutive_failures >= DEGRADED_AFTER_FAILURES && s.schedule !== 'community' && !dueToday(s.id, 2, now)) { skipped[s.id] = `连续失败 ${x.consecutive_failures} 轮，隔天再试`; continue; }
       if (SOURCE_PROVIDER[s.type] !== 'free' && !probing) {
         if (x.quota === 0) { skipped[s.id] = x.note || '今天没有额度'; continue; }
         if (!force && !dueToday(s.id, x.cadence_days, now)) { skipped[s.id] = `每 ${x.cadence_days} 天抓一次，今天没轮到`; continue; }

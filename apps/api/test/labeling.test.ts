@@ -11,8 +11,9 @@ import { xQuery } from '../src/collectors/x.service';
 import { capImpact, isAdSource, isOfficialSource, LabelBatchSchema, LabelingService, RULE_MODEL, RULE_RELEASE_NOISE_MODEL, rulePrefilter, termIn, toLabel } from '../src/labeling/labeling.service';
 import { HOT_MIN_REACH, TRACKS, TRACK_SLOTS, VALUE_MIN, DEFAULT_TRACK, PRODUCT_TIERS, trackOf, type Track, queryClauses, reachScore, valueScore } from '@medo-radar/shared';
 import { spread } from '../src/digest/digest.service';
-import { AMBIGUOUS_NAMES, DEFAULT_PRODUCTS, DEFAULT_SOURCES, V4_SOURCES } from '../src/strategy/defaults';
-import { validateSource, withTracks } from '../src/strategy/strategy.service';
+import { AMBIGUOUS_NAMES, DEFAULT_BUDGET, DEFAULT_PRODUCTS, DEFAULT_SOURCES, SEED_BATCHES, WIZSTAR_SOURCES } from '../src/strategy/defaults';
+import { SourceSchema, sourceKey, validateSource, withTracks } from '../src/strategy/strategy.service';
+import { monidEndpoint } from '../src/collectors/monid';
 import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
 import { StrategyService } from '../src/strategy/strategy.service';
@@ -105,18 +106,50 @@ test('出厂竞品名单：Wizstar 是唯一的自家产品，固定竞品 15 �
   expect([...AMBIGUOUS_NAMES].every((n) => owner.has(n))).toBe(true);
 });
 
-test('出厂信息源：id 唯一且合规，归属的产品都在名单里，页面与订阅源都是公网 https 地址', () => {
-  expect(new Set(DEFAULT_SOURCES.map((s) => s.id)).size).toBe(DEFAULT_SOURCES.length);
-  for (const s of DEFAULT_SOURCES) {
+test('出厂信息源（Wizstar）：id 唯一且合规、过校验，页面与订阅源都是公网 https 地址，同一个地址 / 账号 / 端点入参不重复登记', () => {
+  expect(DEFAULT_SOURCES).toBe(WIZSTAR_SOURCES);
+  expect(SEED_BATCHES.map((b) => b.id)).toEqual(['2026-12-wizstar']);
+  expect(new Set(WIZSTAR_SOURCES.map((s) => s.id)).size).toBe(WIZSTAR_SOURCES.length);
+  expect(new Set(WIZSTAR_SOURCES.map(sourceKey)).size).toBe(WIZSTAR_SOURCES.length);
+  for (const s of WIZSTAR_SOURCES) {
     expect(s.id).toMatch(/^[a-z0-9][a-z0-9_-]{0,60}$/);
-    expect(validateSource(s)).toBe(null);
-    if (s.type === 'feed' || s.type === 'changelog') expect(new URL(s.params.url).protocol).toBe('https:');
+    expect(SourceSchema.safeParse(s).success).toBe(true);
+    expect([s.id, validateSource(s)]).toEqual([s.id, null]);
+    if (s.type === 'feed' || s.type === 'changelog') expect(new URL(s.params.url).protocol === 'https:').toBe(true);
+    // 按条计费的 Monid 源都设了 cap
+    if (s.type === 'monid' && monidEndpoint(s.params.provider, s.params.endpoint)?.per === 'item') expect(s.cap).toBeGreaterThan(0);
   }
-  // 同一个地址 / 账号 / 社区不重复登记
-  const key = (s: (typeof DEFAULT_SOURCES)[number]) => `${s.type}|${Object.values(s.params).join('|').toLowerCase().replace(/\/+$/, '')}`;
-  expect(new Set(DEFAULT_SOURCES.map(key)).size).toBe(DEFAULT_SOURCES.length);
-  expect(V4_SOURCES.filter((s) => s.type === 'x_account').length).toBeGreaterThanOrEqual(35);
-  expect(V4_SOURCES.every((s) => s.type !== 'x_search')).toBe(true);   // 新赛道不加按条计费的关键词搜索
+});
+
+test('出厂信源覆盖 PRD「信源」两张表：线索与产品情报分开放，社区类每天 4 轮，官网与政策页带 role', () => {
+  const of = (f: (s: (typeof WIZSTAR_SOURCES)[number]) => boolean) => WIZSTAR_SOURCES.filter(f);
+  const ep = (provider: string, endpoint: string) => of((s) => s.type === 'monid' && s.params.provider === provider && s.params.endpoint === endpoint);
+  expect(new Set(WIZSTAR_SOURCES.map((s) => s.dataset))).toEqual(new Set(['product_intel', 'leads']));
+  expect(new Set(WIZSTAR_SOURCES.map((s) => s.schedule))).toEqual(new Set(['daily', 'community']));
+  expect(of((s) => s.type.startsWith('reddit_')).every((s) => s.schedule === 'community')).toBe(true);
+  expect(ep('anyapi', '/facebook.group_posts').every((s) => s.schedule === 'community' && s.dataset === 'leads')).toBe(true);
+  // 竞品与行业
+  for (const [p, e] of [['litescrape', '/linkedin/company'], ['litescrape', '/linkedin/company-posts'], ['litescrape', '/youtube/search'], ['anyapi', '/tiktok.search_keyword'], ['anyapi', '/g2.reviews'], ['anyapi', '/capterra.reviews'],
+    ['anyapi', '/trustpilot.reviews'], ['litescrape', '/app-store/reviews'], ['litescrape', '/google-play/reviews'], ['anyapi', '/tiktok.ad_library_search'], ['everyinfra', '/tiktok/top_ads'], ['mrscraper', '/gpt/web-search'], ['mrscraper', '/google/ai-mode']])
+    expect([p, e, ep(p, e).some((s) => s.dataset === 'product_intel')]).toEqual([p, e, true]);
+  expect(of((s) => s.type === 'x_account').length).toBeGreaterThanOrEqual(10);
+  expect(of((s) => s.type === 'hn_query').length).toBeGreaterThanOrEqual(5);
+  expect(of((s) => s.type === 'producthunt')).toHaveLength(1);
+  const news = of((s) => s.type === 'feed' && s.params.url.startsWith('https://news.google.com/'));
+  expect(new Set(news.map((s) => s.language))).toEqual(new Set(['en', 'id', 'vi', 'th', 'zh-TW', 'ms', 'zh-CN']));
+  expect(of((s) => s.params.role === 'policy').length).toBeGreaterThanOrEqual(7);
+  expect(of((s) => s.params.role === 'wizstar_official').every((s) => s.type === 'changelog' && s.product === 'wizstar' && s.params.url.startsWith('https://www.wizstar.com/'))).toBe(true);
+  expect(of((s) => s.params.role === 'wizstar_official').some((s) => s.params.url.endsWith('/sitemap.xml'))).toBe(true);
+  // 目标用户与线索
+  for (const [p, e] of [['scrapecreators', '/linkedin/search-posts'], ['anyapi', '/facebook.group_posts'], ['litescrape', '/facebook/search-pages'], ['litescrape', '/linkedin/jobs'], ['litescrape', '/indeed/search'],
+    ['serpapi', '/google/jobs'], ['litescrape', '/google/search'], ['clutch', '/search_companies']])
+    expect([p, e, ep(p, e).length > 0 && ep(p, e).every((s) => s.dataset === 'leads')]).toEqual([p, e, true]);
+  expect(new Set(ep('scrapecreators', '/linkedin/search-posts').map((s) => s.language)).size).toBeGreaterThanOrEqual(5);
+  expect(ep('litescrape', '/google/search').some((s) => s.params.input.includes('site:kaskus.co.id')) && ep('litescrape', '/google/search').some((s) => s.params.input.includes('site:pantip.com'))).toBe(true);
+  expect(of((s) => s.dataset === 'leads' && s.type === 'reddit_subreddit').map((s) => s.params.subreddit)).toEqual(expect.arrayContaining(['TikTokshop', 'Shopee']));
+  expect(of((s) => s.dataset === 'leads' && s.type === 'changelog').some((s) => s.params.url.includes('partner.tiktokshop.com'))).toBe(true);
+  // 返回个人联系方式的端点、按线索查的端点不配固定源
+  expect(of((s) => s.type === 'monid' && /contactout|apollo|\/linkedin\/profile|datalegion/.test(`${s.params.provider}${s.params.endpoint}`))).toEqual([]);
 });
 
 test('在赛道之间摊开：有内容的赛道先保底，单条赛道不超过上限，保持原排序', () => {
@@ -234,15 +267,15 @@ describe('db-backed', () => {
     await expect(st.set('products', [], 'u')).rejects.toThrow('is_own');
     const v2 = await st.set('budget', { ...s.budget, monthly_cap_usd: 200 }, 'u', '涨预算');
     expect(v2).toBe(2); expect((await st.budget()).monthly_cap_usd).toBe(200);
-    const pid = await st.createProposal({ title: '停抓 r/SaaS', reason: 'r', evidence: 'e', changes: [{ key: 'sources', op: 'update', id: s.sources.find((x) => x.params.subreddit === 'SaaS')!.id, value: { enabled: false } }] }, 'agent:review');
+    const pid = await st.createProposal({ title: '停抓 r/aivideo', reason: 'r', evidence: 'e', changes: [{ key: 'sources', op: 'update', id: s.sources.find((x) => x.params.subreddit === 'aivideo')!.id, value: { enabled: false } }] }, 'agent:review');
     await expect(st.createProposal({ title: 'bad', reason: '', evidence: '', changes: [{ key: 'sources', op: 'remove', id: 'nope' }] }, 'agent:review')).rejects.toThrow('没有 nope');
     const d = await st.decide(pid, 'approve', 'u', 'ok');
     expect(d).toEqual({ status: 'approved', version: 3 });
-    expect((await st.sources('product_intel')).some((x) => x.params.subreddit === 'SaaS')).toBe(false);
-    expect((await st.sources('product_intel', false)).find((x) => x.params.subreddit === 'SaaS')?.enabled).toBe(false);
+    expect((await st.sources('product_intel')).some((x) => x.params.subreddit === 'aivideo')).toBe(false);
+    expect((await st.sources('product_intel', false)).find((x) => x.params.subreddit === 'aivideo')?.enabled).toBe(false);
     await expect(st.decide(pid, 'reject', 'u')).rejects.toThrow('已经是');
     expect(await st.rollback(1, 'u')).toBe(4);
-    expect((await st.budget()).monthly_cap_usd).toBe(45); expect((await st.sources('product_intel')).some((x) => x.params.subreddit === 'SaaS')).toBe(true);
+    expect((await st.budget()).monthly_cap_usd).toBe(DEFAULT_BUDGET.monthly_cap_usd); expect((await st.sources('product_intel')).some((x) => x.params.subreddit === 'aivideo')).toBe(true);
     expect((await st.proposals('approved')).map((p) => p.applied_version)).toEqual([3]);
     // 提示词覆盖必须保留占位符
     await expect(st.set('prompts', { enrich: 'no placeholder' }, 'u')).rejects.toThrow('{{PRODUCTS}}');

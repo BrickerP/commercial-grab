@@ -2,14 +2,15 @@
 // 提案（proposals）：复盘 Agent 或人提出的改动，批准时通过 applyChanges 落成新版本。
 // 提案一律等管理员批准才落地，复盘 Agent 和系统任务都只能提。
 import { Inject, Injectable } from '@nestjs/common';
-import { DATASET_IDS, isDatasetId, TRACKS, TRACK_LABEL, PROMPT_FILES, isTrack, DEFAULT_TRACK, PRODUCT_TIERS, PRODUCT_TIER_LABEL, PROMPT_NAMES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type DatasetId, type Change, type Product, type ProductTier, type Proposal, type Source, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
+import { DATASET_IDS, isDatasetId, TRACKS, TRACK_LABEL, PROMPT_FILES, isTrack, DEFAULT_TRACK, PRODUCT_TIERS, PRODUCT_TIER_LABEL, PROMPT_NAMES, SOURCE_SCHEDULES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type DatasetId, type Change, type Product, type ProductTier, type Proposal, type Source, type SourceSchedule, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc, newRunId } from '../common/util';
 import { APP_CONFIG, type AppConfig } from '../config/config';
-import { DEFAULT_BUDGET, DEFAULT_PRODUCTS, DEFAULT_SOURCES, V4_SOURCES } from './defaults';
+import { DEFAULT_BUDGET, DEFAULT_PRODUCTS, DEFAULT_SOURCES, WIZSTAR_SOURCES } from './defaults';
+import { validateMonidSource } from '../collectors/monid';
 
 export { PROMPT_FILES };
 
@@ -22,10 +23,10 @@ export const SourceSchema = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,60}$/), type: z.enum(SOURCE_TYPES), name: z.string().min(1).max(120), enabled: z.boolean().default(true),
   dataset: z.enum(DATASET_IDS).default('product_intel'),
   params: z.record(z.string(), z.string()).default({}), product: z.string().max(40).default(''), cap: z.number().int().min(0).max(1000).default(0),
-  schedule: z.enum(['hourly', 'daily']).default('daily'), note: z.string().max(500).default(''), added_by: z.string().max(64).default(''), added_at: z.string().max(32).default(''),
+  schedule: z.enum(SOURCE_SCHEDULES).default('daily'), track: z.string().max(40).default(''), language: z.string().max(16).default(''), note: z.string().max(500).default(''), added_by: z.string().max(64).default(''), added_at: z.string().max(32).default(''),
 });
 const REQUIRED_PARAM: Record<string, string | null> = { x_search: 'query', x_account: 'handle', reddit_subreddit: 'subreddit', reddit_keyword: 'keyword', hn_query: 'query', feed: 'url', changelog: 'url', producthunt: null,
-  ugc_ads: 'network' };
+  ugc_ads: 'network', monid: 'endpoint' };
 /** 主赛道与全部赛道对齐：tracks 去重、去掉不认识的值，主赛道放第一个。 */
 export function withTracks(p: Product): Product {
   return { ...p, tracks: [...new Set([p.track, ...(p.tracks ?? []).filter(isTrack)])] };
@@ -70,6 +71,8 @@ export function validateSource(s: Source): string | null {
     if (s.params.network === 'google' && !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(s.params.domain ?? '')) return 'Google 广告源需要 domain（如 lovable.dev）';
     if (s.params.network !== 'meta' && s.params.network !== 'google') return 'network 只能是 meta / google';
   }
+  // Monid 端点：白名单、禁用个人联系方式类端点、按条计费必须设 cap（见 collectors/monid.ts）
+  if (s.type === 'monid') return validateMonidSource(s);
   return null;
 }
 
@@ -101,8 +104,8 @@ export class StrategyService {
     return s;
   }
   async products(enabledOnly = true): Promise<Product[]> { const p = (await this.get()).products; return enabledOnly ? p.filter((x) => x.enabled) : p; }
-  /** 某个数据集的信息源。必须指明数据集：各数据集的源由各自的流水线采集，混在一起会把别的数据集的源抓进产品情报的表。 */
-  async sources(dataset: DatasetId, enabledOnly = true, schedule?: 'hourly' | 'daily'): Promise<Source[]> {
+  /** 某个数据集的信息源。必须指明数据集：各数据集的源由各自的流水线采集。 */
+  async sources(dataset: DatasetId, enabledOnly = true, schedule?: SourceSchedule): Promise<Source[]> {
     let s = (await this.get()).sources.filter((x) => x.dataset === dataset);
     if (enabledOnly) s = s.filter((x) => x.enabled);
     if (schedule) s = s.filter((x) => (x.schedule || 'daily') === schedule);
@@ -230,7 +233,7 @@ export class StrategyService {
    * 线上策略只在第一次启动时从出厂值生成，之后出厂值的改动不会自己过去；每个批次只补一次（seedOnce），之后人删掉的不会再被加回来。
    * 产品按 slug 对齐；信息源按「类型 + 规范化后的关键参数」对齐（见 sourceKey），线上已经有的（哪怕 id 不同、被人停用了）不会重复加，也不会被重新启用。
    */
-  async seedDefaults(by: string, list: Source[] = V4_SOURCES, withProducts = true): Promise<{ version: number | null; products: string[]; sources: string[] }> {
+  async seedDefaults(by: string, list: Source[] = WIZSTAR_SOURCES, withProducts = true): Promise<{ version: number | null; products: string[]; sources: string[] }> {
     const cur = await this.get();
     const haveP = new Set(cur.products.map((p) => p.name));
     const haveS = new Set(cur.sources.map(sourceKey)), haveId = new Set(cur.sources.map((s) => s.id));

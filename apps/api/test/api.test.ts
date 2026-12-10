@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
-import { ADMIN, apiApp, FakeLlm, login, memberCookie } from './helpers';
+import { ADMIN, apiApp, FakeLlm, FIXTURE_SOURCES, login, memberCookie, seedFixtures } from './helpers';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { StoreService } from '../src/mentions/store.service';
 import { AnalyticsService } from '../src/analytics/analytics.service';
@@ -28,6 +28,7 @@ beforeAll(async () => {
   app = await apiApp(DB, llm);
   cookie = await login(app);
   viewer = await memberCookie(app, cookie, 'sales@example.com', 'sales');
+  await seedFixtures(app.get(StrategyService));   // 第 2 版：固定信源 + 有限预算
   const now = new Date(); now.setUTCDate(now.getUTCDate() - 1); now.setUTCHours(12, 0, 0, 0); // 昨天中午：落在「今日简报」的统计区间里
   const store = app.get(StoreService);
   await store.upsertMentions([
@@ -118,17 +119,17 @@ test('strategy read, put, rollback, source stats', async () => {
   const s = (await request(srv()).get('/api/strategy').set('Cookie', cookie)).body;
   expect(s.products.map((p: any) => p.name)).toEqual(expect.arrayContaining(['wizstar', 'heygen', 'kling']));
   expect(s.prompts.map((p: any) => p.name)).toEqual([...PROMPT_NAMES]); expect(s.prompts[0].customized).toBe(false);
-  expect(s.versions.map((v: any) => v.version)).toEqual([1]);
+  expect(s.versions.map((v: any) => v.version)).toEqual([2, 1]);
   expect(s.source_stats['reddit_subreddit-023']).toMatchObject({ records: 100, new_records: 90, labeled: 1, relevant: 1, useful: 1 });
   expect((await request(srv()).put('/api/admin/strategy').send({ key: 'budget', value: {} })).status).toBe(401);
   expect((await request(srv()).put('/api/admin/strategy').set('Cookie', cookie).send({ key: 'evil', value: 1 })).status).toBe(400);
   expect((await request(srv()).put('/api/admin/strategy').set('Cookie', cookie).send({ key: 'sources', value: [{ id: 'bad', type: 'feed', name: 'x', params: {} }] })).status).toBe(400);
   const put = await request(srv()).put('/api/admin/strategy').set('Cookie', cookie).send({ key: 'budget', value: { ...s.budget, monthly_cap_usd: 99 }, reason: '试' });
-  expect(put.body).toEqual({ ok: true, version: 2 });
+  expect(put.body).toEqual({ ok: true, version: 3 });
   expect((await request(srv()).get('/api/admin/usage').set('Cookie', cookie)).body.budget.monthly_cap_usd).toBe(99);
-  expect((await request(srv()).get('/api/strategy/versions/1').set('Cookie', cookie)).body.budget.monthly_cap_usd).toBe(45);
-  expect((await request(srv()).get('/api/strategy/versions/1').set('Cookie', viewer)).body.budget).toEqual({});
-  expect((await request(srv()).post('/api/admin/strategy/rollback').set('Cookie', cookie).send({ version: 1 })).body.version).toBe(3);
+  expect((await request(srv()).get('/api/strategy/versions/2').set('Cookie', cookie)).body.budget.monthly_cap_usd).toBe(45);
+  expect((await request(srv()).get('/api/strategy/versions/2').set('Cookie', viewer)).body.budget).toEqual({});
+  expect((await request(srv()).post('/api/admin/strategy/rollback').set('Cookie', cookie).send({ version: 2 })).body.version).toBe(4);
   expect((await request(srv()).get('/api/admin/usage').set('Cookie', cookie)).body.budget.monthly_cap_usd).toBe(45);
   const usage = (await request(srv()).get('/api/admin/usage').set('Cookie', cookie)).body;
   expect(usage.total_cost).toBeCloseTo(0.15, 3); expect(usage.by_source[0].source_id).toBe('reddit_subreddit-023');
@@ -149,10 +150,10 @@ test('proposals: create, preview, decide', async () => {
   expect(list).toHaveLength(1); expect(list[0].changes).toHaveLength(2);
   expect((await request(srv()).post('/api/admin/proposals/decide').set('Cookie', cookie).send({ proposal_id: 'nope', decision: 'approve' })).status).toBe(400);
   const d = await request(srv()).post('/api/admin/proposals/decide').set('Cookie', cookie).send({ proposal_id: c.body.proposal_id, decision: 'approve', note: '好' });
-  expect(d.body).toMatchObject({ ok: true, status: 'approved', version: 4 });
+  expect(d.body).toMatchObject({ ok: true, status: 'approved', version: 5 });
   const s2 = (await request(srv()).get('/api/strategy').set('Cookie', viewer)).body;
   expect(s2.products.some((p: any) => p.name === 'softgen2')).toBe(true); expect(s2.sources.find((x: any) => x.id === src.id).enabled).toBe(false);
-  expect((await request(srv()).get('/api/admin/proposals').set('Cookie', cookie)).body.items[0]).toMatchObject({ status: 'approved', decided_by: ADMIN, decision_note: '好', applied_version: 4 });
+  expect((await request(srv()).get('/api/admin/proposals').set('Cookie', cookie)).body.items[0]).toMatchObject({ status: 'approved', decided_by: ADMIN, decision_note: '好', applied_version: 5 });
 });
 
 test('字段名写错的改动被挡住，不会静默不生效', async () => {
@@ -218,7 +219,9 @@ test('首页总览（没有当期报告）：上一期报告的要点不拿来�
   const db = app.get(ClickHouseService);
   const old = { headline: '上一期的标题', highlights: [{ text: '上一期的要点', signal: '产品动作', url: 'https://old.example/x' }], counts: { total: 999, relevant: 1, useful: 1, cost_usd: 0, sources: 1 }, topics: [], events: [], learnables: [], wizstar: [] };
   await db.insert('reports', [{ report_type: 'weekly', period_start: pw.prev.start.toISOString().slice(0, 10), period_end: new Date(pw.prev.end.getTime() - 1).toISOString().slice(0, 10), summary_md: 'old', stats: JSON.stringify(old), ku_doc_url: '' }]);
-  const ids = (await app.get(StrategyService).sources('product_intel')).map((x) => x.id);
+  // 前面的用例已把 x_search-003 记成 degraded：放进 degraded 的位置
+  const rest = (await app.get(StrategyService).sources('product_intel')).map((x) => x.id).filter((x) => x !== 'x_search-003');
+  const ids = [rest[0], 'x_search-003', ...rest.slice(1)];
   await db.insert('source_stats', [['healthy', ids[0]], ['degraded', ids[1]], ['degraded', ids[2]], ['failed', ids[3]]].map(([health, source_id]) => ({ source_id, health })));
   (app.get(SourceStateService) as unknown as { cache?: unknown }).cache = undefined;   // 状态有 30 秒进程内缓存
   const pi = (await request(srv()).get('/api/datasets').set('Cookie', viewer)).body.items[0];
@@ -370,7 +373,7 @@ test('visitor feedback: validate, trap bots, rate limit, admin triage, fed to re
 
 test('复盘只出提案：加产品、收窄查询、加 X 搜索全部留在收件箱，策略不动', async () => {
   const s = (await request(srv()).get('/api/strategy').set('Cookie', viewer)).body;
-  const src = s.sources.find((x: any) => x.type === 'x_search' && rawClauses(String(x.params.query)).length > 2 && !x.params.query.includes('@'));
+  const src = s.sources.find((x: any) => FIXTURE_SOURCES.some((f) => f.id === x.id) && x.type === 'x_search' && rawClauses(String(x.params.query)).length > 2 && !x.params.query.includes('@'));
   expect(src).toBeTruthy();
   const narrowed = `(${rawClauses(String(src.params.query)).slice(0, -1).join(' OR ')})`;
   llm.handler = () => ({

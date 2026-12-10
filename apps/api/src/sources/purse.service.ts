@@ -1,4 +1,5 @@
-// 按数据集的花费闸门：产品情报以外的数据集，采集、回抓、打标在每次花钱前先向这里占额度。产品情报的付费采集另有自己的规则（竞品停抓线与月上限），不经这里。
+// 按数据集的花费闸门：产品情报以外的数据集与 Monid 端点源在每次花钱前先向这里占额度。产品情报的 X、Reddit 采集另有自己的规则（竞品停抓线与月上限），不经这里。
+// 预算项为 -1 表示不限（UNLIMITED）；日预算为 0 表示这个数据集分不到付费额度。
 // 每次都重查 usage 里这个数据集当天与当月的实际花费（各计费方合计，含模型费），再加上本进程里同一数据集其他在途调用的占位；
 // 占位在查询前同步加上，同时发起的调用互相看得见，不会都按同一个旧余额放行。
 //
@@ -8,6 +9,7 @@ import { Injectable } from '@nestjs/common';
 import { BUDGET_WARN_RATIO, DATASET_DAILY_BUDGET_KEY, DATASET_IDS, DATASET_MONTHLY_BUDGET_KEY, type BudgetDatasetStatus, type BudgetLevel, type BudgetStatus, type DatasetId } from '@medo-radar/shared';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
+import { isUnlimited } from './source-rules';
 
 /** 花费闸门到了：调用方记成「跳过」并停掉这一类后面的调用。 */
 export class BudgetStop extends Error {}
@@ -43,9 +45,12 @@ export class PurseService {
     const b = await this.strategy.budget();
     const dayCap = Number(b[DATASET_DAILY_BUDGET_KEY[ds]] ?? 0), monthCap = Number(b[DATASET_MONTHLY_BUDGET_KEY[ds]] ?? 0);
     const who = NAME[ds];
-    if (!(dayCap > 0)) return `${who}日预算为 0`;
-    const day = (await this.store.daySpend('', ds)) + inflight;
-    if (day >= dayCap) return `${who}今天已花 $${day.toFixed(3)}，到了${who}日预算 $${dayCap}`;
+    if (!isUnlimited(dayCap)) {
+      if (!(dayCap > 0)) return `${who}日预算为 0`;
+      const day = (await this.store.daySpend('', ds)) + inflight;
+      if (day >= dayCap) return `${who}今天已花 $${day.toFixed(3)}，到了${who}日预算 $${dayCap}`;
+    }
+    // 月上限：-1 不限；0 沿用「不设月上限」
     if (monthCap > 0) {
       const month = (await this.store.monthSpend({ dataset: ds })) + inflight;
       if (month >= monthCap) return `${who}本月已花 $${month.toFixed(2)}，到了${who}月上限 $${monthCap}`;
@@ -79,8 +84,8 @@ export class PurseService {
         stops.push('competitor');
         lines.push(`产品情报本月已花 ${usd(month)}，到了竞品停采线 ${usd(competitor)}：竞品与领域的付费采集已停，只留自家产品。下月 1 日恢复，或在策略中心调高。`);
       }
-      // 产品情报的日预算给 0 表示不设；其他数据集给 0 等于不让花（同 reason()）
-      if (pi ? dayCap > 0 && day >= dayCap : !(dayCap > 0) || day >= dayCap) {
+      // 产品情报的日预算给 0 表示不设；其他数据集给 0 等于不让花（同 reason()）；-1 都是不限
+      if (!isUnlimited(dayCap) && (pi ? dayCap > 0 && day >= dayCap : !(dayCap > 0) || day >= dayCap)) {
         stops.push('day');
         lines.push(dayCap > 0
           ? `${who}今天已花 ${usd(day)}${pi ? '（Glasser，不含自家产品）' : ''}，到了日预算 ${usd(dayCap)}：今天的付费采集已停${pi ? '（自家产品照抓）' : ''}，北京时间明早 8 点自动恢复。`

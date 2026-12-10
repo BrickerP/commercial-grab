@@ -23,7 +23,19 @@ export type Fetcher = (url: string, headers?: Record<string, string>) => Promise
 export const PAGE_NEW_PER_RUN = 15;
 /** 带日期的条目比这个还老就不收：订阅源重排、补发旧文时会冒出一批「新」条目 */
 export const PAGE_MAX_AGE_DAYS = 30;
+/** 回灌时每个 HN 查询、每个订阅源最多收几条 */
+export const BACKFILL_FREE_CAP = 100;
 type PageState = { ids: string[]; etag?: string; modified?: string };
+
+/** Google News 关键词订阅的时间窗（q 里的 when:7d）改成 days 天；不是 Google News 的地址原样返回。 */
+export function newsWindow(url: string, days: number): string {
+  let u: URL;
+  try { u = new URL(url); } catch { return url; }
+  if (u.hostname !== 'news.google.com') return url;
+  const q = u.searchParams.get('q') ?? '';
+  u.searchParams.set('q', /\bwhen:\d+[hdmy]\b/.test(q) ? q.replace(/\bwhen:\d+[hdmy]\b/, `when:${days}d`) : `${q} when:${days}d`.trim());
+  return u.toString();
+}
 const defaultFetch: Fetcher = (url, headers = {}) => safeFetch(url, { headers });
 
 /** xml2js 对带属性的节点会给出原型为 null 的对象（例如 blog.google 的 <author> 带 xmlns），String() 会直接抛错；这里把任何形状都收成字符串。 */
@@ -182,12 +194,12 @@ function extractHeadingEntries(url: string, body: string, base = url): FeedEntry
 export class FreeSourcesService {
   constructor(private readonly store: StoreService) {}
 
-  private async hnHits(q: string, f: Fetcher, days = 3): Promise<any[]> {
+  private async hnHits(q: string, f: Fetcher, days = 3, perPage = 50): Promise<any[]> {
     const since = Math.floor(Date.now() / 1000) - days * 86400;
     const hits: any[] = [];
     for (const tags of ['story', 'comment']) {
       const u = new URL(HN);
-      u.searchParams.set('query', q); u.searchParams.set('tags', tags); u.searchParams.set('hitsPerPage', '50'); u.searchParams.set('numericFilters', `created_at_i>${since}`);
+      u.searchParams.set('query', q); u.searchParams.set('tags', tags); u.searchParams.set('hitsPerPage', String(perPage)); u.searchParams.set('numericFilters', `created_at_i>${since}`);
       const r = await f(u.toString(), { 'User-Agent': UA });
       if (!r.ok) throw new Error(`HN ${r.status}`);
       for (const h of ((await r.json()).hits ?? []) as any[]) {
@@ -198,12 +210,14 @@ export class FreeSourcesService {
     return hits;
   }
 
-  async runHn(sources: Source[], f: Fetcher = defaultFetch): Promise<Record<string, unknown>> {
+  /** backfillDays：回灌，按 created_at_i 回看这么多天，每个查询最多 BACKFILL_FREE_CAP 条。 */
+  async runHn(sources: Source[], f: Fetcher = defaultFetch, backfillDays?: number): Promise<Record<string, unknown>> {
     const run = newRunId('hn');
     const res: Record<string, any> = { run, sources: {} };
     for (const s of sources.filter((x) => x.type === 'hn_query')) {
       try {
-        const ms = (await this.hnHits(s.params.query, f)).map((h) => ({ ...fromHn(h, s.product, s.params.query, run), source_id: s.id }));
+        const hits = backfillDays ? (await this.hnHits(s.params.query, f, backfillDays, BACKFILL_FREE_CAP)).slice(0, BACKFILL_FREE_CAP) : await this.hnHits(s.params.query, f);
+        const ms = hits.map((h) => ({ ...fromHn(h, s.product, s.params.query, run), source_id: s.id }));
         const [got, nw] = await this.store.upsertMentions(ms);
         await this.store.recordUsage({ provider: 'free', source: 'hn', brand: s.product, records: got, newRecords: nw, runId: `${run}:${s.id}`, costUsd: 0, sourceId: s.id, dataset: s.dataset });
         res.sources[s.id] = { got, new: nw };
@@ -217,7 +231,8 @@ export class FreeSourcesService {
     const run = newRunId('ph');
     const r = await f(PH_FEED, { 'User-Agent': UA });
     if (!r.ok) throw new Error(`Product Hunt ${r.status}`);
-    const words = ['ai', 'app builder', 'vibe', 'no-code', 'nocode', 'agent', 'build', 'generate', 'website', 'saas'];
+    // 只收 Wizstar 相关方向的新品：数字人、直播、视频生成、配音翻译
+    const words = ['avatar', 'digital human', 'live stream', 'livestream', 'live commerce', 'video', 'lip sync', 'lipsync', 'dubbing', 'presenter', 'ugc', 'talking head', 'virtual host', 'ai host'];
     const ms: Mention[] = [];
     for (const e of phEntries(await parseFeed(await r.text()))) {
       const blob = `${e.title ?? ''} ${e.summary ?? ''}`.toLowerCase();
@@ -228,13 +243,13 @@ export class FreeSourcesService {
     return { run, got, new: nw };
   }
 
-  /** prev 带上次的 ETag / Last-Modified 时发条件请求；没变化返回 null。 */
-  private async fetchPage(s: Source, f: Fetcher, prev?: PageState | null): Promise<{ entries: FeedEntry[]; etag?: string; modified?: string } | null> {
+  /** prev 带上次的 ETag / Last-Modified 时发条件请求；没变化返回 null。fetchUrl：实际请求的地址（回灌时改过时间窗的 Google News），条目 id 仍按 s.params.url 算。 */
+  private async fetchPage(s: Source, f: Fetcher, prev?: PageState | null, fetchUrl = s.params.url): Promise<{ entries: FeedEntry[]; etag?: string; modified?: string } | null> {
     const url = s.params.url;
     const cond: Record<string, string> = {};
     if (prev?.etag) cond['If-None-Match'] = prev.etag;
     if (prev?.modified) cond['If-Modified-Since'] = prev.modified;
-    const r = await f(url, { 'User-Agent': s.type === 'feed' ? UA : BROWSER_UA, Accept: s.type === 'feed' ? 'application/atom+xml, application/rss+xml, application/xml, text/xml, */*' : 'text/html,*/*', ...cond });
+    const r = await f(fetchUrl, { 'User-Agent': s.type === 'feed' ? UA : BROWSER_UA, Accept: s.type === 'feed' ? 'application/atom+xml, application/rss+xml, application/xml, text/xml, */*' : 'text/html,*/*', ...cond });
     if (r.status === 304) return null;
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     // 条目 id 仍按配置的地址算（换了算法就会把整页当成新条目重收）；链接按最终地址补全
@@ -252,15 +267,19 @@ export class FreeSourcesService {
       .map((e) => ({ ...fromFeedEntry({ ...e, link: e.link ? absUrl(e.link, s.params.url) : e.link }, platform, s.product, s.params.url, kind, run, community), source_id: s.id }));
   }
 
-  /** 网页更新页 / 博客 / RSS：和上次条目 id 集合比对，新条目入库。首次只入最新 cap 条；之后每轮最多收 cap（没设则 PAGE_NEW_PER_RUN）条，多出来的只记为已见。 */
-  async runPages(sources: Source[], f: Fetcher = defaultFetch): Promise<Record<string, unknown>> {
+  /**
+   * 网页更新页 / 博客 / RSS：和上次条目 id 集合比对，新条目入库。首次只入最新 cap 条；之后每轮最多收 cap（没设则 PAGE_NEW_PER_RUN）条，多出来的只记为已见。
+   * backfillDays：回灌，不发条件请求，Google News 的时间窗改成这么多天；收这么多天内自带日期的条目（不管见没见过，入库按 id 去重），每个源最多 BACKFILL_FREE_CAP 条。
+   * 没有日期的 HTML 更新页条目判断不了是不是窗口内的，回灌时照常只收新出现的。
+   */
+  async runPages(sources: Source[], f: Fetcher = defaultFetch, backfillDays?: number): Promise<Record<string, unknown>> {
     const run = newRunId('pg');
     const res: Record<string, any> = { run, sources: {} };
     for (const s of sources.filter((x) => x.type === 'changelog' || x.type === 'feed')) {
       // 一个源出错只记到它自己头上，不能拖垮整轮
       try {
         const prev = await this.store.getState<PageState | null>('page_seen', s.params.url, null);
-        const page = await this.fetchPage(s, f, prev);
+        const page = await this.fetchPage(s, f, backfillDays ? null : prev, backfillDays ? newsWindow(s.params.url, backfillDays) : s.params.url);
         if (!page) {
           await this.store.recordUsage({ provider: 'free', source: s.type, brand: s.product, records: 0, newRecords: 0, runId: `${run}:${s.id}`, costUsd: 0, sourceId: s.id, dataset: s.dataset });   // 记一行 0：信源状态靠它知道这个源最近成功跑过
           res.sources[s.id] = { entries: 0, new: 0, not_modified: true };
@@ -274,7 +293,9 @@ export class FreeSourcesService {
         const tooOld = (e: FeedEntry) => { const t = Date.parse(String(e.published || e.updated || '')); return Number.isFinite(t) && t < Date.now() - PAGE_MAX_AGE_DAYS * 86400_000; };
         // 预发布与子包版本先剔掉再按上限截：否则一天几十条 canary 会把上限占满，真正的正式版反而被记成「已见」漏掉
         const usable = entries.filter((e) => !isReleaseNoise(String(e.title ?? '')));
-        const fresh = prev ? usable.filter((e) => !prevIds.has(String(e.id)) && !tooOld(e)).slice(0, s.cap || PAGE_NEW_PER_RUN) : usable.filter((e) => (e.published || e.updated) && !tooOld(e)).slice(0, s.cap || 10);
+        const inWindow = (e: FeedEntry) => { const t = Date.parse(String(e.published || e.updated || '')); return Number.isFinite(t) && t >= Date.now() - (backfillDays ?? 0) * 86400_000; };
+        const fresh = backfillDays ? usable.filter((e) => inWindow(e) || (prev && !prevIds.has(String(e.id)) && !(e.published || e.updated))).slice(0, Math.max(s.cap, BACKFILL_FREE_CAP))
+          : prev ? usable.filter((e) => !prevIds.has(String(e.id)) && !tooOld(e)).slice(0, s.cap || PAGE_NEW_PER_RUN) : usable.filter((e) => (e.published || e.updated) && !tooOld(e)).slice(0, s.cap || 10);
         const [got, nw] = await this.store.upsertMentions(this.toMentions(s, fresh, run));
         await this.store.recordUsage({ provider: 'free', source: s.type, brand: s.product, records: got, newRecords: nw, runId: `${run}:${s.id}`, costUsd: 0, sourceId: s.id, dataset: s.dataset });
         await this.store.setState('page_seen', s.params.url, { ids: [...new Set([...ids, ...prevIds])].sort().slice(-3000), etag: page.etag, modified: page.modified });
