@@ -219,7 +219,7 @@ export type MonidMentionCtx = { platform: string; kind: string; brand: string; k
 /** 一条原始记录 → Mention。没有链接也没有正文的返回 null。raw 保留去掉联系方式后的原始记录。 */
 export function monidMention(rec: Raw, ctx: MonidMentionCtx, now = new Date()): Mention | null {
   const r = scrubPii(rec);
-  const url = str(first(r, ['url', 'link', 'permalink', 'post_url', 'postUrl', 'share_url', 'shareUrl', 'job_link', 'productUrl'])) || (isObj(r.room) || isObj(r.user) ? '' : ctx.fallbackUrl);
+  const url = str(first(r, ['url', 'link', 'permalink', 'post_url', 'postUrl', 'share_url', 'shareUrl', 'share_link', 'shareLink', 'job_link', 'productUrl'])) || (Array.isArray(r.apply_options) && isObj(r.apply_options[0]) ? str(r.apply_options[0].link) : '') || (isObj(r.room) || isObj(r.user) ? '' : ctx.fallbackUrl);
   const title = str(first(r, ['title', 'adTitle', 'headline', 'name', 'shop_name', 'job_title'])).slice(0, 500);
   const parts = [first(r, ['text', 'description', 'caption', 'content', 'body', 'snippet', 'markdown', 'review', 'summary', 'about'])];
   for (const k of ['pros', 'cons', 'comments_text', 'ownerResponseText']) if (typeof r[k] === 'string' && r[k]) parts.push(`${k}: ${r[k]}`);
