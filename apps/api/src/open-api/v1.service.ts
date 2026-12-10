@@ -32,7 +32,7 @@ export type ItemFilter = {
   useful?: boolean; words?: string[]; match?: 'any' | 'all'; in?: 'summary' | 'all'; days?: number; since?: string; until?: string;
 };
 
-// 游标工具单独成文件：机会帖与营销的查询也用，免得经这里绕回 http/public.controller 形成循环引用
+// 游标工具单独成文件，免得经这里绕回 http/public.controller 形成循环引用
 export { decodeCursor, encodeCursor, isOffsetCursor };
 export const isChangesCursor = (v: Record<string, unknown>) =>
   typeof v.t === 'string' && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z?$/.test(v.t) && typeof v.p === 'string' && v.p.length <= 40 && typeof v.e === 'string' && v.e.length <= 200;

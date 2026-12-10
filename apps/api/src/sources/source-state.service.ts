@@ -1,6 +1,6 @@
 // 信息源运行状态：每天早上复盘之后重算一次，写 source_stats（每源一行快照）。
-// 采集时读它决定「这一轮抓不抓、付费源抓多少条」。定义在策略里，这里不改策略 —— 唯一的例外是
-// 把长期没有产出的免费源停掉（一次策略改动，可回滚），省下打标的钱。
+// 采集时读它决定「这一轮抓不抓、付费源抓多少条」。定义在策略里，这里不改策略：长期没有产出的免费源
+// 只出一条停抓提案，管理员批了才停。
 import { Injectable, Logger } from '@nestjs/common';
 import { DATASET_DAILY_BUDGET_KEY, DATASET_IDS, SOURCE_PROVIDER, isBloggerSource, type Change, type Source, type SourceHealth, type SourceState } from '@medo-radar/shared';
 import { AnalyticsService, COLLECT_KINDS, sourceOutcomes } from '../analytics/analytics.service';
@@ -10,13 +10,13 @@ import { StrategyService } from '../strategy/strategy.service';
 import { DEGRADED_AFTER_FAILURES, allocate, dueToday, healthOf, qualityOf, type PaidSource } from './source-rules';
 
 /** 发布型的源：自己会持续出内容，长期没有新内容说明停更或换了地址。搜索型的源没结果是正常的。 */
-const PUBLISHER_TYPES = new Set(['feed', 'changelog', 'producthunt', 'x_account', 'ugc_creator']);
-/** 免费源判过这么多条、有用率还低于这个比例，就停掉：它不花采集费，但每条都要花钱打标 */
+const PUBLISHER_TYPES = new Set(['feed', 'changelog', 'producthunt', 'x_account']);
+/** 免费源判过这么多条、有用率还低于这个比例，就提议停掉：它不花采集费，但每条都要花钱打标 */
 export const MUTE_MIN_LABELED = 20;
 export const MUTE_USEFUL_RATE = 0.05;
-/** 一天最多自动停几个，防止一次误判停掉一大片 */
+/** 一天最多提议停几个，防止一次误判让收件箱堆满 */
 export const MUTE_MAX_PER_DAY = 5;
-/** 被自动停过的源多少天内不再自动停：人把它重新启用（或回滚）就是明确的裁决，不能第二天又停掉 */
+/** 提议停过的源多少天内不再提：人驳回或批准后又重新启用就是明确的裁决，不能第二天又提 */
 export const MUTE_COOLDOWN_DAYS = 30;
 /** 一次请求最少拿回几条：Glasser 按页计费，一页约 20 条，额度小于一页也是付一页的钱 */
 const MIN_BATCH = 20;
@@ -88,11 +88,8 @@ export class SourceStateService {
     const d = this.d;
     const perDay = new Map((await this.db.query<Row>(`SELECT source_id, sum(new_records) / 7 AS n FROM ${d}.usage WHERE provider != 'llm' AND source != 'sample' AND ran_at >= now() - INTERVAL 7 DAY AND source_id != '' GROUP BY source_id`))
       .map((r) => [String(r.source_id), Number(r.n)]));
-    // 营销源的内容在 ugc_items、机会帖源的在 opp_items：几张表各取各的源（id 不重叠）
-    const lastItem = new Map((await this.db.query<Row>(`SELECT source_id, max(published_at) AS t FROM (
-        SELECT source_id, published_at FROM ${d}.mentions WHERE fetched_at >= now() - INTERVAL 90 DAY AND source_id != ''
-        UNION ALL SELECT source_id, published_at FROM ${d}.ugc_items WHERE fetched_at >= now() - INTERVAL 90 DAY AND source_id != ''
-        UNION ALL SELECT source_id, published_at FROM ${d}.opp_items WHERE sampled_at >= now() - INTERVAL 90 DAY AND source_id != '') GROUP BY source_id`))
+    const lastItem = new Map((await this.db.query<Row>(`SELECT source_id, max(published_at) AS t FROM ${d}.mentions
+        WHERE fetched_at >= now() - INTERVAL 90 DAY AND source_id != '' GROUP BY source_id`))
       .map((r) => [String(r.source_id), asDate(r.t)]));
     const runs = await this.runLog(STATS_WINDOW_DAYS + FAILED_LOOKBACK_EXTRA);
     const own = new Set(s.products.filter((p) => p.is_own).map((p) => p.name));
@@ -114,9 +111,9 @@ export class SourceStateService {
 
     const paid: PaidSource[] = base.filter((b) => b.src.enabled && SOURCE_PROVIDER[b.src.type] !== 'free').map((b) => ({
       id: b.src.id, pool: b.src.dataset, own: Boolean(b.src.product) && own.has(b.src.product), unitPrice, minBatch: MIN_BATCH,
-      itemsPerDay: b.itemsPerDay, labeled: b.st?.labeled ?? 0, useful: b.st?.useful ?? 0, cost: b.st?.cost ?? 0, manualCap: b.src.cap, failed: b.health === 'failed', pinned: isBloggerSource(b.src) || b.src.type === 'ugc_creator', slowSince: prev[b.src.id]?.slow_since || undefined,
+      itemsPerDay: b.itemsPerDay, labeled: b.st?.labeled ?? 0, useful: b.st?.useful ?? 0, cost: b.st?.cost ?? 0, manualCap: b.src.cap, failed: b.health === 'failed', pinned: isBloggerSource(b.src), slowSince: prev[b.src.id]?.slow_since || undefined,
     }));
-    // 每个数据集一份日预算，各分各的：营销加源不会挤掉产品情报的额度
+    // 每个数据集一份日预算，各分各的：一个数据集加源不会挤掉别的数据集的额度
     const daily = Object.fromEntries(DATASET_IDS.map((ds) => [ds, Number(s.budget[DATASET_DAILY_BUDGET_KEY[ds]] ?? 0)]));
     const alloc = allocate(paid, daily, now.toISOString().slice(0, 10));
 
@@ -130,20 +127,20 @@ export class SourceStateService {
     if (rows.length) await this.db.insert('source_stats', rows);
     this.cache = undefined;
 
-    // 停低产出免费源看的是产品情报口径的「有用」（labels 表），只对产品情报的源做
-    const muted = await this.muteLowValue(base.filter((b) => b.src.dataset === 'product_intel' && b.src.enabled && SOURCE_PROVIDER[b.src.type] === 'free' && !(b.src.product && own.has(b.src.product)) && b.src.type !== 'changelog').map((b) => b.src), now);
+    // 提议停低产出免费源看的是产品情报口径的「有用」（labels 表），只对产品情报的源做
+    const muteProposed = await this.proposeMute(base.filter((b) => b.src.dataset === 'product_intel' && b.src.enabled && SOURCE_PROVIDER[b.src.type] === 'free' && !(b.src.product && own.has(b.src.product)) && b.src.type !== 'changelog').map((b) => b.src), now);
     const count = (h: SourceHealth) => rows.filter((r) => r.health === h).length;
     const paidRows = rows.filter((r) => alloc[r.source_id]);
     return { sources: rows.length, healthy: count('healthy'), degraded: count('degraded'), failed: count('failed'), unknown: count('unknown'),
-      paid: paidRows.length, paid_with_quota: paidRows.filter((r) => r.quota !== 0).length, paid_slow: paidRows.filter((r) => r.cadence_days > 1).length, muted };
+      paid: paidRows.length, paid_with_quota: paidRows.filter((r) => r.quota !== 0).length, paid_slow: paidRows.filter((r) => r.cadence_days > 1).length, mute_proposed: muteProposed };
   }
 
   /**
-   * 长期没产出的免费源：停掉（写成一次策略版本，可回滚）。自家产品的源不动；官方更新页不动 —— 它们量小，偶尔一条就值回来。
+   * 长期没产出的免费源：出一条停抓提案进收件箱，管理员批了才停。自家产品的源不提；官方更新页不提 —— 它们量小，偶尔一条就值回来。
    * 只看**模型判过**的条数：被规则预筛掉的内容没花打标费，拿它当分母会把「大部分内容被免费筛掉」的社区误判成低产出。
-   * 停过的源 MUTE_COOLDOWN_DAYS 天内不再自动停：人重新启用就是裁决。一天（含手动重算）最多停 MUTE_MAX_PER_DAY 个。
+   * 提过的源 MUTE_COOLDOWN_DAYS 天内不再提，免得驳回后天天重提。一天（含手动重算）最多提 MUTE_MAX_PER_DAY 个。
    */
-  private async muteLowValue(candidates: Source[], now: Date): Promise<string[]> {
+  private async proposeMute(candidates: Source[], now: Date): Promise<string[]> {
     if (!candidates.length) return [];
     const today = now.toISOString().slice(0, 10);
     const log = await this.store.getState<{ at: Record<string, string> }>('source_mute', 'log', { at: {} });
@@ -163,10 +160,11 @@ export class SourceStateService {
     const changes: Change[] = mute.map((x) => ({ key: 'sources', op: 'update', id: x.src.id, field: 'enabled', value: false }));
     const why = mute.map((x) => `${x.src.name}（模型判过 ${x.j.n} 条，有用 ${x.j.useful} 条）`).join('；');
     try {
-      await this.strategy.applyChanges(changes, 'system:source-quality', `停掉近 ${STATS_WINDOW_DAYS} 天有用率低于 ${MUTE_USEFUL_RATE * 100}% 的免费源：${why}`.slice(0, 480));
+      await this.strategy.createProposal({ title: `停抓 ${mute.length} 个低产出免费源`, reason: `近 ${STATS_WINDOW_DAYS} 天有用率低于 ${MUTE_USEFUL_RATE * 100}%，每条仍要花打标费`,
+        evidence: why, changes }, 'system:source-quality');
       await this.store.setState('source_mute', 'log', { at: { ...Object.fromEntries(recent), ...Object.fromEntries(mute.map((x) => [x.src.id, today])) } });
       return mute.map((x) => x.src.id);
-    } catch (e) { this.log.warn(`停用低产出源失败: ${(e as Error).message}`); return []; }
+    } catch (e) { this.log.warn(`提议停抓低产出源失败: ${(e as Error).message}`); return []; }
   }
 
   /** 从采集任务的输出里还原每个源最近的成败：连续失败了几轮、从哪一轮开始、最近一次成功是什么时候。 */

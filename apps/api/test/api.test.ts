@@ -13,7 +13,7 @@ import { TasksService } from '../src/tasks/tasks.service';
 import { SourceStateService } from '../src/sources/source-state.service';
 import { StrategyService, toDate } from '../src/strategy/strategy.service';
 import { periodOf } from '../src/digest/digest.service';
-import { AUTO_NARROW_MIN_LABELED, queryFilters, rawClauses } from '@medo-radar/shared';
+import { PROMPT_NAMES, rawClauses } from '@medo-radar/shared';
 import { label, mention } from '../src/mentions/types';
 import { PROMPT_VERSION } from '../src/labeling/labeling.service';
 
@@ -108,7 +108,7 @@ test('visitors never see money: strategy, brief, tasks and usage are gated', asy
 test('strategy read, put, rollback, source stats', async () => {
   const s = (await request(srv()).get('/api/strategy').set('Cookie', cookie)).body;
   expect(s.products.map((p: any) => p.name)).toEqual(expect.arrayContaining(['medo', 'lovable', 'cursor']));
-  expect(s.prompts.map((p: any) => p.name)).toEqual(['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'weekly', 'review', 'audit', 'ugc_label', 'opp_judge']); expect(s.prompts[0].customized).toBe(false);
+  expect(s.prompts.map((p: any) => p.name)).toEqual([...PROMPT_NAMES]); expect(s.prompts[0].customized).toBe(false);
   expect(s.versions.map((v: any) => v.version)).toEqual([1]);
   expect(s.source_stats['reddit_subreddit-023']).toMatchObject({ records: 100, new_records: 90, labeled: 1, relevant: 1, useful: 1 });
   expect((await request(srv()).put('/api/admin/strategy').send({ key: 'budget', value: {} })).status).toBe(401);
@@ -283,12 +283,7 @@ test('brief and digest', async () => {
 
 test('首页总览（当期报告已生成）：「今日」「近 7 天」与简报页头部是同一个数；要点取当期报告；花费与待打标只给管理员', async () => {
   const visitor = (await request(srv()).get('/api/datasets')).body.items;
-  expect(visitor.map((d: any) => d.id)).toEqual(['product_intel', 'marketing_ugc', 'opportunities']);
-  // 营销卡：库里还没有营销内容，条数为 0、没有精选；时间窗与产品情报同一期；信源是营销的出厂源；花费与待打标访客看不到
-  const mk = visitor[1];
-  expect(mk).toMatchObject({ name: '营销爆款内容', useful_label: '爆款', unlabeled: null, month_spend_usd: null, headline: '', highlights: [], last_collect_at: null });
-  expect(mk.week).toMatchObject({ label: visitor[0].week.label, start: visitor[0].week.start, end: visitor[0].week.end, total: 0, useful: 0 });
-  expect(mk.sources.total).toBe((await app.get(StrategyService).sources('marketing_ugc')).length);
+  expect(visitor.map((d: any) => d.id)).toEqual(['product_intel']);
   expect(visitor[0].useful_label).toBe('有用');
   const pi = visitor[0];
   expect(pi).toMatchObject({ name: 'Agent 领域产品情报', unlabeled: null, month_spend_usd: null, headline: 'h' });   // 上一个用例生成了当期近 7 天简报
@@ -301,10 +296,9 @@ test('首页总览（当期报告已生成）：「今日」「近 7 天」与�
   const admins = (await request(srv()).get('/api/datasets').set('Cookie', cookie)).body.items;
   const admin = admins[0];
   expect(admin.month_spend_usd).toBeGreaterThanOrEqual(0.15); expect(typeof admin.unlabeled).toBe('number');
-  expect(admins[1]).toMatchObject({ id: 'marketing_ugc', month_spend_usd: 0, unlabeled: 0 });
   // 内容流的数据集选项来自 meta；没有内容流的数据集直接 400
-  expect((await request(srv()).get('/api/meta')).body.datasets).toEqual([{ id: 'product_intel', name: 'Agent 领域产品情报', stream: true }, { id: 'marketing_ugc', name: '营销爆款内容', stream: false }, { id: 'opportunities', name: '社区机会帖', stream: false }]);
-  expect((await request(srv()).get('/api/mentions?dataset=marketing_ugc')).status).toBe(400);
+  expect((await request(srv()).get('/api/meta')).body.datasets).toEqual([{ id: 'product_intel', name: 'Agent 领域产品情报', stream: true }]);
+  expect((await request(srv()).get('/api/mentions?dataset=leads')).status).toBe(400);
   expect((await request(srv()).get('/api/mentions?dataset=product_intel&days=7')).status).toBe(200);
 });
 
@@ -365,23 +359,11 @@ test('visitor feedback: validate, trap bots, rate limit, admin triage, fed to re
   expect((await request(srv()).post('/api/admin/feedback/decide').set('Cookie', cookie).send({ feedback_id: 'nope', status: 'adopted' })).status).toBe(400);
 });
 
-test('复盘自己落地低风险提案，其余留在收件箱', async () => {
+test('复盘只出提案：加产品、收窄查询、加 X 搜索全部留在收件箱，策略不动', async () => {
   const s = (await request(srv()).get('/api/strategy')).body;
-  // 不挑带 @ 的源：改动理由会写进策略版本，别的用例在查公开版本列表里不含邮箱
   const src = s.sources.find((x: any) => x.type === 'x_search' && rawClauses(String(x.params.query)).length > 2 && !x.params.query.includes('@'));
   expect(src).toBeTruthy();
-  // 子句要原样保留（含引号）：给 v0.dev 这种裸词凭空加引号会改变语义，不算收窄
-  const all = rawClauses(String(src.params.query));
-  const keep = all.slice(0, -1);
-  const dropped = all[all.length - 1].replace(/^"(.*)"$/, '$1');
-  const narrowed = `(${keep.join(' OR ')}) ${queryFilters(String(src.params.query)).join(' ')}`.trim();
-  // 自动采纳要求被删的子句实测抓够样本且几乎没产出：造 20 条命中该子句、判过但不有用的内容
-  const store = app.get(StoreService);
-  const at = new Date();
-  await store.upsertMentions(Array.from({ length: AUTO_NARROW_MIN_LABELED }, (_, i) =>
-    mention({ platform: 'x', external_id: `nz${i}`, source_id: src.id, text: `promo junk about ${dropped} number ${i}`, published_at: at })));
-  await store.upsertLabels(Array.from({ length: AUTO_NARROW_MIN_LABELED }, (_, i) =>
-    label({ platform: 'x', external_id: `nz${i}`, relevant: false, useful: false, model: 'm', prompt_version: PROMPT_VERSION })));
+  const narrowed = `(${rawClauses(String(src.params.query)).slice(0, -1).join(' OR ')})`;
   llm.handler = () => ({
     assessment: '本轮有一个子句在白花钱',
     proposals: [
@@ -390,20 +372,20 @@ test('复盘自己落地低风险提案，其余留在收件箱', async () => {
       { title: '加一条 X 关键词搜索', reason: 'r', evidence: 'e', changes: [{ key: 'sources', op: 'add', value: { type: 'x_search', name: 'X · autoprod', params: { query: '(autoprod)' }, product: 'autoprod' } }] },
     ],
   });
-  await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'review' })).body.run_id);
+  const out = await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'review' })).body.run_id);
+  expect(JSON.stringify(out.output)).toContain('"proposals_created":3');
   const input = JSON.parse(llm.calls[llm.calls.length - 1].user);
   expect(input.clause_stats).toBeDefined();                       // 分子句 ROI 要进模型输入
+  expect(input.auto_cooldown_sources).toBeUndefined();
   const after = (await request(srv()).get('/api/strategy')).body;
-  expect(after.sources.find((x: any) => x.id === src.id).params.query).toBe(narrowed);   // 收窄自己落地了
-  expect(after.products.some((p: any) => p.name === 'autoprod')).toBe(true);             // 加产品自己落地了
-  expect(after.sources.some((x: any) => x.name === 'X · autoprod')).toBe(false);         // 加按条计费的 X 搜索留给人
+  expect(after.sources.find((x: any) => x.id === src.id).params.query).toBe(src.params.query);
+  expect(after.products.some((p: any) => p.name === 'autoprod')).toBe(false);
   const items = (await request(srv()).get('/api/admin/proposals').set('Cookie', cookie)).body.items;
-  const narrow = items.find((p: any) => p.title === '收窄一个查询的子句');
-  const add = items.find((p: any) => p.title === '加一条 X 关键词搜索');
-  expect(items.find((p: any) => p.title === '把某产品加进名单')).toMatchObject({ status: 'approved', decided_by: 'agent:review' });
-  expect(narrow).toMatchObject({ status: 'approved', decided_by: 'agent:review' });
-  expect(narrow.decision_note).toContain('自动采纳');
-  expect(add).toMatchObject({ status: 'pending' });
+  for (const t of ['收窄一个查询的子句', '把某产品加进名单', '加一条 X 关键词搜索']) expect(items.find((p: any) => p.title === t)).toMatchObject({ status: 'pending', dataset: 'product_intel' });
+  // 管理员批了才落地
+  const add = items.find((p: any) => p.title === '把某产品加进名单');
+  expect((await request(srv()).post('/api/admin/proposals/decide').set('Cookie', cookie).send({ proposal_id: add.proposal_id, decision: 'approve' })).status).toBe(200);
+  expect((await request(srv()).get('/api/strategy')).body.products.some((p: any) => p.name === 'autoprod')).toBe(true);
 });
 
 test('写错 op 的提案不落成空改动，进 proposals_invalid 并回喂下一轮', async () => {
@@ -419,82 +401,9 @@ test('写错 op 的提案不落成空改动，进 proposals_invalid 并回喂下
   expect(String(JSON.parse(llm.calls[llm.calls.length - 1].user).invalid_last_round)).toContain('提案没有改动');
 });
 
-test('落地前判据失效时不自动采纳，提案留给人', async () => {
-  const strategy = app.get(StrategyService);
-  const id = await strategy.createProposal({ title: '降一个源的上限', reason: 'r', evidence: 'e', changes: [{ key: 'sources', op: 'update', id: 'x_search-003', field: 'cap', value: 9 }] }, 'agent:review');
-  await expect(strategy.decide(id, 'approve', 'agent:review', '自动采纳', () => '判据在落地前失效了')).rejects.toThrow('判据在落地前失效了');
-  const p = (await strategy.proposals('pending')).find((x) => x.proposal_id === id);
-  expect(p).toBeTruthy();   // 仍是 pending，策略没动
-  expect((await strategy.get()).sources.find((x) => x.id === 'x_search-003')?.cap).not.toBe(9);
-});
-
-test('冷却期接线：刚被自动改过的源，这一轮的收紧提案留在收件箱', async () => {
-  const strategy = app.get(StrategyService);
-  const sid = 'reddit_subreddit-025';
-  const before = (await strategy.get()).sources.find((x) => x.id === sid)!.cap;
-  // 先模拟一次「自动采纳」，把该源写进冷却名单
-  const first = await strategy.createProposal({ title: '先降一次', reason: 'r', evidence: 'e', changes: [{ key: 'sources', op: 'update', id: sid, field: 'cap', value: Math.max(5, Math.ceil(before / 2)) }] }, 'agent:review');
-  await strategy.decide(first, 'approve', 'agent:review', '自动采纳（下调上限）：测试');
-  expect(await strategy.autoTouchedSources(7)).toContain(sid);   // 时区解析错会让它读不到，等于冷却失效
-  const mid = (await strategy.get()).sources.find((x) => x.id === sid)!.cap;
-  // 复盘再对同一个源提收紧
-  llm.handler = () => ({ assessment: '', proposals: [{ title: '再降一次', reason: 'r', evidence: 'e', changes: [{ key: 'sources', op: 'update', id: sid, field: 'cap', value: 5 }] }] });
-  await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'review' })).body.run_id);
-  expect((await strategy.get()).sources.find((x) => x.id === sid)!.cap).toBe(mid);   // 没再被动
-  expect((await strategy.proposals('pending')).some((p) => p.title === '再降一次')).toBe(true);
-  // 冷却名单也要进模型输入，省得它反复提注定被拒的改动
-  expect(JSON.parse(llm.calls[llm.calls.length - 1].user).auto_cooldown_sources).toContain(sid);
-});
-
-test('冷却名单按 UTC 算天数：ClickHouse 的时间串没有时区后缀', async () => {
-  // ClickHouse 给的是 UTC 但不带后缀，直接 new Date 会按本地时区解释，天数就差一个时区
+test('ClickHouse 的时间串没有时区后缀，按 UTC 解析', () => {
   expect(toDate('2026-09-28 10:00:00.000').getTime()).toBe(Date.UTC(2026, 8, 28, 10, 0, 0, 0));
   expect(toDate('2026-09-28T10:00:00.000Z').getTime()).toBe(Date.UTC(2026, 8, 28, 10, 0, 0, 0));
-  const db = app.get(ClickHouseService);
-  const strategy = app.get(StrategyService);
-  const row = (id: string, sid: string, daysAgo: number, by = 'agent:review') => {
-    const at = new Date(Date.now() - daysAgo * 86400_000);
-    return { proposal_id: id, created_by: 'agent:review', status: 'approved', title: id, reason: '', evidence: '',
-      changes: JSON.stringify([{ key: 'sources', op: 'update', id: sid, field: 'cap', value: 5 }]),
-      decided_by: by, decision_note: '裁决', applied_version: 1, created_at: at, updated_at: at };
-  };
-  // 6.9 天前算在冷却期内，7.1 天前算出去。取贴边值：按本地时区解释会整体偏一个时区，边界就判错
-  await db.insert('proposals', [row('prop-cool-in', 'cooldown-in', 6.9), row('prop-cool-out', 'cooldown-out', 7.1),
-    row('prop-cool-human', 'cooldown-human', 1, 'someone@baidu.com')]);
-  const touched = await strategy.autoTouchedSources(7);
-  expect(touched).toContain('cooldown-in');
-  expect(touched).not.toContain('cooldown-out');
-  // 人批准的改动同样进冷却：人刚定下的上限要能安稳待一周，不许 Agent 第二天改回去
-  expect(touched).toContain('cooldown-human');
-});
-
-test('一轮里同一个源只自动改一次：本轮落地的源立刻进冷却', async () => {
-  const strategy = app.get(StrategyService);
-  const s0 = await strategy.get();
-  const cooling = await strategy.autoTouchedSources(7);   // 前面的用例已经动过的源在冷却期里，挑一个没动过的
-  const src = s0.sources.find((x) => x.type === 'x_search' && x.enabled && !s0.products.find((p) => p.name === x.product)?.is_own && rawClauses(String(x.params.query)).length > 2 && !x.params.query.includes('@') && !cooling.includes(x.id))!;
-  expect(src).toBeTruthy();
-  const sid = src.id;
-  // 这个源判过 25 条一条有用都没有：停抓有证据；每个子句也都抓够了样本：收窄同样有证据。两条都合规，但同一轮只该落地第一条
-  const clauses = rawClauses(String(src.params.query)).map((c) => c.replace(/^"(.*)"$/, '$1'));
-  const store = app.get(StoreService);
-  const n = 25 * clauses.length;
-  await store.upsertMentions(Array.from({ length: n }, (_, i) =>
-    mention({ platform: 'x', external_id: `cd${i}`, source_id: sid, text: `junk about ${clauses[i % clauses.length]} number ${i}`, published_at: new Date() })));
-  await store.upsertLabels(Array.from({ length: n }, (_, i) =>
-    label({ platform: 'x', external_id: `cd${i}`, relevant: false, useful: false, model: 'm', prompt_version: PROMPT_VERSION })));
-  const all = rawClauses(String(src.params.query));
-  const narrowed = `(${all.slice(0, -1).join(' OR ')}) ${queryFilters(String(src.params.query)).join(' ')}`.trim();
-  llm.handler = () => ({ assessment: '', proposals: [
-    { title: '第 1 刀', reason: 'r', evidence: 'e', changes: [{ key: 'sources', op: 'update', id: sid, value: { params: { ...src.params, query: narrowed } } }] },
-    { title: '第 2 刀', reason: 'r', evidence: 'e', changes: [{ key: 'sources', op: 'update', id: sid, value: { enabled: false } }] },
-  ] });
-  const out = await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'review' })).body.run_id);
-  expect((out.output as { proposals_applied: unknown[] }).proposals_applied).toHaveLength(1);
-  const after = (await strategy.get()).sources.find((x) => x.id === sid)!;
-  expect(after.params.query).toBe(narrowed);
-  expect(after.enabled).toBe(true);
-  expect((await strategy.proposals('pending')).filter((p) => p.title.endsWith('刀'))).toHaveLength(1);
 });
 
 test('bad query params are 400, not 500', async () => {

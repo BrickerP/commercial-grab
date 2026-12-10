@@ -87,7 +87,7 @@ function TasksAdmin() {
     <Page eyebrow="管理" title="任务与费用" intro="每一轮采集、打标、归并、去重、简报、复盘都在这里；花了多少钱按来源和模型分开算。">
       {usage.error && <ErrorBox error={usage.error} />}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label={`${u?.month ?? ''} 已花`} value={u ? fmtUsd(u.total_cost) : '—'} hint={u ? `全部数据集合计；产品情报月上限 ${fmtUsd(u.budget.monthly_cap_usd)}${u.budget.marketing_ugc_monthly_usd ? `，营销 ${fmtUsd(u.budget.marketing_ugc_monthly_usd)}` : ''}` : ''} />
+        <Stat label={`${u?.month ?? ''} 已花`} value={u ? fmtUsd(u.total_cost) : '—'} hint={u ? `全部数据集合计；产品情报月上限 ${fmtUsd(u.budget.monthly_cap_usd)}` : ''} />
         <Stat label="其中 Glasser" value={u ? fmtUsd(byProvider(u).glasser) : '—'} hint={u ? `模型 ${fmtUsd(byProvider(u).llm)}` : ''} />
         <Stat label="本月抓取" value={u ? crawled(u).reduce((a, r) => a + r.records, 0) : '—'} hint={u ? `新入库 ${crawled(u).reduce((a, r) => a + r.new_records, 0)}（不含历史导入）` : ''} />
         <Stat label="正在运行" value={running.length ? running.map((k) => TASK_LABEL[k] ?? k).join('、') : '空闲'} />

@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import type { Highlight } from '../lib/api';
 import { SignalDot } from './ui';
 
-/** 简报要点的一行：编号 + 信号点 + 结论，有话题就进话题页，有站内页面（如营销每日精选的某一条）就进那一页，否则开原文。简报页与首页总览共用。 */
+/** 简报要点的一行：编号 + 信号点 + 结论，有话题就进话题页，有站内页面就进那一页，否则开原文。简报页与首页总览共用。 */
 export function HighlightRow({ h, i }: { h: Highlight; i: number }) {
   const inner = (
     <>

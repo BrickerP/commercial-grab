@@ -11,7 +11,7 @@ export function useOpenDatasets() {
   const q = useQuery({ queryKey: ['meta'], queryFn: api.meta, staleTime: 10 * 60_000 });
   return q.data?.datasets ?? [];
 }
-/** 内容流能筛的数据集：营销爆款不进内容流，不出现在筛选器里 */
+/** 内容流能筛的数据集：没有内容流的数据集不出现在筛选器里 */
 export function useStreamDatasets() {
   return useOpenDatasets().filter((d) => d.stream);
 }

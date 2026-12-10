@@ -46,11 +46,8 @@ export const SENTIMENTS = ['positive', 'negative', 'neutral', 'mixed'] as const;
 export const MODULES = ['生成质量', '部署与域名', '数据库与后端', '集成与接口', '计费与额度', '编辑与协作', '移动端', '模型与能力', '设计与界面', '其他'] as const;
 export const TOPIC_STATUS = ['待评估', '已确认', '已排期', '已上线', '不做'] as const;
 export const LABEL_OVERRIDE_FIELDS = ['relevant', 'useful', 'brand', 'sentiment', 'signal_type', 'module', 'topic', 'source_role'] as const;
-/**
- * ugc_ 开头的三类属于营销爆款数据集：主题搜索（params.platform + query）、对标账号（platform + handle）、竞品广告（network + page_id / domain）。
- * opp_search 属于机会帖数据集：一个 Reddit 版块（params.subreddit）× 几个搜索短语（queries，| 分隔），版规口径写在 reply_policy。
- */
-export const SOURCE_TYPES = ['x_search', 'x_account', 'reddit_subreddit', 'reddit_keyword', 'hn_query', 'feed', 'changelog', 'producthunt', 'ugc_search', 'ugc_creator', 'ugc_ads', 'opp_search'] as const;
+/** ugc_ads 是竞品在投广告（产品情报数据集）：params.network（meta / google）+ page_id 或 domain，advertiser 是广告主名，product 必须指向一个竞品。 */
+export const SOURCE_TYPES = ['x_search', 'x_account', 'reddit_subreddit', 'reddit_keyword', 'hn_query', 'feed', 'changelog', 'producthunt', 'ugc_ads'] as const;
 export type SourceType = (typeof SOURCE_TYPES)[number];
 /**
  * 行业博主：个人账号，不是产品官号。类型仍是 x_account（抓取方式一样），但 id 以 x_blogger- 开头：
@@ -60,9 +57,8 @@ export const BLOGGER_ID_PREFIX = 'x_blogger-';
 export const isBloggerSource = (s: { id?: string; params?: Record<string, string> }): boolean => String(s.id ?? '').startsWith(BLOGGER_ID_PREFIX) || s.params?.kind === 'blogger';
 export const STRATEGY_KEYS = ['products', 'sources', 'budget', 'prompts'] as const;
 export type StrategyKey = (typeof STRATEGY_KEYS)[number];
-export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'weekly', 'review', 'audit', 'ugc_label', 'opp_judge', 'lead_judge', 'cards', 'suggest', 'capability_diff'] as const;
+export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'weekly', 'review', 'audit', 'lead_judge', 'cards', 'suggest', 'capability_diff'] as const;
 export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'weekly_report', 'review', 'audit', 'source_state', 'seed_defaults', 'recluster', 'source_test', 'pipeline',
-  'ugc_collect', 'ugc_snapshot', 'ugc_label', 'ugc_creators', 'ugc_picks', 'opp_collect', 'opp_judge',
   'collect_community', 'lead_judge', 'lead_merge', 'cards', 'suggest', 'capability_diff', 'backup', 'backfill'] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
 /**
@@ -73,14 +69,11 @@ export const TASK_DATASET: Record<TaskKind, DatasetId | ''> = {
   collect_hourly: 'product_intel', collect_daily: 'product_intel', collect_reddit: 'product_intel', label: 'product_intel', cluster: 'product_intel', consolidate: 'product_intel',
   digest: 'product_intel', weekly_digest: 'product_intel', weekly_report: 'product_intel', review: 'product_intel', audit: 'product_intel', recluster: 'product_intel', pipeline: 'product_intel',
   source_state: '', seed_defaults: '', source_test: '',
-  ugc_collect: 'marketing_ugc', ugc_snapshot: 'marketing_ugc', ugc_label: 'marketing_ugc', ugc_creators: 'marketing_ugc', ugc_picks: 'marketing_ugc',
-  opp_collect: 'opportunities', opp_judge: 'opportunities',
   collect_community: 'product_intel', lead_judge: 'leads', lead_merge: 'leads', cards: 'product_intel', suggest: 'product_suggestions', capability_diff: 'product_intel', backup: '', backfill: '',
 };
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
-  enrich: 'enrich_v5', cluster: 'cluster_v4', consolidate: 'consolidate_v3', merge_check: 'merge_check_v1', digest: 'digest_v6', weekly: 'weekly_v2', review: 'review_v9', audit: 'audit_v1',
-  ugc_label: 'ugc_label_v3', opp_judge: 'opp_judge_v2',
+  enrich: 'enrich_v5', cluster: 'cluster_v4', consolidate: 'consolidate_v3', merge_check: 'merge_check_v1', digest: 'digest_v6', weekly: 'weekly_v2', review: 'review_v10', audit: 'audit_v1',
   lead_judge: 'lead_judge_v1', cards: 'cards_v1', suggest: 'suggest_v1', capability_diff: 'capability_diff_v1',
 };
 /** 打标标签上记的版本，同时充当重洗游标：换 enrich 文件即触发全量重新打标。 */
@@ -98,15 +91,13 @@ export const PLATFORM_LABEL: Record<string, string> = {
 export const SENTIMENT_LABEL: Record<string, string> = { positive: '正面', negative: '负面', neutral: '中性', mixed: '褒贬不一' };
 export const SOURCE_TYPE_LABEL: Record<SourceType, string> = {
   x_search: 'X 搜索', x_account: 'X 账号', reddit_subreddit: 'Reddit 社区', reddit_keyword: 'Reddit 关键词', hn_query: 'Hacker News 搜索', feed: 'RSS / Atom', changelog: '更新日志页', producthunt: 'Product Hunt',
-  ugc_search: '营销 · 主题搜索', ugc_creator: '营销 · 对标账号', ugc_ads: '营销 · 竞品广告', opp_search: '机会帖 · 版块搜索',
+  ugc_ads: '竞品广告',
 };
-/** 计费方：X 与 Reddit 都经 Glasser（按次实收），其余是免费直连。 */
+/** 计费方：X、Reddit 与竞品广告都经 Monid（按次实收，代码里沿用 glasser 这个名字），其余是免费直连。 */
 export const SOURCE_PROVIDER: Record<SourceType, 'glasser' | 'free'> = {
   x_search: 'glasser', x_account: 'glasser', reddit_subreddit: 'glasser', reddit_keyword: 'glasser', hn_query: 'free', feed: 'free', changelog: 'free', producthunt: 'free',
-  ugc_search: 'glasser', ugc_creator: 'glasser', ugc_ads: 'glasser', opp_search: 'glasser',
+  ugc_ads: 'glasser',
 };
-/** 自动采纳时可以直接加的付费源：按账号 / 社区抓，单次几分之一美分、量有上界。X 关键词搜索的量没有上界，留给人。 */
-export const AUTO_ADD_PAID_TYPES: readonly SourceType[] = ['x_account', 'reddit_subreddit', 'reddit_keyword'];
 
 // ---------- 策略（白盒配置） ----------
 /**
@@ -180,172 +171,16 @@ function splitOr(body: string): string[] {
   out.push(cur);
   return out.map((x) => x.trim()).filter(Boolean);
 }
-/**
- * 原样切出 OR 子句（保留引号、保留以 - 开头的分支）：判断「只删子句」要用它。
- * 引号不能动（`"a b"` 是精确短语、`a b` 是词的 AND，去引号是放宽）；`-` 分支也不能当成不存在，
- * `(x OR -is:reply)` 匹配所有非回复推文，是极大放宽（2026-09-20 复评实测会被误判成收窄）。
- */
+/** 原样切出 OR 子句（保留引号与以 - 开头的分支）：有括号时取第一个括号组里的，没括号时取不以 - 开头的词。 */
 export function rawClauses(query: string): string[] {
   const m = /\(([^()]*)\)/.exec(query);
   const body = m ? m[1] : query.split(/\s+/).filter((t) => t && !t.startsWith('-')).join(' ');
   return [...new Set(splitOr(body))];
 }
-/**
- * 把查询拆成 OR 子句并去掉包裹引号与过滤分支：用来按子句算 ROI（拿子句去正文里做文本匹配）。
- * 判断一次改动是不是「只删子句」不能用它，见 rawClauses。
- */
+/** 把查询拆成 OR 子句并去掉包裹引号与过滤分支：用来按子句算 ROI（拿子句去正文里做文本匹配）。 */
 export function queryClauses(query: string): string[] {
   return [...new Set(rawClauses(query).filter((x) => !x.startsWith('-')).map((x) => x.replace(/^"(.*)"$/, '$1').trim()).filter(Boolean))];
 }
-/** 查询里的过滤器：有括号时是括号外的全部词，没括号时是以 - 开头的词（其余都是子句） */
-export function queryFilters(query: string): string[] {
-  const m = /\(([^()]*)\)/.exec(query);
-  const rest = m ? query.replace(/\([^()]*\)/, ' ') : query.split(/\s+/).filter((t) => t.startsWith('-')).join(' ');
-  return rest.split(/\s+/).filter(Boolean).sort();
-}
-/**
- * 规范形态：全部 OR 子句在唯一一个括号组里，括号组前面没有负号，括号内外都没有独立的小写 or。
- * 不是这个形态就判不出「谁包含谁」，一律不认：
- *   - 丢掉括号时追加的过滤器只绑最后一个分支（`a OR b -is:retweet` ≡ `a OR (b AND 非转推)`），是放宽
- *   - `-(a OR b)` 是排除组，删里面的词等于少排除，是放宽
- *   - 小写 or 在 X 里是普通词而不是运算符
- */
-function canonicalQuery(q: string): boolean {
-  const m = /^([^()]*)\(([^()]*)\)([^()]*)$/.exec(q);
-  if (!m) return false;
-  if (/-\s*$/.test(m[1])) return false;
-  if ([m[1], m[3]].some((x) => /(^|\s)or(\s|$)/i.test(x))) return false;   // 括号外还有 OR：判不了谁包含谁
-  return !/(^|\s)or(\s|$)/.test(m[2]);                                     // 括号内的小写 or 是普通词，不是运算符
-}
-/** newQ 是否只是删掉了 oldQ 的若干子句：两边都是规范形态、子句原文为真子集、至少留一个、过滤器一字不改 */
-export function narrowsQuery(oldQ: string, newQ: string): boolean {
-  if (!canonicalQuery(oldQ)) return false;
-  // 只剩一个子句时允许不写括号
-  if (!canonicalQuery(newQ) && !(!/[()]/.test(newQ) && !/(^|\s)or(\s|$)/i.test(newQ) && rawClauses(newQ).length === 1)) return false;
-  const a = rawClauses(oldQ);
-  const b = rawClauses(newQ);
-  if (!b.length || b.length >= a.length || !b.every((x) => a.includes(x))) return false;
-  return queryFilters(oldQ).join('\u0001') === queryFilters(newQ).join('\u0001');
-}
-
-/** 一轮复盘最多自动落地几条提案：越界的留给人 */
-export const AUTO_APPLY_MAX = 3;
-/**
- * 同一个源多少天内只允许一次自动改动。
- * 没有这条时「收紧」是单向棘轮：复盘每天都能找到「当前最差的源」再砍一刀，这个目标永远不会用尽，
- * 2026-09-21 ～ 09-28 七天里自动落地了 20 次全是下调，同一个源被连日砍两次，最后砍到了有用率最高的源。
- */
-export const AUTO_COOLDOWN_DAYS = 7;
-/** 自动停抓要求的最小样本：判过这么多条还一条有用都没有，才算证明这个源是死的 */
-export const AUTO_DISABLE_MIN_LABELED = 20;
-/**
- * 自动删子句要求的最小样本：这个子句必须实测**打过标**这么多条、且最多 1 条有用，才算证明它在白花钱。
- * 用打过标的条数而不是抓取条数：打标停过几天时，子句会显示成「抓了 25 条 0 条有用」，证据其实是空的。
- * 不给「一条有用都没有」开后门：分子句统计靠正文文本匹配，`medo.dev` 这类靠链接命中的子句在统计里就是 0 条，
- * 放行等于允许静默删掉一个其实在产出的子句（2026-09-20 复评）。抓得少的子句留给人判断。
- */
-export const AUTO_NARROW_MIN_LABELED = 20;
-/** 看起来是公网上的 https 域名：不是 IP 字面量、不是单标签主机名、不是内网后缀、没有账号密码和端口。抓取时还会再按解析结果拦一次内网地址。 */
-export function isPublicHttpsUrl(url: string): boolean {
-  let u: URL;
-  try { u = new URL(url); } catch { return false; }
-  if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
-  const h = u.hostname.toLowerCase();
-  if (!/^[a-z0-9.-]+$/.test(h) || !h.includes('.') || /^[0-9.]+$/.test(h)) return false;
-  return !/(^|\.)(localhost|local|internal|intranet|lan|corp|home|svc|cluster\.local)$/.test(h) && !h.endsWith('.arpa');
-}
-/** 月预算用掉超过这个比例就不再自动加付费源：花超了要人来拍 */
-export const AUTO_ADD_MAX_SPEND_RATIO = 0.7;
-export type AutoApplyCtx = {
-  sources: Record<string, Pick<Source, 'type' | 'cap' | 'enabled' | 'params' | 'product'>>;
-  stats: Record<string, { labeled: number; useful: number }>;
-  /** 分子句统计：源 id → 子句（已去引号）→ 打标 / 有用条数。删子句要靠它证明这个子句确实差 */
-  clauseStats?: Record<string, Record<string, { labeled: number; useful: number }>>;
-  /** 自家产品（is_own）的 slug：它们的源不限流、不停抓是有意为之，不许自动改 */
-  ownProducts: string[];
-  /** 冷却名单：最近 AUTO_COOLDOWN_DAYS 天被自动改过的源 */
-  cooldownSources?: string[];
-  /** 本月已花与月预算：自动加付费源要看还有没有余量 */
-  budget?: { monthSpendUsd: number; monthlyCapUsd: number };
-};
-/**
- * 低风险提案自动落地的判据。只认可一键回滚、且最坏结果有上界的改动：
- *   - 加产品（不是自家产品）：只影响归类，不直接花钱
- *   - 加免费源：不花采集费；打标费被「每源每天新条目上限」和「有用率长期过低自动停用」两头封住
- *   - 加 X 官号、Reddit 社区或关键词：经 Glasser 按次计费，单次成本低；月预算过了 AUTO_ADD_MAX_SPEND_RATIO 就不再自动加
- *   - 停抓已证明零产出的源、只删 OR 子句地收窄查询
- * 付费源抓多少条不在这里：每天由预算分配器按真实新增量和单条有用内容成本算（见 api 的 source-rules），所以没有「调上限」这类提案。
- * 冷却名单由调用方维护，必须把本轮已经落地的源也算进去，否则一轮里连改三次就把冷却期绕过去了。
- * 其它一律返回 null 留给人：加 X 关键词搜索、删源删产品、改产品字段、动预算与提示词、重新启用源。
- */
-export function autoApplyRule(changes: Change[], ctx: AutoApplyCtx): { rule: string; why: string } | null {
-  if (changes.length !== 1) return null;   // 一条提案只做一件事，才能把「自动采纳了什么」说清楚
-  const c = changes[0];
-  if (c.op === 'add') {
-    const v = c.value as Record<string, unknown> | null;
-    if (!v || typeof v !== 'object') return null;
-    if (c.key === 'products') {
-      const name = String(v.name ?? c.id ?? '');   // slug 可以写在 value.name，也可以写在改动的 id 上
-      if (v.is_own === true || !name) return null;
-      return { rule: '加产品', why: `名单加入 ${String(v.label || name)}` };
-    }
-    if (c.key !== 'sources') return null;
-    if (v.dataset !== undefined && v.dataset !== 'product_intel') return null;       // 复盘 Agent 只管产品情报的源
-    const type = String(v.type ?? '') as SourceType;
-    if (!(SOURCE_TYPES as readonly string[]).includes(type)) return null;
-    if (v.enabled === false) return null;                                             // 加一个不启用的源没有意义，多半是写错
-    if (typeof v.product === 'string' && ctx.ownProducts.includes(v.product)) return null;   // 自家产品的源由人定
-    const name = String(v.name || type);
-    // 自动加的源不许自带上限和频率：上限放大了「每轮新条目封顶」就封不住打标费，每小时抓会把请求量翻 24 倍
-    if ((v.cap !== undefined && v.cap !== 0) || (v.schedule !== undefined && v.schedule !== 'daily')) return null;
-    // 页面与订阅源的地址只认公网 https 域名：这类提案的线索可能来自匿名访客建议
-    if ((type === 'feed' || type === 'changelog') && !isPublicHttpsUrl(String((v.params as Record<string, unknown> | undefined)?.url ?? ''))) return null;
-    if (SOURCE_PROVIDER[type] === 'free') return { rule: '加免费源', why: `新增 ${SOURCE_TYPE_LABEL[type]}「${name}」` };
-    if (!AUTO_ADD_PAID_TYPES.includes(type)) return null;                             // X 关键词搜索的量没有上界，留给人
-    const b = ctx.budget;
-    if (!b || !(b.monthlyCapUsd > 0) || !Number.isFinite(b.monthSpendUsd) || b.monthSpendUsd >= b.monthlyCapUsd * AUTO_ADD_MAX_SPEND_RATIO) return null;
-    return { rule: type === 'x_account' ? '加 X 官号' : '加 Reddit 源', why: `新增${SOURCE_TYPE_LABEL[type]}「${name}」，本月已花 $${b.monthSpendUsd.toFixed(2)} / $${b.monthlyCapUsd}` };
-  }
-  if (c.key !== 'sources' || c.op !== 'update' || !c.id) return null;
-  const s = ctx.sources[c.id];
-  if (!s) return null;
-  if (s.product && ctx.ownProducts.includes(s.product)) return null;   // 自家产品的源不自动动
-  if (isBloggerSource(s)) return null;                                  // 博主是人挑的，停不停由人定
-  if (ctx.cooldownSources?.includes(c.id)) return null;                // 冷却期内不再自动动同一个源
-  const st = ctx.stats[c.id] ?? { labeled: 0, useful: 0 };
-  // 改动可以写成 field + value，也可以写成一个补丁对象，统一成补丁再看
-  const patch = (c.field ? { [c.field]: c.value } : c.value) as Record<string, unknown> | null;
-  if (!patch || typeof patch !== 'object' || !Object.keys(patch).length) return null;
-  const rules: string[] = [];
-  const whys: string[] = [];
-  for (const [field, value] of Object.entries(patch)) {
-    if (field === 'enabled') {
-      if (value !== false || !s.enabled) return null;
-      if (st.useful !== 0 || st.labeled < AUTO_DISABLE_MIN_LABELED) return null;
-      rules.push('停抓零产出源');
-      whys.push(`${c.id} 判过 ${st.labeled} 条 0 条有用`);
-    } else if (field === 'params') {
-      if (s.type !== 'x_search') return null;   // 只有 X 搜索语法里的括号与 OR 是运算符，HN 走全文检索，删词是放宽
-      const v = (value ?? {}) as Record<string, string>;
-      const keys = Object.keys(v);
-      if (keys.length !== Object.keys(s.params).length || !keys.every((k) => Object.hasOwn(s.params, k))) return null;
-      if (keys.some((k) => k !== 'query' && v[k] !== s.params[k])) return null;
-      if (!s.params.query || !narrowsQuery(s.params.query, String(v.query ?? ''))) return null;
-      const kept = rawClauses(String(v.query));
-      const dropped = rawClauses(s.params.query).filter((x) => !kept.includes(x));
-      // 每个被删的子句都要有数据支撑：实测打过标够了样本、且最多 1 条有用。统计里查不到的留给人
-      const cs = ctx.clauseStats?.[c.id] ?? {};
-      for (const d of dropped) {
-        const st2 = cs[d.replace(/^"(.*)"$/, '$1').trim()];
-        if (!st2 || st2.labeled < AUTO_NARROW_MIN_LABELED || st2.useful > 1) return null;
-      }
-      rules.push('收窄查询子句');
-      whys.push(`${c.id} 删掉子句 ${dropped.join(' / ')}`);
-    } else return null;
-  }
-  return { rule: [...new Set(rules)].join(' + '), why: whys.join('；') };
-}
-
 export type Proposal = {
   proposal_id: string; created_by: string; status: 'pending' | 'approved' | 'rejected'; title: string; reason: string; evidence: string;
   changes: Change[]; decided_by: string; decision_note: string; applied_version: number; created_at: string; updated_at: string;
@@ -372,7 +207,7 @@ export type Task = {
   cost_usd: number; tokens_in: number; tokens_out: number; started_at: string; finished_at: string | null;
 };
 export type Report = { report_type: 'daily' | 'weekly'; period_start: string; period_end: string; summary_md: string; stats: string; built_at: string };
-/** 要点：一句结论 + 指向输入里真实存在的话题或原文（AI 写的要点里，不在输入里的引用会被丢弃）。to 是站内页面（例如营销每日精选里的某一条），优先于 url（原文，新窗口打开）。 */
+/** 要点：一句结论 + 指向输入里真实存在的话题或原文（AI 写的要点里，不在输入里的引用会被丢弃）。to 是站内页面，优先于 url（原文，新窗口打开）。 */
 export type Highlight = { text: string; signal: string; topic_id?: string; to?: string; url?: string };
 /** 总览卡上的一段统计：和简报页同一期（start、end 是含头含尾的 UTC 日期），条数按发布时间算。 */
 export type DatasetPeriodCount = { label: string; start: string; end: string; total: number; useful: number };
@@ -384,7 +219,7 @@ export type DatasetPeriodCount = { label: string; start: string; end: string; to
 export type DatasetCard = {
   id: DatasetId; name: string; description: string;
   day: DatasetPeriodCount; week: DatasetPeriodCount;
-  /** useful 这个数在该数据集里叫什么：产品情报是「有用」，营销爆款是「爆款」 */
+  /** useful 这个数在该数据集里叫什么：产品情报是「有用」 */
   useful_label: string;
   last_collect_at: string | null;
   sources: Record<SourceHealth, number> & { total: number };
@@ -464,6 +299,11 @@ export type SourceState = {
   /** 付费源当日额度（条）：-1 不限，0 今天不抓 */
   quota: number; cadence_days: number; slow_since: string; note: string; updated_at: string;
 };
+/** 产品情报的一条竞品在投广告（GET /api/ads）。active：最近一次抓到时在投，且两轮每日采集内还见到过。 */
+export type AdView = {
+  network: string; ad_id: string; product: string; advertiser: string; page_id: string; domain: string; title: string; text: string; cta: string;
+  landing_url: string; media_url: string; started_at: string; ended_at: string; active: boolean; fetched_at: string;
+};
 export type Overview = {
   range: [string, string]; total: number; relevant: number; useful: number; unlabeled: number; authors: number;
   by: Record<'brand' | 'signal_type' | 'sentiment' | 'platform' | 'module', Record<string, number>>;
@@ -506,6 +346,4 @@ export const SourceTestSchema = z.object({ source: z.object({ type: z.enum(SOURC
 export * from './weekly';
 export * from './datasets';
 export * from './open-api';
-export * from './marketing';
-export * from './opportunities';
 export * from './wizstar';

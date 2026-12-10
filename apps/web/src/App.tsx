@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Activity, Appearance, Database, FileText, Flame, Key, Lightbulb, ListChecks, Megaphone, Menu, MessageCircleQuestion, MessageSquarePlus, Moon, Newspaper, Rss, Sliders, Sparkles, Sun, TrendingUp, TriangleAlert, Users, X, type KubaiIconComponent } from 'kubai-icons-react/line';
+import { Activity, Appearance, Database, FileText, Key, Lightbulb, ListChecks, Menu, MessageSquarePlus, Moon, Newspaper, Rss, Sliders, Sun, TriangleAlert, X, type KubaiIconComponent } from 'kubai-icons-react/line';
 import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { AdminMenu } from './components/AdminMenu';
@@ -11,7 +11,7 @@ import { useAuth } from './lib/auth';
 
 type NavItem = { to: string; label: string; short: string; icon: KubaiIconComponent; admin?: boolean; end?: boolean };
 /**
- * 侧栏按用途分组：产品情报（读者每天看的）、营销（营销数据集的页面，开放后再加条目）、数据平台（底座本身：数据集、原始内容、策略、接口与任务）。
+ * 侧栏按用途分组：产品情报（读者每天看的）、数据平台（底座本身：数据集、原始内容、策略、接口与任务）。
  * 组里没有条目就不渲染，不放占位；admin 条目只对管理员显示（管理员菜单里也有）。
  */
 const NAV_GROUPS: { id: string; label: string; items: NavItem[] }[] = [
@@ -22,15 +22,6 @@ const NAV_GROUPS: { id: string; label: string; items: NavItem[] }[] = [
     { to: '/timeline', label: '产品动态', short: '动态', icon: Activity },
     { to: '/weekly', label: '周报', short: '周报', icon: FileText },
   ] },
-  { id: 'marketing', label: '营销', items: [
-    // 每日精选是营销组的落地页，/marketing 只在本页高亮，不跟着子页面亮
-    { to: '/marketing', label: '每日精选', short: '营销', icon: Sparkles, end: true },
-    { to: '/marketing/hits', label: '爆款榜', short: '爆款', icon: Flame },
-    { to: '/marketing/rising', label: '上升最快', short: '上升', icon: TrendingUp },
-    { to: '/marketing/creators', label: '对标账号', short: '对标', icon: Users },
-    { to: '/marketing/ads', label: '竞品广告', short: '广告', icon: Megaphone },
-    { to: '/marketing/opportunities', label: '机会帖', short: '机会帖', icon: MessageCircleQuestion },
-  ] },
   { id: 'platform', label: '数据平台', items: [
     { to: '/', label: '数据集总览', short: '总览', icon: Database },
     { to: '/stream', label: '内容流', short: '内容', icon: Rss },
@@ -40,7 +31,7 @@ const NAV_GROUPS: { id: string; label: string; items: NavItem[] }[] = [
   ] },
 ];
 /** 手机底栏常驻的几项，其余收进「更多」 */
-const TAB_BAR = ['/', '/brief', '/marketing', '/weekly'];
+const TAB_BAR = ['/', '/brief', '/topics', '/weekly'];
 
 function visibleGroups(admin: boolean) {
   return NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter((n) => admin || !n.admin) })).filter((g) => g.items.length > 0);

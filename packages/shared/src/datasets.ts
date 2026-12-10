@@ -1,5 +1,4 @@
 // 数据集：雷达提供的一类数据的口径（抓什么、怎么判、给谁用）。信息源、预算、任务、对外接口的授权都按数据集分开。
-// 同一条帖子可以同时属于几个数据集（一条讲 Lovable 的爆款视频既是产品情报也是营销素材），各自的判断互不影响。
 
 /**
  * open = 已经在 /v1 开放、有采集在跑；没开放的数据集只是先占好 id，Key 可以预先授权，/v1/datasets 不列出。
@@ -8,15 +7,7 @@
 export const DATASETS = [
   {
     id: 'product_intel', name: 'Agent 领域产品情报', open: true,
-    description: 'X、Reddit、Hacker News、Product Hunt、官方更新页、博客与媒体上关于 Agent 产品（五条赛道）的内容，模型判过相关、有用、信号类型、产品与赛道，并归并成话题。',
-  },
-  {
-    id: 'marketing_ugc', name: '营销爆款内容', open: true,
-    description: 'X、TikTok、YouTube、Instagram、Threads、LinkedIn 上正在起量的内容（主题搜索、领域事件、引用链、对标账号）、互动快照、营销标签（形式、钩子、能否用 MeDo 做同款、版权风险）、对标账号名单、竞品在 Meta 与 Google 的在投广告和每日精选，给营销选题用。',
-  },
-  {
-    id: 'opportunities', name: '社区机会帖', open: true,
-    description: 'Reddit 小商家与无代码版块里，店主或经营者在找预约 / 询盘页、客户门户、CRM 或一般建站做法的求助帖：模型判过是否合格、场景、发帖人、行业、地区、是否在问工具、是否疑似托帖，附回复切入点；每条带版规口径（reply_policy），给增长运营人工回复用。'
+    description: 'X、Reddit、Hacker News、Product Hunt、官方更新页、博客与媒体上关于 Agent 产品（五条赛道）的内容，模型判过相关、有用、信号类型、产品与赛道，并归并成话题；另有竞品在 Meta 与 Google 的在投广告。',
   },
   {
     id: 'leads', name: 'Wizstar 线索', open: false,
@@ -30,7 +21,7 @@ export const DATASETS = [
 export type DatasetId = (typeof DATASETS)[number]['id'];
 /** 已开放的数据集：把某个数据集的 open 改成 true 后，按它做键的映射（总览的构建函数、网页入口）缺了就编译不过 */
 export type OpenDatasetId = Extract<(typeof DATASETS)[number], { open: true }>['id'];
-/** 有网页内容流（/api/mentions、内容流页的数据集筛选）的数据集。营销爆款的原文走 /v1/marketing 与 /api/marketing，不进内容流 */
+/** 有网页内容流（/api/mentions、内容流页的数据集筛选）的数据集 */
 export const STREAM_DATASETS: readonly OpenDatasetId[] = ['product_intel'];
 /** 元组类型，可以直接交给 z.enum */
 export const DATASET_IDS = DATASETS.map((d) => d.id) as [DatasetId, ...DatasetId[]];
@@ -42,8 +33,6 @@ export const isDatasetId = (x: unknown): x is DatasetId => (DATASET_IDS as reado
  */
 export const DATASET_DAILY_BUDGET_KEY: Record<DatasetId, string> = {
   product_intel: 'glasser_daily_usd',
-  marketing_ugc: 'marketing_ugc_daily_usd',
-  opportunities: 'opportunities_daily_usd',
   leads: 'leads_daily_usd',
   product_suggestions: 'product_suggestions_daily_usd',
 };
@@ -54,8 +43,6 @@ export const DATASET_DAILY_BUDGET_KEY: Record<DatasetId, string> = {
  */
 export const DATASET_MONTHLY_BUDGET_KEY: Record<DatasetId, string> = {
   product_intel: 'monthly_cap_usd',
-  marketing_ugc: 'marketing_ugc_monthly_usd',
-  opportunities: 'opportunities_monthly_usd',
   leads: 'leads_monthly_usd',
   product_suggestions: 'product_suggestions_monthly_usd',
 };

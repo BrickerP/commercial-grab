@@ -2,8 +2,7 @@
 // 关键词要精确：裸 lovable 是英文常用词，一周 8800 条几乎全是噪音；用域名和带产品限定的词组。
 // Reddit 主要按社区发现：按关键词发现的帖子只有约 30% 正文含品牌词，按社区拉最新帖 10/10 相关（2026-09-17 实测）。
 // 官号 handle 以 X counts 接口实测为准（2026-09-17）。信息源在 2026-09-17 逐个探测过可达性，403 / 404 的没收。
-import { UGC_CREATOR_BATCHES } from './ugc-creators';
-import { BLOGGER_ID_PREFIX, type Budget, type Product, type ReplyPolicy, type Source, type SourceType, type Track } from '@medo-radar/shared';
+import { BLOGGER_ID_PREFIX, type Budget, type Product, type Source, type SourceType, type Track } from '@medo-radar/shared';
 
 const P = (name: string, label: string, aliases: string[], website: string, extra: Partial<Product> = {}): Product =>
   ({ name, label, is_own: false, enabled: true, track: TRACK_SEED[name] ?? 'app_builder', aliases, website, note: '', ...extra });
@@ -346,102 +345,45 @@ export const V4_SOURCES: Source[] = [
 ];
 DEFAULT_SOURCES.push(...V4_SOURCES);
 
-// ---------- 营销爆款（marketing_ugc，2026-12） ----------
-/** 营销出厂名单的批次号：同 SEED_BATCH，每个环境只自动补一次。 */
-export const UGC_SEED_BATCH = '2026-12-marketing';
-const ugcId = (type: SourceType, ...keys: string[]) => `${type}-${keys.map(slug).join('-')}`.slice(0, 61);
-const ugcSource = (type: SourceType, name: string, params: Record<string, string>, note = '', key = Object.values(params).join(' ')): Source =>
-  ({ id: ugcId(type, key), type, name, enabled: true, dataset: 'marketing_ugc', params, product: '', cap: 0, schedule: 'daily', note, added_by: 'system', added_at: '2026-12-07' });
-const UGC_LABEL: Record<string, string> = { x: 'X', tiktok: 'TikTok', youtube: 'YouTube', instagram: 'Instagram', threads: 'Threads', linkedin: 'LinkedIn' };
-
-/**
- * 主题搜索的出厂主题词 × 平台。挑的是 MeDo 同款最可能出现的内容：AI 做应用 / 网页 / 小游戏、交互网页作品、AI 工具演示。
- * 每个平台按各自的热度门槛发现（见 marketing/normalize.ts searchSteps），产出差的主题由信源状态自动降频、14 天没进爆款的自动停用；
- * 新主题由模型从爆款标签里聚出来，提案给人批。
- */
-export const UGC_THEMES: { query: string; platforms: string[]; min_faves?: number }[] = [
-  { query: 'vibe coding', platforms: ['x', 'tiktok', 'youtube', 'instagram', 'threads', 'linkedin'] },
-  { query: 'built with AI', platforms: ['x', 'tiktok', 'instagram', 'threads'] },
-  { query: 'AI app builder', platforms: ['x', 'tiktok', 'youtube', 'linkedin'] },
-  { query: 'made this with AI', platforms: ['x', 'tiktok', 'instagram'] },
-  { query: 'interactive website', platforms: ['x', 'tiktok', 'instagram'] },
-  { query: 'browser game', platforms: ['x', 'tiktok', 'youtube'] },
-  { query: 'AI game', platforms: ['x', 'tiktok', 'youtube'] },
-  { query: 'no code app', platforms: ['tiktok', 'youtube', 'instagram', 'linkedin'] },
-  { query: 'AI website', platforms: ['tiktok', 'instagram', 'youtube'] },
-  { query: 'AI tools', platforms: ['x', 'tiktok', 'instagram', 'youtube'], min_faves: 1000 },
-  { query: 'claude code', platforms: ['x', 'youtube', 'tiktok'], min_faves: 500 },
-  { query: 'one prompt', platforms: ['x', 'tiktok'], min_faves: 500 },
-  { query: 'indie hacker', platforms: ['x', 'threads'] },
-  { query: 'side project', platforms: ['x', 'threads', 'linkedin'] },
-];
-export const UGC_THEME_SOURCES: Source[] = UGC_THEMES.flatMap((t) => t.platforms.map((p) =>
-  ugcSource('ugc_search', `营销 · ${UGC_LABEL[p]} · ${t.query}`, { platform: p, query: t.query, ...(p === 'x' && t.min_faves ? { min_faves: String(t.min_faves) } : {}) }, '', `${p} ${t.query}`)));
+// ---------- 竞品在投广告（产品情报，2026-12） ----------
+/** 广告源出厂名单的批次号：同 SEED_BATCH，每个环境只自动补一次。 */
+export const ADS_SEED_BATCH = '2026-12-ads';
+const adSource = (product: string, advertiser: string, params: Record<string, string>, note = ''): Source =>
+  ({ id: `ugc_ads-${params.network}-${slug(params.page_id || params.domain)}`.slice(0, 61), type: 'ugc_ads', name: `竞品广告 · ${params.network === 'meta' ? 'Meta' : 'Google'} · ${advertiser}`, enabled: true,
+    dataset: 'product_intel', params: { ...params, advertiser }, product, cap: 0, schedule: 'daily', note, added_by: 'system', added_at: '2026-12-07' });
 
 /**
  * 竞品在投广告。Meta 必须用主页 id 查（按公司名会撞同名品牌：Lovable 撞上过一家珠宝店），
- * 主页 id 用 Glasser /facebook.ads_search（searchType keyword_exact_phrase）反查，再按主页 id 查在投广告核对主页名与落地页后加（2026-12-07 核实了下面五家）。
- * Google 广告透明度中心按域名查。TikTok 广告库只覆盖欧盟 / 英国，首期不接。
+ * 主页 id 用 /facebook.ads_search（searchType keyword_exact_phrase）反查，再按主页 id 查在投广告核对主页名与落地页后加（2026-12-07 核实了下面五家）。
+ * Google 广告透明度中心按域名查。
  */
-export const UGC_AD_SOURCES: Source[] = [
-  ugcSource('ugc_ads', '竞品广告 · Meta · Lovable', { network: 'meta', page_id: '544022015466938', advertiser: 'Lovable' }, '2026-12-07 反查并核对落地页为 lovable.dev'),
-  ugcSource('ugc_ads', '竞品广告 · Meta · Bolt', { network: 'meta', page_id: '576758425523479', advertiser: 'Bolt' }, '2026-12-07 反查：主页 Bolt.new，在投广告落地页为 bolt.new 与 stackblitz.com'),
-  ugcSource('ugc_ads', '竞品广告 · Meta · Base44', { network: 'meta', page_id: '585615734640190', advertiser: 'Base44' }, '2026-12-07 反查：主页 Base44，在投广告落地页全是 base44.com'),
-  ugcSource('ugc_ads', '竞品广告 · Meta · Replit', { network: 'meta', page_id: '918361448197040', advertiser: 'Replit' }, '2026-12-07 反查：主页 Replit，历史广告落地页为 replit.com；当天美国没有在投广告'),
-  ugcSource('ugc_ads', '竞品广告 · Meta · Vercel（含 v0）', { network: 'meta', page_id: '100149261684127', advertiser: 'Vercel' }, '2026-12-07 反查：v0 没有单独的主页，广告挂在 Vercel 主页下，在投广告落地页为 vercel.com'),
-  ...([['lovable.dev', 'Lovable'], ['replit.com', 'Replit'], ['bolt.new', 'Bolt'], ['base44.com', 'Base44'], ['v0.app', 'v0']] as const)
-    .map(([domain, advertiser]) => ugcSource('ugc_ads', `竞品广告 · Google · ${advertiser}`, { network: 'google', domain, advertiser })),
+export const AD_SOURCES: Source[] = [
+  adSource('lovable', 'Lovable', { network: 'meta', page_id: '544022015466938' }, '2026-12-07 反查并核对落地页为 lovable.dev'),
+  adSource('bolt', 'Bolt', { network: 'meta', page_id: '576758425523479' }, '2026-12-07 反查：主页 Bolt.new，在投广告落地页为 bolt.new 与 stackblitz.com'),
+  adSource('base44', 'Base44', { network: 'meta', page_id: '585615734640190' }, '2026-12-07 反查：主页 Base44，在投广告落地页全是 base44.com'),
+  adSource('replit', 'Replit', { network: 'meta', page_id: '918361448197040' }, '2026-12-07 反查：主页 Replit，历史广告落地页为 replit.com；当天美国没有在投广告'),
+  adSource('v0', 'Vercel', { network: 'meta', page_id: '100149261684127' }, '2026-12-07 反查：v0 没有单独的主页，广告挂在 Vercel 主页下，在投广告落地页为 vercel.com'),
+  ...([['lovable.dev', 'lovable', 'Lovable'], ['replit.com', 'replit', 'Replit'], ['bolt.new', 'bolt', 'Bolt'], ['base44.com', 'base44', 'Base44'], ['v0.app', 'v0', 'v0']] as const)
+    .map(([domain, product, advertiser]) => adSource(product, advertiser, { network: 'google', domain })),
 ];
 
-// ---------- 社区机会帖（opportunities，2026-12） ----------
-/** 机会帖出厂名单的批次号：同 SEED_BATCH，每个环境只自动补一次。 */
-export const OPP_SEED_BATCH = '2026-12-opportunities';
-/**
- * 搜索短语：前 8 个是 2026-12-07 调研（20 个短语 × 10 个版块实跑）里有合格产出的，后 2 个是范围扩到一般小商家建站 / 小应用时加的试用短语。
- * 版块内搜索按词匹配、不认短语，采集后先按本地锚点粗筛（shared OPP_ANCHORS）再送模型。
- */
-export const OPP_QUERIES = ['website for my business', 'booking page', 'booking website', 'booking app', 'booking system', 'portal for clients', 'CRM', 'dashboard for clients',
-  'app for my business', 'need a website'];
-const oppSource = (sub: string, policy: ReplyPolicy, note: string, extra: Record<string, string> = {}): Source =>
-  ({ id: `opp_search-${slug(sub)}`, type: 'opp_search', name: `机会帖 · r/${sub}`, enabled: true, dataset: 'opportunities', params: { subreddit: sub, queries: OPP_QUERIES.join('|'), reply_policy: policy, ...extra },
-    product: '', cap: 0, schedule: 'daily', note, added_by: 'system', added_at: '2026-12-07' });
-/**
- * 版块与版规口径（2026-12-07 读版规定）：r/nocode、r/vibecoding 可以提工具但要披露关系；r/smallbusiness 2026-06 起删推广性的产品提及、禁止链接，只给建议；
- * r/squarespace 只收嵌入或迁移类问题（版块本身是 Squarespace 用户，劝人迁走容易离题）。
- * 非美国的小商家版块没有实测过，先按只读（no_reply）试采：信源状态与预算分配器按每条合格帖的花费降频、停抓，转不转正由负责人决定。竞品社区（r/lovable、r/replit、r/boltnewbuilders）与禁止推广的行业版块不采。
- */
-export const OPP_SOURCES: Source[] = [
-  oppSource('nocode', 'can_mention_tool', '调研合格率最高（26%）；提到工具要披露关系，公司身份要挂 flair'),
-  oppSource('vibecoding', 'can_mention_tool', '版规不限推广；仍要披露关系，不发 AI 直出的回复'),
-  oppSource('smallbusiness', 'advice_only', '2026-06 起推广性的产品提及会被删、禁止链接：只给方法和判断标准，不点名'),
-  oppSource('squarespace', 'can_mention_tool', '只收嵌入或迁移类问题；链接到自己的网站要挂 Self-Promotion flair', { must: 'embed|migrat|move away|moving|switch|leave squarespace|leaving squarespace|export|integrat|third-party|third party' }),
-  oppSource('smallbusinessuk', 'no_reply', '试采（未实测）：先只读；分配器按单条合格成本降频、停抓，转正由负责人决定', { trial: '1' }),
-  oppSource('AusSmallBusiness', 'no_reply', '试采（未实测）：先只读；分配器按单条合格成本降频、停抓，转正由负责人决定', { trial: '1' }),
-  oppSource('smallbusinesscanada', 'no_reply', '试采（未实测）：先只读；分配器按单条合格成本降频、停抓，转正由负责人决定', { trial: '1' }),
-];
-
-/** 出厂名单的全部批次，按顺序各补一次。2026-10 是 Agent 全赛道的产品与信息源；2026-11-bloggers 与 2026-12-bloggers 补行业博主（后者另带 4 个竞品官号）；其余 2026-12 批次是营销与机会帖的源。 */
+/** 出厂名单的全部批次，按顺序各补一次。2026-10 是 Agent 全赛道的产品与信息源；2026-11-bloggers 与 2026-12-bloggers 补行业博主（后者另带 4 个竞品官号）；2026-12-ads 是竞品广告源。 */
 export const SEED_BATCHES: { id: string; sources: Source[]; products: boolean }[] = [
   { id: SEED_BATCH, sources: V4_SOURCES, products: true },
   { id: BLOGGER_SEED_BATCH, sources: BLOGGER_SOURCES, products: false },
   { id: BLOGGER_SEED_BATCH_2, sources: [...BLOGGER_SOURCES_2, ...OFFICIAL_X_2], products: false },
-  { id: UGC_SEED_BATCH, sources: [...UGC_THEME_SOURCES, ...UGC_AD_SOURCES], products: false },
-  ...UGC_CREATOR_BATCHES,
-  { id: OPP_SEED_BATCH, sources: OPP_SOURCES, products: false },
+  { id: ADS_SEED_BATCH, sources: AD_SOURCES, products: false },
 ];
 
 /**
  * 预算。月度按数据集各算各的（DATASET_MONTHLY_BUDGET_KEY，各数据集当月花费含模型费）：
  * monthly_cap_usd 是产品情报的月上限，到了产品情报只留自家产品的采集、停掉打标；competitor_stop_usd 到了先停竞品与领域的付费采集。
- * marketing_ugc_monthly_usd 是营销爆款的月上限，到了营销的采集、快照、基线、打标都停；marketing_ugc_daily_usd 是营销当天的上限。
- * opportunities_daily_usd / opportunities_monthly_usd 是机会帖的当天与月上限（7 个版块 × 10 个短语 × 每天两轮约 $0.05/天，留约一倍余量给回补与加版块）。
  * 当日：glasser_daily_usd 是竞品与领域每天能花在 Glasser 上的钱，预算分配器按它给各付费源分当日额度，采集时再封一次顶。
  * glasser_price_per_item：估算额度时每条内容的单价（一页约 20 条、约 $0.0005），实际费用按每次 Run 实收记账。
  * glasser_low_balance_usd：Glasser 余额低于它时，管理员页面标红提醒充值。
  */
 export const DEFAULT_BUDGET: Budget = {
-  monthly_cap_usd: 45, competitor_stop_usd: 40, glasser_daily_usd: 1, marketing_ugc_monthly_usd: 30, marketing_ugc_daily_usd: 1,
-  opportunities_monthly_usd: 3, opportunities_daily_usd: 0.1, glasser_price_per_item: 0.00003, glasser_low_balance_usd: 20,
+  monthly_cap_usd: 45, competitor_stop_usd: 40, glasser_daily_usd: 1, glasser_price_per_item: 0.00003, glasser_low_balance_usd: 20,
   llm_in_per_1m: 0.15, llm_out_per_1m: 0.6, llm_cache_in_per_1m: 0.003,
   // 打标一次一批、每批 10 条、批与批之间停 2 秒：积压多时并发高会变慢；一批太多条输出会被截断
   reddit_comment_posts_per_day: 20, label_batch: 10, label_max_batches_per_run: 160, label_concurrency: 1, label_gap_ms: 2000,

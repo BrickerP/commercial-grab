@@ -36,7 +36,7 @@ export type LlmResult<T> = { value: T; usage: LlmUsage };
 /** 单价口径：DeepSeek 官方非峰值价（每百万 token）。峰值时段按两倍算，见 isPeak。 */
 export type LlmPrice = { in_per_1m: number; out_per_1m: number; cache_in_per_1m: number };
 /**
- * thinking：不传就是 off；业务调用一律显式传 EFFORT_MID（打标、营销打标、机会帖判定、归并、简报、周报、复盘都是），off 只用于失败补救。
+ * thinking：不传就是 off；业务调用一律显式传 EFFORT_MID（打标、归并、简报、周报、复盘都是），off 只用于失败补救。
  * model 由评测按调用覆盖，不给就用配置的模型。业务链路都不传。
  */
 /** timeoutMs：单次请求的超时；不传时不思考 300 秒、开思考 600 秒。 */

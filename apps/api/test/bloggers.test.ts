@@ -1,5 +1,5 @@
 import type { TestingModule } from '@nestjs/testing';
-import { BLOGGER_ID_PREFIX, autoApplyRule, isBloggerSource, type AutoApplyCtx, type Source } from '@medo-radar/shared';
+import { BLOGGER_ID_PREFIX, isBloggerSource } from '@medo-radar/shared';
 import { BLOGGERS, BLOGGERS_2, BLOGGER_SOURCES, BLOGGER_SOURCES_2, DEFAULT_SOURCES, OFFICIAL_X_2, SEED_BATCHES } from '../src/strategy/defaults';
 import { StrategyService, sourceKey } from '../src/strategy/strategy.service';
 import { isOfficialSource, packItems } from '../src/labeling/labeling.service';
@@ -54,12 +54,6 @@ describe('行业博主', () => {
     expect(a['x_blogger-slow'].slow_since).toBe('');
     const plain = allocate([...list.slice(0, 3), { ...list[3], pinned: false }], { glasser: 10 }, today);
     expect(plain['x_blogger-slow'].quota).toBe(0);   // 不 pin 的同样数据，按老规则是停抓
-  });
-
-  test('复盘 Agent 不能自动停博主源', () => {
-    const blogger: Source = { ...BLOGGER_SOURCES[0] };
-    const ctx = { sources: { [blogger.id]: blogger }, ownProducts: ['medo'], budget: { monthSpendUsd: 1, monthlyCapUsd: 45 }, stats: { [blogger.id]: { labeled: 100, useful: 0 } }, clauseStats: {} } as unknown as AutoApplyCtx;
-    expect(autoApplyRule([{ key: 'sources', op: 'update', id: blogger.id, field: 'enabled', value: false }], ctx)).toBeNull();
   });
 
   describe('补齐', () => {
