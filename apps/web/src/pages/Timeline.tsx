@@ -1,12 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
-import { Empty, ErrorBox, Loading, Page, ProductChip, Select, SignalChip, Tabs } from '../components/ui';
+import { Empty, ErrorBox, Loading, ProductChip, Select, SignalChip, Tabs } from '../components/ui';
 import { api, type Mention } from '../lib/api';
 import { platformName } from '../lib/format';
 import { useProductLabel, useProducts } from '../lib/products';
 
 /** 产品动作 + 领域事件，按天排；同一话题只留影响力最高的一条。 */
-export function Timeline() {
+export function TimelinePanel() {
   const [sp, setSp] = useSearchParams();
   const kind = sp.get('kind') || '';
   const product = sp.get('product') || '';
@@ -24,12 +24,12 @@ export function Timeline() {
   for (const m of items) byDay.set(m.published_at.slice(0, 10), [...(byDay.get(m.published_at.slice(0, 10)) ?? []), m]);
   const loading = moves.isLoading || events.isLoading;
   return (
-    <Page eyebrow="各家在做什么" title="产品动态" intro="各家发了什么、改了什么价、谁融资了。来自更新日志、官号和社区讨论，AI 判定为「产品动作」或「领域事件」的内容。"
-      actions={<>
+    <>
+      <div className="mb-4 flex flex-wrap items-center gap-2">
         <Tabs value={kind} onChange={(v) => set('kind', v)} items={[{ value: '', label: '全部' }, { value: '产品动作', label: '产品动作' }, { value: '领域事件', label: '领域事件' }]} />
         <Select label="产品" value={product} onChange={(v) => set('product', v)} options={[{ value: '', label: '全部产品' }, ...products.map((p) => ({ value: p.name, label: p.label }))]} />
         <Select label="时间" value={days} onChange={(v) => set('days', v)} options={[{ value: '7', label: '7 天' }, { value: '30', label: '30 天' }, { value: '90', label: '90 天' }]} />
-      </>}>
+      </div>
       {(moves.error || events.error) && <ErrorBox error={moves.error ?? events.error} />}
       {loading ? <Loading /> : !items.length ? <Empty text="这段时间没有产品动作或领域事件" /> : (
         <ol className="relative border-l border-border-l2 pl-6">
@@ -51,6 +51,6 @@ export function Timeline() {
           ))}
         </ol>
       )}
-    </Page>
+    </>
   );
 }

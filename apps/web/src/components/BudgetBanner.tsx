@@ -7,10 +7,11 @@ import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 
 export function BudgetBanner() {
-  const { user } = useAuth();
-  const q = useQuery({ queryKey: ['budget-status'], queryFn: api.budgetStatus, enabled: Boolean(user), staleTime: 60_000, refetchInterval: 5 * 60_000 });
+  const { can } = useAuth();
+  const admin = can('admin');
+  const q = useQuery({ queryKey: ['budget-status'], queryFn: api.budgetStatus, enabled: admin, staleTime: 60_000, refetchInterval: 5 * 60_000 });
   const items = (q.data?.items ?? []).filter((x) => x.level !== 'ok').sort((a, b) => (a.level === b.level ? 0 : a.level === 'stopped' ? -1 : 1));
-  if (!user || !items.length) return null;
+  if (!admin || !items.length) return null;
   return (
     <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-2 px-4 pt-4 sm:px-6 lg:px-10">
       {items.map((x) => {
@@ -23,7 +24,7 @@ export function BudgetBanner() {
               <span className="mx-1.5" aria-hidden="true">·</span>
               <span className="break-words">{x.message}</span>
             </p>
-            <Link to="/strategy/budget" className="shrink-0 font-medium underline underline-offset-2">调预算</Link>
+            <Link to="/config/strategy/budget" className="shrink-0 font-medium underline underline-offset-2">调预算</Link>
           </div>
         );
       })}

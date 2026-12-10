@@ -1,13 +1,28 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api } from './api';
+import type { Permission } from '@medo-radar/shared';
+import { can as canRole } from '@medo-radar/shared';
+import { api, ApiError, type MeView } from './api';
 
-/** 管理员登录态：/api/admin/me 返回空 user 即访客（网络出错也按访客处理）。登录 / 退出后刷新全部数据（公开接口按身份裁剪字段）。 */
+export const ME_KEY = ['me'];
+
+/** 成员登录态：/api/admin/me 返回 401 即未登录（整站显示登录页）；其他错误照常抛出，由外壳显示。 */
 export function useAuth() {
   const qc = useQueryClient();
   const q = useQuery({
-    queryKey: ['me'],
-    queryFn: async () => { try { return (await api.me()).user; } catch { return ''; } },
+    queryKey: ME_KEY,
+    queryFn: async (): Promise<MeView | null> => {
+      try { return await api.me(); } catch (e) { if (e instanceof ApiError && e.status === 401) return null; throw e; }
+    },
     staleTime: 5 * 60_000,
   });
-  return { user: q.data ?? '', loading: q.isLoading, refresh: () => qc.invalidateQueries() };
+  const me = q.data ?? null;
+  return {
+    user: me?.user ?? '',
+    role: me?.role,
+    loading: q.isLoading,
+    error: q.error,
+    can: (p: Permission) => canRole(me?.role, p),
+    /** 登录、退出后清掉全部缓存重拉：数据随身份变化 */
+    refresh: () => qc.resetQueries(),
+  };
 }

@@ -2,7 +2,7 @@ import { useInfiniteQuery } from '@tanstack/react-query';
 import { Rss, X } from 'kubai-icons-react/line';
 import { useSearchParams } from 'react-router-dom';
 import { MentionCard } from '../components/MentionCard';
-import { Empty, ErrorBox, Loading, Page, Select } from '../components/ui';
+import { Empty, ErrorBox, Loading, Select } from '../components/ui';
 import { api, MODULES, PLATFORM_LABEL, SIGNAL_TYPES } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useStreamDatasets, useProductLabel, useProducts, useSources } from '../lib/products';
@@ -10,9 +10,11 @@ import { useStreamDatasets, useProductLabel, useProducts, useSources } from '../
 const PAGE = 30;
 const md = (day: string) => `${Number(day.slice(5, 7))} 月 ${Number(day.slice(8, 10))} 日`;
 
-export function Stream() {
+/** 内容流：共享证据库的「全部内容」页签。雷达抓回来的每一条内容和 AI 的判断，默认只看「有用」的 */
+export function StreamPanel() {
   const [sp, setSp] = useSearchParams();
-  const { user } = useAuth();
+  const { user, can } = useAuth();
+  const admin = can('admin') ? user : '';
   const { products } = useProducts();
   const label = useProductLabel();
   const datasets = useStreamDatasets();
@@ -38,7 +40,7 @@ export function Stream() {
     ...(f.q ? [{ key: ['q'], text: `搜索：${f.q}` }] : []),
   ];
   return (
-    <Page eyebrow="原始材料" title="内容流" intro={`雷达抓回来的每一条内容和 AI 的判断。默认只看「有用」的。${user ? '点标签可以直接改。' : ''}`}>
+    <>
       <form className="card rise mb-4 p-3" role="search" onSubmit={(e) => e.preventDefault()}>
         <div className="flex flex-wrap items-center gap-2">
           <input className="input w-full sm:w-60" type="search" placeholder="搜原文、摘要或话题，回车搜索" aria-label="搜索内容" defaultValue={f.q} key={f.q} onKeyDown={(e) => { if (e.key === 'Enter') set('q', (e.target as HTMLInputElement).value.trim()); }} />
@@ -60,9 +62,9 @@ export function Stream() {
       </form>
       {q.error && <ErrorBox error={q.error} />}
       {q.isLoading ? <div className="card p-6"><Loading lines={6} /></div> : items.length ? (
-        <div className="space-y-3">{items.map((m) => <MentionCard key={m.platform + m.external_id} m={m} admin={user} productLabel={label} />)}</div>
+        <div className="space-y-3">{items.map((m) => <MentionCard key={m.platform + m.external_id} m={m} admin={admin} productLabel={label} />)}</div>
       ) : <Empty icon={<Rss size={18} />} text="这个筛选条件下没有内容" hint="换个时间范围，或者切到「全部相关」看看" />}
       {q.hasNextPage && <div className="mt-5 text-center"><button type="button" className="btn-secondary" onClick={() => q.fetchNextPage()} disabled={q.isFetchingNextPage}>{q.isFetchingNextPage ? '加载中…' : '加载更多'}</button></div>}
-    </Page>
+    </>
   );
 }
