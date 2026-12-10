@@ -192,7 +192,7 @@ export class LeadJudgeService {
     const promptKind = tier === 'heavy' ? 'lead_recheck' : 'lead_judge';
     const picked = selectLessons(ctx.lessons, { prompt: promptKind, ...lessonQuery });
     const sys = ctx.system + formatLessonsSection(picked, ctx.lessonsVersion);
-    const opts: LlmOpts = { maxOutputTokens: tier === 'heavy' ? 6000 : 1200 * items.length + 1000, task: promptKind, thinking: EFFORT_MID, lessonIds: picked.map((l) => l.lesson_id) };
+    const opts: LlmOpts = { maxOutputTokens: tier === 'heavy' ? 24000 : Math.max(12000, 2000 * items.length + 8000), task: promptKind, thinking: EFFORT_MID, lessonIds: picked.map((l) => l.lesson_id) };
     const r = await this.llm.object(JudgeBatchSchema, sys, JSON.stringify({ mode, items }), { ...opts, tier });
     const out = new Map<string, JudgeItem>();
     for (const it of r.value.items) if (!out.has(it.id)) out.set(it.id, it);
@@ -365,7 +365,16 @@ export class LeadJudgeService {
       scene: out.scene, target_role: out.target_role, current_tools: uniq(out.current_tools), pain_points: uniq(out.pain_points),
       fit: out.fit, intent: out.intent, reachability: out.reachability, contact_permission: out.contact_permission,
       // 保留代码侧补资料抓到的合规公开商务联系方式（官网邮箱/合作入口/企业公开账号），再合并模型提取的
-      business_contacts: sanitizeContacts([...prev.business_contacts, ...out.business_contacts]),
+      // 保留代码侧补资料抓到的合规公开商务联系方式；若仍为空但已有 LinkedIn 企业主页，则把它补充为「企业公开账号」
+      business_contacts: (() => {
+        const merged = sanitizeContacts([...prev.business_contacts, ...out.business_contacts]);
+        if (merged.length) return merged;
+        return sanitizeContacts(
+          uniq([...prev.profile_urls, ...out.profile_urls.map(normProfileUrl).filter(Boolean)])
+            .filter((u) => /linkedin\.com\/company\//i.test(u))
+            .map((u) => ({ kind: '企业公开账号', value: u, url: u })),
+        );
+      })(),
       reason: out.reason.replace(/\[(e\d+)\]/g, (m, id: string) => (byHash(id) ? `[${byHash(id)}]` : m)),
       judged_by: `${tier}:${model}`, prompt_version: this.promptVersion, lessons_version: ctx.lessonsVersion, judged_at: nowCh(),
       draft: '', draft_zh: '', draft_channel: '', draft_at: null, draft_evidence_ids: [],

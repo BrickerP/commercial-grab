@@ -86,7 +86,7 @@ export function planEnrichSteps(
   // 1) B 端或高意向公司档案缺官网域名或 LinkedIn 公司页时，先走 Google 反查（$0.00015/次）
   if ((!domain || !liSlug) && name.length >= 2 && lead.kind !== 'person' && (lead.user_type === 'b2b' || lead.intent === '高')) {
     const countryText = COUNTRY_NAME[String(lead.country ?? '').toUpperCase()] ?? lead.country ?? '';
-    const q = `"${name}" ${countryText} official website OR linkedin`.replace(/\s+/g, ' ').trim();
+    const q = `"${name}" ${countryText} linkedin OR official website -maukerja -jobstreet -indeed -glints -ricebowl -518 -104`.replace(/\s+/g, ' ').trim();
     const searchUrl = `https://google.enrich/${encodeURIComponent(name.toLowerCase())}`;
     if (!existingUrlHashes.has(urlHash(searchUrl))) {
       steps.push({ step: 'company_search', url: searchUrl, provider: 'litescrape', endpoint: '/google/search', input: { q } });
@@ -136,7 +136,7 @@ export function planEnrichSteps(
 }
 
 /** 过滤明显不是公司官网的第三方目录/招聘站/聚合站/社媒域名。 */
-const SEARCH_SKIP_DOMAINS = /(google\.|gstatic\.|facebook\.com|instagram\.com|tiktok\.com|youtube\.com|linkedin\.com|jobstreet|indeed|glassdoor|glints|kalibrr|karir|jobsdb|vietnamworks|topcv|jobthai|jobsid|518\.com\.tw|104\.com\.tw|1111\.com\.tw|yes123\.com|yourator\.co|cakeresume|cake\.me|seek\.com|careerbuilder|monster\.com|bosszhipin|liepin|zhipin|archify\.com|wikipedia|crunchbase|dnb\.com|zoominfo|opencorporates|rocketreach|seedtable|pitchbook|bloomberg|reuters|shopee\.|lazada\.|tokopedia\.|amazon\.|x\.com|twitter\.com|reddit\.com|medium\.com|tracxn|cbinsights|apollo\.io|signalhire|lusha|leadiq|kompass|yellowpages|yelp|trustpilot|g2\.com|capterra|scribd|slideshare|issuu|pinterest|quora|ctos|mysme|ssm\.com\.my|dbd\.go\.th|masothue\.com|hosocongty\.vn|tratencongty\.com|findcompany\.com\.tw|twincn\.com|opentax\.com)/i;
+const SEARCH_SKIP_DOMAINS = /(google\.|gstatic\.|facebook\.com|instagram\.com|tiktok\.com|youtube\.com|linkedin\.com|jobstreet|indeed|glassdoor|glints|kalibrr|karir|jobsdb|vietnamworks|topcv|jobthai|jobsid|518\.com\.tw|104\.com\.tw|1111\.com\.tw|yes123\.com|yourator\.co|cakeresume|cake\.me|seek\.com|careerbuilder|monster\.com|bosszhipin|liepin|zhipin|archify\.com|wikipedia|crunchbase|dnb\.com|zoominfo|opencorporates|rocketreach|seedtable|pitchbook|bloomberg|reuters|shopee\.|lazada\.|tokopedia\.|amazon\.|x\.com|twitter\.com|reddit\.com|medium\.com|tracxn|cbinsights|apollo\.io|signalhire|lusha|leadiq|kompass|yellowpages|yelp|trustpilot|g2\.com|capterra|scribd|slideshare|issuu|pinterest|quora|ctos|mysme|ssm\.com\.my|dbd\.go\.th|masothue\.com|hosocongty\.vn|tratencongty\.com|findcompany\.com\.tw|twincn\.com|opentax\.com|maukerja\.my|ricebowl\.my|fastjobs|hiredly\.com|myfuturejobs|jobstore\.com|wobbjobs|workabroad|kalibrr|loker\.id|karir\.com|dealls\.com|pintarnya\.com|cakap\.com|joblum|grabjobs|jooble|talent\.com|simplyhired|ziprecruiter|foundit|naukri|bayt|trovit|mitula|neuvoo|adzuna|whatjobs|jora\.com|bestjobs|jobsrepublic|topdev\.vn|itviec\.com|careerviet|careerbuilder|timviec|vieclam|joboko|jobsgo|thailandjobs|jobbkk|jobsug|workventure)/i;
 
 /**
  * 从 litescrape /google/search 返回里提取官网域名和 LinkedIn 公司页：
@@ -167,7 +167,8 @@ export function extractDiscoveredCompanyLinks(output: unknown): { domain: string
     const snip = String(r.snippet ?? r.description ?? '').trim();
     if (title || snip) snippets.push(`${title}: ${snip}`.slice(0, 200));
 
-    for (const c of [link, disp]) {
+    const srcText = String(r.source ?? '').trim();
+    for (const c of [link, disp, snip, srcText]) {
       if (!c) continue;
       const liM = /linkedin\.com\/company\/([a-zA-Z0-9][a-zA-Z0-9-]{0,99})/i.exec(c);
       if (liM && !linkedinSlug) {
@@ -175,8 +176,7 @@ export function extractDiscoveredCompanyLinks(output: unknown): { domain: string
         linkedinUrl = `https://www.linkedin.com/company/${liM[1]}`;
         continue;
       }
-      if (!domain) {
-        // 跳过纯文字 displayed_link（如 "330+ followers"）和 google.com/goto 重定向链接
+      if (!domain && (c === link || c === disp)) {
         if (/google\.com\/goto/i.test(c) || !/\.[a-z]{2,}/i.test(c)) continue;
         const hostToken = c.replace(/^https?:\/\//i, '').split(/[\s/›>]/)[0];
         const d = normDomain(hostToken);

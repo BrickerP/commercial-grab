@@ -37,7 +37,7 @@ export const RULE_RELEASE_NOISE_MODEL = 'rule/release-noise';
 /** 打标开中档思考（2026-12-09 评测：有用精确率与信号准确率明显更高）：一批 10 条约 20～30 秒，超时留到 300 秒。 */
 export const LABEL_TIMEOUT_MS = 300_000;
 /** 思考与正文共用输出额度：每条约 400 token 正文，另留 4000 给思考；和评测用的是同一个额度。 */
-export const labelTokens = (n: number) => Math.min(32000, 400 * n + 4000);
+export const labelTokens = (n: number) => Math.min(32000, 400 * n + 10000);
 const RELEASE_PLATFORMS = new Set(['changelog', 'feed']);
 
 /** 拆成 [送模型的行, 直接写规则标签的 Label]。X / 更新日志 / HN 一律送模型（本身就是按词抓的），发布噪音除外。 */
