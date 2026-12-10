@@ -45,12 +45,16 @@ pnpm lint && pnpm typecheck && pnpm build      # 提交前必过；lint 里含�
 | --- | --- |
 | `MEDO_CH_HOST` `MEDO_CH_PORT` `MEDO_CH_USER` `MEDO_CH_PASS` | ClickHouse 连接；`MEDO_CH_SECURE=0` 关 TLS（只用于本地 Docker） |
 | `MEDO_RADAR_DB_DATABASE` | 库名，默认 `medo_radar`（测试与本地镜像用别的库名） |
-| `MEDO_MONID_API_KEY` | Monid 的 Key：X、Reddit、营销与机会帖的付费采集 |
+| `MEDO_MONID_API_KEY` | Monid 的 Key：X、Reddit 与竞品广告的付费采集 |
 | `MEDO_RADAR_READER_USER` `MEDO_RADAR_READER_PASS` | `/v1/sql` 用的只读账号；不配则 SQL 接口返回 503 |
-| `MEDO_RADAR_OFFICE_HOSTS` | 允许匿名读 `/v1` 的主机名（逗号分隔），默认 `radar.dev.medo.dev` |
+| `MEDO_RADAR_OFFICE_HOSTS` | 允许匿名读 `/v1` 的主机名（逗号分隔），默认空：`/v1` 一律要 Key |
 | `MEDO_RADAR_LLM_API_KEY` `MEDO_RADAR_LLM_ENDPOINT` | 模型服务（企业模型平台 Databricks AI Gateway）的 Key 与 OpenAI 兼容端点（带 `/v1`）；为空时调用模型直接报错。工作区域名不进仓库 |
 | `MEDO_RADAR_LLM_MODEL` | 模型名，默认 `system.ai.deepseek-v4-1-flash-1017`；不设兜底模型 |
-| `MEDO_RADAR_ADMIN_USER` `MEDO_RADAR_ADMIN_PASSWORD` `MEDO_RADAR_SESSION_SECRET` | 管理员账号、口令与会话签名 |
+| `MEDO_RADAR_ADMIN_USER` `MEDO_RADAR_ADMIN_PASSWORD` | 首个管理员的邮箱与密码：`members` 表里没有启用的管理员时启动建号，之后改密码在页面上做，不再读这两项 |
+| `MEDO_RADAR_SESSION_SECRET` | 会话签名；`MEDO_RADAR_COOKIE_SECURE=1` 时会话 cookie 带 Secure（经 https 隧道对外时开） |
+| `MEDO_RADAR_TRUST_PROXY` | Express 的 `trust proxy`，默认关；前面没有反向代理时开着，伪造 `X-Forwarded-For` 就能绕过登录锁定 |
+| `MEDO_RADAR_CLIENT_IP_HEADER` | 隧道写入的客户端地址头（如 `cf-connecting-ip`），只在连接来自本机回环时采信，用于登录锁定与限流；默认空，只认连接地址 |
+| `MEDO_RADAR_HOST` | 监听地址，默认 `0.0.0.0`；只让本机隧道进来时设 `127.0.0.1` |
 | `MEDO_RADAR_SCHEDULER` | 进程内定时任务，默认开；本地与测试设 `0` |
 | `MEDO_RADAR_AUTO_DDL` | 启动时执行 DDL，默认开 |
 | `MEDO_RADAR_PUBLIC_API_URL` | 对外 API 的公网地址，写进 OpenAPI 描述与文档页，默认 `https://radar-api.dev.medo.dev` |

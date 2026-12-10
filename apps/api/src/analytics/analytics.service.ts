@@ -3,7 +3,6 @@ import { Injectable } from '@nestjs/common';
 import type { Overview, QualityDrift, QualityWindow, SourceStat } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { chDateTime, esc } from '../common/util';
-import { ugcHitKeysSql } from '../marketing/ugc.store';
 
 export type Range = { start: Date; end: Date };
 export type MentionFilter = {
@@ -31,7 +30,7 @@ export class AnalyticsService {
             coalesce(nullIf(o_module, ''), l.module) AS module,
             l.summary_zh,
             coalesce(nullIf(o_topic, ''), l.topic) AS topic,
-            l.quote, l.quote_zh, l.has_comparison, coalesce(nullIf(o_role, ''), l.source_role) AS source_role, l.judged_last AS judged_at, l.prompt_version, l.model, l.track
+            l.quote, l.quote_zh, l.has_comparison, coalesce(nullIf(o_role, ''), l.source_role) AS source_role, l.judged_last AS judged_at, l.prompt_version, l.model, coalesce(nullIf(o_track, ''), l.track) AS track
      FROM (SELECT platform, external_id, argMax(relevant, judged_at) AS relevant, argMax(useful, judged_at) AS useful, argMax(why_useful, judged_at) AS why_useful,
                   argMax(brand, judged_at) AS brand, argMax(products, judged_at) AS products,
                   argMax(sentiment, judged_at) AS sentiment, argMax(signal_type, judged_at) AS signal_type,
@@ -47,7 +46,8 @@ export class AnalyticsService {
                        argMaxIf(value, updated_at, field = 'signal_type') AS o_signal,
                        argMaxIf(value, updated_at, field = 'module') AS o_module,
                        argMaxIf(value, updated_at, field = 'topic') AS o_topic,
-                       argMaxIf(value, updated_at, field = 'source_role') AS o_role
+                       argMaxIf(value, updated_at, field = 'source_role') AS o_role,
+                       argMaxIf(value, updated_at, field = 'track') AS o_track
                 FROM ${d}.label_overrides GROUP BY platform, external_id) AS o
        ON o.platform = l.platform AND o.external_id = l.external_id)`;
   }
@@ -128,7 +128,7 @@ export class AnalyticsService {
       byProduct.set(p, row);
     }
     const bySignal = Object.fromEntries((await this.db.query<Row>(`SELECT v.signal_type AS k, count() AS c ${base} AND v.signal_type != '' GROUP BY k ORDER BY c DESC`)).map((x) => [String(x.k), Number(x.c)]));
-    const modules = Object.fromEntries((await this.db.query<Row>(`SELECT v.module AS k, count() AS c ${base} AND v.signal_type = '卡点' AND v.module NOT IN ('', '其他') GROUP BY k ORDER BY c DESC LIMIT 8`)).map((x) => [String(x.k), Number(x.c)]));
+    const modules = Object.fromEntries((await this.db.query<Row>(`SELECT v.module AS k, count() AS c ${base} AND v.signal_type = '用户卡点' AND v.module NOT IN ('', '其他') GROUP BY k ORDER BY c DESC LIMIT 8`)).map((x) => [String(x.k), Number(x.c)]));
     return { rows: [...byProduct.values()].sort((a, b) => b.total - a.total).slice(0, maxProducts), signals: bySignal, modules };
   }
 
@@ -152,21 +152,10 @@ export class AnalyticsService {
     const l = await this.db.query<Row>(`SELECT m.source_id AS source_id, count() AS labeled, countIf(v.relevant = 1) AS relevant, countIf(v.useful = 1) AS useful
       FROM ${d}.mentions AS m INNER JOIN ${this.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
       WHERE m.fetched_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY source_id`);
-    // 营销源：入库的都算「判过」（发现阶段已按热度门槛筛过），进了爆款（打了营销标签、判为相关）的算「有用」—— 预算分配按「每条爆款的成本」给营销源排序
-    const g = await this.db.query<Row>(`SELECT i.sid AS source_id, count() AS labeled, countIf(l.external_id != '') AS useful
-      FROM (SELECT platform, external_id, any(source_id) AS sid FROM ${d}.ugc_items WHERE fetched_at >= now() - INTERVAL ${Math.trunc(days)} DAY AND source_id != '' GROUP BY platform, external_id) AS i
-      LEFT JOIN ${ugcHitKeysSql(d)} AS l ON l.platform = i.platform AND l.external_id = i.external_id
-      GROUP BY source_id SETTINGS join_use_nulls = 0`);
-    // 机会帖源：模型判过的算「判过」，判成合格（且不是疑似托帖）的算「有用」—— 预算分配器按每条有用的花费给这些源降频、停抓，试采版块转不转正由负责人定
-    const o = await this.db.query<Row>(`SELECT i.source_id AS source_id, count() AS labeled, countIf(l.qualified = 1 AND l.suspected_planted = 0) AS useful
-      FROM (SELECT external_id, source_id FROM ${d}.opp_items FINAL WHERE first_seen_at >= now() - INTERVAL ${Math.trunc(days)} DAY AND source_id != '') AS i
-      INNER JOIN (SELECT external_id, argMax(qualified, judged_at) AS qualified, argMax(suspected_planted, judged_at) AS suspected_planted FROM ${d}.opp_labels GROUP BY external_id) AS l ON l.external_id = i.external_id
-      GROUP BY source_id`);
     const out: Record<string, SourceStat> = {};
     const at = (id: string) => (out[id] ??= { source_id: id, records: 0, new_records: 0, labeled: 0, relevant: 0, useful: 0, cost: 0, last_run: '' });
     for (const r of u) { const s = at(String(r.source_id)); s.records = Number(r.records); s.new_records = Number(r.new_records); s.cost = Math.round(Number(r.cost) * 1e4) / 1e4; s.last_run = String(r.last_run); }
     for (const r of l) { const s = at(String(r.source_id)); s.labeled = Number(r.labeled); s.relevant = Number(r.relevant); s.useful = Number(r.useful); }
-    for (const r of [...g, ...o]) { const s = at(String(r.source_id)); s.labeled = Number(r.labeled); s.relevant = Number(r.labeled); s.useful = Number(r.useful); }
     for (const s of Object.values(out)) {
       if (s.records > 0) s.new_ratio = Math.round((s.new_records / s.records) * 100) / 100;
       if (s.useful > 0) s.cost_per_useful = Math.round((s.cost / s.useful) * 1e4) / 1e4;
@@ -235,7 +224,7 @@ export class AnalyticsService {
     const t = (await this.db.query<Row>(`SELECT count() AS topics, countIf(a.c = 1) AS singles
       FROM (SELECT topic_id, count() AS c FROM ${this.assignmentsSql()} WHERE topic_id != '' GROUP BY topic_id) AS a
       INNER JOIN (SELECT topic_id, argMax(kind, updated_at) AS topic_kind, argMax(merged_into, updated_at) AS mi FROM ${d}.topics GROUP BY topic_id) AS t ON t.topic_id = a.topic_id
-      WHERE t.mi = '' AND t.topic_kind IN ('需求', '卡点')`))[0];
+      WHERE t.mi = '' AND t.topic_kind IN ('需求求助', '用户卡点')`))[0];
     const topics = Number(t?.topics ?? 0);
     return { days: n, now: win('now'), prev: win('prev'), pain_topics: topics, pain_singleton_rate: rate(Number(t?.singles ?? 0), topics) };
   }
@@ -246,7 +235,7 @@ export class AnalyticsService {
    */
   async pipelineErrors(days = 7): Promise<{ step: string; failed_runs: number; last_error: string; last_error_at: string; failing_now: boolean }[]> {
     const runs = await this.db.query<Row>(`SELECT argMax(output, updated_at) AS output, min(started_at) AS started FROM ${this.d}.tasks
-      WHERE kind IN ('collect_hourly', 'collect_daily', 'collect_reddit') AND started_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY run_id ORDER BY started`);
+      WHERE kind IN ('collect_hourly', 'collect_community', 'collect_daily', 'collect_reddit') AND started_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY run_id ORDER BY started`);
     const acc = new Map<string, { step: string; failed_runs: number; last_error: string; last_error_at: string }>();
     const lastRan = new Map<string, string>();
     for (const r of runs) {
@@ -306,7 +295,7 @@ export function stepErrors(o: unknown): [string, string][] {
  * 因预算或额度被跳过的（值是字符串）不算成功也不算失败。
  */
 /** 输出里带每个源成败（{…: {sources: {id: {error?}}}}）的采集任务。 */
-export const COLLECT_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 'ugc_collect', 'opp_collect'].map((k) => `'${k}'`).join(', ');
+export const COLLECT_KINDS = ['collect_daily', 'collect_community', 'collect_reddit'].map((k) => `'${k}'`).join(', ');
 
 export function sourceOutcomes(o: unknown, out: [string, string | null][] = []): [string, string | null][] {
   if (!o || typeof o !== 'object') return out;

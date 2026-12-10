@@ -11,21 +11,40 @@ export const ConfigSchema = z.object({
   MEDO_CH_USER: z.string().default(''),
   MEDO_CH_PASS: z.string().default(''),
   MEDO_CH_SECURE: bool(true),               // 本地 Docker 测试关 TLS
-  // Monid 数据 API：X、Reddit、营销、机会帖等付费采集都经它走
+  // Monid 数据 API：X、Reddit、竞品广告等付费采集都经它走
   MEDO_MONID_API_KEY: z.string().default(''),
-  // 模型服务：企业模型平台（Databricks AI Gateway）的 OpenAI 兼容端点（带 /v1），不设兜底。Key 或端点为空时调用模型会直接报错
+  // 快速模型：DeepSeek V4.1 Flash 的 OpenAI 兼容端点（带 /v1；公司 OneAPI 或企业模型平台），不设兜底。Key 或端点为空时调用模型会直接报错
   MEDO_RADAR_LLM_API_KEY: z.string().default(''),
   MEDO_RADAR_LLM_ENDPOINT: z.string().default(''),
   MEDO_RADAR_LLM_MODEL: z.string().default('system.ai.deepseek-v4-1-flash-1017'),
-  MEDO_RADAR_ADMIN_USER: z.string().trim().default(''),      // 管理员账号（邮箱）；空 = 只校验口令
+  // 重活模型：公司 OneAPI 的 OpenAI 兼容 4 级故障降级链（Neon → Kimi K3.1 Pro → MiniMax-M4 → DeepSeek-V4.1-Flash）。
+  // 留空 MEDO_RADAR_LLM_HEAVY_API_KEY / ENDPOINT 时复用快速档 OneAPI 凭据；显式配置 MEDO_RADAR_LLM_HEAVY_MODELS 可自定义链。
+  MEDO_RADAR_LLM_HEAVY_API_KEY: z.string().default(''),
+  MEDO_RADAR_LLM_HEAVY_ENDPOINT: z.string().default(''),
+  MEDO_RADAR_LLM_HEAVY_MODEL: z.string().default('Gemini 4 Neon'),
+  MEDO_RADAR_LLM_HEAVY_MODELS: z.string().default(''),
+  // 简报只读接口（/api/digest/*）的令牌：不配就只放行本机回环
+  MEDO_RADAR_DIGEST_TOKEN: z.string().default(''),
+  // 备份：ClickHouse 配置里允许做备份的磁盘名；第二位置是本机目录（外接盘或网盘的同步目录），空 = 不复制
+  MEDO_RADAR_BACKUP_DISK: z.string().default('backups'),
+  MEDO_RADAR_BACKUP_DIR: z.string().default(''),
+  MEDO_RADAR_BACKUP_COPY_DIR: z.string().default(''),
+  // 首个管理员（邮箱与密码）：members 表里没有启用的管理员时启动建号，之后改密码在页面上做，不再读这两项
+  MEDO_RADAR_ADMIN_USER: z.string().trim().default(''),
   MEDO_RADAR_ADMIN_PASSWORD: z.string().default(''),
   MEDO_RADAR_SESSION_SECRET: z.string().default(''),
+  MEDO_RADAR_COOKIE_SECURE: bool(false),   // 会话 cookie 带 Secure：经 https 隧道对外时开
+  // 网络：前面没有反向代理时 trust proxy 必须关，否则伪造 X-Forwarded-For 就能绕过按 IP 的登录锁定
+  MEDO_RADAR_TRUST_PROXY: bool(false),
+  // 隧道（如 cloudflared）写入的客户端地址头，如 cf-connecting-ip；只在连接来自本机回环时采信。空 = 只认连接地址
+  MEDO_RADAR_CLIENT_IP_HEADER: z.string().trim().toLowerCase().default(''),
+  MEDO_RADAR_HOST: z.string().trim().default('0.0.0.0'),   // 监听地址；只让本机隧道进来时设 127.0.0.1
   MEDO_RADAR_WEB_DIST: z.string().default(''),
   MEDO_RADAR_DDL_DIR: z.string().default(''),
   MEDO_RADAR_PROMPT_DIR: z.string().default(''),
   MEDO_RADAR_EVAL_DIR: z.string().default(''),
-  // 对外 API：办公网入口的主机名（逗号分隔），从这里进来的读请求可以不带 Key；公网入口的完整地址（文档与示例里用）
-  MEDO_RADAR_OFFICE_HOSTS: z.string().default('radar.dev.medo.dev'),
+  // 对外 API：办公网入口的主机名（逗号分隔），从这里进来的读请求可以不带 Key，默认空 = 一律要 Key；公网入口的完整地址（文档与示例里用）
+  MEDO_RADAR_OFFICE_HOSTS: z.string().default(''),
   MEDO_RADAR_PUBLIC_API_URL: z.string().default('https://radar-api.dev.medo.dev'),
   // SQL 接口用的只读账号：只授权了内容、标签、话题与去掉花费的报告，写不了库，也看不到花费与模型调用记录。不配就关掉 SQL 接口
   MEDO_RADAR_READER_USER: z.string().default(''),

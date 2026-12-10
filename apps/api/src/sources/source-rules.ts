@@ -33,6 +33,9 @@ export function qualityOf(x: { health: SourceHealth; lastItemAt?: Date; itemsPer
 }
 
 // ---------- 付费额度 ----------
+/** 预算项取这个值表示不限（2026-12-10 用户决定采集不设花费上限） */
+export const UNLIMITED = -1;
+export const isUnlimited = (v: unknown): boolean => Number(v) < 0;
 /** 新源或数据不足时先给这么多条试试 */
 export const EXPLORE_QUOTA = 10;
 /** 单条成本要有这么多打标样本才可信 */
@@ -74,7 +77,7 @@ const median = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); retu
  * 预算不够时所有源按同一比例缩：缩完不足一次最小请求量的，改成隔几天抓一次（每次抓最小量），而不是让成本最低的源把预算拿光 ——
  * 拿不到额度的源就没有新样本，排名永远翻不了身。成本长期高于同类 3 倍的源先降频、再停抓。
  * 自家产品的源不限量、不占预算名额（预算只约束竞品与领域）。
- * dailyBudget 按预算池给（池 → 当日美元），池里没配预算等于 0。
+ * dailyBudget 按预算池给（池 → 当日美元），池里没配预算等于 0；-1 是不限：各源按需要量给足（设了 cap 的按 cap 拿满），不按成本降频。
  */
 export function allocate(sources: PaidSource[], dailyBudget: Record<string, number>, today: string): Record<string, Allocation> {
   const out: Record<string, Allocation> = {};
@@ -84,11 +87,17 @@ export function allocate(sources: PaidSource[], dailyBudget: Record<string, numb
     const cpu = (s: PaidSource): number | undefined => (s.labeled >= COST_MIN_LABELED ? (s.useful > 0 ? s.cost / s.useful : Infinity) : undefined);
     const known = list.filter((s) => !s.own && !s.pinned).map(cpu).filter((x): x is number => x !== undefined && Number.isFinite(x));
     const mid = median(known);
+    const unlimited = isUnlimited(dailyBudget[pool]);
     const budget = Math.max(0, Number(dailyBudget[pool] ?? 0));
     const rest: { s: PaidSource; a: Allocation; want: number }[] = [];
     for (const s of list) {
       if (s.own) { out[s.id] = { quota: -1, cadence_days: 1, slow_since: '', note: '自家产品不限量' }; continue; }
       if (s.failed) { out[s.id] = { quota: 0, cadence_days: 1, slow_since: '', note: '源已失效，每周一试抓' }; continue; }
+      if (unlimited) {
+        const want = s.manualCap > 0 ? s.manualCap : Math.max(EXPLORE_QUOTA, Math.ceil((s.itemsPerDay ?? 0) * 1.3) + 2);
+        out[s.id] = { quota: Math.max(want, s.minBatch, 1), cadence_days: 1, slow_since: '', note: s.manualCap > 0 ? '预算不限，按 cap 拿满' : '预算不限，按近 7 天真实新增量' };
+        continue;
+      }
       const c = cpu(s);
       const slow = !s.pinned && c !== undefined && mid > 0 && c > SLOW_FACTOR * mid;
       const slowSince = slow ? (s.slowSince || today) : '';

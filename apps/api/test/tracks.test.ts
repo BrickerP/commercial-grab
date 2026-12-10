@@ -1,10 +1,9 @@
 import type { TestingModule } from '@nestjs/testing';
-import { PROMPT_VERSION, TRACKS } from '@medo-radar/shared';
-import { DigestService, cleanHighlights } from '../src/digest/digest.service';
+import { PROMPT_VERSION } from '@medo-radar/shared';
 import { LabelingService } from '../src/labeling/labeling.service';
 import { RELABEL_DAYS, StoreService } from '../src/mentions/store.service';
 import { label, labelRow, mention } from '../src/mentions/types';
-import { DEFAULT_SOURCES, V4_SOURCES } from '../src/strategy/defaults';
+import { WIZSTAR_SOURCES } from '../src/strategy/defaults';
 import { StrategyService, sourceKey } from '../src/strategy/strategy.service';
 import { PipelineService } from '../src/tasks/pipeline.service';
 import { FakeLlm, coreModule } from './helpers';
@@ -42,88 +41,39 @@ describe('赛道改版', () => {
     expect((await store.unlabeled(50)).map((r) => r.external_id)).toEqual(['ancient-never']);
   });
 
-  test('打标写入赛道：名单内的产品以名单为准，名单外的用模型判的，无关内容不带赛道', async () => {
+  test('打标写入赛道：名单内的产品落在它挂的赛道里，名单外的用模型判的，无关内容不带赛道', async () => {
     llm.handler = (_system, user) => ({ items: [...user.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]).map((id) =>
-      id === 'x:recent-old-label' ? { id, relevant: true, useful: true, brand: 'manus-cue', products: ['manus-cue'], signal_type: '产品动作', topic: 'Manus Cue 上线', track: 'general_agent', summary_zh: 's', quote: 'q' }
-        : id === 'x:ancient-never' ? { id, relevant: true, useful: true, brand: 'other', products: ['wren'], signal_type: '产品动作', topic: 'Wren 发布', track: 'personal_agent', summary_zh: 's', quote: 'q' }
+      id === 'x:recent-old-label' ? { id, relevant: true, useful: true, brand: 'heygen', products: ['heygen'], signal_type: '产品动作', topic: 'HeyGen 上线', track: 'live_avatar', summary_zh: 's', quote: 'q' }
+        : id === 'x:ancient-never' ? { id, relevant: true, useful: true, brand: 'other', products: ['mira'], signal_type: '新品发布', topic: 'Mira 发布', track: 'realtime_avatar', summary_zh: 's', quote: 'q' }
           : { id, relevant: false }) });
     await mod.get(LabelingService).labelPending(2);
     const rows = await store.db.query<{ external_id: string; track: string; prompt_version: string }>(`SELECT external_id, argMax(track, judged_at) AS track, argMax(prompt_version, judged_at) AS prompt_version FROM ${store.d}.labels WHERE platform = 'x' GROUP BY external_id ORDER BY external_id`);
     const by = Object.fromEntries(rows.map((r) => [r.external_id, r]));
-    expect(by['recent-old-label']).toMatchObject({ track: 'personal_agent', prompt_version: PROMPT_VERSION });   // 模型说通用 Agent，名单说 Personal Agent
-    expect(by['ancient-never'].track).toBe('personal_agent');
+    expect(by['recent-old-label']).toMatchObject({ track: 'avatar_video', prompt_version: PROMPT_VERSION });   // 模型说数字人直播，HeyGen 没挂这条赛道：回到主赛道
+    expect(by['ancient-never'].track).toBe('realtime_avatar');
     expect(by['ancient-old-label']).toMatchObject({ track: '', prompt_version: 'enrich_v4' });                   // 没被重洗
-    expect((await mod.get(LabelingService).systemPrompt())).toContain('manus-cue：Manus Cue（Personal Agent）');
+    const prompt = await mod.get(LabelingService).systemPrompt();
+    expect(prompt).toContain('heygen：HeyGen / LiveAvatar（固定竞品；数字人视频、数字人实时互动）');
+    expect(prompt).toContain('wizstar：Wizstar（Wizstar 自家；');
+    expect(prompt).toContain('soul-machines：Soul Machines（扩展监控；数字人实时互动）');
   });
 
-  test('简报按赛道摊开，名单外的新产品进新品区，要点可以引用新品的链接', async () => {
-    const day = new Date(Date.now() - DAY);
-    const mk = (id: string, brand: string, track: string, o: { products?: string[]; source_id?: string; signal?: string; impact?: number; role?: string } = {}) => {
-      // 用户转述的那条放在 X 上并给足热度：这样它过得了动态的热点门槛，被挡下来只能是因为新产品自己的门槛
-      const platform = o.role === 'user' ? 'x' : 'changelog';
-      const m = mention({ platform, external_id: id, title: id, text: `t ${id}`, url: `https://example.com/${id}`, source_id: o.source_id ?? 'changelog-x', published_at: day, metrics: o.role === 'user' ? { followers: 500_000, likes: 5000 } : {} });
-      return { m, l: label({ platform, external_id: id, relevant: true, useful: true, brand, products: o.products ?? [brand], signal_type: o.signal ?? '产品动作', topic: `topic ${id}`, summary_zh: `sum ${id}`, impact: o.impact ?? 6, source_role: o.role ?? 'official', track, prompt_version: PROMPT_VERSION, model: 'm' }) };
-    };
-    // 编码工具 8 条（量最大、分最高），其余赛道各 1～2 条；另有一个名单外的新产品被两个来源提到
-    const rows = [
-      ...Array.from({ length: 8 }, (_, i) => mk(`code-${i}`, ['cursor', 'codex', 'devin', 'amp', 'cline', 'zed', 'warp', 'kiro'][i], '', { impact: 9 })),
-      mk('app-1', 'lovable', ''), mk('gen-1', 'manus', ''), mk('per-1', 'openclaw', ''), mk('per-2', 'manus-cue', 'general_agent'), mk('infra-1', 'mcp', ''),
-      mk('new-1', 'other', 'personal_agent', { products: ['wren'], source_id: 'feed-a', impact: 6 }), mk('new-2', 'other', 'personal_agent', { products: ['Wren'], source_id: 'feed-b', impact: 5 }),
-      mk('new-3', 'other', 'infra', { products: ['lovable', 'Solo-Tool'], source_id: 'feed-a', impact: 5 }),
-      mk('new-4', 'other', 'infra', { products: ['hearsay-tool'], source_id: 'feed-a', impact: 9, role: 'user' }),   // 只有一个用户在转述：不算新产品
-      mk('learn-1', 'industry', 'infra', { signal: '可学做法' }),
-    ];
-    await store.upsertMentions(rows.map((r) => r.m));
-    await store.db.insert('labels', rows.map((r) => ({ ...labelRow(r.l), judged_at: new Date() })));
-    const { brief } = await mod.get(DigestService).brief('daily', new Date());
-    const byTrack = (t: string) => brief.events.filter((e) => e.track === t);
-    for (const t of TRACKS) expect(byTrack(t).length).toBeGreaterThanOrEqual(1);          // 每条有内容的赛道都露出
-    expect(byTrack('coding_agent').length).toBeLessThanOrEqual(4);                         // 量最大的赛道占不满版面
-    expect(brief.events.find((e) => e.product === 'manus-cue')!.track).toBe('personal_agent');
-    expect(brief.learnables[0]).toMatchObject({ track: 'infra' });
-    expect(brief.events.some((e) => e.title === 'topic new-4')).toBe(true);   // 那条用户转述进得了动态（热度够），但不算新产品
-    expect(brief.newcomers!.map((n) => [n.name, n.sources, n.track])).toEqual([['wren', 2, 'personal_agent'], ['Solo-Tool', 1, 'infra']]);   // 名单内的 lovable 不算新品；名字保留原文的写法
-    const hl = cleanHighlights([{ text: 'Wren 发布', signal: '产品动作', url: brief.newcomers![0].url, topic_id: undefined }, { text: '编的', signal: '产品动作', url: 'https://nope.example/', topic_id: undefined }], brief);
-    expect(hl[0].url).toBe(brief.newcomers![0].url);
-    expect(hl[1].url).toBeUndefined();
-  });
-
-  test('首页的动态与做法：官方与报道排在用户转述前面，同档按价值分', async () => {
-    const day = new Date('2026-08-15T05:00:00Z'), at = new Date('2026-08-14T10:00:00Z');   // 用一个没有别的数据的日子
-    const put = async (id: string, role: string, impact: number, metrics: Record<string, number>, signal = '产品动作', brand = 'lovable') => {
-      await store.upsertMentions([mention({ platform: 'x', external_id: id, text: `lovable ${id}`, url: `https://x.com/u/status/${id}`, metrics, published_at: at })]);
-      await store.upsertLabels([label({ platform: 'x', external_id: id, relevant: true, useful: true, brand, signal_type: signal, topic: id, impact, source_role: role, summary_zh: id, model: 'm', prompt_version: PROMPT_VERSION })]);
-    };
-    await put('rank-user-loud', 'user', 5, { followers: 500_000, likes: 5000 }, '产品动作', 'bolt');   // 价值分最高，但是用户转述（换个产品：每个产品最多上 2 条）
-    await put('rank-official-quiet', 'official', 2, {});
-    await put('rank-media', 'media', 4, {});
-    await put('rank-learn-user', 'user', 5, { followers: 500_000, likes: 5000 }, '可学做法');
-    await put('rank-learn-official', 'official', 2, {}, '可学做法');
-    const { brief } = await mod.get(DigestService).brief('daily', day);
-    expect(brief.events.map((e) => e.title)).toEqual(['rank-media', 'rank-official-quiet', 'rank-user-loud']);
-    expect(brief.events.map((e) => e.signal)).toEqual(['产品动作', '产品动作', '产品动作']);
-    expect(brief.learnables.map((l) => l.title)).toEqual(['rank-learn-official', 'rank-learn-user']);
-  });
-
-  test('补齐出厂名单：只补这一批新增的；已有的（写法不同、被停用的）不重复、不重新启用；更早的出厂项被人删了不加回来', async () => {
+  test('补齐出厂名单：只补这一批新增的；已有的（写法不同、被停用的）不重复、不重新启用；更早的出厂源被人删了不加回来', async () => {
     expect(await strategy.seedDefaults('u')).toEqual({ version: null, products: [], sources: [] });   // 新库本来就是出厂值
     const cur = await strategy.get();
-    const dropP = 'openclaw', dropS = V4_SOURCES.find((s) => s.type === 'feed' && s.id.startsWith('feed-simonwillison'))!;
-    const off = V4_SOURCES.find((s) => s.type === 'x_account' && s.params.handle === 'cognition')!;
-    const sub = V4_SOURCES.find((s) => s.type === 'reddit_subreddit' && s.params.subreddit === 'LocalLLaMA')!;
-    const blog = V4_SOURCES.find((s) => s.type === 'changelog' && s.params.url === 'https://zed.dev/blog.rss')!;
-    const legacyS = DEFAULT_SOURCES.find((s) => s.type === 'x_search' && !V4_SOURCES.includes(s))!;   // 更早的出厂源：按条计费，人删掉就是不要了
-    await strategy.setMany({ products: cur.products.filter((p) => p.name !== dropP && p.name !== 'bubble'),
-      sources: cur.sources.filter((s) => s.id !== dropS.id && s.id !== legacyS.id).map((s) =>
-        s.id === off.id ? { ...s, id: 'renamed-by-admin', enabled: false, params: { handle: '@Cognition' } }          // 同一个账号，带 @、大小写不同
-          : s.id === sub.id ? { ...s, id: 'sub-by-admin', params: { subreddit: 'r/localllama' } }                       // 同一个社区，带 r/
-            : s.id === blog.id ? { ...s, id: 'feed-by-admin', type: 'feed' as const, params: { url: 'http://www.zed.dev/blog.rss/' } } : s) }, 'u', '模拟线上的旧策略');
+    const dropP = 'pika', dropS = WIZSTAR_SOURCES.find((s) => s.type === 'feed' && s.params.url.includes('google-deepmind/rss'))!;
+    const off = WIZSTAR_SOURCES.find((s) => s.type === 'x_account' && s.params.handle === 'HeyGen_Official')!;
+    const sub = WIZSTAR_SOURCES.find((s) => s.type === 'reddit_subreddit' && s.params.subreddit === 'aivideo')!;
+    const blog = WIZSTAR_SOURCES.find((s) => s.type === 'changelog' && s.params.url === 'https://www.synthesia.io/blog')!;
+    await strategy.setMany({ products: cur.products.filter((p) => p.name !== dropP),
+      sources: cur.sources.filter((s) => s.id !== dropS.id).map((s) =>
+        s.id === off.id ? { ...s, id: 'renamed-by-admin', enabled: false, params: { handle: '@heygen_official' } }
+          : s.id === sub.id ? { ...s, id: 'sub-by-admin', params: { subreddit: 'r/AIVideo' } }
+            : s.id === blog.id ? { ...s, id: 'feed-by-admin', type: 'feed' as const, params: { url: 'http://synthesia.io/blog/' } } : s) }, 'u', '模拟线上的旧策略');
     const out = await strategy.seedDefaults('u');
-    expect(out.products).toEqual([dropP]);          // bubble 是更早的出厂产品，不加回来
-    expect(out.sources).toEqual([dropS.id]);        // 被删的旧出厂源不加回来；写法不同的三个都认得出是同一个
+    expect(out.products).toEqual([dropP]);
+    expect(out.sources).toEqual([dropS.id]);
     const after = await strategy.get();
-    expect(after.products.some((p) => p.name === 'bubble')).toBe(false);
-    expect(after.sources.some((s) => s.id === legacyS.id)).toBe(false);
     expect(after.sources.filter((s) => sourceKey(s) === sourceKey(off))).toEqual([expect.objectContaining({ id: 'renamed-by-admin', enabled: false })]);
     expect(after.sources.filter((s) => sourceKey(s) === sourceKey(sub)).map((s) => s.id)).toEqual(['sub-by-admin']);
     expect(after.sources.filter((s) => sourceKey(s) === sourceKey(blog)).map((s) => s.id)).toEqual(['feed-by-admin']);
@@ -140,59 +90,60 @@ describe('赛道改版', () => {
     const read = await strategy.get();
     expect(read.sources.length).toBe(cur.sources.length);
     expect(read.sources.every((s) => s.dataset === 'product_intel')).toBe(true);
-    // 营销里加一个和产品情报官号同名的账号：补齐出厂名单不把它当成产品情报已有的那个
-    const off = V4_SOURCES.find((s) => s.type === 'x_account' && s.params.handle === 'cognition')!;
-    expect(sourceKey({ ...off, dataset: 'marketing_ugc' })).not.toBe(sourceKey(off));
-    await strategy.setMany({ sources: [...read.sources.filter((s) => sourceKey(s) !== sourceKey(off)), { ...off, id: 'mkt-cognition', dataset: 'marketing_ugc' }] }, 'u', '营销也看 cognition');
+    // 线索里加一个和产品情报官号同名的账号：补齐出厂名单不把它当成产品情报已有的那个
+    const off = WIZSTAR_SOURCES.find((s) => s.type === 'x_account' && s.params.handle === 'HeyGen_Official')!;
+    expect(sourceKey({ ...off, dataset: 'leads' })).not.toBe(sourceKey(off));
+    await strategy.setMany({ sources: [...read.sources.filter((s) => sourceKey(s) !== sourceKey(off)), { ...off, id: 'lead-heygen', dataset: 'leads' }] }, 'u', '线索也看 HeyGen');
     expect((await strategy.seedDefaults('u', [off], false)).sources).toEqual([off.id]);
   });
 
   test('启动时的自动补齐每个批次只做一次：之后人删掉的不会被加回来', async () => {
     const pipeline = mod.get(PipelineService);
     const cur = await strategy.get();
-    await strategy.setMany({ products: cur.products.filter((p) => p.name !== 'hark') }, 'u', '线上还没有 hark');
+    await strategy.setMany({ products: cur.products.filter((p) => p.name !== 'flova') }, 'u', '线上还没有 flova');
     const first = await pipeline.seedOnce() as Record<string, { products: string[] }>;
-    expect(first['2026-10'].products).toEqual(['hark']);
-    await strategy.setMany({ products: (await strategy.get()).products.filter((p) => p.name !== 'hark') }, 'u', '人把 hark 删了');
-    expect(await pipeline.seedOnce()).toEqual({ '2026-10': { skipped: 'already seeded' }, '2026-11-bloggers': { skipped: 'already seeded' }, '2026-12-bloggers': { skipped: 'already seeded' }, '2026-12-marketing': { skipped: 'already seeded' }, '2026-12-creators-1': { skipped: 'already seeded' }, '2026-12-opportunities': { skipped: 'already seeded' } });
-    expect((await strategy.get()).products.some((p) => p.name === 'hark')).toBe(false);
+    expect(first['2026-12-wizstar'].products).toEqual(['flova']);
+    await strategy.setMany({ products: (await strategy.get()).products.filter((p) => p.name !== 'flova') }, 'u', '人把 flova 删了');
+    expect(await pipeline.seedOnce()).toMatchObject({ '2026-12-wizstar': { skipped: 'already seeded' } });
+    expect((await strategy.get()).products.some((p) => p.name === 'flova')).toBe(false);
   });
 
-  test('没有赛道的产品写进来（旧页面、旧提案）按出厂值补，不落成应用生成', async () => {
+  test('没有主赛道的产品写进来（旧页面、旧提案）取全部赛道的第一条，都没有的归其他虚拟人', async () => {
     const cur = await strategy.get();
-    const legacy = cur.products.map((p) => { const { track: _t, ...rest } = p; return p.name === 'cursor' ? { ...rest, tier: 'reference' } : rest; });
+    const legacy = cur.products.map((p) => { const { track: _t, ...rest } = p; return rest; });
     await strategy.setMany({ products: legacy as never }, 'u', '旧页面保存');
     const after = new Map((await strategy.get()).products.map((p) => [p.name, p.track]));
-    expect([after.get('cursor'), after.get('manus-cue'), after.get('mcp'), after.get('lovable')]).toEqual(['coding_agent', 'personal_agent', 'infra', 'app_builder']);
-    // 旧提案加产品：只带 tier，没有 track
-    const { next } = await strategy.preview([{ key: 'products', op: 'add', id: 'aider', value: { label: 'Aider', tier: 'reference' } }]);
-    expect(next.products.find((p) => p.name === 'aider')!.track).toBe('coding_agent');
-    // 写了赛道但写错的照常报错，不悄悄改成出厂值
-    await expect(strategy.setMany({ products: cur.products.map((p) => (p.name === 'cursor' ? { ...p, track: 'personal' as never } : p)) }, 'u', '写错')).rejects.toThrow();
+    expect([after.get('heygen'), after.get('tavus'), after.get('kling'), after.get('iriam')]).toEqual(['avatar_video', 'realtime_avatar', 'video_gen', 'other_virtual']);
+    // 提案加产品：只带全部赛道的取第一条；什么都没带的归其他虚拟人、档位记扩展监控
+    const { next } = await strategy.preview([{ key: 'products', op: 'add', id: 'mira', value: { label: 'Mira', tracks: ['realtime_avatar', 'avatar_video'] } }, { key: 'products', op: 'add', id: 'blank', value: { label: 'Blank' } }]);
+    expect(next.products.find((p) => p.name === 'mira')).toMatchObject({ track: 'realtime_avatar', tracks: ['realtime_avatar', 'avatar_video'], tier: 'extended' });
+    expect(next.products.find((p) => p.name === 'blank')).toMatchObject({ track: 'other_virtual', tracks: ['other_virtual'] });
+    // 写了赛道但写错的照常报错，不悄悄改成默认值
+    await expect(strategy.setMany({ products: cur.products.map((p) => (p.name === 'heygen' ? { ...p, track: 'app_builder' as never } : p)) }, 'u', '写错')).rejects.toThrow();
     await strategy.setMany({ products: cur.products }, 'u', '还原');
   });
 
   test('规则预筛的命中词：日常词当产品名的只认别名', async () => {
     const terms = await mod.get(LabelingService).terms();
-    for (const t of ['today', 'poke', 'amp', 'factory', 'hark']) expect(terms).not.toContain(t);
-    for (const t of ['today.ai', 'ampcode', 'lovable', 'openclaw', 'agent']) expect(terms).toContain(t);
+    for (const t of ['runway', 'kling', 'sora', 'captions', 'luma']) expect(terms).not.toContain(t);
+    for (const t of ['runwayml', 'klingai', 'openai sora', 'heygen', 'wizstar', '百度一镜', 'ai avatar', 'digital human']) expect(terms).toContain(t);
   });
   test('输出被截断时一批里靠后的条目补判一次；仍没返回的写占位，之后可以手动补判', async () => {
     const labeling = mod.get(LabelingService);
     const ids = ['t1', 't2', 't3', 't4', 't5', 'never'].map((x) => `trunc-${x}`);
-    const rows = ids.map((id) => ({ platform: 'x', external_id: id, text: `lovable ${id}`, published_at: new Date() }));
+    const rows = ids.map((id) => ({ platform: 'x', external_id: id, text: `heygen ${id}`, published_at: new Date() }));
     let giveNever = false;
     const before = llm.calls.length;
     // 模拟服务商的输出上限：一次最多返回 4 条；另有一条模型始终不返回
     llm.handler = (_system, user) => ({ items: [...user.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]).filter((id) => giveNever || id !== 'x:trunc-never').slice(0, 4)
-      .map((id) => ({ id, relevant: true, useful: false, brand: 'lovable', summary_zh: 's' })) });
+      .map((id) => ({ id, relevant: true, useful: false, brand: 'heygen', summary_zh: 's' })) });
     const [labels, usage] = await labeling.judge(rows);
     expect(llm.calls.length - before).toBe(2);                                        // 第一次 6 条只回 4 条，剩下 2 条再送一次，只补这一次
     expect(usage).toMatchObject({ retried: 2, missed: 1 });
     expect(labels.filter((l) => l.model === 'fake').map((l) => l.external_id).sort()).toEqual(ids.slice(0, 5).sort());
     expect(labels.filter((l) => l.model === 'rule/model-missing').map((l) => l.external_id)).toEqual(['trunc-never']);
     // 占位标签落库之后，手动补判：这次模型返回了，占位被真实判断取代
-    await store.upsertMentions([mention({ platform: 'x', external_id: 'trunc-never', text: 'lovable trunc-never', published_at: new Date() })]);
+    await store.upsertMentions([mention({ platform: 'x', external_id: 'trunc-never', text: 'heygen trunc-never', published_at: new Date() })]);
     const placeholder = labels.find((l) => l.external_id === 'trunc-never')!;
     await store.db.insert('labels', [{ ...labelRow(placeholder), judged_at: new Date(Date.now() - 60_000) }]);   // 早一分钟：标签时间只到秒，同一秒写两条分不出先后
     expect((await store.missedRecent()).map((r) => r.external_id)).toEqual(['trunc-never']);

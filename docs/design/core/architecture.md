@@ -25,15 +25,13 @@ status: active
 | 数据集 | 状态 | 原始内容表 | 说明 |
 | --- | --- | --- | --- |
 | `product_intel` 产品情报 | 已开放 | `mentions` | 本文其余各节讲的主要是它：采集、打标、话题、简报、周报 |
-| `marketing_ugc` 营销爆款内容 | 已开放 | `ugc_items` | 各平台起量的内容、对标账号、竞品广告与每日精选，给营销选题用（`docs/design/features/marketing-ugc.md`） |
-| `opportunities` 社区机会帖 | 已开放 | `opp_items` | Reddit 小商家与无代码版块里在找预约 / 询盘页、客户门户或建站做法的求助帖，给运营人工回复用（`docs/design/features/opportunities.md`） |
 
-- **信息源**：每个源有 `dataset` 字段（`Source.dataset`），早于数据集的策略快照读取时按 `product_intel` 补上（`withDatasetDefaults`，`apps/api/src/strategy/strategy.service.ts`）。读源必须指明数据集（`StrategyService.sources(dataset, …)`）；hourly、daily、reddit 三条流水线只采 `product_intel` 的源，别的数据集的源即使启用也不会被抓进 `mentions`；营销的三类源（`ugc_search`、`ugc_creator`、`ugc_ads`）只能放在 `marketing_ugc`，由营销采集任务跑；机会帖的 `opp_search` 只能放在 `opportunities`。判断「是不是同一个源」时数据集也算在内：同一个账号在两个数据集里是两个源。
-- **内容表**：`mentions`、`labels`、`topics` 这一套表只装产品情报。别的数据集开放时另建原始内容表与标签表，不往 `mentions` 里写：同一条帖子可以同时属于两个数据集，而 `mentions` 按 `(platform, external_id)` 去重、改不了排序键，共用会让后写的数据集把先写的覆盖掉；产品情报的打标、话题、简报和 `/v1` 查询也因此不用加任何过滤。营销的表见「数据表」。
-- **预算**：每个数据集一份付费采集日预算，对应策略预算里的哪一项见 `DATASET_DAILY_BUDGET_KEY`；预算分配器按数据集各分各的（`docs/design/features/collection.md`「付费额度」）。出厂预算里还没有的项读出来是 0，那个数据集的付费源分不到额度。月上限也按数据集各算各的（`DATASET_MONTHLY_BUDGET_KEY`）：产品情报是 `monthly_cap_usd`，营销是 `marketing_ugc_monthly_usd`，机会帖是 `opportunities_monthly_usd`，各看各自当月的花费（`usage.dataset`，含模型费）。营销与机会帖每次花钱前都过同一个按数据集的闸门 `PurseService`（`apps/api/src/sources/purse.service.ts`）。
+- **信息源**：每个源有 `dataset` 字段（`Source.dataset`），早于数据集的策略快照读取时按 `product_intel` 补上（`withDatasetDefaults`，`apps/api/src/strategy/strategy.service.ts`）。读源必须指明数据集（`StrategyService.sources(dataset, …)`）；hourly、daily、reddit 三条流水线只采 `product_intel` 的源，别的数据集的源即使启用也不会被抓进 `mentions`；竞品广告源（`ugc_ads`）只能放在 `product_intel`、必须挂一个产品，由 daily 流水线写进 `ads` 表，不进 `mentions`。判断「是不是同一个源」时数据集也算在内：同一个账号在两个数据集里是两个源。
+- **内容表**：`mentions`、`labels`、`topics` 这一套表只装产品情报。别的数据集开放时另建原始内容表与标签表，不往 `mentions` 里写：同一条帖子可以同时属于两个数据集，而 `mentions` 按 `(platform, external_id)` 去重、改不了排序键，共用会让后写的数据集把先写的覆盖掉；产品情报的打标、话题、简报和 `/v1` 查询也因此不用加任何过滤。
+- **预算**：每个数据集一份付费采集日预算，对应策略预算里的哪一项见 `DATASET_DAILY_BUDGET_KEY`；预算分配器按数据集各分各的（`docs/design/features/collection.md`「付费额度」）。出厂预算里还没有的项读出来是 0，那个数据集的付费源分不到额度。月上限也按数据集各算各的（`DATASET_MONTHLY_BUDGET_KEY`）：产品情报是 `monthly_cap_usd`，各看各自当月的花费（`usage.dataset`，含模型费）。产品情报以外的数据集每次花钱前过同一个按数据集的闸门 `PurseService`（`apps/api/src/sources/purse.service.ts`）。
 - **费用**：`usage.dataset` 记每笔费用花在哪个数据集上；模型费用按任务种类归属（`TASK_DATASET`，`packages/shared/src/index.ts`），试抓的采集费用记到被试源的数据集；重算信源状态、补出厂名单这类平台级任务不调模型，记空。
-- **任务**：每个任务种类属于一个数据集或平台级（`TASK_DATASET`）；营销用 `ugc_*` 一组任务，机会帖用 `opp_collect`、`opp_judge`，不复用产品情报的。
-- **复盘与自动停抓**：复盘 Agent、免费源自动停抓只看产品情报的源，它们的判据是按产品情报的「有用」写的；复盘回喂的历史提案也只取产品情报的（`proposals.dataset`）。营销源的收紧与扩张由营销自己的任务做（`docs/design/features/marketing-ugc.md`「对标账号」「主题词」）。
+- **任务**：每个任务种类属于一个数据集或平台级（`TASK_DATASET`）。
+- **复盘与停抓提案**：复盘 Agent、低产出免费源的停抓提案只看产品情报的源，它们的判据是按产品情报的「有用」写的；复盘回喂的历史提案也只取产品情报的（`proposals.dataset`）。两者都只出提案，管理员批准后才改策略（`docs/design/features/strategy.md`）。
 - **对外接口**：每个 `/v1` 接口标明读哪个数据集，Key 按数据集授权（`docs/design/features/open-api.md`「入口与鉴权」）；`/v1/datasets` 只列已开放的。
 
 ## 管线
@@ -59,8 +57,6 @@ status: active
 - 同一种任务同时只跑一个（`TaskBusyError`）；每轮写 `tasks` 表，token 与费用归到该任务（`apps/api/src/tasks/task-context.ts`）。网页手动触发的任务在后台跑，立即返回 `run_id`。
 - 任务种类是 `TASK_KINDS`（`packages/shared/src/index.ts`），分派在 `apps/api/src/tasks/pipeline.service.ts`。
 - 每次部署都会重启进程、打断正在跑的任务；进程启动时把还标着「运行中」且早于本进程的任务标为失败（「进程重启，任务被中断」），已写下的产物不动。耗时长的任务（2026-10 实测 Reddit 一轮约 20～50 分钟，重新清洗 20 分钟到两小时）要避开发版。
-- 营销爆款数据集另有一组定时（04:40、19:40、每小时 :37、05:50、23:50，01:50 补跑当天没出的精选），避开产品情报 daily 与 morning 之后的打标高峰，见 `docs/design/features/marketing-ugc.md`「定时与任务」。
-- 社区机会帖 07:20、14:20（北京 15:20、22:20）各采一轮并判定，见 `docs/design/features/opportunities.md`「定时与任务」。
 - 进程启动时日志按 UTC 列出全部定时时刻（`describeSchedules`）。
 - `MEDO_RADAR_SCHEDULER=0` 关掉调度（本地开发与测试）。
 
@@ -82,8 +78,7 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 | `state` | 采集游标与各类小状态（下表） |
 | `feedback` | 访客建议，IP 只存带密钥的哈希 |
 | `api_keys` / `api_requests` | 对外 API 的 Key 与调用日志 |
-| `ugc_items` / `ugc_snapshots` / `ugc_labels` / `creators` / `ugc_ads` / `ugc_picks` | 营销爆款数据集：原文、互动快照、营销标签、对标账号、竞品广告、每日精选（`docs/design/features/marketing-ugc.md`「数据表」） |
-| `opp_items` / `opp_labels` | 社区机会帖：帖子与模型判定（`docs/design/features/opportunities.md`「数据表」） |
+| `ads` | 竞品在 Meta 与 Google 的在投广告（产品情报），按 `(network, ad_id)` 去重，`product` 是竞品 slug（`apps/api/ddl/014_ads.sql`） |
 
 `state` 表的 scope：
 
@@ -92,14 +87,12 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 | `x_cursor` | X 源抓到的最新一条推文 id；中途有页失败时不前移，下一轮重翻 |
 | `page_seen` | 订阅源与页面的已见条目、ETag 与 Last-Modified |
 | `reddit_comments_done` | 评论已抓过的帖子 |
-| `source_mute` | 自动停抓的记录，用于 30 天冷却 |
+| `source_mute` | 低产出免费源停抓提案的记录，30 天内不对同一个源重复提 |
 | `merge_check` | 去重复核判过「不合」的话题对，7 天内不再复核 |
 | `seed` | 出厂名单各批次在本环境补过没有 |
 | `review` / `audit` | 最近一次复盘结论与质检结果 |
-| `ugc_quote` / `ugc_ads` / `ugc_proposed` / `ugc_theme_mute` | 营销：引用链查过的帖子、各广告源上次查询时间、对标账号与主题词提案的冷却、自动停过的主题词 |
-| `opp` | 机会帖：哪些源回看过近 30 天（`backfill` 的 `done`） |
 
-- 规则写的标签用 `rule/` 开头的模型名（`rule/no-term` 规则预筛判无关、`rule/duplicate` 重复折叠、`rule/release-noise` 发布噪音、`rule/model-missing` 模型漏判占位），算有用率与自动停抓时不计入。
+- 规则写的标签用 `rule/` 开头的模型名（`rule/no-term` 规则预筛判无关、`rule/duplicate` 重复折叠、`rule/release-noise` 发布噪音、`rule/model-missing` 模型漏判占位），算有用率与停抓提案时不计入。
 - `usage` 排序键是 `(dt, provider, source, brand, run_id)`：同一轮里多个源必须各带唯一 `run_id`，否则合并后费用偏小。
 - ClickHouse 的写法约束见 `docs/reference/development.md`「ClickHouse 写法」。
 
@@ -110,8 +103,8 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 - 网关和 DeepSeek 官方接口有两处不一样，适配器在请求与返回上改过来（`gatewayFetch`，2026-12-09 实测）：网关不认 `thinking` 开关，关思考要发 `reasoning_effort: "none"`；缓存命中数放在 `prompt_tokens_details.cached_tokens`，SDK 只读官方的 `prompt_cache_hit_tokens`，不补上缓存就永远记 0、费用高估。
 - 网关不认严格 `json_schema`：实际发 `json_object`，schema 注入 system，截断 JSON 有宽松解析兜底。
 - **重试**：出错不换服务商，同一个模型最多试 3 次。429、5xx、连不上退避后再试；超时直接再试；schema 不合原样再来；Key 无效或没权限（401 / 402 / 403）不重试，直接报错。
-- **思考档位**：在模型提供的档位里取中位，不取最高档（只有 2 档取最低档；超过 2 档取中间，偶数取偏低的那档）。DeepSeek V4.1 Flash 是 `low / high / max`，取 `high`（常量 `EFFORT_MID`，有测试禁止业务服务写死档位）。全部业务调用都用 `EFFORT_MID`：打标、营销打标、机会帖判定、归并、去重、去重复核、简报、周报、复盘、质检。只有失败补救才不思考（开思考却没正文或被截断时下一次关思考；简报、周报正文为空时关思考再生成一次）。开思考时 SDK 会丢掉 `temperature`，所以不传。
-- **超时与额度**：思考时单次 600 秒、不思考 300 秒、打标 300 秒（一批 10 条开思考约 20～30 秒）。思考与正文共用输出额度，各环节的上限写在调用处（例如去重 64000、去重复核 16000；打标与营销打标每条 400、机会帖每条 300，另各留 4000 给思考）；开思考却没返回正文时自动关思考重试。
+- **思考档位**：在模型提供的档位里取中位，不取最高档（只有 2 档取最低档；超过 2 档取中间，偶数取偏低的那档）。DeepSeek V4.1 Flash 是 `low / high / max`，取 `high`（常量 `EFFORT_MID`，有测试禁止业务服务写死档位）。全部业务调用都用 `EFFORT_MID`：打标、归并、去重、去重复核、简报、周报、复盘、质检。只有失败补救才不思考（开思考却没正文或被截断时下一次关思考；简报、周报正文为空时关思考再生成一次）。开思考时 SDK 会丢掉 `temperature`，所以不传。
+- **超时与额度**：思考时单次 600 秒、不思考 300 秒、打标 300 秒（一批 10 条开思考约 20～30 秒）。思考与正文共用输出额度，各环节的上限写在调用处（例如去重 64000、去重复核 16000；打标每条 400，另留 4000 给思考）；开思考却没返回正文时自动关思考重试。
 - `llm_calls` 每次调用一行（模型、档位、提示词 sha1、第几次尝试、结果、缓存命中与思考 token、耗时、SDK warning），排查模型问题先查它。
 
 ## 网络与凭据
@@ -124,10 +117,10 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 ## 成本
 
 - **预算口径**：各项预算的默认值在 `apps/api/src/strategy/defaults.ts` 的 `DEFAULT_BUDGET`，线上以策略中心「预算」页为准；采集额度怎么分见 `docs/design/features/collection.md`「付费额度」。
-- **月度闸门**：按数据集各算各的，不用全平台合计。产品情报当月（含模型费）花到 `competitor_stop_usd` 停竞品与领域的付费采集，花到 `monthly_cap_usd` 只留自家产品的采集，打标也停；复盘 Agent 的预算占用与自动加源的花费判据也按产品情报自己的花费对 `monthly_cap_usd` 算。营销花到 `marketing_ugc_monthly_usd` 停营销的采集、快照、基线与打标；机会帖花到 `opportunities_monthly_usd` 停机会帖的采集与判定。各数据集花多少都不停别的数据集。
-- **日预算**：每个数据集一份（「数据集」一节）；产品情报的是 `glasser_daily_usd`，自家产品的源不占；营销的是 `marketing_ugc_daily_usd`，估算见 `docs/design/features/marketing-ugc.md`「预算与费用」；机会帖的是 `opportunities_daily_usd`，估算见 `docs/design/features/opportunities.md`「预算与费用」。
-- **预算提醒**：闸门的定位是防跑飞，按正常花费的数倍设（2026-12-09 起三个数据集都是日 $5、月 $150，产品情报竞品停采线 $140）。各数据集的预算状态由 `PurseService.status()` 统一算，口径同各自的闸门：本月花到月上限的 80%（`BUDGET_WARN_RATIO`）为「快到上限」，日预算、月上限或竞品停采线到了为「已停」。管理员页面顶部按状态显示黄 / 红横幅（`/api/admin/budget-status`）；开发机每 30 分钟读 `/v1/budget`（要带 Key）单聊管理员：已停每个数据集每道闸门每天一次，快到上限每个数据集每月一次（`docs/design/features/reports.md`「分发」）。
-- **采集**：X、Reddit、营销与机会帖经 Monid 按次扣费，以每次调用返回的 `cost.value` 记账。
+- **月度闸门**：按数据集各算各的，不用全平台合计。产品情报当月（含模型费）花到 `competitor_stop_usd` 停竞品与领域的付费采集，花到 `monthly_cap_usd` 只留自家产品的采集，打标也停；复盘 Agent 看到的预算占用也按产品情报自己的花费对 `monthly_cap_usd` 算。各数据集花多少都不停别的数据集。
+- **日预算**：每个数据集一份（「数据集」一节）；产品情报的是 `glasser_daily_usd`，自家产品的源不占；竞品广告的采集费也算在里面。
+- **预算提醒**：闸门的定位是防跑飞，按正常花费的数倍设（2026-12-09 起产品情报日 $5、月 $150，竞品停采线 $140）。各数据集的预算状态由 `PurseService.status()` 统一算，口径同各自的闸门：本月花到月上限的 80%（`BUDGET_WARN_RATIO`）为「快到上限」，日预算、月上限或竞品停采线到了为「已停」。管理员页面顶部按状态显示黄 / 红横幅（`/api/admin/budget-status`）；开发机每 30 分钟读 `/v1/budget`（要带 Key）单聊管理员：已停每个数据集每道闸门每天一次，快到上限每个数据集每月一次（`docs/design/features/reports.md`「分发」）。
+- **采集**：X、Reddit 与竞品广告经 Monid 按次扣费，以每次调用返回的 `cost.value` 记账。
 - **模型**：按 DeepSeek 官方价记账：非峰值输入 $0.15、输出 $0.60、缓存命中的输入 $0.003（每百万 token，策略预算页的 `llm_*_per_1m`）；峰值时段（UTC 周一至周五 01:00–04:00、06:00–10:00）按调用开始时间整体 2 倍（中国法定节假日官方算非峰值，这里不区分，略高估）。思考 token 算在输出里。实际账单以企业模型平台为准。模型费计入各数据集的日预算与月上限（「月度闸门」「日预算」）。
 - **量级**（2026-10 按 token 计费时实测）：打标 5249 条 $0.68、16 分钟；归并一轮 800 条约 $0.4、19 分钟；简报与复盘每次约 $0.01～0.03；重新清洗按有用内容条数算，约 1500 条时 $0.5、22 分钟，约 5900 条时要两小时左右。
 - 费用在任务结束时才写入 `usage` 与 `llm_calls`：被发版或重启打断的任务，已发生的模型调用不入账，对账以服务商后台为准。
@@ -148,3 +141,4 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 - 2026-12-09：模型服务换成企业模型平台（Databricks AI Gateway）上的 DeepSeek V4.1 Flash，用公司的 Key；magpie 网关与 ZenMux 都去掉（适配器、`MEDO_RADAR_MAGPIE_*`、`MEDO_RADAR_LLM_FALLBACK_MODEL`、熔断）。不设兜底，出错同一个模型重试；费用按 DeepSeek 官方价含峰值记账。以前主服务商不收费、模型费基本记 0，换过来以后模型费真实计入各数据集的预算。
 - 2026-12-09：打标、营销打标、机会帖判定改开中档思考（`EFFORT_MID`），优先效果。真不思考以后在黄金集上比过：打标开 high 有用精确率 0.96（不思考 0.91～0.93）、信号准确率 0.82（0.78～0.80），召回与 F1 相近，费用约 2.4 倍、耗时约 3 倍（数字见 `apps/api/evals/README.md`）。取代 2026-10-10「打标不开思考」的结论。
 - 2026-12-09：模型改为全部收费后，预算只防跑飞、效果优先：三个数据集都放大到日 $5、月 $150（竞品停采线 $140），并加超预算提醒（页面横幅 + 如流单聊管理员）。不发邮件：集群到不了公司邮箱。
+- 2026-12-10：停用营销爆款与社区机会帖两个数据集，代码、表与接口直接删除；竞品在投广告（`ugc_ads`）保留，归到产品情报，写 `ads` 表。复盘的自动采纳与免费源按有用率自动停抓取消，一律出提案等管理员批准（`docs/design/core/wizstar-radar-prd.md`「停用的 MeDo 能力」）。

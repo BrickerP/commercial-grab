@@ -10,6 +10,8 @@ export type Label = {
   quote: string; quote_zh: string; has_comparison: boolean; source_role: string; model: string; prompt_version: string;
   /** 赛道；空 = 无关内容或改版前的旧标签 */
   track: string;
+  /** 预筛 1% 漏判抽检标记 */
+  sampled_audit?: boolean;
 };
 
 export function mention(p: Partial<Mention> & { platform: string; external_id: string }): Mention {
@@ -21,7 +23,7 @@ export function mention(p: Partial<Mention> & { platform: string; external_id: s
 export function label(p: Partial<Label> & { platform: string; external_id: string }): Label {
   return {
     relevant: false, useful: false, why_useful: '', brand: '', products: [], sentiment: 'neutral', signal_type: '', impact: 2, module: '',
-    summary_zh: '', topic: '', quote: '', quote_zh: '', has_comparison: false, source_role: '', model: '', prompt_version: '', track: '', ...p,
+    summary_zh: '', topic: '', quote: '', quote_zh: '', has_comparison: false, source_role: '', model: '', prompt_version: '', track: '', sampled_audit: false, ...p,
   };
 }
 export const mentionKey = (m: { platform: string; external_id: string }) => `${m.platform}:${m.external_id}`;
@@ -34,5 +36,5 @@ export function mentionRow(m: Mention): Record<string, unknown> {
   return { ...m, metrics };
 }
 export function labelRow(l: Label): Record<string, unknown> {
-  return { ...l, relevant: l.relevant ? 1 : 0, useful: l.useful ? 1 : 0, has_comparison: l.has_comparison ? 1 : 0, impact: Math.max(1, Math.min(10, Math.trunc(l.impact) || 2)) };
+  return { ...l, relevant: l.relevant ? 1 : 0, useful: l.useful ? 1 : 0, has_comparison: l.has_comparison ? 1 : 0, sampled_audit: l.sampled_audit ? 1 : 0, impact: Math.max(1, Math.min(10, Math.trunc(l.impact) || 2)) };
 }

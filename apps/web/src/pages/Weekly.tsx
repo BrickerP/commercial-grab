@@ -16,9 +16,12 @@ const PAGE_FIX = '.wk ul { list-style: disc; } .wk ol { list-style: decimal; } .
 const REGEN_POLL_MS = 5000;
 const REGEN_MAX_MS = 5 * 60_000;
 
-function ListItem({ m, active }: { m: WeeklyMeta; active: boolean }) {
+type HrefOf = (docId: string) => string;
+const weeklyHref: HrefOf = (docId) => `/weekly/${encodeURIComponent(docId)}`;
+
+function ListItem({ m, active, hrefOf }: { m: WeeklyMeta; active: boolean; hrefOf: HrefOf }) {
   return (
-    <Link to={`/weekly/${encodeURIComponent(m.doc_id)}`} aria-current={active ? 'page' : undefined}
+    <Link to={hrefOf(m.doc_id)} aria-current={active ? 'page' : undefined}
       className={`block rounded-xl border p-3.5 transition-colors ${active ? 'border-accent/50 bg-surface-elevated shadow-sm' : 'border-border-l1 hover:bg-button-ghost-hover'}`}>
       <span className="flex items-center gap-2 text-sm font-medium tabular-nums">
         {range(m)}
@@ -60,8 +63,18 @@ function useRegenerate(meta: WeeklyMeta | undefined) {
 
 export function Weekly() {
   const { docId } = useParams();
+  return (
+    <Page title="周报" eyebrow="每周一早上" intro="一周的趋势、团队采纳情况和线索转化，按人读的方式写成一页；可以保存成长图或下载成单个 HTML 文件转发。" wide>
+      <WeeklyContent docId={docId} hrefOf={weeklyHref} />
+    </Page>
+  );
+}
+
+/** 周报列表 + 正文；每日简报页的「本周周报」也用它，hrefOf 决定切换周报时去哪 */
+export function WeeklyContent({ docId, hrefOf }: { docId?: string; hrefOf: HrefOf }) {
   const nav = useNavigate();
-  const { user } = useAuth();
+  const { can } = useAuth();
+  const admin = can('admin');
   const list = useQuery({ queryKey: ['weekly'], queryFn: () => api.weekly() });
   const items = useMemo(() => [...(list.data?.items ?? [])].sort((a, b) => b.period_end.localeCompare(a.period_end) || b.period_start.localeCompare(a.period_start)), [list.data]);
   const selectedId = docId && items.some((m) => m.doc_id === docId) ? docId : items[0]?.doc_id;
@@ -69,7 +82,7 @@ export function Weekly() {
   const doc = useQuery({ queryKey: ['weekly', selectedId, meta?.version], queryFn: () => api.weeklyDoc(selectedId!), enabled: Boolean(selectedId) });
   const html = useMemo(() => (doc.data ? weeklyArticle(doc.data) : ''), [doc.data]);
   const [shot, setShot] = useState<{ busy: boolean; error: string }>({ busy: false, error: '' });
-  const regen = useRegenerate(user ? meta : undefined);
+  const regen = useRegenerate(admin ? meta : undefined);
 
   const saveImage = async () => {
     if (!doc.data) return;
@@ -82,27 +95,27 @@ export function Weekly() {
     <>
       <button type="button" className="btn-filled" disabled={!doc.data || shot.busy} onClick={saveImage}><Image size={16} aria-hidden="true" />{shot.busy ? '生成中…' : '保存长图'}</button>
       <button type="button" className="btn-secondary" disabled={!doc.data} onClick={() => doc.data && downloadWeeklyHtml(doc.data)}><FileDown size={16} aria-hidden="true" />下载 HTML</button>
-      {user && meta?.kind === 'weekly' && <button type="button" className="btn-secondary" disabled={regen.busy} onClick={regen.run}><RotateCw size={16} className={regen.busy ? 'animate-spin' : ''} aria-hidden="true" />{regen.busy ? '重新生成中…' : '重新生成'}</button>}
+      {admin && meta?.kind === 'weekly' && <button type="button" className="btn-secondary" disabled={regen.busy} onClick={regen.run}><RotateCw size={16} className={regen.busy ? 'animate-spin' : ''} aria-hidden="true" />{regen.busy ? '重新生成中…' : '重新生成'}</button>}
     </>
   );
 
   return (
-    <Page title="周报" eyebrow="每周三早上" intro="上周三到本周二的竞品动作、博主观点和用户反馈，按人读的方式写成一页；可以保存成长图或下载成单个 HTML 文件转发。" wide>
+    <>
       <style>{WEEKLY_CSS + PAGE_FIX}</style>
       {list.isLoading && <Loading lines={5} />}
       {list.error && <ErrorBox error={list.error} />}
-      {list.data && !items.length && <Empty icon={<FileText size={18} />} text="还没有周报" hint="每周三早上生成上一周三到本周二的周报；第一份生成后会出现在这里。" />}
+      {list.data && !items.length && <Empty icon={<FileText size={18} />} text="还没有周报" hint="每周一 09:00（北京时间）在每日简报之后生成；第一份生成后会出现在这里。" />}
       {items.length > 0 && (
         <div className="lg:grid lg:grid-cols-[19rem_minmax(0,1fr)] lg:gap-8">
           {/* 手机与平板：下拉切换 */}
           <div className="mb-4 lg:hidden">
-            <Select label="选择周报" className="w-full" value={selectedId ?? ''} onChange={(v) => nav(`/weekly/${encodeURIComponent(v)}`)}
+            <Select label="选择周报" className="w-full" value={selectedId ?? ''} onChange={(v) => nav(hrefOf(v))}
               options={items.map((m) => ({ value: m.doc_id, label: `${m.kind === 'summary' ? '汇总 ' : ''}${range(m)}` }))} />
           </div>
           {/* 桌面：左侧历史列表 */}
           <nav aria-label="历史周报" className="hidden lg:block">
             <ul className="sticky top-6 max-h-[calc(100dvh-3rem)] space-y-2 overflow-y-auto pr-1">
-              {items.map((m) => <li key={m.doc_id}><ListItem m={m} active={m.doc_id === selectedId} /></li>)}
+              {items.map((m) => <li key={m.doc_id}><ListItem m={m} active={m.doc_id === selectedId} hrefOf={hrefOf} /></li>)}
             </ul>
           </nav>
           <section aria-label="周报正文" className="min-w-0">
@@ -122,6 +135,6 @@ export function Weekly() {
           </section>
         </div>
       )}
-    </Page>
+    </>
   );
 }

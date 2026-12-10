@@ -5,14 +5,13 @@ import { readCapped } from '../src/common/safe-fetch';
 import { RedditService, postSteps } from '../src/collectors/reddit.service';
 import { XService, keepAccountPost, newer } from '../src/collectors/x.service';
 import { LabelingService } from '../src/labeling/labeling.service';
-import { UgcCollectService } from '../src/marketing/ugc-collect.service';
 import { redditCommentsFrom, xPostsFromScrapeCreators, type XPost } from '../src/mentions/normalize';
 import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
 import { DEFAULT_BUDGET } from '../src/strategy/defaults';
 import { StrategyService, knownBudget } from '../src/strategy/strategy.service';
 import { PipelineService } from '../src/tasks/pipeline.service';
-import { FakeGlasser, anyapi, coreModule } from './helpers';
+import { FakeGlasser, LIMITED_BUDGET, anyapi, coreModule, seedFixtures } from './helpers';
 
 const snow = (ms: number, n = 1) => String((BigInt(ms - 1288834974657) << 22n) + BigInt(n));
 
@@ -138,7 +137,7 @@ describe('规范化', () => {
 describe('采集（库）', () => {
   let mod: TestingModule;
   let store: StoreService, strategy: StrategyService;
-  beforeAll(async () => { mod = await coreModule('radar_test_glasser'); store = mod.get(StoreService); strategy = mod.get(StrategyService); });
+  beforeAll(async () => { mod = await coreModule('radar_test_glasser'); store = mod.get(StoreService); strategy = mod.get(StrategyService); await seedFixtures(strategy); });
   afterAll(async () => { await mod.close(); });
   const byName = async (name: string) => (await strategy.sources('product_intel', false)).find((s) => s.name === name)!;
 
@@ -236,7 +235,7 @@ describe('采集（库）', () => {
   test('别的数据集今天花得再多，也不占产品情报的当日预算', async () => {
     const x = mod.get(XService);
     const src = await byName('X · Lovable 提及');
-    await store.recordUsage({ provider: 'glasser', source: 'tiktok_search', brand: '', records: 0, newRecords: 0, runId: 'mkt-fill-day', costUsd: Number(DEFAULT_BUDGET.glasser_daily_usd) + 5, dataset: 'marketing_ugc' });
+    await store.recordUsage({ provider: 'glasser', source: 'x_search', brand: '', records: 0, newRecords: 0, runId: 'leads-fill-day', costUsd: LIMITED_BUDGET.glasser_daily_usd + 5, dataset: 'leads' });
     const r = await x.runSources([src], new FakeGlasser(() => anyapi({ items: [] }))) as any;
     expect(r.sources[src.id]).toMatchObject({ got: 0 });
   });
@@ -244,8 +243,8 @@ describe('采集（库）', () => {
   test('今天竞品的 Glasser 花费到了当日预算：只跑自家产品的源（放在最后，后面的用例不受影响）', async () => {
     const x = mod.get(XService);
     const src = await byName('X · Lovable 提及');
-    await store.recordUsage({ provider: 'glasser', source: 'x_search', brand: 'lovable', records: 0, newRecords: 0, runId: 'fill-day', costUsd: Number(DEFAULT_BUDGET.glasser_daily_usd) + 0.1, sourceId: src.id, dataset: 'product_intel' });
-    const own = (await strategy.sources('product_intel')).find((s) => s.type === 'x_search' && s.product === 'medo')!;
+    await store.recordUsage({ provider: 'glasser', source: 'x_search', brand: 'lovable', records: 0, newRecords: 0, runId: 'fill-day', costUsd: LIMITED_BUDGET.glasser_daily_usd + 0.1, sourceId: src.id, dataset: 'product_intel' });
+    const own = { ...(await strategy.sources('product_intel')).find((s) => s.type === 'x_search' && s.id !== src.id)!, product: (await strategy.ownProduct())!.name };
     const r3 = await x.runSources([src, own], new FakeGlasser(() => anyapi({ items: [] }))) as any;
     expect(r3.sources[src.id]).toBe('skipped: daily budget');
     expect(r3.sources[own.id]).toMatchObject({ got: 0 });
@@ -253,33 +252,24 @@ describe('采集（库）', () => {
     expect(Object.values(r4.sources)[0]).toBe('skipped: daily budget');
   });
 
-  test('月度闸门按数据集各算各的：营销花再多也不停产品情报；产品情报到 monthly_cap_usd 才停；营销到 marketing_ugc_monthly_usd 停营销（放在最后：会把本月花费推过上限）', async () => {
-    const x = mod.get(XService), labeling = mod.get(LabelingService), ugc = mod.get(UgcCollectService);
+  test('月度闸门按数据集各算各的：别的数据集花再多也不停产品情报；产品情报到 monthly_cap_usd 才停（放在最后：会把本月花费推过上限）', async () => {
+    const x = mod.get(XService), labeling = mod.get(LabelingService);
     const src = await byName('X · Lovable 提及');
     const fake = () => new FakeGlasser(() => anyapi({ items: [] }));
-    // 前面的用例已经记过花费，闸门按当前花费现设：产品情报离月上限差 1（停抓线放远，只看月上限），营销离月上限差 3；营销日预算放开，只看月上限
-    const piSpent = await store.monthSpend({ dataset: 'product_intel' }), mkSpent = await store.monthSpend({ dataset: 'marketing_ugc' });
-    await strategy.set('budget', { ...(await strategy.budget()), competitor_stop_usd: piSpent + 100, monthly_cap_usd: piSpent + 1, marketing_ugc_monthly_usd: mkSpent + 3, marketing_ugc_daily_usd: 1000 }, 'test');
-    const spend = (dataset: 'product_intel' | 'marketing_ugc', runId: string, costUsd: number) => store.recordUsage({ provider: 'glasser', source: 'x_search', brand: '', records: 0, newRecords: 0, runId, costUsd, dataset });
-    expect(await ugc.budgetReason()).toBe('');
-    // 营销花 50：全平台合计远超产品情报的月上限，产品情报的采集与打标照常
-    await spend('marketing_ugc', 'mkt-month-1', 50);
+    // 前面的用例已经记过花费，闸门按当前花费现设：产品情报离月上限差 1（停抓线放远，只看月上限）
+    const piSpent = await store.monthSpend({ dataset: 'product_intel' });
+    await strategy.set('budget', { ...(await strategy.budget()), competitor_stop_usd: piSpent + 100, monthly_cap_usd: piSpent + 1 }, 'test');
+    const spend = (dataset: 'product_intel' | 'leads', runId: string, costUsd: number) => store.recordUsage({ provider: 'glasser', source: 'x_search', brand: '', records: 0, newRecords: 0, runId, costUsd, dataset });
+    // 线索花 50：全平台合计远超产品情报的月上限，产品情报的采集与打标照常
+    await spend('leads', 'leads-month-1', 50);
     expect(((await x.runSources([src], fake())) as any).competitors_stopped).toBe(false);
     expect(await labeling.labelPending(0)).not.toHaveProperty('skipped');
-    // 营销自己过了营销月上限：营销停
-    expect(await ugc.budgetReason()).toContain('营销月上限');
-    await expect(ugc.reserve()).rejects.toThrow('营销月上限');
-    // 营销月上限调高后营销恢复；产品情报自己花到 monthly_cap_usd：产品情报的竞品采集与打标停，营销不受影响
-    await strategy.set('budget', { ...(await strategy.budget()), marketing_ugc_monthly_usd: mkSpent + 1000 }, 'test');
+    // 产品情报自己花到 monthly_cap_usd：竞品采集与打标停
     await spend('product_intel', 'pi-month-1', 1.5);
     const r = await x.runSources([src], fake()) as any;
     expect(r.competitors_stopped).toBe(true);
     expect(r.sources[src.id]).toBe('skipped: budget');
     expect(await labeling.labelPending(0)).toMatchObject({ skipped: 'budget' });
-    expect(await ugc.budgetReason()).toBe('');
-    // 产品情报再花一大笔：全平台合计远超营销月上限，营销只看自己的，照常
-    await spend('product_intel', 'pi-month-2', 2000);
-    expect(await ugc.budgetReason()).toBe('');
   });
 
   test('预算只认现在有的项：旧服务商的键不再出现，也不许写进来', async () => {

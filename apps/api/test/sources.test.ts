@@ -6,12 +6,12 @@ import { XService } from '../src/collectors/x.service';
 import { dupKeys, foldDuplicates, RULE_DUP_MODEL } from '../src/labeling/labeling.service';
 import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
-import { COST_MIN_LABELED, DEGRADED_AFTER_FAILURES, EXPLORE_QUOTA, FAILED_AFTER_DAYS, MAX_CADENCE_DAYS, SLOW_STOP_DAYS, allocate, dueToday, healthOf, qualityOf, type PaidSource } from '../src/sources/source-rules';
+import { COST_MIN_LABELED, DEGRADED_AFTER_FAILURES, EXPLORE_QUOTA, FAILED_AFTER_DAYS, MAX_CADENCE_DAYS, SLOW_STOP_DAYS, allocate, dueToday, healthOf, isUnlimited, qualityOf, type PaidSource } from '../src/sources/source-rules';
 import { MUTE_MIN_LABELED, SourceStateService } from '../src/sources/source-state.service';
 import { StrategyService } from '../src/strategy/strategy.service';
 import { PipelineService } from '../src/tasks/pipeline.service';
 import { TasksService } from '../src/tasks/tasks.service';
-import { coreModule } from './helpers';
+import { coreModule, seedFixtures } from './helpers';
 
 const DAY = 86400_000;
 const now = new Date('2026-10-12T08:00:00Z');   // 周一
@@ -86,14 +86,24 @@ describe('预算分配器', () => {
     expect(a.busy.cadence_days).toBe(1);
   });
 
-  test('每个数据集一个预算池：营销的源再多也不挤占产品情报的额度，没配预算的池分不到额度', () => {
+  test('预算 -1 表示不限：每个源按 cap 拿满，没设 cap 按真实新增量，不降频；0 仍然分不到额度', () => {
+    const a = allocate([src('capped', { manualCap: 300, itemsPerDay: 5 }), src('busy', { itemsPerDay: 100, cost: 50, useful: 1 }), src('quiet', { itemsPerDay: 0 }), src('dead', { failed: true })], { glasser: -1 }, today);
+    expect(a.capped).toMatchObject({ quota: 300, cadence_days: 1 });
+    expect(a.busy).toMatchObject({ quota: 132, cadence_days: 1 });    // 100 × 1.3 + 2，单条成本再高也不降频
+    expect(a.quiet.quota).toBe(Math.max(EXPLORE_QUOTA, 10));
+    expect(a.dead.quota).toBe(0);
+    expect(allocate([src('z')], { glasser: 0 }, today).z.quota).toBe(0);
+    expect([isUnlimited(-1), isUnlimited('-1'), isUnlimited(0), isUnlimited(5)]).toEqual([true, true, false, false]);
+  });
+
+  test('每个数据集一个预算池：线索的源再多也不挤占产品情报的额度，没配预算的池分不到额度', () => {
     const pi = [src('pi1'), src('pi2')];
     const alone = allocate(pi, { product_intel: 10 }, today);
-    const mkt = Array.from({ length: 40 }, (_, i) => src(`mkt${i}`, { pool: 'marketing_ugc', itemsPerDay: 200 }));
-    const mixed = allocate([...pi, ...mkt], { product_intel: 10, marketing_ugc: 0.5 }, today);
+    const mkt = Array.from({ length: 40 }, (_, i) => src(`mkt${i}`, { pool: 'leads', itemsPerDay: 200 }));
+    const mixed = allocate([...pi, ...mkt], { product_intel: 10, leads: 0.5 }, today);
     expect(mixed.pi1).toEqual(alone.pi1);
     expect(mixed.pi2).toEqual(alone.pi2);
-    expect(mixed.mkt0.quota).toBeLessThan(Math.ceil(200 * 1.3) + 2);   // 营销池自己预算不够，按自己的比例缩
+    expect(mixed.mkt0.quota).toBeLessThan(Math.ceil(200 * 1.3) + 2);   // 线索池自己预算不够，按自己的比例缩
     expect(allocate(mkt.slice(0, 1), { product_intel: 10 }, today).mkt0.quota).toBe(0);
   });
 
@@ -217,6 +227,7 @@ describe('db-backed', () => {
   beforeAll(async () => {
     mod = await coreModule('radar_test_sources');
     store = mod.get(StoreService); strategy = mod.get(StrategyService); state = mod.get(SourceStateService); tasks = mod.get(TasksService);
+    await seedFixtures(strategy);
   });
   afterAll(async () => { await mod.close(); });
   const byName = async (name: string) => (await strategy.sources('product_intel', false)).find((s) => s.name === name)!;
@@ -248,7 +259,7 @@ describe('db-backed', () => {
     // 任务记录：hn 一直成功；page 先成功后连续失败 3 轮
     await tasks.run('collect_daily', 'test', {}, async () => ({ hn: { sources: { [hn.id]: { got: 3, new: 1 } } }, pages: { sources: { [page.id]: { entries: 5, new: 0 } } } }));
     for (let i = 0; i < DEGRADED_AFTER_FAILURES; i++) await tasks.run('collect_daily', 'test', {}, async () => ({ hn: { sources: { [hn.id]: { got: 1, new: 0 } } }, pages: { sources: { [page.id]: { error: 'HTTP 503' } } }, x: { sources: { [search.id]: 'skipped: budget' } } }));
-    // feed：判过很多条几乎没有有用的 → 自动停用
+    // feed：判过很多条几乎没有有用的 → 出停抓提案，批了才停
     const ms = Array.from({ length: MUTE_MIN_LABELED }, (_, i) => mention({ platform: 'feed', external_id: `mute-${i}`, title: `t ${i}`, text: 'x', source_id: feed.id, published_at: new Date() }));
     await store.upsertMentions(ms);
     await store.upsertLabels(ms.map((m) => label({ platform: m.platform, external_id: m.external_id, relevant: true, useful: false, brand: 'other', prompt_version: 'enrich_v4', model: 'fake' })));
@@ -257,14 +268,22 @@ describe('db-backed', () => {
     const rs = Array.from({ length: MUTE_MIN_LABELED }, (_, i) => mention({ platform: 'feed', external_id: `rule-${i}`, title: `r ${i}`, text: 'x', source_id: feed2.id, published_at: new Date() }));
     await store.upsertMentions(rs);
     await store.upsertLabels(rs.map((m) => label({ platform: m.platform, external_id: m.external_id, relevant: false, brand: 'other', prompt_version: 'enrich_v4', model: 'rule/no-term' })));
+    // 任取一个付费源挂到自家产品上：自家的源不分额度
+    const ownName = (await strategy.ownProduct())!.name;
+    const cur = await strategy.get();
+    const own = { ...cur.sources.find((s) => s.type === 'x_search' && s.dataset === 'product_intel' && s.id !== search.id)!, product: ownName };
+    await strategy.setMany({ sources: cur.sources.map((s) => (s.id === own.id ? own : s)) }, 'u', '自家产品的源');
     const out = await state.refresh();
-    expect(out.muted).toEqual([feed.id]);
+    expect(out.mute_proposed).toEqual([feed.id]);
+    expect((await strategy.sources('product_intel', false)).find((s) => s.id === feed.id)!.enabled).toBe(true);
+    const [prop] = await strategy.proposals('pending', 10, `created_by = 'system:source-quality'`);
+    expect(prop.changes).toEqual([{ key: 'sources', op: 'update', id: feed.id, field: 'enabled', value: false }]);
+    // 冷却期内再重算不会重复提
+    expect((await state.refresh()).mute_proposed).toEqual([]);
+    await strategy.decide(prop.proposal_id, 'approve', 'admin');
     expect((await strategy.sources('product_intel', false)).find((s) => s.id === feed.id)!.enabled).toBe(false);
     expect((await strategy.sources('product_intel', false)).find((s) => s.id === feed2.id)!.enabled).toBe(true);
-    // 人把它重新启用之后，再重算也不会又停掉
     await strategy.applyChanges([{ key: 'sources', op: 'update', id: feed.id, field: 'enabled', value: true }], 'u', '重新启用');
-    expect((await state.refresh()).muted).toEqual([]);
-    expect((await strategy.sources('product_intel', false)).find((s) => s.id === feed.id)!.enabled).toBe(true);
     // 重算出来的状态直接喂给采集计划：正常的源照常抓，付费源带上额度
     // 预算不够时付费源会被排成隔几天抓一次，轮到哪天由源 id 决定：挑一个两个源都轮到的日子，测试才不随日期变
     const st0 = await state.states();
@@ -281,7 +300,6 @@ describe('db-backed', () => {
     expect(st[search.id].health).toBe('unknown');                    // 被预算跳过不算成功也不算失败
     expect(st[search.id].quota).toBeGreaterThan(0);                  // 付费源拿到当日额度（glasser_daily_usd）
     expect(st[acct.id].quota).toBeGreaterThan(0);
-    const own = (await strategy.sources('product_intel')).find((s) => s.type === 'x_search' && s.product === 'medo')!;
     expect(st[own.id].quota).toBe(-1);
 
     // 采集计划：失效的源平时跳过、周一试抓；额度 0 的付费源跳过；连续失败的隔天再试
@@ -313,31 +331,31 @@ describe('db-backed', () => {
     const xRan: string[][] = [];
     (x as any).runSources = async (srcs: { id: string }[]) => { xRan.push(srcs.map((s) => s.id)); return { sources: Object.fromEntries(srcs.map((s) => [s.id, { got: 0, new: 0 }])) }; };
     const all = await strategy.sources('product_intel');
-    const ownAcct = all.find((s) => s.type === 'x_account' && s.product === 'medo')!, acct = await byName('X 官号 @v0'), search = await byName('X · Bolt 提及');
+    const acct = await byName('X 官号 @v0'), search = await byName('X · Bolt 提及');
+    const ownAcct = { ...all.find((s) => s.type === 'x_account' && s.id !== acct.id)!, product: (await strategy.ownProduct())!.name };
     const res = await pipeline.collectSources([ownAcct, acct, search]);
     expect(xRan).toEqual([[ownAcct.id, acct.id]]);                    // search 额度 0 被跳过
     expect((res.skipped as Record<string, string>)[search.id]).toBe('当日预算已分完');
   });
 
-  test('别的数据集的源：不进产品情报的采集，额度从自己的预算池分，没配预算就是 0', async () => {
+  test('别的数据集的源：按数据集各自记账，额度从自己的预算池分，日预算设为 0 时分不到额度', async () => {
     const pipeline = mod.get(PipelineService);
     const x = mod.get(XService);
     await pipeline.seedOnce();   // 下面的 runOne 会先补出厂名单，对照要在补齐之后取
+    await strategy.set('budget', { ...(await strategy.budget()), leads_daily_usd: 0 }, 'u', '线索日预算置 0');
     await state.refresh();
     const before = await state.states();
-    await strategy.set('budget', { ...(await strategy.budget()), marketing_ugc_daily_usd: 0 }, 'u');   // 营销池不给钱：这个数据集的源都是 0
-    await strategy.applyChanges([{ key: 'sources', op: 'add', id: 'mkt-acct', value: { type: 'x_account', dataset: 'marketing_ugc', name: '对标账号 @someone', params: { handle: 'someone' } } }], 'u', '加一个营销源');
+    await strategy.applyChanges([{ key: 'sources', op: 'add', id: 'mkt-acct', value: { type: 'x_account', dataset: 'leads', name: '线索账号 @someone', params: { handle: 'someone' } } }], 'u', '加一个线索源');
     expect((await strategy.sources('product_intel')).some((s) => s.id === 'mkt-acct')).toBe(false);
-    expect((await strategy.sources('marketing_ugc')).map((s) => s.id)).toContain('mkt-acct');
+    expect((await strategy.sources('leads')).map((s) => s.id)).toContain('mkt-acct');
     const xRan: string[][] = [];
     (x as any).runSources = async (srcs: { id: string }[]) => { xRan.push(srcs.map((s) => s.id)); return { sources: {} }; };
     await pipeline.runOne('collect_daily', 'u', { type: 'x_account', force: true });
-    expect(xRan.flat()).not.toContain('mkt-acct');
     expect(xRan.flat().length).toBeGreaterThan(0);
     await state.refresh();
     const after = await state.states();
     expect(after['mkt-acct'].quota).toBe(0);
-    // 产品情报的额度和加营销源之前一样
+    // 产品情报的额度和加线索源之前一样
     for (const s of await strategy.sources('product_intel')) expect([s.id, after[s.id]?.quota]).toEqual([s.id, before[s.id]?.quota]);
     await strategy.applyChanges([{ key: 'sources', op: 'remove', id: 'mkt-acct' }], 'u', '删掉');
   });

@@ -1,12 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
-import { Empty, ErrorBox, Loading, Page, ProductChip, Select, SignalChip, Tabs } from '../components/ui';
+import { Empty, ErrorBox, Loading, ProductChip, Select, SignalChip, Tabs } from '../components/ui';
 import { api, type Mention } from '../lib/api';
 import { platformName } from '../lib/format';
 import { useProductLabel, useProducts } from '../lib/products';
 
-/** 产品动作 + 领域事件，按天排；同一话题只留影响力最高的一条。 */
-export function Timeline() {
+/** 产品动作 + 新品发布，按天排；同一话题只留影响力最高的一条。 */
+export function TimelinePanel() {
   const [sp, setSp] = useSearchParams();
   const kind = sp.get('kind') || '';
   const product = sp.get('product') || '';
@@ -15,8 +15,8 @@ export function Timeline() {
   const { products } = useProducts();
   const label = useProductLabel();
   const moves = useQuery({ queryKey: ['mentions', 'tl', '产品动作', product, days], queryFn: () => api.mentions({ days, signal_type: '产品动作', product, useful_only: 1, order: 'impact', limit: 200 }) });
-  const events = useQuery({ queryKey: ['mentions', 'tl', '领域事件', product, days], queryFn: () => api.mentions({ days, signal_type: '领域事件', product, useful_only: 1, order: 'impact', limit: 200 }) });
-  const all: Mention[] = [...(kind === '领域事件' ? [] : moves.data?.items ?? []), ...(kind === '产品动作' ? [] : events.data?.items ?? [])];
+  const events = useQuery({ queryKey: ['mentions', 'tl', '新品发布', product, days], queryFn: () => api.mentions({ days, signal_type: '新品发布', product, useful_only: 1, order: 'impact', limit: 200 }) });
+  const all: Mention[] = [...(kind === '新品发布' ? [] : moves.data?.items ?? []), ...(kind === '产品动作' ? [] : events.data?.items ?? [])];
   const seen = new Set<string>();
   const items = all.filter((m) => { const k = m.topic_id || `${m.platform}:${m.external_id}`; if (seen.has(k)) return false; seen.add(k); return true; })
     .sort((a, b) => b.published_at.localeCompare(a.published_at));
@@ -24,14 +24,14 @@ export function Timeline() {
   for (const m of items) byDay.set(m.published_at.slice(0, 10), [...(byDay.get(m.published_at.slice(0, 10)) ?? []), m]);
   const loading = moves.isLoading || events.isLoading;
   return (
-    <Page eyebrow="各家在做什么" title="产品动态" intro="各家发了什么、改了什么价、谁融资了。来自更新日志、官号和社区讨论，AI 判定为「产品动作」或「领域事件」的内容。"
-      actions={<>
-        <Tabs value={kind} onChange={(v) => set('kind', v)} items={[{ value: '', label: '全部' }, { value: '产品动作', label: '产品动作' }, { value: '领域事件', label: '领域事件' }]} />
+    <>
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <Tabs value={kind} onChange={(v) => set('kind', v)} items={[{ value: '', label: '全部' }, { value: '产品动作', label: '产品动作' }, { value: '新品发布', label: '新品发布' }]} />
         <Select label="产品" value={product} onChange={(v) => set('product', v)} options={[{ value: '', label: '全部产品' }, ...products.map((p) => ({ value: p.name, label: p.label }))]} />
         <Select label="时间" value={days} onChange={(v) => set('days', v)} options={[{ value: '7', label: '7 天' }, { value: '30', label: '30 天' }, { value: '90', label: '90 天' }]} />
-      </>}>
+      </div>
       {(moves.error || events.error) && <ErrorBox error={moves.error ?? events.error} />}
-      {loading ? <Loading /> : !items.length ? <Empty text="这段时间没有产品动作或领域事件" /> : (
+      {loading ? <Loading /> : !items.length ? <Empty text="这段时间没有产品动作或新品发布" /> : (
         <ol className="relative border-l border-border-l2 pl-6">
           {[...byDay.entries()].map(([day, ms]) => (
             <li key={day} className="mb-8">
@@ -51,6 +51,6 @@ export function Timeline() {
           ))}
         </ol>
       )}
-    </Page>
+    </>
   );
 }

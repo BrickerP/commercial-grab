@@ -3,8 +3,9 @@
 import { Injectable } from '@nestjs/common';
 import { TASK_DATASET, type Task, type TaskKind } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
-import { chDate, esc, newRunId } from '../common/util';
+import { chDate, chDateTime, esc, newRunId } from '../common/util';
 import { StoreService } from '../mentions/store.service';
+import { INTERRUPTED_ERROR, type TaskRun } from './schedule';
 import { TaskContext, newRunState, type RunState } from './task-context';
 
 export class TaskBusyError extends Error { constructor(kind: string) { super(`任务 ${kind} 正在运行`); } }
@@ -76,7 +77,7 @@ export class TasksService {
     if (!rows.length) return 0;
     const now = new Date();
     await this.db.insert('tasks', rows.map((t) => ({ run_id: t.run_id, kind: t.kind, status: 'failed', trigger: t.trigger, input: t.input, output: t.output,
-      error: '进程重启，任务被中断', cost_usd: t.cost_usd, tokens_in: t.tokens_in, tokens_out: t.tokens_out, started_at: t.started_at, finished_at: now, updated_at: now })));
+      error: INTERRUPTED_ERROR, cost_usd: t.cost_usd, tokens_in: t.tokens_in, tokens_out: t.tokens_out, started_at: t.started_at, finished_at: now, updated_at: now })));
     return rows.length;
   }
 
@@ -87,7 +88,7 @@ export class TasksService {
     const dt = chDate(new Date());
     return this.db.insert('llm_calls', s.calls.map((c, i) => ({ dt, run_id: s.runId, kind: s.kind, task: c.task, seq: i + 1, model: c.model, effort: c.effort,
       attempt: c.attempt, outcome: c.outcome, prompt_sha: c.prompt_sha, tokens_in: c.tokens_in, cached_in: c.cached_in, tokens_out: c.tokens_out,
-      reasoning_out: c.reasoning_out, cost_usd: Math.round(c.cost_usd * 1e5) / 1e5, ms: c.ms, warnings: c.warnings.slice(0, 500), error: c.error.slice(0, 300), ran_at: new Date() })));
+      reasoning_out: c.reasoning_out, cost_usd: Math.round(c.cost_usd * 1e5) / 1e5, ms: c.ms, warnings: c.warnings.slice(0, 500), error: c.error.slice(0, 300), lesson_ids: c.lesson_ids ?? [], ran_at: new Date() })));
   }
 
   private write(s: RunState, status: string, trigger: string, input: unknown, output: unknown, error: string, started: Date, finished: Date | null) {
@@ -106,6 +107,27 @@ export class TasksService {
     const rows = await this.list(1000);
     return rows.find((t) => t.run_id === runId);
   }
+  /** 这几类任务在 since 之后开始的记录（补跑判断用，只查当天，量很小）。 */
+  async runsSince(kinds: string[], since: Date): Promise<TaskRun[]> {
+    if (!kinds.length) return [];
+    const rows = await this.db.query<Row>(`SELECT run_id, argMax(kind, updated_at) AS k, argMax(status, updated_at) AS st, argMax(error, updated_at) AS err, min(started_at) AS started
+      FROM ${this.d}.tasks WHERE started_at >= '${chDateTime(since)}' AND kind IN (${kinds.map((k) => `'${esc(k)}'`).join(', ')}) GROUP BY run_id`);
+    return rows.map((r) => ({ run_id: String(r.run_id), kind: String(r.k), status: String(r.st), error: String(r.err ?? ''), started_at: new Date(`${String(r.started).replace(' ', 'T')}Z`) }));
+  }
   /** 最近一次成功的某类任务，简报页 / 首页显示「数据更新于」。 */
   async lastDone(kind: string): Promise<Task | undefined> { return (await this.list(1, kind)).find((t) => t.status === 'done'); }
+  /** 批量查询多种任务最近一次成功完成的时刻（用于页面时间标记，返回 ISO 字符串）。 */
+  async lastDoneMap(kinds: readonly string[]): Promise<Record<string, string | null>> {
+    const out: Record<string, string | null> = Object.fromEntries(kinds.map((k) => [k, null]));
+    if (!kinds.length) return out;
+    const rows = await this.db.query<Row>(`
+      SELECT k, max(fin) AS last_fin FROM (
+        SELECT run_id, argMax(kind, updated_at) AS k, argMax(status, updated_at) AS st, argMax(finished_at, updated_at) AS fin
+        FROM ${this.d}.tasks WHERE kind IN (${kinds.map((k) => `'${esc(k)}'`).join(', ')}) GROUP BY run_id HAVING st = 'done'
+      ) GROUP BY k`);
+    for (const r of rows) {
+      if (r.last_fin) out[String(r.k)] = new Date(`${String(r.last_fin).replace(' ', 'T')}Z`).toISOString();
+    }
+    return out;
+  }
 }

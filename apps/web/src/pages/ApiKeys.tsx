@@ -2,7 +2,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { API_DEFAULT_RATE_PER_MIN, API_DEFAULT_SQL_PER_MIN, API_SCOPE_LABEL, type ApiKeyView } from '@medo-radar/shared';
 import { useState } from 'react';
-import { Empty, ErrorBox, Loading, Modal, Page, Section } from '../components/ui';
+import { Empty, ErrorBox, Loading, Modal, Section } from '../components/ui';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDateTime } from '../lib/format';
@@ -61,18 +61,21 @@ function CreateForm({ onCreated }: { onCreated: (key: string, v: ApiKeyView) => 
   );
 }
 
-export function ApiKeys() {
-  const { user } = useAuth();
+/** 对外 API 密钥：只对管理员 */
+export function ApiKeysPanel() {
+  const { can } = useAuth();
+  const admin = can('admin');
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: ['api-keys'], queryFn: api.apiKeys, enabled: Boolean(user) });
+  const q = useQuery({ queryKey: ['api-keys'], queryFn: api.apiKeys, enabled: admin });
   const [fresh, setFresh] = useState<{ key: string; v: ApiKeyView } | null>(null);
   const [copied, setCopied] = useState(false);
   const [revoking, setRevoking] = useState<ApiKeyView | null>(null);
   const [now] = useState(() => Date.now());
   const revoke = useMutation({ mutationFn: (id: string) => api.revokeApiKey(id), onSuccess: () => { setRevoking(null); qc.invalidateQueries({ queryKey: ['api-keys'] }); } });
-  if (!user) return <Page title="API 密钥"><Empty text="这一页只对管理员开放" hint="左下角的钥匙图标可以登录" /></Page>;
+  if (!admin) return <Empty text="这一页只对管理员开放" />;
   return (
-    <Page title="API 密钥" intro={<>给其他业务发放调用雷达数据的 Key。接口说明见 <a className="text-fg-link" href="/v1/docs" target="_blank" rel="noopener noreferrer">/v1/docs</a>；办公网内的读接口不需要 Key，公网（radar-api.dev.medo.dev）必须带。</>}>
+    <div className="space-y-5">
+      <p className="text-sm text-fg-secondary">给其他业务发放调用雷达数据的 Key。接口说明见 <a className="text-fg-link" href="/v1/docs" target="_blank" rel="noopener noreferrer">/v1/docs</a>；Key 只放在服务端。</p>
       <Section title="新建">
         <CreateForm onCreated={(key, v) => { setFresh({ key, v }); setCopied(false); qc.invalidateQueries({ queryKey: ['api-keys'] }); }} />
       </Section>
@@ -98,6 +101,6 @@ export function ApiKeys() {
           {revoke.error && <p role="alert" className="mt-2 text-sm text-danger">{(revoke.error as Error).message}</p>}
         </Modal>
       )}
-    </Page>
+    </div>
   );
 }
