@@ -60,9 +60,10 @@ export const BLOGGER_ID_PREFIX = 'x_blogger-';
 export const isBloggerSource = (s: { id?: string; params?: Record<string, string> }): boolean => String(s.id ?? '').startsWith(BLOGGER_ID_PREFIX) || s.params?.kind === 'blogger';
 export const STRATEGY_KEYS = ['products', 'sources', 'budget', 'prompts'] as const;
 export type StrategyKey = (typeof STRATEGY_KEYS)[number];
-export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'weekly', 'review', 'audit', 'ugc_label', 'opp_judge'] as const;
+export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'weekly', 'review', 'audit', 'ugc_label', 'opp_judge', 'lead_judge', 'cards', 'suggest', 'capability_diff'] as const;
 export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'weekly_report', 'review', 'audit', 'source_state', 'seed_defaults', 'recluster', 'source_test', 'pipeline',
-  'ugc_collect', 'ugc_snapshot', 'ugc_label', 'ugc_creators', 'ugc_picks', 'opp_collect', 'opp_judge'] as const;
+  'ugc_collect', 'ugc_snapshot', 'ugc_label', 'ugc_creators', 'ugc_picks', 'opp_collect', 'opp_judge',
+  'collect_community', 'lead_judge', 'lead_merge', 'cards', 'suggest', 'capability_diff', 'backup', 'backfill'] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
 /**
  * 任务属于哪个数据集：模型费用按它记到 usage.dataset。'' = 平台级任务（重算信源状态、补出厂名单、试抓），不调模型。
@@ -74,11 +75,13 @@ export const TASK_DATASET: Record<TaskKind, DatasetId | ''> = {
   source_state: '', seed_defaults: '', source_test: '',
   ugc_collect: 'marketing_ugc', ugc_snapshot: 'marketing_ugc', ugc_label: 'marketing_ugc', ugc_creators: 'marketing_ugc', ugc_picks: 'marketing_ugc',
   opp_collect: 'opportunities', opp_judge: 'opportunities',
+  collect_community: 'product_intel', lead_judge: 'leads', lead_merge: 'leads', cards: 'product_intel', suggest: 'product_suggestions', capability_diff: 'product_intel', backup: '', backfill: '',
 };
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
   enrich: 'enrich_v5', cluster: 'cluster_v4', consolidate: 'consolidate_v3', merge_check: 'merge_check_v1', digest: 'digest_v6', weekly: 'weekly_v2', review: 'review_v9', audit: 'audit_v1',
   ugc_label: 'ugc_label_v3', opp_judge: 'opp_judge_v2',
+  lead_judge: 'lead_judge_v1', cards: 'cards_v1', suggest: 'suggest_v1', capability_diff: 'capability_diff_v1',
 };
 /** 打标标签上记的版本，同时充当重洗游标：换 enrich 文件即触发全量重新打标。 */
 export const PROMPT_VERSION = PROMPT_FILES.enrich;
@@ -505,3 +508,4 @@ export * from './datasets';
 export * from './open-api';
 export * from './marketing';
 export * from './opportunities';
+export * from './wizstar';

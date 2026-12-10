@@ -18,6 +18,14 @@ export const DATASETS = [
     id: 'opportunities', name: '社区机会帖', open: true,
     description: 'Reddit 小商家与无代码版块里，店主或经营者在找预约 / 询盘页、客户门户、CRM 或一般建站做法的求助帖：模型判过是否合格、场景、发帖人、行业、地区、是否在问工具、是否疑似托帖，附回复切入点；每条带版规口径（reply_policy），给增长运营人工回复用。'
   },
+  {
+    id: 'leads', name: 'Wizstar 线索', open: false,
+    description: '目标公司与个人用户的线索档案：画像、证据、三项评分、队列、建联草稿与销售状态。',
+  },
+  {
+    id: 'product_suggestions', name: 'Wizstar 产品建议', open: false,
+    description: '从差异点与可借鉴功能卡片产出的产品建议，对照 Wizstar 能力基线回答七个问题。',
+  },
 ] as const;
 export type DatasetId = (typeof DATASETS)[number]['id'];
 /** 已开放的数据集：把某个数据集的 open 改成 true 后，按它做键的映射（总览的构建函数、网页入口）缺了就编译不过 */
@@ -36,6 +44,8 @@ export const DATASET_DAILY_BUDGET_KEY: Record<DatasetId, string> = {
   product_intel: 'glasser_daily_usd',
   marketing_ugc: 'marketing_ugc_daily_usd',
   opportunities: 'opportunities_daily_usd',
+  leads: 'leads_daily_usd',
+  product_suggestions: 'product_suggestions_daily_usd',
 };
 
 /**
@@ -46,6 +56,8 @@ export const DATASET_MONTHLY_BUDGET_KEY: Record<DatasetId, string> = {
   product_intel: 'monthly_cap_usd',
   marketing_ugc: 'marketing_ugc_monthly_usd',
   opportunities: 'opportunities_monthly_usd',
+  leads: 'leads_monthly_usd',
+  product_suggestions: 'product_suggestions_monthly_usd',
 };
 
 /** 本月花到月上限的这个比例就提醒（黄色）；到了日预算、月上限或产品情报的竞品停采线算「已停」（红色）。 */
