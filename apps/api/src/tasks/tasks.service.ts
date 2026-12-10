@@ -110,9 +110,9 @@ export class TasksService {
   /** 这几类任务在 since 之后开始的记录（补跑判断用，只查当天，量很小）。 */
   async runsSince(kinds: string[], since: Date): Promise<TaskRun[]> {
     if (!kinds.length) return [];
-    const rows = await this.db.query<Row>(`SELECT run_id, argMax(kind, updated_at) AS kind, argMax(status, updated_at) AS status, argMax(error, updated_at) AS error, min(started_at) AS started
+    const rows = await this.db.query<Row>(`SELECT run_id, argMax(kind, updated_at) AS k, argMax(status, updated_at) AS st, argMax(error, updated_at) AS err, min(started_at) AS started
       FROM ${this.d}.tasks WHERE started_at >= '${chDateTime(since)}' AND kind IN (${kinds.map((k) => `'${esc(k)}'`).join(', ')}) GROUP BY run_id`);
-    return rows.map((r) => ({ run_id: String(r.run_id), kind: String(r.kind), status: String(r.status), error: String(r.error ?? ''), started_at: new Date(`${String(r.started).replace(' ', 'T')}Z`) }));
+    return rows.map((r) => ({ run_id: String(r.run_id), kind: String(r.k), status: String(r.st), error: String(r.err ?? ''), started_at: new Date(`${String(r.started).replace(' ', 'T')}Z`) }));
   }
   /** 最近一次成功的某类任务，简报页 / 首页显示「数据更新于」。 */
   async lastDone(kind: string): Promise<Task | undefined> { return (await this.list(1, kind)).find((t) => t.status === 'done'); }
