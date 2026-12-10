@@ -17,14 +17,11 @@ export class DdlCommand extends CommandRunner {
   async run() { out({ applied: (await this.db.applyDdl()).length }); }
 }
 
-@Command({ name: 'run', arguments: '<kind> [json]', description: '跑一个任务：hourly / daily / morning / collect_hourly / collect_daily / collect_reddit / label / cluster / consolidate / digest / weekly_digest / review / pipeline；json 是参数。命令行起的任务在另一个进程里，花费闸门只按 usage 里已记下的花费判，看不见服务进程里在途的占位' })
+@Command({ name: 'run', arguments: '<kind> [json]', description: '跑一条流水线（pipe_daily / pipe_community / pipe_morning / pipe_digest）或一个任务（collect_daily / collect_community / label / lead_judge / cards / suggest / capability_diff / digest / weekly_report / review / backup / backfill 等，见 PipelineService.runOne）；json 是参数。命令行起的任务在另一个进程里，花费闸门只按 usage 里已记下的花费判，看不见服务进程里在途的占位' })
 export class RunCommand extends CommandRunner {
   constructor(private readonly pipeline: PipelineService) { super(); }
   async run([kind, json = '{}']: string[]) {
     const params = JSON.parse(json) as Record<string, unknown>;
-    if (kind === 'hourly') return out(await this.pipeline.hourly('manual:cli'));
-    if (kind === 'daily') return out(await this.pipeline.daily('manual:cli'));
-    if (kind === 'morning') return out(await this.pipeline.morning('manual:cli'));
     out(await this.pipeline.runOne(kind, 'cli', params));
   }
 }

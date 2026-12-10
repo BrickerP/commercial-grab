@@ -235,7 +235,7 @@ export class AnalyticsService {
    */
   async pipelineErrors(days = 7): Promise<{ step: string; failed_runs: number; last_error: string; last_error_at: string; failing_now: boolean }[]> {
     const runs = await this.db.query<Row>(`SELECT argMax(output, updated_at) AS output, min(started_at) AS started FROM ${this.d}.tasks
-      WHERE kind IN ('collect_hourly', 'collect_daily', 'collect_reddit') AND started_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY run_id ORDER BY started`);
+      WHERE kind IN ('collect_hourly', 'collect_community', 'collect_daily', 'collect_reddit') AND started_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY run_id ORDER BY started`);
     const acc = new Map<string, { step: string; failed_runs: number; last_error: string; last_error_at: string }>();
     const lastRan = new Map<string, string>();
     for (const r of runs) {

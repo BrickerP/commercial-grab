@@ -1,15 +1,16 @@
-// LLM 入口的行为：思考档位怎么发出去、三种失败怎么重试、每次调用是否都留下流水。全部不出网（覆盖 generate）。
+// LLM 入口的行为：选哪一档、思考档位怎么发出去、三种失败怎么重试、每次调用是否都留下流水。全部不出网（覆盖 generate）。
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { NoObjectGeneratedError } from 'ai';
-import { classifyErr, EFFORT_MID, extractJson, isPeak, LlmService, MAX_ATTEMPTS, warnLine, type GenArgs, type GenResult } from '../src/llm/llm.service';
-import { gatewayFetch } from '../src/llm/providers';
+import { backoffMs, classifyErr, DEFAULT_PRICES, EFFORT_MID, effortOf, extractJson, isPeak, LlmService, MAX_ATTEMPTS, pricesFromBudget, tierOf, warnLine, type GenArgs, type GenResult } from '../src/llm/llm.service';
+import { anthropicGatewayFetch, gatewayFetch } from '../src/llm/providers';
 import { TaskContext, newRunState } from '../src/tasks/task-context';
 import type { AppConfig } from '../src/config/config';
 
 const Schema = z.object({ ok: z.boolean() });
 const cfg = { MEDO_RADAR_LLM_API_KEY: 'k', MEDO_RADAR_LLM_ENDPOINT: 'https://gateway.example/v1', MEDO_RADAR_LLM_MODEL: 'main-model' } as unknown as AppConfig;
+const heavyCfg = { ...cfg, MEDO_RADAR_LLM_HEAVY_API_KEY: 'hk', MEDO_RADAR_LLM_HEAVY_ENDPOINT: 'https://gateway.example/claude/v1', MEDO_RADAR_LLM_HEAVY_MODEL: 'heavy-model' } as unknown as AppConfig;
 
 /** 可编排的假 LLM：按脚本依次抛错或返回，并记下每次收到的入参。 */
 class StubLlm extends LlmService {
@@ -161,9 +162,9 @@ describe('网关适配（gatewayFetch）', () => {
 test('每条流水都带模型、档位、提示词哈希与耗时', async () => {
   // v7 的真实形状：缓存与思考 token 在 *TokenDetails 里
   const { ctx, llm } = stub([{ object: { ok: true }, usage: { inputTokens: 1000, outputTokens: 200, inputTokenDetails: { cacheReadTokens: 800 }, outputTokenDetails: { reasoningTokens: 150 } }, warnings: [{ type: 'unsupported-setting', setting: 'temperature', details: 'dropped' }] }]);
-  const r = await inRun(ctx, () => llm.object(Schema, 'system-text', 'u', { thinking: 'max', task: 'review' }));
+  const r = await inRun(ctx, () => llm.object(Schema, 'system-text', 'u', { thinking: 'max', task: 'cluster' }));
   const c = r.state.calls[0];
-  expect(c).toMatchObject({ task: 'review', effort: 'max', attempt: 1, outcome: 'ok', model: 'main-model', tokens_in: 1000, cached_in: 800, tokens_out: 200, reasoning_out: 150 });
+  expect(c).toMatchObject({ task: 'cluster', effort: 'max', attempt: 1, outcome: 'ok', model: 'main-model', tokens_in: 1000, cached_in: 800, tokens_out: 200, reasoning_out: 150 });
   expect(c.prompt_sha).toHaveLength(8);
   expect(c.warnings).toContain('temperature');
   expect(typeof c.ms).toBe('number');
@@ -242,4 +243,96 @@ test('warnLine 把 SDK warning 压成一行', () => {
 test('extractJson 能救回被截断的 items 列表', () => {
   expect(extractJson('{"items":[{"a":1},{"a":2},{"a"')).toEqual({ items: [{ a: 1 }, { a: 2 }] });
   expect(extractJson('乱说一句 {"items":[{"a":1}]} 收尾')).toEqual({ items: [{ a: 1 }] });
+});
+
+describe('两档模型', () => {
+  test('按提示词定档：PROMPT_TIER 里的重活提示词走 heavy，其余（含评测）走 fast；调用方的 tier 覆盖它', () => {
+    expect(tierOf({ task: 'digest' })).toBe('heavy');
+    expect(tierOf({ task: 'weekly' })).toBe('heavy');
+    expect(tierOf({ task: 'lead_judge' })).toBe('fast');
+    expect(tierOf({ task: 'eval:label_v1' })).toBe('fast');
+    expect(tierOf({})).toBe('fast');
+    expect(tierOf({ task: 'lead_judge', tier: 'heavy' })).toBe('heavy');
+  });
+
+  test('PROMPT_EFFORT 列了的提示词按表里的强度，其余按调用方传的，不传就是 off', () => {
+    expect(effortOf({ task: 'review', thinking: EFFORT_MID })).toBe('max');
+    expect(effortOf({ task: 'digest', thinking: EFFORT_MID })).toBe('high');
+    expect(effortOf({ task: 'digest' })).toBe('off');
+  });
+
+  test('重活档：开思考发 adaptive + effort、不带 temperature；关思考发 disabled；schema 写进 user 消息；流水记重活模型', async () => {
+    const { ctx, llm } = stub([ok, ok], heavyCfg);
+    const r = await inRun(ctx, async () => [
+      await llm.object(Schema, 's', '正文', { task: 'digest', thinking: EFFORT_MID }),
+      await llm.object(Schema, 's', '正文', { task: 'digest', thinking: 'off', temperature: 0.3 }),
+    ]);
+    expect(hits(llm)).toEqual(['heavy-model', 'heavy-model']);
+    expect(llm.seen[0].providerOptions).toEqual({ anthropic: { thinking: { type: 'adaptive' }, effort: 'high', structuredOutputMode: 'outputFormat' } });
+    expect(llm.seen[0].temperature).toBeUndefined();
+    expect(llm.seen[1].providerOptions).toEqual({ anthropic: { thinking: { type: 'disabled' }, structuredOutputMode: 'outputFormat' } });
+    expect(llm.seen[1].temperature).toBe(0.3);
+    expect(llm.seen[0].prompt.startsWith('正文\n\n---\n输出要求')).toBe(true);
+    expect(llm.seen[0].prompt).toContain('"ok"');
+    expect(r.state.calls.map((c) => [c.model, c.effort])).toEqual([['heavy-model', 'high'], ['heavy-model', 'off']]);
+    // 快速档的 schema 由 DeepSeek provider 自己写进 system，user 原样
+    const fast = stub([ok], heavyCfg);
+    await fast.llm.object(Schema, 's', '正文', { task: 'lead_judge' });
+    expect(fast.llm.seen[0].prompt).toBe('正文');
+    expect(hits(fast.llm)).toEqual(['main-model']);
+  });
+
+  test('重活档失败不降到快速档；没配重活档时直接报错，不偷偷用快速档', async () => {
+    const { llm } = stub([httpErr(500), httpErr(500), httpErr(500), ok], heavyCfg);
+    await expect(llm.object(Schema, 's', 'u', { task: 'digest' })).rejects.toThrow('HTTP 500');
+    expect(hits(llm)).toEqual(['heavy-model', 'heavy-model', 'heavy-model']);
+    const none = stub([ok]);
+    expect(none.llm.ready).toBe(true);
+    expect(none.llm.readyTier('heavy')).toBe(false);
+    await expect(none.llm.object(Schema, 's', 'u', { task: 'digest' })).rejects.toThrow('重活模型');
+    expect(none.llm.seen).toHaveLength(0);
+  });
+
+  test('重活档被限流按分钟量级退避，其余按 2^n 秒', async () => {
+    expect(backoffMs('rate_limit', 1, 'heavy')).toBe(30_000);
+    expect(backoffMs('rate_limit', 2, 'heavy')).toBe(60_000);
+    expect(backoffMs('rate_limit', 1, 'fast')).toBe(2000);
+    expect(backoffMs('server', 1, 'heavy')).toBe(2000);
+    const { llm } = stub([httpErr(429), ok], heavyCfg);
+    const waits: number[] = [];
+    llm.sleep = (ms) => { waits.push(ms); return Promise.resolve(); };
+    await llm.object(Schema, 's', 'u', { task: 'weekly' });
+    expect(waits[0]).toBeGreaterThanOrEqual(30_000);
+  });
+
+  test('两档分开计价：重活档不分峰谷；单价从预算读，快速档回落旧键', async () => {
+    expect(pricesFromBudget({})).toEqual(DEFAULT_PRICES);
+    expect(DEFAULT_PRICES.heavy).toEqual({ in_per_1m: 15, out_per_1m: 75, cache_in_per_1m: 1.5 });
+    expect(pricesFromBudget({ llm_in_per_1m: 1, llm_out_per_1m: 2, llm_cache_in_per_1m: 0 }).fast).toEqual({ in_per_1m: 1, out_per_1m: 2, cache_in_per_1m: 0 });
+    const both = pricesFromBudget({ llm_in_per_1m: 1, llm_out_per_1m: 2, llm_fast_in_per_1m: 3, llm_fast_out_per_1m: 4, llm_heavy_in_per_1m: 10, llm_heavy_out_per_1m: 50, llm_heavy_cache_in_per_1m: 1 });
+    expect(both.fast).toEqual({ in_per_1m: 3, out_per_1m: 4, cache_in_per_1m: DEFAULT_PRICES.fast.cache_in_per_1m });
+    expect(both.heavy).toEqual({ in_per_1m: 10, out_per_1m: 50, cache_in_per_1m: 1 });
+    // 只配了一半（缺输出价）不算配了
+    expect(pricesFromBudget({ llm_heavy_in_per_1m: 10 }).heavy).toEqual(DEFAULT_PRICES.heavy);
+
+    const big: GenResult = { object: { ok: true }, usage: { inputTokens: 100_000, outputTokens: 20_000, inputTokenDetails: { cacheReadTokens: 50_000 } } };
+    const { ctx, llm } = stub([big], heavyCfg);
+    const peak = new Date('2026-12-09T02:00:00Z');
+    expect(llm.cost(1_000_000, 1_000_000, 0, peak, 'heavy')).toBe(90);
+    expect(llm.cost(1_000_000, 1_000_000, 0, peak, 'fast')).toBe(1.5);
+    llm.now = () => peak.getTime();
+    const r = await inRun(ctx, () => llm.object(Schema, 's', 'u', { task: 'digest' }));
+    // 5 万未命中 × 15 + 5 万命中 × 1.5 + 2 万输出 × 75，按百万计
+    expect(r.state.calls[0].cost_usd).toBe(2.325);
+  });
+
+  test('重活档网关返回的 thinking 块缺 signature 时补成空串，其余原样', async () => {
+    const realFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () => new Response(JSON.stringify({ content: [{ type: 'thinking', thinking: '想' }, { type: 'thinking', thinking: '再想', signature: 'sig' }, { type: 'text', text: '{}' }] }), { status: 200, headers: { 'content-type': 'application/json', 'content-length': '9' } })) as typeof fetch;
+      const r = await anthropicGatewayFetch('u', { method: 'POST', body: '{}' });
+      expect(r.headers.get('content-length')).toBeNull();
+      expect(((await r.json()) as { content: unknown[] }).content).toEqual([{ type: 'thinking', thinking: '想', signature: '' }, { type: 'thinking', thinking: '再想', signature: 'sig' }, { type: 'text', text: '{}' }]);
+    } finally { globalThis.fetch = realFetch; }
+  });
 });

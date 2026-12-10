@@ -333,7 +333,7 @@ export class V1Service {
 
   async status() {
     const b = await this.strategy.budget();
-    const [h, d] = await Promise.all([this.tasks.lastDone('collect_hourly'), this.tasks.lastDone('collect_daily')]);
+    const [h, d] = await Promise.all([this.tasks.lastDone('collect_community'), this.tasks.lastDone('collect_daily')]);
     const balance = await this.glasser.balance();
     return { last_collect_at: [h?.finished_at, d?.finished_at].filter(Boolean).map(String).sort().pop() ?? null, unlabeled: await this.store.unlabeledCount(PROMPT_VERSION),
       collection_funds_low: balance !== null && balance < Number(b.glasser_low_balance_usd ?? 0) };

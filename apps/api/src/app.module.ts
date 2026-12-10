@@ -17,6 +17,7 @@ import { RedditService } from './collectors/reddit.service';
 import { XService } from './collectors/x.service';
 import { AppConfigModule } from './config/config.module';
 import { loadConfig } from './config/config';
+import { BriefController } from './digest/brief.controller';
 import { DigestService } from './digest/digest.service';
 import { EvalService } from './evals/eval.service';
 import { FeedbackService } from './feedback/feedback.service';
@@ -39,6 +40,7 @@ import { StoreService } from './mentions/store.service';
 import { ReviewService } from './review/review.service';
 import { SourceStateService } from './sources/source-state.service';
 import { StrategyService } from './strategy/strategy.service';
+import { BackupService } from './tasks/backup.service';
 import { PipelineService } from './tasks/pipeline.service';
 import { SchedulerService } from './tasks/scheduler.service';
 import { TaskContext } from './tasks/task-context';
@@ -48,14 +50,14 @@ import { WeeklyService } from './weekly/weekly.service';
 
 export const CORE_PROVIDERS = [TaskContext, StrategyService, StoreService, AnalyticsService, LlmService, LabelingService, TopicsService, DigestService, ReviewService,
   GlasserService, XService, FreeSourcesService, RedditService, MonidCollectService, BackfillService, SourceStateService, TasksService, PipelineService, SessionService, FeedbackService, EvalService, WeeklyService,
-  ApiKeysService, RequestLogService, V1Service, SqlService, DatasetOverviewService, PurseService, AdsStore, AdsService, MemberGuard, ...LEADS_PROVIDERS, ...INTEL_PROVIDERS, ...AUTH_PROVIDERS];
+  ApiKeysService, RequestLogService, V1Service, SqlService, DatasetOverviewService, PurseService, AdsStore, AdsService, MemberGuard, BackupService, ...LEADS_PROVIDERS, ...INTEL_PROVIDERS, ...AUTH_PROVIDERS];
 
 const scheduler = loadConfig().MEDO_RADAR_SCHEDULER && process.env.NODE_ENV !== 'test';
 
 /** HTTP 应用：控制器顺序决定路由优先级，SPA 兜底放最后。定时任务只在这里注册。 */
 @Module({
   imports: [AppConfigModule, ClickHouseModule],
-  controllers: [V1Controller, PublicController, AdsController, AdminController, AdminApiKeysController, WeeklyController, WeeklyAdminController, ...AUTH_CONTROLLERS, ...LEADS_CONTROLLERS, ...INTEL_CONTROLLERS, SpaController],
+  controllers: [V1Controller, BriefController, PublicController, AdsController, AdminController, AdminApiKeysController, WeeklyController, WeeklyAdminController, ...AUTH_CONTROLLERS, ...LEADS_CONTROLLERS, ...INTEL_CONTROLLERS, SpaController],
   providers: [...CORE_PROVIDERS, ApiAuthGuard, ...(scheduler ? [SchedulerService] : [])],
 })
 export class AppModule {}

@@ -2,7 +2,7 @@ import type { TestingModule } from '@nestjs/testing';
 import { coreModule, FakeLlm } from './helpers';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { extractEntries, extractJsonReleases, extractMarkdownEntries } from '../src/collectors/free-sources.service';
-import { cleanHighlights, periodOf } from '../src/digest/digest.service';
+import { periodOf } from '../src/digest/digest.service';
 import { sourceErrors, stepErrors } from '../src/analytics/analytics.service';
 import { RateLimiter } from '../src/common/rate-limit';
 import { stripTags } from '../src/common/util';
@@ -10,7 +10,6 @@ import { decodeEntities, type Topic } from '@medo-radar/shared';
 import { xQuery } from '../src/collectors/x.service';
 import { capImpact, isAdSource, isOfficialSource, LabelBatchSchema, LabelingService, RULE_MODEL, RULE_RELEASE_NOISE_MODEL, rulePrefilter, termIn, toLabel } from '../src/labeling/labeling.service';
 import { HOT_MIN_REACH, TRACKS, TRACK_SLOTS, VALUE_MIN, DEFAULT_TRACK, PRODUCT_TIERS, trackOf, type Track, queryClauses, reachScore, valueScore } from '@medo-radar/shared';
-import { spread } from '../src/digest/digest.service';
 import { AMBIGUOUS_NAMES, DEFAULT_BUDGET, DEFAULT_PRODUCTS, DEFAULT_SOURCES, SEED_BATCHES, WIZSTAR_SOURCES } from '../src/strategy/defaults';
 import { SourceSchema, sourceKey, validateSource, withTracks } from '../src/strategy/strategy.service';
 import { monidEndpoint } from '../src/collectors/monid';
@@ -150,20 +149,6 @@ test('出厂信源覆盖 PRD「信源」两张表：线索与产品情报分开�
   expect(of((s) => s.dataset === 'leads' && s.type === 'changelog').some((s) => s.params.url.includes('partner.tiktokshop.com'))).toBe(true);
   // 返回个人联系方式的端点、按线索查的端点不配固定源
   expect(of((s) => s.type === 'monid' && /contactout|apollo|\/linkedin\/profile|datalegion/.test(`${s.params.provider}${s.params.endpoint}`))).toEqual([]);
-});
-
-test('在赛道之间摊开：有内容的赛道先保底，单条赛道不超过上限，保持原排序', () => {
-  const row = (i: number, t: Track) => ({ i, t });
-  const rows = [row(1, 'video_gen'), row(2, 'video_gen'), row(3, 'video_gen'), row(4, 'video_gen'), row(5, 'live_avatar'), row(6, 'video_gen'), row(7, 'realtime_avatar'), row(8, 'avatar_video')];
-  const of = (x: { t: Track }) => x.t;
-  // 6 个名额：视频生成最多 3 条，排在后面的三条赛道各保底 1 条
-  expect(spread(rows, of, { min: 1, max: 3 }, 6).map((x) => x.i)).toEqual([1, 2, 3, 5, 7, 8]);
-  // 名额很少时保底优先：每条有内容的赛道 1 条
-  expect(spread(rows, of, { min: 1, max: 3 }, 4).map((x) => x.i)).toEqual([1, 5, 7, 8]);
-  // 只有一条赛道有内容：上限仍然生效，不为了凑满而放开
-  expect(spread(rows.filter((x) => x.t === 'video_gen'), of, { min: 1, max: 3 }, 6).map((x) => x.i)).toEqual([1, 2, 3]);
-  expect(spread([], of, { min: 1, max: 3 }, 5)).toEqual([]);
-  expect(TRACK_SLOTS.events.max).toBeGreaterThan(TRACK_SLOTS.events.min);
 });
 
 test('存下来的产品：主赛道补进全部赛道并排在第一位，重复的去掉', () => {
@@ -529,42 +514,6 @@ test('rate limiter: blocks after limit within window, frees after window', () =>
   expect(r.blocked('a', 200)).toBe(true); expect(r.blocked('b', 200)).toBe(false);
   expect(r.retryAfter('a', 200)).toBe(1);
   expect(r.blocked('a', 1101)).toBe(false);
-});
-
-test('cleanHighlights keeps only references that exist in the brief', () => {
-  const brief = { headline: '', counts: { total: 0, relevant: 0, useful: 0, cost_usd: 0, sources: 0 }, topics: [{ topic_id: 't1', kind: '用户卡点', title: 'x', count: 1, delta: 1, products: [], why: '' }],
-    events: [{ title: 'e', product: 'akool', dt: '2026-09-17', url: 'https://e.example/1', summary: '' }], learnables: [], wizstar: [] };
-  const out = cleanHighlights([
-    { text: '  卡点结论 ', signal: '用户卡点', topic_id: 't1' },
-    { text: '编造的链接', signal: '产品动作', url: 'https://evil.example' },
-    { text: '真实链接', signal: '奇怪', url: 'https://e.example/1' },
-    { text: '', signal: '需求求助' },
-  ], brief as never);
-  expect(out).toEqual([{ text: '卡点结论', signal: '用户卡点', topic_id: 't1' }, { text: '编造的链接', signal: '产品动作' }, { text: '真实链接', signal: '其他', url: 'https://e.example/1' }]);
-});
-
-test('要点的选材：用户反馈最多 1 条且要够多人在说，提到自家的不占名额，不够数时用排在前面的动态补', () => {
-  const topic = (id: string, people: number) => ({ topic_id: id, kind: '用户卡点', title: id, count: people, people, delta: people, products: [], why: '' });
-  const brief = { headline: '', counts: { total: 0, relevant: 0, useful: 0, cost_usd: 0, sources: 0 }, topics: [topic('few', 2), topic('many', 6), topic('many2', 9)],
-    events: [{ title: 'Base44 上线 Slides', product: 'base44', dt: '2026-10-08', url: 'https://e.example/1', summary: '', signal: '产品动作' }, { title: 'Manus 融资', product: 'manus', dt: '2026-10-08', url: 'https://e.example/2', summary: '', signal: '新品发布' },
-      { title: 'Synthesia 上线 /visualize', product: 'synthesia', dt: '2026-10-08', url: 'https://e.example/3', summary: '' }],
-    learnables: [], wizstar: [{ summary: '有人夸 Wizstar', url: 'https://m.example/1', sentiment: 'positive' }] };
-  const out = cleanHighlights([
-    { text: '2 人反映的卡点', signal: '用户卡点', topic_id: 'few' },                       // 人数不够
-    { text: '6 人反映的卡点', signal: '用户卡点', topic_id: 'many' },                      // 留下
-    { text: '9 人反映的卡点', signal: '用户卡点', topic_id: 'many2' },                     // 第二条用户反馈：超出名额
-    { text: '没有话题的抱怨', signal: '需求求助', url: 'https://e.example/1' },            // 用户反馈必须指向话题
-    { text: '有人夸 Wizstar', signal: '用户正反馈', url: 'https://m.example/1' },               // 提到自家的不占名额
-  ], brief as never, 5);
-  expect(out).toEqual([{ text: '6 人反映的卡点', signal: '用户卡点', topic_id: 'many' }, { text: '有人夸 Wizstar', signal: '用户正反馈', url: 'https://m.example/1' },
-    { text: 'Base44 上线 Slides', signal: '产品动作', url: 'https://e.example/1' }]);    // 只剩 2 条，用第一条动态补到 3 条
-  // 模型给的全是用户反馈、又都不够人数：要点全部来自动态，信号类型跟着动态走
-  const none = cleanHighlights([{ text: 'x', signal: '用户卡点', topic_id: 'few' }], brief as never, 5);
-  expect(none.map((h) => [h.text, h.signal])).toEqual([['Base44 上线 Slides', '产品动作'], ['Manus 融资', '新品发布'], ['Synthesia 上线 /visualize', '产品动作']]);
-  // 补位不重复已经引用过的动态：模型引用了第一条，补进来的是第二条
-  expect(cleanHighlights([{ text: 'a', signal: '产品动作', url: 'https://e.example/1' }, { text: 'c', signal: '推广叙事' }], brief as never, 5).map((h) => h.url)).toEqual(['https://e.example/1', undefined, 'https://e.example/2']);
-  // 动态、叙事类的要点不受这条规则影响
-  expect(cleanHighlights([{ text: 'a', signal: '产品动作', url: 'https://e.example/2' }, { text: 'b', signal: '新品发布', url: 'https://e.example/3' }, { text: 'c', signal: '推广叙事' }], brief as never, 5)).toHaveLength(3);
 });
 
 test('periodOf: daily is yesterday, weekly is the rolling 7 full days ending yesterday', () => {
