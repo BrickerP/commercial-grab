@@ -11,7 +11,7 @@ import { ErrorBox, Loading } from './ui';
 import { AddEvidenceForm, AnnotateField, Block, CopyButton, ExtLink, KV, NO_PERM, QueueBadge, ReasonDialog, Scores, SourceLabel, StatusPill, SupportBadges, errText, latestByField, trackName, useAnnotate } from './wiz';
 
 const KIND_LABEL: Record<(typeof LEAD_KINDS)[number], string> = { company: '公司', person: '个人', undetermined: '待判定' };
-const ACTION_LABEL: Record<string, string> = { judge: '模型判定', claim: '领取', status: '改状态', merge: '合并', suppress: '屏蔽', draft: '生成建联草稿' };
+const ACTION_LABEL: Record<string, string> = { created: '建档', evidence: '挂上新证据', judge: '快模初判', enrich: '补资料', review: '重活复核', queue: '队列变化', draft: '生成草稿', claim: '领取', status: '改状态', merge: '合并', suppress: '屏蔽' };
 const levelOpts = LEVELS.map((v) => ({ value: v, label: v }));
 const yesNo = [{ value: '是', label: '是' }, { value: '否', label: '否' }];
 
@@ -123,7 +123,7 @@ export function LeadPanel({ id, onClose, onOpen }: { id: string; onClose: () => 
   const { can } = useAuth();
   const q = useQuery({ queryKey: ['lead', id], queryFn: () => api.lead(id) });
   if (!q.data) return <Drawer title="线索" onClose={onClose}><div className="px-5 sm:px-6">{q.error ? <ErrorBox error={q.error} /> : <Loading lines={6} />}</div></Drawer>;
-  const { lead: l, evidence, events, annotations, people, duplicates } = q.data;
+  const { lead: l, evidence, events, annotations, people, duplicates, timeline } = q.data;
   const write = can('lead_write');
   const last = latestByField(annotations.filter((a) => a.target_type === 'lead'));
   const locked = (f: string) => l.locked_fields.includes(f) || (!LEAD_LOCKABLE_FIELDS.includes(f as never) && Boolean(last[f]));
@@ -207,6 +207,21 @@ export function LeadPanel({ id, onClose, onOpen }: { id: string; onClose: () => 
         {ev.length ? <ul className="space-y-2">{ev.map((e) => <EvidenceRow key={e.url_hash} e={e} write={write} />)}</ul> : <p className="text-sm text-fg-tertiary">还没有证据</p>}
         <div className="mt-3"><AddEvidenceForm leadId={l.lead_id} disabled={!can('evidence_add')} /></div>
       </Block>
+
+      {timeline && timeline.length > 0 && (
+        <Block title="时间线（发布 → 抓到 → 处理）">
+          <ol className="space-y-1.5 text-sm">
+            {timeline.map((t, i) => (
+              <li key={i} className="flex flex-wrap gap-x-2 text-fg-secondary">
+                <span className="tabular-nums text-fg-tertiary">{fmtDateTime(t.at)}</span>
+                <span className="font-medium text-fg-primary">{t.label}</span>
+                {t.detail && <span>{t.detail}</span>}
+                {t.source === 'event' && t.actor && <span className="text-fg-tertiary">{t.actor === 'system' ? '系统' : t.actor}</span>}
+              </li>
+            ))}
+          </ol>
+        </Block>
+      )}
 
       <Block title="状态流水">
         {events.length ? (

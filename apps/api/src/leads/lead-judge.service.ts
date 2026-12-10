@@ -16,9 +16,13 @@ import {
   LEAD_SIGNAL_TYPES, LEAD_TRACKS, applyFloor, asLevel, canonPlatform, computePolicyRisk, computeSupport, draftChannelFor, isSuppressed, keepLocked, mergeKeys, normDomain, normName,
   normProfileUrl, planMerges, sanitizeContacts, suppressSetOf, uniq, urlHash, type SuppressSet,
 } from './lead-rules';
+import { Optional } from '@nestjs/common';
+import { GlasserService } from '../collectors/glasser';
+import { formatLessonsSection, selectLessons, type Lesson } from '../lessons/lessons.rules';
+import { ENRICH_DEFAULT_CAP, LeadEnrichService } from './lead-enrich.service';
 import { LeadStore } from './lead.store';
 
-export type LeadJudgeResult = { candidates: number; judged: number; rechecked: number; merged: number; cost: number };
+export type LeadJudgeResult = { candidates: number; judged: number; enriched?: number; rechecked: number; merged: number; cost: number };
 
 const str = (n: number) => z.string().catch('').transform((s) => s.trim().slice(0, n));
 const strs = (n: number) => z.array(z.string()).catch([]).transform((a) => a.map((s) => s.trim()).filter(Boolean).slice(0, n));
@@ -50,7 +54,7 @@ const TEXT_CHARS = 1500;
 type Src = { url: string; url_hash: string; mention_id: string; observed_at: string | null; title: string; language: string };
 type Material = { id: string; platform: string; url: string; author: string; title: string; text: string; published_at: string; lang: string; hint?: Record<string, string> };
 type Work = { lead: Lead; before: Lead | null; evidence: Map<string, LeadEvidence>; dirty: Set<string>; rejudge: boolean };
-type Ctx = { system: string; caps: Capability[]; confirmed: Set<string>; policies: PlatformPolicy[]; sup: SuppressSet; index: Map<string, string>; leads: Map<string, Lead> };
+type Ctx = { system: string; lessons: Lesson[]; lessonsVersion: number; caps: Capability[]; confirmed: Set<string>; policies: PlatformPolicy[]; sup: SuppressSet; index: Map<string, string>; leads: Map<string, Lead> };
 
 const nowCh = () => new Date().toISOString().slice(0, 23).replace('T', ' ');
 const iso2 = (s: string) => (/^[a-z]{2}$/i.test(s.trim()) ? s.trim().toUpperCase() : '');
@@ -63,7 +67,7 @@ export function blankLead(id: string, at: string): Lead {
     domain: '', profile_urls: [], wizstar_support: [], policy_risk: [], scene: '', target_role: '', current_tools: [], pain_points: [],
     fit: '待定', intent: '待定', reachability: '待定', queue: 'none', reason: '', contact_permission: '仅观察', business_contacts: [],
     draft: '', draft_zh: '', draft_channel: '', draft_at: null, draft_evidence_ids: [], status: '待评估', invalid_reason: '', invalid_note: '', owner_email: '', claimed_at: null,
-    merged_into: '', suppressed: false, locked_fields: [], judged_by: '', prompt_version: '', first_seen: at, last_signal_at: at, judged_at: null, updated_at: at,
+    merged_into: '', suppressed: false, locked_fields: [], judged_by: '', prompt_version: '', lessons_version: 0, first_seen: at, last_signal_at: at, judged_at: null, updated_at: at,
   };
 }
 export const newLeadId = () => `ld_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
@@ -72,24 +76,58 @@ export const evidenceId = (e: Pick<LeadEvidence, 'lead_id' | 'url_hash'>) => `${
 
 @Injectable()
 export class LeadJudgeService {
-  constructor(private readonly store: LeadStore, private readonly llm: LlmService, private readonly strategy: StrategyService, private readonly analytics: AnalyticsService) {}
+  constructor(private readonly store: LeadStore, private readonly llm: LlmService, private readonly strategy: StrategyService, private readonly analytics: AnalyticsService, @Optional() private readonly enricher?: LeadEnrichService, @Optional() private readonly glasser?: GlasserService) {}
   get promptVersion(): string { return PROMPT_FILES.lead_judge; }
 
   /** days：只看最近几天打过标的内容；回灌时给大一些 */
   async run(opts: { runId: string; days?: number; limit?: number }): Promise<LeadJudgeResult> {
-    const res: LeadJudgeResult = { candidates: 0, judged: 0, rechecked: 0, merged: 0, cost: 0 };
+    const res: LeadJudgeResult = { candidates: 0, judged: 0, enriched: 0, rechecked: 0, merged: 0, cost: 0 };
     const rows = await this.candidates(opts.days ?? 2, opts.limit ?? 200);
     res.candidates = rows.length;
     if (rows.length) {
       const ctx = await this.context();
       for (let i = 0; i < rows.length; i += MENTION_BATCH) {
         const r = await this.judgeMentions(rows.slice(i, i + MENTION_BATCH), ctx);
-        res.judged += r.judged; res.rechecked += r.rechecked; res.cost += r.cost;
+        res.judged += r.judged; res.enriched = (res.enriched ?? 0) + r.enriched; res.rechecked += r.rechecked; res.cost += r.cost;
       }
     }
     res.merged = await this.mergeDuplicates();
     res.cost = Math.round(res.cost * 1e5) / 1e5;
     return res;
+  }
+
+  /** 对尚未补过资料（或超 7 天冷却期）的存量活跃 B 端/高意向档案批量补资料并重判复核。 */
+  async enrichPending(limit = ENRICH_DEFAULT_CAP): Promise<{ checked: number; enriched: number; rechecked: number; cost: number }> {
+    if (!this.enricher) return { checked: 0, enriched: 0, rechecked: 0, cost: 0 };
+    const ctx = await this.context();
+    const active = [...ctx.leads.values()].filter((l) => (l.domain || l.profile_urls.length) && (l.user_type === 'b2b' || l.intent === '高'));
+    const evMap = await this.store.eventsFor(active.map((l) => l.lead_id));
+    let checked = 0, enriched = 0, rechecked = 0, cost = 0;
+    const api = (() => { try { return this.glasser?.client(); } catch { return undefined; } })();
+    for (const lead of active) {
+      if (checked >= limit) break;
+      const w = await this.loadWork(lead);
+      const events = evMap.get(lead.lead_id) ?? [];
+      const r = await this.enricher.enrichLead({ lead: w.lead, existingEvidence: [...w.evidence.values()], events, api });
+      if (r.skipped_cooldown || !r.steps_attempted.length) continue;
+      checked++;
+      cost += r.charge_usd;
+      if (!r.evidence_added.length && !r.contacts_found.length) continue;
+      for (const e of r.evidence_added) { w.evidence.set(e.url_hash, e); w.dirty.add(e.url_hash); }
+      if (r.contacts_found.length) {
+        const existing = new Set(w.lead.business_contacts.map((c) => c.value.toLowerCase()));
+        w.lead.business_contacts = [...w.lead.business_contacts, ...r.contacts_found.filter((c) => !existing.has(c.value.toLowerCase()))];
+      }
+      await this.store.addEvents([{ lead_id: w.lead.lead_id, action: 'enrich', from_status: w.lead.status, to_status: w.lead.status, invalid_reason: '', note: `补查 ${r.steps_attempted.join('、')}（+${r.evidence_added.length} 证据）`, actor: 'system' }]);
+      cost += await this.judgeLeads([w], ctx, 'fast');
+      if (needsDraft(w.lead)) {
+        cost += await this.judgeLeads([w], ctx, 'heavy');
+        if (w.lead.judged_by.startsWith('heavy:')) rechecked++;
+      }
+      await this.persist([w]);
+      enriched++;
+    }
+    return { checked, enriched, rechecked, cost: Math.round(cost * 1e5) / 1e5 };
   }
 
   /** 候选内容：线索信源（招聘、LinkedIn 帖子、主页、名录等）抓到的全部内容（不要求产品情报打标判 relevant=1，避免招真人主播被当作无关过滤），加上产品情报里打标相关且命中线索信号的内容。 */
@@ -113,7 +151,9 @@ export class LeadJudgeService {
   }
 
   private async context(): Promise<Ctx> {
-    const [caps, policies, all] = await Promise.all([this.store.capabilities(), this.store.policies(), this.store.leads()]);
+    const [caps, policies, all, lessons, lessonsVersion] = await Promise.all([
+      this.store.capabilities(), this.store.policies(), this.store.leads(), this.strategy.lessons(), this.strategy.currentVersion(),
+    ]);
     const confirmed = caps.filter((c) => c.status === '官方确认');
     const capLines = confirmed.length
       ? confirmed.map((c) => `- [${c.capability_id}] ${c.domain}｜${c.name}：${c.statement}${c.limits ? `（限制：${c.limits}）` : ''}${c.languages?.length ? `（语言：${c.languages.join('、')}）` : ''}`).join('\n')
@@ -122,19 +162,28 @@ export class LeadJudgeService {
     const active = all.filter((l) => !l.suppressed && !l.merged_into);
     const index = new Map<string, string>();
     for (const l of active) for (const k of mergeKeys(l)) if (!index.has(k)) index.set(k, l.lead_id);
-    return { system, caps, confirmed: new Set(confirmed.map((c) => c.capability_id)), policies, sup: suppressSetOf(all), index, leads: new Map(active.map((l) => [l.lead_id, l])) };
+    return { system, lessons, lessonsVersion, caps, confirmed: new Set(confirmed.map((c) => c.capability_id)), policies, sup: suppressSetOf(all), index, leads: new Map(active.map((l) => [l.lead_id, l])) };
   }
 
-  private async call(ctx: Ctx, mode: 'judge' | 'recheck', items: unknown[], tier: ModelTier): Promise<{ items: Map<string, JudgeItem>; model: string; cost: number }> {
-    const opts: LlmOpts = { maxOutputTokens: tier === 'heavy' ? 6000 : 1200 * items.length + 1000, task: tier === 'heavy' ? 'lead_recheck' : 'lead_judge', thinking: EFFORT_MID };
-    const r = await this.llm.object(JudgeBatchSchema, ctx.system, JSON.stringify({ mode, items }), { ...opts, tier });
+  private async call(
+    ctx: Ctx,
+    mode: 'judge' | 'recheck',
+    items: unknown[],
+    tier: ModelTier,
+    lessonQuery: { track?: string; source_id?: string; platform?: string; language?: string; user_type?: string; org_type?: string; text?: string } = {},
+  ): Promise<{ items: Map<string, JudgeItem>; model: string; cost: number }> {
+    const promptKind = tier === 'heavy' ? 'lead_recheck' : 'lead_judge';
+    const picked = selectLessons(ctx.lessons, { prompt: promptKind, ...lessonQuery });
+    const sys = ctx.system + formatLessonsSection(picked, ctx.lessonsVersion);
+    const opts: LlmOpts = { maxOutputTokens: tier === 'heavy' ? 6000 : 1200 * items.length + 1000, task: promptKind, thinking: EFFORT_MID, lessonIds: picked.map((l) => l.lesson_id) };
+    const r = await this.llm.object(JudgeBatchSchema, sys, JSON.stringify({ mode, items }), { ...opts, tier });
     const out = new Map<string, JudgeItem>();
     for (const it of r.value.items) if (!out.has(it.id)) out.set(it.id, it);
     return { items: out, model: r.usage.model, cost: r.usage.cost_usd };
   }
 
   /** 一批内容：首判 → 落到档案（新建或并入）→ 已有档案带全部证据重判 → 需要草稿的复核 → 写库 */
-  private async judgeMentions(rows: Row[], ctx: Ctx): Promise<{ judged: number; rechecked: number; cost: number }> {
+  private async judgeMentions(rows: Row[], ctx: Ctx): Promise<{ judged: number; enriched: number; rechecked: number; cost: number }> {
     const key = (r: Row) => `${r.platform}:${r.external_id}`;
     const judged: { mention_id: string; lead_id: string }[] = [];
     const pre = rows.filter((r) => {
@@ -146,7 +195,7 @@ export class LeadJudgeService {
     const works = new Map<string, Work>();
     if (pre.length) {
       const refs = new Map<string, Src>(pre.map((r, k) => [`e${k + 1}`, srcOfMention(r)]));
-      const res = await this.call(ctx, 'judge', pre.map((r, k) => ({ id: `c${k + 1}`, materials: [materialOfMention(r, `e${k + 1}`)] })), 'fast');
+      const res = await this.call(ctx, 'judge', pre.map((r, k) => ({ id: `c${k + 1}`, materials: [materialOfMention(r, `e${k + 1}`)] })), 'fast', { source_id: String(pre[0]?.source_id ?? ''), platform: String(pre[0]?.platform ?? ''), language: String(pre[0]?.lang ?? ''), text: pre.map((r) => `${r.title ?? ''} ${String(r.text ?? '').slice(0, 150)}`).join(' ') });
       cost += res.cost;
       for (const [k, r] of pre.entries()) {
         const out = res.items.get(`c${k + 1}`);
@@ -181,6 +230,28 @@ export class LeadJudgeService {
       }
     }
     const list = [...works.values()];
+    // 新档案/新增证据当轮补资料（7 天冷却防循环；官网/LinkedIn/Shopee/TikTok/公司基础信息）
+    let enriched = 0;
+    if (this.enricher && list.length) {
+      const api = (() => { try { return this.glasser?.client(); } catch { return undefined; } })();
+      const evMap = await this.store.eventsFor(list.map((w) => w.lead.lead_id));
+      for (const w of list) {
+        if (!w.lead.domain && !w.lead.profile_urls.length) continue;
+        const r = await this.enricher.enrichLead({ lead: w.lead, existingEvidence: [...w.evidence.values()], events: evMap.get(w.lead.lead_id) ?? [], api });
+        if (r.skipped_cooldown || !r.steps_attempted.length) continue;
+        cost += r.charge_usd;
+        if (r.evidence_added.length || r.contacts_found.length) {
+          for (const e of r.evidence_added) { w.evidence.set(e.url_hash, e); w.dirty.add(e.url_hash); }
+          if (r.contacts_found.length) {
+            const have = new Set(w.lead.business_contacts.map((c) => c.value.toLowerCase()));
+            w.lead.business_contacts = [...w.lead.business_contacts, ...r.contacts_found.filter((c) => !have.has(c.value.toLowerCase()))];
+          }
+          w.rejudge = true;
+          enriched++;
+          await this.store.addEvents([{ lead_id: w.lead.lead_id, action: 'enrich', from_status: w.lead.status, to_status: w.lead.status, invalid_reason: '', note: `当轮补查 ${r.steps_attempted.join('、')}（+${r.evidence_added.length} 证据）`, actor: 'system' }]);
+        }
+      }
+    }
     const rejudge = list.filter((w) => w.rejudge);
     for (let i = 0; i < rejudge.length; i += LEAD_BATCH) cost += await this.judgeLeads(rejudge.slice(i, i + LEAD_BATCH), ctx, 'fast');
     let rechecked = 0;
@@ -192,7 +263,7 @@ export class LeadJudgeService {
     await this.persist(list);
     await this.store.markJudged(judged, this.promptVersion);
     for (const w of list) ctx.leads.set(w.lead.lead_id, w.lead);
-    return { judged: judged.filter((j) => j.lead_id).length, rechecked, cost };
+    return { judged: judged.filter((j) => j.lead_id).length, enriched, rechecked, cost };
   }
 
   /** 对一个档案立刻重判一次（人工补充来源后）：快模型带全部证据重判，需要草稿的复核 */
@@ -227,7 +298,8 @@ export class LeadJudgeService {
       });
       return { id: `L${k + 1}`, current: currentView(w.lead), locked: w.lead.locked_fields, materials };
     });
-    const res = await this.call(ctx, tier === 'heavy' ? 'recheck' : 'judge', items, tier);
+    const firstLead = ws[0]?.lead;
+    const res = await this.call(ctx, tier === 'heavy' ? 'recheck' : 'judge', items, tier, firstLead ? { track: firstLead.track, language: firstLead.language, user_type: firstLead.user_type, org_type: firstLead.org_type, text: `${firstLead.name} ${firstLead.reason}` } : {});
     for (const [k, w] of ws.entries()) {
       const out = res.items.get(`L${k + 1}`);
       if (out) this.applyOutput(w, out, refs, ctx, tier, res.model);
@@ -275,7 +347,7 @@ export class LeadJudgeService {
       fit: out.fit, intent: out.intent, reachability: out.reachability, contact_permission: out.contact_permission,
       business_contacts: sanitizeContacts(out.business_contacts),
       reason: out.reason.replace(/\[(e\d+)\]/g, (m, id: string) => (byHash(id) ? `[${byHash(id)}]` : m)),
-      judged_by: `${tier}:${model}`, prompt_version: this.promptVersion, judged_at: nowCh(),
+      judged_by: `${tier}:${model}`, prompt_version: this.promptVersion, lessons_version: ctx.lessonsVersion, judged_at: nowCh(),
       draft: '', draft_zh: '', draft_channel: '', draft_at: null, draft_evidence_ids: [],
     };
     next = keepLocked(prev, next, prev.locked_fields);
@@ -310,10 +382,16 @@ export class LeadJudgeService {
     if (ev.length) await this.store.saveEvidence(ev);
     const events = ws.flatMap((w) => {
       const from = w.before?.status ?? '';
-      const e = [{ lead_id: w.lead.lead_id, action: 'judge', from_status: from, to_status: w.lead.status, invalid_reason: '', note: `${w.lead.judged_by} ${w.lead.queue}`, actor: 'system' }];
-      if (w.before && from !== w.lead.status) e.push({ lead_id: w.lead.lead_id, action: 'status', from_status: from, to_status: w.lead.status, invalid_reason: '', note: '复核通过，自动进销售待领取', actor: 'system' });
-      if (!w.before && w.lead.status !== '待评估') e.push({ lead_id: w.lead.lead_id, action: 'status', from_status: '待评估', to_status: w.lead.status, invalid_reason: '', note: '复核通过，自动进销售待领取', actor: 'system' });
-      return e;
+      const listEv: { lead_id: string; action: string; from_status: string; to_status: string; invalid_reason: string; note: string; actor: string }[] = [];
+      if (!w.before) listEv.push({ lead_id: w.lead.lead_id, action: 'created', from_status: '', to_status: '待评估', invalid_reason: '', note: `${w.lead.user_type} · ${w.lead.org_type || w.lead.kind}`, actor: 'system' });
+      if (w.dirty.size) listEv.push({ lead_id: w.lead.lead_id, action: 'evidence', from_status: from || '待评估', to_status: w.lead.status, invalid_reason: '', note: `新增 ${w.dirty.size} 条证据`, actor: 'system' });
+      const isHeavy = w.lead.judged_by.startsWith('heavy:');
+      listEv.push({ lead_id: w.lead.lead_id, action: isHeavy ? 'review' : 'judge', from_status: from, to_status: w.lead.status, invalid_reason: '', note: `${w.lead.judged_by} ${w.lead.queue}`, actor: 'system' });
+      if ((w.before?.queue ?? 'none') !== w.lead.queue) listEv.push({ lead_id: w.lead.lead_id, action: 'queue', from_status: w.before?.queue ?? 'none', to_status: w.lead.queue, invalid_reason: '', note: `队列变化：${w.before?.queue ?? 'none'} → ${w.lead.queue}`, actor: 'system' });
+      if (w.lead.draft && (!w.before?.draft || w.lead.draft !== w.before.draft)) listEv.push({ lead_id: w.lead.lead_id, action: 'draft', from_status: w.lead.status, to_status: w.lead.status, invalid_reason: '', note: `${w.lead.draft_channel} 草稿已生成`, actor: 'system' });
+      if (w.before && from !== w.lead.status) listEv.push({ lead_id: w.lead.lead_id, action: 'status', from_status: from, to_status: w.lead.status, invalid_reason: '', note: '复核通过，自动进销售待领取', actor: 'system' });
+      if (!w.before && w.lead.status !== '待评估') listEv.push({ lead_id: w.lead.lead_id, action: 'status', from_status: '待评估', to_status: w.lead.status, invalid_reason: '', note: '复核通过，自动进销售待领取', actor: 'system' });
+      return listEv;
     });
     await this.store.addEvents(events);
     for (const w of ws) { w.before = w.lead; w.dirty.clear(); w.rejudge = false; }

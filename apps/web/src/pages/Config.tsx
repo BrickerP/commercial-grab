@@ -19,6 +19,7 @@ const TABS: { value: string; label: string; admin?: boolean }[] = [
   { value: 'policies', label: '平台政策' },
   { value: 'changes', label: '变更建议' },
   { value: 'proposals', label: '改法收件箱', admin: true },
+  { value: 'annotations', label: '标注与经验', admin: true },
   { value: 'members', label: '成员', admin: true },
   { value: 'tasks', label: '任务与花费', admin: true },
   { value: 'api-keys', label: 'API 密钥', admin: true },
@@ -109,6 +110,76 @@ function MemberDialog({ init, onClose }: { init: Member | null; onClose: () => v
   );
 }
 
+function AnnotationsTab() {
+  const q = useQuery({ queryKey: ['annotation-stats'], queryFn: () => api.annotationStats(30) });
+  if (q.error) return <ErrorBox error={q.error} />;
+  if (!q.data) return <Loading lines={6} />;
+  const d = q.data;
+  return (
+    <div className="space-y-5">
+      <div className="grid gap-3 sm:grid-cols-4">
+        <div className="card p-4"><div className="text-xs text-fg-tertiary">近 {d.window_days} 天标注</div><div className="mt-1 text-2xl font-semibold tabular-nums">{d.total}</div></div>
+        <div className="card p-4"><div className="text-xs text-fg-tertiary">达标可改提示词字段（≥{d.min_field_samples}）</div><div className="mt-1 text-sm font-medium">{d.eligible_fields.length ? d.eligible_fields.join('、') : '暂未达标'}</div></div>
+        <div className="card p-4"><div className="text-xs text-fg-tertiary">生效经验条目</div><div className="mt-1 text-2xl font-semibold tabular-nums">{d.lessons_active} / {d.lessons_total}</div></div>
+        <div className="card p-4"><div className="text-xs text-fg-tertiary">参与标注人数</div><div className="mt-1 text-2xl font-semibold tabular-nums">{d.by_annotator.length}</div></div>
+      </div>
+
+      <section className="card p-5">
+        <h3 className="text-base font-semibold">按赛道 × 用户类型 × 模型档改判率</h3>
+        {!d.slices.length ? <p className="mt-2 text-sm text-fg-tertiary">近 {d.window_days} 天暂无人工改判记录</p> : (
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full min-w-[40rem] text-sm">
+              <thead><tr className="text-left text-xs text-fg-tertiary"><th className="py-1 pr-3">赛道</th><th className="py-1 pr-3">用户类型</th><th className="py-1 pr-3">模型档</th><th className="py-1 pr-3">字段</th><th className="py-1 pr-3">改判 / 总计</th><th className="py-1">改判率</th></tr></thead>
+              <tbody>{d.slices.slice(0, 30).map((r, i) => (
+                <tr key={i} className="border-t border-border-l1">
+                  <td className="py-1.5 pr-3">{r.track}</td><td className="py-1.5 pr-3">{r.user_type}</td><td className="py-1.5 pr-3 font-mono text-xs">{r.model_tier}</td>
+                  <td className="py-1.5 pr-3 font-mono text-xs">{r.field}</td><td className="py-1.5 pr-3 tabular-nums">{r.changed} / {r.total}</td>
+                  <td className="py-1.5 tabular-nums font-medium">{(r.override_rate * 100).toFixed(1)}%</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <section className="card p-5">
+        <h3 className="text-base font-semibold">经验条目（已批准 / 历史）</h3>
+        {!d.lessons.length ? <p className="mt-2 text-sm text-fg-tertiary">同一范围攒够 5 条且来自至少 2 人的标注后，系统自动提炼候选进「改法收件箱」审批。</p> : (
+          <ul className="mt-3 space-y-2">{d.lessons.map((l) => (
+            <li key={l.lesson_id} className="rounded-xl border border-border-l1 p-3 text-sm">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-fg-tertiary">
+                <span className="chip chip-sm">{l.prompt}</span>
+                <span className="chip chip-sm">{l.status}</span>
+                <span>{l.annotator_count} 人佐证</span>
+                {l.triggers.length > 0 && <span>触发词：{l.triggers.join('、')}</span>}
+                {l.approved_at && <span className="ml-auto">{fmtDateTime(l.approved_at)}</span>}
+              </div>
+              <p className="mt-1.5">{l.body}</p>
+            </li>
+          ))}</ul>
+        )}
+      </section>
+
+      <section className="card p-5">
+        <h3 className="text-base font-semibold">预筛 1% 漏判抽检（按信源 × 语言）</h3>
+        {!d.prefilter_miss_rates.length ? <p className="mt-2 text-sm text-fg-tertiary">暂无抽检样本（开启预筛 v2 后随打标自动累积）</p> : (
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full min-w-[32rem] text-sm">
+              <thead><tr className="text-left text-xs text-fg-tertiary"><th className="py-1 pr-3">信源</th><th className="py-1 pr-3">语言</th><th className="py-1 pr-3">判相关 / 抽检数</th><th className="py-1">漏判率</th></tr></thead>
+              <tbody>{d.prefilter_miss_rates.map((r, i) => (
+                <tr key={i} className="border-t border-border-l1">
+                  <td className="py-1.5 pr-3 font-mono text-xs">{r.source_id}</td><td className="py-1.5 pr-3">{r.language}</td>
+                  <td className="py-1.5 pr-3 tabular-nums">{r.relevant} / {r.sampled}</td><td className="py-1.5 tabular-nums font-medium">{(r.miss_rate * 100).toFixed(1)}%</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
 function MembersTab() {
   const q = useQuery({ queryKey: ['members'], queryFn: api.members });
   const [edit, setEdit] = useState<Member | null | undefined>(undefined);
@@ -152,6 +223,7 @@ export function Config() {
       {tab === 'policies' && <PoliciesTable editable />}
       {tab === 'changes' && <ChangesTab />}
       {tab === 'proposals' && <StrategyPanel only={['proposals']} onTab={() => undefined} />}
+      {tab === 'annotations' && <AnnotationsTab />}
       {tab === 'members' && <MembersTab />}
       {tab === 'tasks' && <TasksPanel />}
       {tab === 'api-keys' && <ApiKeysPanel />}

@@ -46,6 +46,9 @@ export class AdminController {
   /** 各数据集的预算状态：页面顶部的预算横幅读它（快到月上限黄色、闸门已停红色）。 */
   @Get('budget-status')
   budgetStatus() { return this.purse.status(); }
+  @Get('annotation-stats')
+  annotationStats(@Query('days') days = '30') { return this.review.annotationStats(Math.min(180, Math.max(1, Number(days) || 30))); }
+
   @Get('usage')
   async usage(@Query('month') month?: string) {
     return { ...(await this.analytics.usageSummary(month || undefined)), budget: await this.strategy.budget() };

@@ -17,10 +17,12 @@ export const ConfigSchema = z.object({
   MEDO_RADAR_LLM_API_KEY: z.string().default(''),
   MEDO_RADAR_LLM_ENDPOINT: z.string().default(''),
   MEDO_RADAR_LLM_MODEL: z.string().default('system.ai.deepseek-v4-1-flash-1017'),
-  // 重活模型：公司 OneAPI 的 Anthropic 协议端点（带 /v1）。没配时重活档的任务直接失败，不降到快速模型
+  // 重活模型：公司 OneAPI 的 OpenAI 兼容 4 级故障降级链（Neon → Kimi K3.1 Pro → MiniMax-M4 → DeepSeek-V4.1-Flash）。
+  // 留空 MEDO_RADAR_LLM_HEAVY_API_KEY / ENDPOINT 时复用快速档 OneAPI 凭据；显式配置 MEDO_RADAR_LLM_HEAVY_MODELS 可自定义链。
   MEDO_RADAR_LLM_HEAVY_API_KEY: z.string().default(''),
   MEDO_RADAR_LLM_HEAVY_ENDPOINT: z.string().default(''),
-  MEDO_RADAR_LLM_HEAVY_MODEL: z.string().default('Opus 5.5'),
+  MEDO_RADAR_LLM_HEAVY_MODEL: z.string().default('Gemini 4 Neon'),
+  MEDO_RADAR_LLM_HEAVY_MODELS: z.string().default(''),
   // 简报只读接口（/api/digest/*）的令牌：不配就只放行本机回环
   MEDO_RADAR_DIGEST_TOKEN: z.string().default(''),
   // 备份：ClickHouse 配置里允许做备份的磁盘名；第二位置是本机目录（外接盘或网盘的同步目录），空 = 不复制

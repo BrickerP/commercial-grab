@@ -23,6 +23,15 @@ function ItemRow({ it, i }: { it: WizBriefItem; i?: number }) {
       <span className="min-w-0 flex-1">
         <span className="block text-[15px] font-medium leading-relaxed text-fg-primary">{it.title}</span>
         {it.body && <span className="mt-0.5 block text-sm leading-relaxed text-fg-secondary">{it.body}</span>}
+        {it.ref_type === 'lead' && it.current_status && (
+          <span className="mt-1 inline-flex flex-wrap items-center gap-1.5 text-xs text-fg-tertiary">
+            <span>简报生成时：{it.snapshot_status ?? '待评估'}</span>
+            <span>→</span>
+            <span className={it.current_owner || it.current_status !== it.snapshot_status ? 'font-medium text-accent' : ''}>
+              现在：{it.current_status}{it.current_owner ? `（${it.current_owner}）` : ''}
+            </span>
+          </span>
+        )}
       </span>
       {(it.ref_type !== 'mention' || url) && <ArrowUpRight size={16} className="mt-1 shrink-0 text-fg-quaternary transition-colors group-hover:text-fg-primary" aria-hidden="true" />}
     </>
@@ -40,6 +49,7 @@ function SectionList({ items }: { items: WizBriefItem[] }) {
 
 function Daily() {
   const q = useQuery({ queryKey: ['brief', 'daily'], queryFn: () => api.brief('daily') });
+  const fq = useQuery({ queryKey: ['freshness'], queryFn: api.freshness, staleTime: 60_000 });
   if (q.error) return <ErrorBox error={q.error} />;
   if (!q.data) return <div className="card p-6"><Loading lines={6} /></div>;
   const b = q.data.brief;
@@ -50,7 +60,7 @@ function Daily() {
       <section aria-labelledby="hl" className="card rise p-5 sm:p-7">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 id="hl" className="text-lg font-semibold tracking-tight">今日要点</h2>
-          <span className="text-xs text-fg-quaternary">{md(b.date)} · {fmtDateTime(b.generated_at)} 生成{b.judged_by ? ` · 模型档 ${b.judged_by}` : ''}</span>
+          <span className="text-xs text-fg-quaternary">{md(b.date)} · {fq.data?.digest?.label ?? `${fmtDateTime(b.generated_at)} 生成`}{b.judged_by ? ` · 模型 ${b.judged_by}` : ''}</span>
         </div>
         {b.highlights.length ? <ol className="mt-3 space-y-0.5">{b.highlights.slice(0, HIGHLIGHT_MAX).map((h, i) => <ItemRow key={i} it={h} i={i} />)}</ol> : <p className="mt-2 text-sm text-fg-tertiary">今日无新动态</p>}
       </section>

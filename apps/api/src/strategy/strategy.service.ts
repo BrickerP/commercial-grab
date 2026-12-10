@@ -11,6 +11,7 @@ import { esc, newRunId } from '../common/util';
 import { APP_CONFIG, type AppConfig } from '../config/config';
 import { DEFAULT_BUDGET, DEFAULT_PRODUCTS, DEFAULT_SOURCES, WIZSTAR_SOURCES } from './defaults';
 import { validateMonidSource } from '../collectors/monid';
+import { checkLessonFloor, LESSON_PROMPTS, LESSON_STATUSES, type Lesson } from '../lessons/lessons.rules';
 
 export { PROMPT_FILES };
 
@@ -93,13 +94,13 @@ export class StrategyService {
     const got = rows.length && rows[0].snapshot ? (JSON.parse(rows[0].snapshot) as Partial<Strategy>) : {};
     if (!got.products || !got.sources) {
       // 第一次启动：写默认值成第 1 版
-      const s: Strategy = { products: DEFAULT_PRODUCTS, sources: DEFAULT_SOURCES, budget: { ...DEFAULT_BUDGET }, prompts: {} };
+      const s: Strategy = { products: DEFAULT_PRODUCTS, sources: DEFAULT_SOURCES, budget: { ...DEFAULT_BUDGET }, prompts: {}, lessons: [] };
       // 不走 writeAll 的锁：get() 本身会在锁内被调用，再抢同一把锁会死锁；并发的首次调用共用同一次初始化
       this.initOnce ??= this.insertVersion(s, 'system', '初始化默认策略', STRATEGY_KEYS).finally(() => { this.initOnce = undefined; });
       await this.initOnce;
       return s;
     }
-    const s: Strategy = { products: got.products.map(withTracks), sources: withDatasetDefaults(got.sources), budget: knownBudget(got.budget), prompts: got.prompts ?? {} };
+    const s: Strategy = { products: got.products.map(withTracks), sources: withDatasetDefaults(got.sources), budget: knownBudget(got.budget), prompts: got.prompts ?? {}, lessons: Array.isArray(got.lessons) ? got.lessons : [] };
     this.cache = { at: Date.now(), s };
     return s;
   }
@@ -112,6 +113,11 @@ export class StrategyService {
     return s;
   }
   async budget(): Promise<Budget> { return (await this.get()).budget; }
+  async lessons(): Promise<Lesson[]> { return ((await this.get()).lessons ?? []) as Lesson[]; }
+  async currentVersion(): Promise<number> {
+    const r = await this.db.query<{ v: number | string }>(`SELECT max(version) AS v FROM ${this.d}.strategy_versions`);
+    return Number(r[0]?.v ?? 0);
+  }
   async ownProduct(): Promise<Product | undefined> { return (await this.get()).products.find((p) => p.is_own); }
   /** 产品别名 → slug 的查找表（小写）。 */
   async aliasMap(): Promise<Map<string, string>> {
@@ -170,6 +176,32 @@ export class StrategyService {
       if (v.consolidate && !v.consolidate.includes('{{KIND}}')) throw new Error('consolidate 提示词必须包含 {{KIND}} 占位符');
       return v;
     }
+    if (key === 'lessons') {
+      const LessonSchema = z.object({
+        lesson_id: z.string().min(1),
+        prompt: z.enum(LESSON_PROMPTS),
+        scope: z.record(z.string(), z.string().optional()).default({}),
+        triggers: z.array(z.string()).default([]),
+        body: z.string().min(1),
+        annotation_keys: z.array(z.string()).default([]),
+        annotator_count: z.number().int().min(0).default(0),
+        status: z.enum(LESSON_STATUSES).default('active'),
+        used_count: z.number().int().min(0).default(0),
+        approved_at: z.string().default(''),
+        approved_by: z.string().default(''),
+        created_at: z.string().default(''),
+        updated_at: z.string().default(''),
+        note: z.string().optional(),
+      });
+      const v = z.array(LessonSchema).parse(value);
+      for (const l of v) {
+        if (l.status !== 'retired') {
+          const err = checkLessonFloor(l.body);
+          if (err) throw new Error(`经验 ${l.lesson_id} 违反底线规则：${err}`);
+        }
+      }
+      return v;
+    }
     throw new Error(`未知策略键 ${key}`);
   }
 
@@ -225,7 +257,7 @@ export class StrategyService {
   }
   async rollback(version: number, by: string, reason = ''): Promise<number> {
     const s = await this.snapshot(version);
-    return this.writeAll(by, async () => ({ next: { ...s, budget: knownBudget(s.budget), prompts: s.prompts ?? {} }, keys: STRATEGY_KEYS, reason: reason || `回滚到第 ${version} 版` }));
+    return this.writeAll(by, async () => ({ next: { ...s, budget: knownBudget(s.budget), prompts: s.prompts ?? {}, lessons: Array.isArray(s.lessons) ? s.lessons : [] }, keys: STRATEGY_KEYS, reason: reason || `回滚到第 ${version} 版` }));
   }
 
   /**
@@ -259,6 +291,23 @@ export class StrategyService {
       } else if (c.key === 'prompts') {
         if (!c.field) throw new Error('prompts 改动需要 field');
         next.prompts[c.field] = String(c.value ?? '');
+      } else if (c.key === 'lessons') {
+        const list = (next.lessons ??= []) as Lesson[];
+        if (c.op === 'set') {
+          next.lessons = Array.isArray(c.value) ? c.value : [];
+        } else if (c.op === 'add') {
+          const item = c.value as Lesson;
+          const idx = list.findIndex((x) => x.lesson_id === item.lesson_id);
+          if (idx >= 0) list[idx] = item; else list.push(item);
+        } else if (c.op === 'update') {
+          const idx = list.findIndex((x) => x.lesson_id === c.id);
+          if (idx < 0) throw new Error(`lessons 里没有 ${c.id}`);
+          list[idx] = { ...list[idx], ...(c.value as Partial<Lesson>), lesson_id: list[idx].lesson_id };
+        } else if (c.op === 'remove') {
+          const idx = list.findIndex((x) => x.lesson_id === c.id);
+          if (idx < 0) throw new Error(`lessons 里没有 ${c.id}`);
+          list.splice(idx, 1);
+        }
       } else {
         const list = next[c.key] as (Product | Source)[];
         const idOf = (x: Product | Source) => ('id' in x ? x.id : x.name);

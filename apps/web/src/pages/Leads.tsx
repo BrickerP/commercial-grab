@@ -59,6 +59,7 @@ export function Leads() {
   const [sp, setSp] = useSearchParams();
   const { user } = useAuth();
   const { show } = useDrawer();
+  const fq = useQuery({ queryKey: ['freshness'], queryFn: api.freshness, staleTime: 60_000 });
   const tab = (TABS.find((t) => t.value === sp.get('type'))?.value ?? 'b2b') as UserType;
   const f: LeadFilters = Object.fromEntries(FILTER_KEYS.map((k) => [k, sp.get(k) || ''])) as LeadFilters;
   const set = (k: string, v: string) => { const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); setSp(n, { replace: true }); };
@@ -81,7 +82,7 @@ export function Leads() {
   if (user && !owners.some((o) => o.value === user)) owners.splice(1, 0, { value: user, label: '我领取的' });
   const active = FILTER_KEYS.filter((k) => f[k]);
   return (
-    <Page eyebrow="销售与用户运营" title="线索与建联" wide intro="按档案（一家公司或一个人）汇总公开证据。领取、推进状态、改判和补充来源都在右侧抽屉里完成；系统不自动发消息。">
+    <Page eyebrow={fq.data ? `${fq.data.community?.label ?? ""} · ${fq.data.daily?.label ?? ""}` : "销售与用户运营"} title="线索与建联" wide intro="按档案（一家公司或一个人）汇总公开证据。领取、推进状态、改判和补充来源都在右侧抽屉里完成；系统不自动发消息。">
       <div className="mb-4"><Tabs label="线索类型" value={tab} onChange={setTab} items={TABS.map((t) => ({ value: t.value, label: t.label }))} /></div>
       <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_20rem] lg:gap-6">
         <div className="min-w-0">

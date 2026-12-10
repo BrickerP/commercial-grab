@@ -27,7 +27,12 @@ import { StrategyService } from '../strategy/strategy.service';
 import { TopicsService } from '../topics/topics.service';
 import { WeeklyService } from '../weekly/weekly.service';
 import { BackupService } from './backup.service';
+import { Optional } from '@nestjs/common';
+import { LessonsService } from '../lessons/lessons.service';
+import { applyLessonOps, type Lesson } from '../lessons/lessons.rules';
+import { LeadStore } from '../leads/lead.store';
 import { bjAt, lastSlot, pipelineSpec, type PipelineName } from './schedule';
+import { PendingFollowupTracker } from './schedule-v2';
 import { TaskBusyError, TasksService } from './tasks.service';
 
 /** 情报类的源：线索与产品情报两个数据集都按这个时刻表采。 */
@@ -43,10 +48,11 @@ type RunOut = { run_id: string; output: unknown; detached?: boolean };
 @Injectable()
 export class PipelineService {
   private readonly log = new Logger('pipeline');
+  private readonly followup = new PendingFollowupTracker();
   constructor(private readonly tasks: TasksService, private readonly strategy: StrategyService, private readonly x: XService, private readonly free: FreeSourcesService, private readonly reddit: RedditService,
     private readonly labeling: LabelingService, private readonly topics: TopicsService, private readonly digest: DigestService, private readonly review: ReviewService, private readonly llm: LlmService, private readonly store: StoreService, private readonly sourceState: SourceStateService, private readonly weekly: WeeklyService,
     private readonly leadJudge: LeadJudgeService, private readonly intel: IntelJobsService, private readonly backup: BackupService,
-    private readonly ads: AdsService, private readonly monid: MonidCollectService, private readonly backfillSvc: BackfillService) {}
+    private readonly ads: AdsService, private readonly monid: MonidCollectService, private readonly backfillSvc: BackfillService, @Optional() private readonly lessonsSvc?: LessonsService, @Optional() private readonly leadStore?: LeadStore) {}
 
   /** 等待间隔，测试里替换成不等。 */
   sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -55,11 +61,26 @@ export class PipelineService {
    * 跑一步。同种任务正在跑（手动触发的、或上一条流水线还没跑完的）就等它结束再跑，最多等 maxWaitMs；
    * 失败只记在输出里，不打断后面的步骤。fn 拿到这一步自己的 run_id。
    */
+  /**
+   * 跑一步。若同种任务正被另一轮占用，记一次「待续」并等待；占用方结束后若仍有待续会自动补跑一次（最多连补 2 次防抖）。
+   */
   private async step<T>(kind: string, trigger: string, input: unknown, fn: (runId: string) => Promise<T>, maxWaitMs = 3 * 3600_000): Promise<T | { error: string }> {
     const deadline = Date.now() + maxWaitMs;
     for (;;) {
-      try { return (await this.tasks.run(kind, trigger, input, (s) => fn(s.runId))).output; } catch (e) {
-        if (e instanceof TaskBusyError && Date.now() < deadline) { await this.sleep(30_000); continue; }
+      try {
+        let out = (await this.tasks.run(kind, trigger, input, (s) => fn(s.runId))).output;
+        // 刚刚跑的时候若有另一轮标记了待续，再补跑一轮把期间新入库的数据消化掉
+        let extra = 0;
+        while (this.followup.consume(kind) && extra < 2) {
+          extra++;
+          out = (await this.tasks.run(kind, `${trigger}:followup`, input, (s) => fn(s.runId))).output;
+        }
+        return out;
+      } catch (e) {
+        if (e instanceof TaskBusyError) {
+          this.followup.mark(kind);
+          if (Date.now() < deadline) { await this.sleep(30_000); continue; }
+        }
         this.log.warn(`${kind} 失败: ${(e as Error).message}`);
         return { error: String((e as Error).message).slice(0, 300) };
       }
@@ -85,36 +106,42 @@ export class PipelineService {
    */
   run(name: PipelineName, trigger: string, opts: { detached?: boolean } = {}): Promise<RunOut> {
     switch (name) {
+      // 调度 v2：每轮采集完直接把整条链跑完（打标 → 线索判定/补资料/复核/草稿 → 归并 → 卡片 → 产品建议 → 变更建议 → 信源状态）
       case 'daily': return this.pipe(name, trigger, async (out) => {
         out.collect = await this.step('collect_daily', trigger, {}, async () => this.collectSources((await this.roundSources()).daily));
         out.label = await this.step('label', trigger, {}, () => this.labeling.labelPending());
         out.leads = await this.step('lead_judge', trigger, {}, (runId) => this.leadJudge.run({ runId }));
+        out.enrich_old = await this.step('lead_enrich', trigger, {}, () => this.leadJudge.enrichPending(15));
+        out.cluster = await this.step('cluster', trigger, {}, () => this.topics.clusterPending());
+        out.consolidate = await this.step('consolidate', trigger, {}, () => this.topics.consolidate());
+        out.cards = await this.step('cards', trigger, {}, (runId) => this.intel.cards({ runId }));
+        out.suggest = await this.step('suggest', trigger, {}, (runId) => this.intel.suggest({ runId }));
         out.capability_diff = await this.step('capability_diff', trigger, {}, (runId) => this.intel.capabilityDiff({ runId }));
+        out.source_state = await this.step('source_state', trigger, {}, () => this.sourceState.refresh());
       }, opts);
       case 'community': return this.pipe(name, trigger, async (out) => {
         const comments = lastSlot(pipelineSpec('community'), new Date())?.getTime() === bjAt(new Date(), 7).getTime();
         out.collect = await this.step('collect_community', trigger, { comments }, async () => this.collectSources((await this.roundSources()).community, { comments }));
         out.label = await this.step('label', trigger, {}, () => this.labeling.labelPending());
         out.leads = await this.step('lead_judge', trigger, {}, (runId) => this.leadJudge.run({ runId }));
+        out.cluster = await this.step('cluster', trigger, {}, () => this.topics.clusterPending());
+        out.cards = await this.step('cards', trigger, {}, (runId) => this.intel.cards({ runId }));
+        out.suggest = await this.step('suggest', trigger, {}, (runId) => this.intel.suggest({ runId }));
+        out.source_state = await this.step('source_state', trigger, {}, () => this.sourceState.refresh());
       }, opts);
       case 'morning': return this.pipe(name, trigger, async (out) => {
-        // 等 07:00 那轮社区跑完再用它的数据：最多等到 08:20；补跑（过了 08:20 才开始）时最多等 20 分钟
-        const start = Date.now();
-        out.waited_ms = await this.waitIdle(['pipe_community'], Math.max(bjAt(new Date(), 8, 20).getTime(), start + 20 * 60_000) - start, 30_000);
-        // 09:00 前要跑完：前一轮的打标、判定还占着锁时只等 20 分钟
+        // 兼容手动触发 pipe_morning：补跑归并 + 卡片 + 建议
         const wait = 20 * 60_000;
-        out.label = await this.step('label', trigger, {}, () => this.labeling.labelPending(), wait);
-        out.leads = await this.step('lead_judge', trigger, {}, (runId) => this.leadJudge.run({ runId }), wait);
         out.cluster = await this.step('cluster', trigger, {}, () => this.topics.clusterPending(), wait);
         out.consolidate = await this.step('consolidate', trigger, {}, () => this.topics.consolidate(), wait);
         out.cards = await this.step('cards', trigger, {}, (runId) => this.intel.cards({ runId }), wait);
         out.suggest = await this.step('suggest', trigger, {}, (runId) => this.intel.suggest({ runId }), wait);
       }, opts);
       case 'digest': return this.pipe(name, trigger, async (out) => {
-        out.morning = await this.ensureMorning(trigger);
+        // 09:00 简报直接取当时库里已有的内容，不等任何一轮采集或 morning
         out.digest = await this.step('digest', trigger, {}, () => this.digest.build());
-        out.audit = await this.step('audit', trigger, {}, () => this.review.audit());   // 每天抽检热点的标题与原文是否相符
-        out.source_state = await this.step('source_state', trigger, {}, () => this.sourceState.refresh());   // 最后重算：用上这一轮刚打完的标签，算出今天各付费源的额度
+        out.audit = await this.step('audit', trigger, {}, () => this.review.audit());
+        out.source_state = await this.step('source_state', trigger, {}, () => this.sourceState.refresh());
       }, opts);
       case 'weekly': return (async () => {
         // 周一 09:00 与每日简报同时到期：简报先占住 pipe_digest，这里等它出完再写周报
@@ -127,13 +154,42 @@ export class PipelineService {
     }
   }
 
-  /** 补跑 digest 前，当天该跑的 morning 还没跑过就先跑；正在跑就等它（最多 1 小时）。 */
-  private async ensureMorning(trigger: string): Promise<unknown> {
-    if (this.tasks.isRunning('pipe_morning')) return { waited_ms: await this.waitIdle(['pipe_morning'], 3600_000, 30_000) };
-    const slot = lastSlot(pipelineSpec('morning'), new Date());
-    if (!slot) return { skipped: '今天还没到 08:00' };
-    if ((await this.tasks.runsSince(['pipe_morning'], slot)).length) return { skipped: '今天已跑过' };
-    try { return (await this.run('morning', trigger)).output; } catch (e) { return { error: String((e as Error).message).slice(0, 300) }; }
+  /** 按量触发经验条目整理（同一范围 ≥5 条且 ≥2 人标注时提炼候选，写入管理员收件箱 proposals，不自动生效）。 */
+  async distillLessons(by = 'agent:lessons'): Promise<Record<string, unknown>> {
+    if (!this.lessonsSvc || !this.leadStore) return { skipped: 'lessons service unavailable' };
+    const [annotations, existingLessons, state, template] = await Promise.all([
+      this.leadStore.recentAnnotations(90, 5000),
+      this.strategy.lessons(),
+      this.store.getState<{ keys?: string[] }>('lessons', 'consumed', {}),
+      this.strategy.prompt('lessons'),
+    ]);
+    const processed = new Set<string>(state.keys ?? []);
+    for (const l of existingLessons) for (const k of l.annotation_keys) processed.add(k);
+    const out = await this.lessonsSvc.distill({ annotations, processedKeys: processed, existingLessons, promptTemplate: template, llm: this.llm });
+    const created: string[] = [];
+    const consumedNew: string[] = [];
+    for (const c of out.candidates) {
+      if (c.kind === 'single_person_hint' || !c.ops.length) continue;
+      const nextLessons: Lesson[] = applyLessonOps(existingLessons, c.ops, by, new Date().toISOString());
+      const id = await this.strategy.createProposal({
+        title: c.title,
+        reason: c.reason,
+        evidence: `${c.summary}${c.replay ? `｜回放：${c.replay.sample_size} 条，准确率 ${(c.replay.baseline_accuracy * 100).toFixed(1)}% → ${(c.replay.candidate_accuracy * 100).toFixed(1)}%` : ''}`,
+        changes: [{ key: 'lessons', op: 'set', value: nextLessons }],
+      }, by);
+      created.push(id);
+      consumedNew.push(...c.consumed_keys);
+    }
+    if (consumedNew.length) {
+      const merged = [...new Set([...(state.keys ?? []), ...consumedNew])].slice(-5000);
+      await this.store.setState('lessons', 'consumed', { keys: merged, updated_at: new Date().toISOString() });
+    }
+    return {
+      buckets: out.candidates.length,
+      proposals_created: created,
+      hints: out.candidates.filter((c) => c.kind === 'single_person_hint').map((c) => c.title),
+      skipped_replay: out.skipped_replay.length,
+    };
   }
 
   /** 这一轮要采的源：线索与产品情报两个数据集里启用的源，schedule = 'community' 的进社区轮，其余进 daily。 */
@@ -214,6 +270,8 @@ export class PipelineService {
       case 'label': return run(() => (params.missed ? this.labeling.relabelMissed(params.days ? Number(params.days) : undefined) : this.labeling.labelPending(params.max_batches ? Number(params.max_batches) : undefined)));   // missed：把近几天模型漏判的补判一遍
       case 'lead_judge': return run((runId) => this.leadJudge.run({ runId, days: params.days ? Number(params.days) : undefined, limit: params.limit ? Number(params.limit) : undefined }));
       case 'lead_merge': return run(() => this.leadJudge.mergeDuplicates());
+      case 'lead_enrich': return run(() => this.leadJudge.enrichPending(params.limit ? Number(params.limit) : undefined));
+      case 'lessons_distill': return run(() => this.distillLessons(`manual:${by}`));
       case 'cluster': return run(() => this.topics.clusterPending('agent:cluster', params.max_batches ? Number(params.max_batches) : 40));
       case 'consolidate': return run(() => this.topics.consolidate(`agent:consolidate`, params.per_kind ? Math.min(400, Number(params.per_kind)) : 350));
       case 'cards': return run((runId) => this.intel.cards({ runId, days: params.days ? Number(params.days) : undefined }));
@@ -245,9 +303,11 @@ export class PipelineService {
       default: throw new Error(`未知任务 ${kind}`);
     }
   }
-  /** 模型单价跟预算页走，每轮开始同步一次。 */
+  /** 模型单价与全局按档并发上限跟预算页走，每轮开始同步一次。 */
   private async syncLlmPrice(): Promise<void> {
-    this.llm.prices = pricesFromBudget(await this.strategy.budget());
+    const b = await this.strategy.budget();
+    if (typeof this.llm.syncBudget === 'function') this.llm.syncBudget(b);
+    else this.llm.prices = pricesFromBudget(b);
   }
 
   /** 试抓一个信息源（不写库）。X、Reddit 与营销源经 Glasser，花费记到 usage（source 固定 sample）；其余类型试抓不花钱。 */

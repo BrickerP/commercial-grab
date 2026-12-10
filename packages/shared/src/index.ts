@@ -64,11 +64,11 @@ export type SourceType = (typeof SOURCE_TYPES)[number];
  */
 export const BLOGGER_ID_PREFIX = 'x_blogger-';
 export const isBloggerSource = (s: { id?: string; params?: Record<string, string> }): boolean => String(s.id ?? '').startsWith(BLOGGER_ID_PREFIX) || s.params?.kind === 'blogger';
-export const STRATEGY_KEYS = ['products', 'sources', 'budget', 'prompts'] as const;
+export const STRATEGY_KEYS = ['products', 'sources', 'budget', 'prompts', 'lessons'] as const;
 export type StrategyKey = (typeof STRATEGY_KEYS)[number];
-export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'weekly', 'review', 'audit', 'lead_judge', 'cards', 'suggest', 'capability_diff'] as const;
+export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'weekly', 'review', 'audit', 'lead_judge', 'cards', 'suggest', 'capability_diff', 'lessons'] as const;
 export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'weekly_report', 'review', 'audit', 'source_state', 'seed_defaults', 'recluster', 'source_test', 'pipeline',
-  'collect_community', 'lead_judge', 'lead_merge', 'cards', 'suggest', 'capability_diff', 'backup', 'backfill',
+  'collect_community', 'lead_judge', 'lead_merge', 'lead_enrich', 'lessons_distill', 'cards', 'suggest', 'capability_diff', 'backup', 'backfill',
   'pipe_daily', 'pipe_community', 'pipe_morning', 'pipe_digest'] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
 /**
@@ -79,14 +79,14 @@ export const TASK_DATASET: Record<TaskKind, DatasetId | ''> = {
   collect_hourly: 'product_intel', collect_daily: 'product_intel', collect_reddit: 'product_intel', label: 'product_intel', cluster: 'product_intel', consolidate: 'product_intel',
   digest: 'product_intel', weekly_digest: 'product_intel', weekly_report: 'product_intel', review: 'product_intel', audit: 'product_intel', recluster: 'product_intel', pipeline: 'product_intel',
   source_state: '', seed_defaults: '', source_test: '',
-  collect_community: 'product_intel', lead_judge: 'leads', lead_merge: 'leads', cards: 'product_intel', suggest: 'product_suggestions', capability_diff: 'product_intel', backup: '', backfill: '',
+  collect_community: 'product_intel', lead_judge: 'leads', lead_merge: 'leads', lead_enrich: 'leads', lessons_distill: 'leads', cards: 'product_intel', suggest: 'product_suggestions', capability_diff: 'product_intel', backup: '', backfill: '',
   // 整条定时流水线的外层任务：自己不调模型，费用记在里面各步上
   pipe_daily: '', pipe_community: '', pipe_morning: '', pipe_digest: '',
 };
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
   enrich: 'enrich_v6', cluster: 'cluster_v5', consolidate: 'consolidate_v4', merge_check: 'merge_check_v2', digest: 'digest_v7', weekly: 'weekly_v3', review: 'review_v10', audit: 'audit_v2',
-  lead_judge: 'lead_judge_v1', cards: 'cards_v1', suggest: 'suggest_v1', capability_diff: 'capability_diff_v1',
+  lead_judge: 'lead_judge_v1', cards: 'cards_v1', suggest: 'suggest_v1', capability_diff: 'capability_diff_v1', lessons: 'lessons_v1',
 };
 /** 打标标签上记的版本，同时充当重洗游标：换 enrich 文件即触发全量重新打标。 */
 export const PROMPT_VERSION = PROMPT_FILES.enrich;
@@ -188,7 +188,7 @@ export type Source = {
   note: string; added_by: string; added_at: string;
 };
 export type Budget = Record<string, number>;
-export type Strategy = { products: Product[]; sources: Source[]; budget: Budget; prompts: Record<string, string> };
+export type Strategy = { products: Product[]; sources: Source[]; budget: Budget; prompts: Record<string, string>; lessons?: unknown[] };
 export type StrategyVersion = { version: number; created_by: string; reason: string; changed_keys: string[]; created_at: string };
 export type Change = { key: StrategyKey; op: 'add' | 'update' | 'remove' | 'set'; id?: string; field?: string; value?: unknown };
 /** 按 OR 切开，但不切引号里的 OR（`"a OR b"` 是一个精确短语） */

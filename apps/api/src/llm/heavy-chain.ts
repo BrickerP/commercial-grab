@@ -29,10 +29,11 @@ export function parseModelChain(raw: string | undefined, fallback: readonly stri
  * 某个模型不支持 reasoning_effort: "none" 时（实测 MiniMax-M4 报 400），把关思考翻译成 "low"。
  * 其余模型（Gemini 4 Neon、Kimi K3.1 Pro、DeepSeek-V4.1-Flash）均接受 "none"。
  */
-export function normalizeEffortForModel(model: string, effort: LlmEffort): 'none' | 'low' | 'high' | 'max' {
-  if (effort !== 'off') return effort;
-  if (/minimax/i.test(model)) return 'low';
-  return 'none';
+export function normalizeEffortForModel(model: string, effort: LlmEffort): 'none' | 'low' | 'high' | 'xhigh' | 'max' {
+  if (effort === 'off') return /minimax/i.test(model) ? 'low' : 'none';
+  // Gemini 4 Neon 的最高思考档在 OneAPI 上为 xhigh（2026-12-10 实测支持）；DeepSeek / Kimi / MiniMax 用 max
+  if (effort === 'max' && /neon|gemini/i.test(model)) return 'xhigh';
+  return effort;
 }
 
 /** 这一类错误是否应当切换到降级链的下一个模型。鉴权错（401/402/403）换模型也没用，直接失败。 */
@@ -58,10 +59,12 @@ export const unifiedOpenAiGatewayFetch: typeof fetch = async (input, init) => {
         req.reasoning_effort = normalizeEffortForModel(model, 'off');
       } else if (req.thinking?.type === 'enabled') {
         // Neon / Kimi / MiniMax 走标准 reasoning_effort，不认 DeepSeek 私有 thinking 字段
-        if (!/deepseek/i.test(model)) delete req.thinking;
+        if (/neon|gemini|kimi|minimax/i.test(model)) delete req.thinking;
       }
       if (req.reasoning_effort === 'none' && /minimax/i.test(model)) {
         req.reasoning_effort = 'low';
+      } else if (req.reasoning_effort === 'max' && /neon|gemini/i.test(model)) {
+        req.reasoning_effort = 'xhigh';
       }
       body = JSON.stringify(req);
     } catch { /* 非 JSON 请求体原样透传 */ }

@@ -149,11 +149,12 @@ function AdsTab() {
 }
 
 export function Intel() {
+  const fq = useQuery({ queryKey: ['freshness'], queryFn: api.freshness, staleTime: 60_000 });
   const { tab: raw } = useParams();
   const nav = useNavigate();
   const tab = TABS.some((t) => t.value === raw) ? raw! : 'cards';
   return (
-    <Page eyebrow="产品与竞品" title="产品情报" wide intro="竞品用户反复抱怨什么、各家有什么值得学，对照 Wizstar 真实能力给出可评审的建议。">
+    <Page eyebrow={fq.data ? `${fq.data.community?.label ?? ""} · ${fq.data.daily?.label ?? ""}` : "产品与竞品"} title="产品情报" wide intro="竞品用户反复抱怨什么、各家有什么值得学，对照 Wizstar 真实能力给出可评审的建议。">
       <div className="mb-5"><Tabs label="产品情报分区" value={tab} onChange={(v) => nav(`/intel/${v}`)} items={TABS} /></div>
       {tab === 'cards' && <CardsTab />}
       {tab === 'suggestions' && <SuggestionsTab />}

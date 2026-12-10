@@ -80,7 +80,15 @@ it('判定 → 复核 → 销售待领取 → 领取 → 改状态 → 标注锁
   let detail = (await request(srv()).get(`/api/leads/${id}`).set('Cookie', sales)).body;
   expect(detail.evidence).toHaveLength(1);
   expect(detail.evidence[0]).toMatchObject({ mention_id: 'reddit:m1', signal: '招聘', kind: '招聘', title: 'Lowongan host live Shopee' });
-  expect(detail.events.map((e: { action: string; to_status: string }) => [e.action, e.to_status])).toEqual([['judge', '销售待领取'], ['status', '销售待领取']]);
+  expect(detail.events.map((e: { action: string; to_status: string }) => [e.action, e.to_status])).toEqual([
+    ['created', '待评估'],
+    ['evidence', '销售待领取'],
+    ['review', '销售待领取'],
+    ['queue', 'priority'],
+    ['draft', '销售待领取'],
+    ['status', '销售待领取'],
+  ]);
+  expect(detail.timeline.length).toBeGreaterThanOrEqual(detail.events.length);
 
   const claimed = (await request(srv()).post(`/api/leads/${id}/claim`).set('Cookie', sales)).body;
   expect(claimed.lead).toMatchObject({ owner_email: 'sales@x.com' });

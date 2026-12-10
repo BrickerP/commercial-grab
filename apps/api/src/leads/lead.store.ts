@@ -4,6 +4,7 @@ import { Injectable } from '@nestjs/common';
 import type { Annotation, Capability, Lead, LeadEvent, LeadEvidence, PlatformPolicy } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc } from '../common/util';
+import { applyLeadEventsState } from './lead-state';
 
 const JSON_COLS = ['wizstar_support', 'policy_risk', 'business_contacts'] as const;
 const parseJson = (v: unknown): unknown[] => { try { const x = JSON.parse(String(v || '[]')); return Array.isArray(x) ? x : []; } catch { return []; } };
@@ -15,11 +16,12 @@ export function toLead(r: Row): Lead {
   const o = { ...r } as Record<string, unknown>;
   for (const c of JSON_COLS) o[c] = parseJson(r[c]);
   o.suppressed = Number(r.suppressed) === 1;
+  o.lessons_version = Number(r.lessons_version ?? 0) || 0;
   for (const c of ['tracks', 'platforms', 'markets', 'profile_urls', 'current_tools', 'pain_points', 'locked_fields', 'draft_evidence_ids']) o[c] = Array.isArray(r[c]) ? r[c] : [];
   return o as Lead;
 }
 function leadRow(l: Lead, at: Date): Row {
-  const o: Row = { ...l, updated_at: at, suppressed: l.suppressed ? 1 : 0 };
+  const o: Row = { ...l, updated_at: at, suppressed: l.suppressed ? 1 : 0, lessons_version: Number(l.lessons_version ?? 0) || 0 };
   for (const c of JSON_COLS) o[c] = JSON.stringify(l[c] ?? []);
   return o;
 }
@@ -36,12 +38,50 @@ export class LeadStore {
   stamp(): Date { this.last = Math.max(Date.now(), this.last + 1); return new Date(this.last); }
 
   async leads(where = '1'): Promise<Lead[]> {
-    return (await this.db.query(`SELECT * FROM ${this.d}.leads FINAL WHERE ${where}`)).map(toLead);
+    const raw = (await this.db.query(`SELECT * FROM ${this.d}.leads FINAL WHERE ${where}`)).map(toLead);
+    return this.overlayEvents(raw);
   }
   async lead(id: string): Promise<Lead | undefined> { return (await this.leads(`lead_id = '${esc(id)}'`))[0]; }
   async leadsByIds(ids: readonly string[]): Promise<Lead[]> { return ids.length ? this.leads(`lead_id IN (${list(ids)})`) : []; }
-  /** 页面上能看到的档案：没被屏蔽、没被合并 */
-  async activeLeads(): Promise<Lead[]> { return this.leads(`suppressed = 0 AND merged_into = ''`); }
+  /** 页面上能看到的档案：没被屏蔽、没被合并（以 lead_events 覆盖后的状态为准） */
+  async activeLeads(): Promise<Lead[]> {
+    return (await this.leads(`merged_into = ''`)).filter((l) => !l.suppressed);
+  }
+  /** 批量用 lead_events 的 claim / status / suppress 覆盖 leads 表副本字段，防模型重判把并发人工操作盖掉。 */
+  async overlayEvents(rows: Lead[]): Promise<Lead[]> {
+    if (!rows.length) return rows;
+    const ids = rows.map((r) => r.lead_id);
+    const evRows = await this.db.query<LeadEvent & Row>(
+      `SELECT * FROM ${this.d}.lead_events WHERE lead_id IN (${list(ids)}) AND action IN ('claim', 'status', 'suppress') ORDER BY at`
+    );
+    if (!evRows.length) return rows;
+    const byLead = new Map<string, LeadEvent[]>();
+    for (const e of evRows) {
+      let arr = byLead.get(e.lead_id);
+      if (!arr) { arr = []; byLead.set(e.lead_id, arr); }
+      arr.push(e);
+    }
+    return rows.map((l) => {
+      const ev = byLead.get(l.lead_id);
+      return ev ? applyLeadEventsState(l, ev) : l;
+    });
+  }
+  async eventsFor(leadIds: readonly string[]): Promise<Map<string, LeadEvent[]>> {
+    const map = new Map<string, LeadEvent[]>();
+    if (!leadIds.length) return map;
+    const rows = await this.db.query<LeadEvent & Row>(`SELECT * FROM ${this.d}.lead_events WHERE lead_id IN (${list(leadIds)}) ORDER BY at`);
+    for (const e of rows) {
+      let arr = map.get(e.lead_id);
+      if (!arr) { arr = []; map.set(e.lead_id, arr); }
+      arr.push(e);
+    }
+    return map;
+  }
+  async recentAnnotations(days = 90, limit = 5000): Promise<Annotation[]> {
+    return this.db.query<Annotation & Row>(
+      `SELECT * FROM ${this.d}.annotations WHERE created_at >= now() - INTERVAL ${Math.max(1, Math.trunc(days))} DAY ORDER BY created_at DESC LIMIT ${Math.trunc(limit)}`
+    );
+  }
   async saveLeads(ls: Lead[]): Promise<Lead[]> {
     const out = ls.map((l) => { const at = this.stamp(); return { lead: { ...l, updated_at: at.toISOString().slice(0, 23).replace('T', ' ') }, row: leadRow(l, at) }; });
     await this.db.insert('leads', out.map((x) => x.row));

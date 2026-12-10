@@ -1,7 +1,7 @@
 // Wizstar 雷达 前端数据层：所有请求走同源 /api，带 cookie，全部要成员登录。类型与枚举来自 @medo-radar/shared。
 import type { BudgetStatus } from '@medo-radar/shared';
 export type { BudgetStatus };
-import type { Annotation, ApiKeyView, ApiScope, AuditReport, Budget, Capability, ChangeProposal, Change, DatasetCard, DatasetId, IntelCard, Lead, LeadDetailView, LeadEvidence, LeadListView, Member, MeView, Mention, PlatformPolicy, Product, ProductTier, Proposal, QualityDrift, Report, Role, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Suggestion, Task, Topic, Track, WeeklyDoc, WeeklyMeta, WizBrief, WizBriefItem } from '@medo-radar/shared';
+import type { Annotation, ApiKeyView, ApiScope, AuditReport, Budget, Capability, ChangeProposal, Change, DatasetCard, DatasetId, IntelCard, Lead, LeadDetailView, LeadEvidence, LeadListView, Member, MeView, Mention, PlatformPolicy, Product, ProductTier, Proposal, QualityDrift, Report, Role, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Suggestion, Task, Topic, Track, WeeklyDoc, WeeklyMeta, FreshnessView, WizBrief, WizBriefItem } from '@medo-radar/shared';
 export type { Annotation, Budget, Capability, ChangeProposal, Change, DatasetCard, DatasetId, IntelCard, Lead, LeadDetailView, LeadEvidence, LeadListView, Member, MeView, Mention, PlatformPolicy, Product, ProductTier, Proposal, Report, Role, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Suggestion, Task, Topic, Track, WeeklyDoc, WeeklyMeta, WizBrief, WizBriefItem };
 
 export class ApiError extends Error { status: number; constructor(status: number, msg: string) { super(msg); this.status = status; } }
@@ -98,6 +98,8 @@ export const api = {
   mentions: (p: Record<string, unknown>) => call<{ items: Mention[] }>(`/api/mentions?${qs(p)}`),
   topics: (p: Record<string, unknown> = {}) => call<{ items: Topic[]; kinds: string[]; hidden: number }>(`/api/topics?${qs(p)}`),
   topic: (topicId: string) => call<{ topic: Topic; mentions: Mention[] }>(`/api/topics/${id(topicId)}`),
+  freshness: () => call<FreshnessView>('/api/freshness'),
+  annotationStats: (days = 30) => call<AnnotationStatsView>(`/api/admin/annotation-stats?days=${days}`),
   meta: () => call<MetaView>('/api/meta'),
   usage: () => call<UsageView>('/api/admin/usage'),
   budgetStatus: () => call<BudgetStatus>('/api/admin/budget-status'),
@@ -132,4 +134,20 @@ export const TASK_LABEL: Record<string, string> = {
   lead_judge: '线索判定', lead_merge: '线索合并去重', cards: '生成卡片', suggest: '生成产品建议', capability_diff: '能力基线对照',
   digest: '生成日报', weekly_digest: '生成近 7 天简报', weekly_report: '生成周报', review: '策略复盘', audit: '热点质检', source_state: '重算信源状态与额度', seed_defaults: '补齐出厂名单', recluster: '重新清洗话题', source_test: '试抓', pipeline: '打标 + 归并',
   backup: '备份', backfill: '补跑',
+};
+
+export type AnnotationStatsView = {
+  window_days: number;
+  min_field_samples: number;
+  total: number;
+  by_field_total: Record<string, number>;
+  eligible_fields: string[];
+  slices: { track: string; user_type: string; model_tier: string; field: string; total: number; changed: number; override_rate: number; eligible_for_prompt_change: boolean; confusion: { model_value: string; human_value: string; count: number; samples: string[] }[] }[];
+  by_source: { source_id: string; track: string; user_type: string; total_annotations: number; negative_invalid: number; neutral_invalid: number; invalid_breakdown: Record<string, number>; override_count: number }[];
+  by_annotator: { annotator_email: string; total: number; by_field: Record<string, number> }[];
+  suggestion_rejections: { reason: string; count: number }[];
+  lessons_active: number;
+  lessons_total: number;
+  lessons: { lesson_id: string; prompt: string; scope: Record<string, string | undefined>; triggers: string[]; body: string; annotator_count: number; status: string; approved_at: string }[];
+  prefilter_miss_rates: { source_id: string; language: string; sampled: number; relevant: number; miss_rate: number }[];
 };

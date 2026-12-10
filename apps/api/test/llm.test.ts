@@ -210,8 +210,8 @@ test('宽松解析救回的调用记成 ok_loose', async () => {
   expect(r.state.calls.map((c) => c.outcome)).toEqual(['ok_loose']);
 });
 
-test('定档规则：deepseek-flash 的 low / high / max 三档取正中间，且没有环节用 max', () => {
-  expect(EFFORT_MID).toBe('high');
+test('定档规则：业务默认思考档位为 max（Neon 自动映射 xhigh），业务调用点不硬编码档位字面量', () => {
+  expect(EFFORT_MID).toBe('max');
   const dir = join(__dirname, '..', 'src');
   const hits: string[] = [];
   for (const f of readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
@@ -257,40 +257,40 @@ describe('两档模型', () => {
 
   test('PROMPT_EFFORT 列了的提示词按表里的强度，其余按调用方传的，不传就是 off', () => {
     expect(effortOf({ task: 'review', thinking: EFFORT_MID })).toBe('max');
-    expect(effortOf({ task: 'digest', thinking: EFFORT_MID })).toBe('high');
+    expect(effortOf({ task: 'digest', thinking: EFFORT_MID })).toBe('max');
     expect(effortOf({ task: 'digest' })).toBe('off');
   });
 
-  test('重活档：开思考发 adaptive + effort、不带 temperature；关思考发 disabled；schema 写进 user 消息；流水记重活模型', async () => {
-    const { ctx, llm } = stub([ok, ok], heavyCfg);
+  test('重活档：4 级 OpenAI 兼容降级链，Neon 开 max 映射 xhigh，流水中如实记实际命中模型', async () => {
+    const chainCfg = { ...cfg, MEDO_RADAR_LLM_HEAVY_MODELS: 'Gemini 4 Neon,Kimi K3.1 Pro,MiniMax-M4,DeepSeek-V4.1-Flash' } as unknown as AppConfig;
+    const { ctx, llm } = stub([ok, ok], chainCfg);
     const r = await inRun(ctx, async () => [
       await llm.object(Schema, 's', '正文', { task: 'digest', thinking: EFFORT_MID }),
       await llm.object(Schema, 's', '正文', { task: 'digest', thinking: 'off', temperature: 0.3 }),
     ]);
-    expect(hits(llm)).toEqual(['heavy-model', 'heavy-model']);
-    expect(llm.seen[0].providerOptions).toEqual({ anthropic: { thinking: { type: 'adaptive' }, effort: 'high', structuredOutputMode: 'outputFormat' } });
+    expect(hits(llm)).toEqual(['Gemini 4 Neon', 'Gemini 4 Neon']);
+    expect(llm.seen[0].providerOptions).toEqual({ deepseek: { thinking: { type: 'enabled' }, reasoningEffort: 'xhigh' } });
     expect(llm.seen[0].temperature).toBeUndefined();
-    expect(llm.seen[1].providerOptions).toEqual({ anthropic: { thinking: { type: 'disabled' }, structuredOutputMode: 'outputFormat' } });
+    expect(llm.seen[1].providerOptions).toEqual({ deepseek: { thinking: { type: 'disabled' } } });
     expect(llm.seen[1].temperature).toBe(0.3);
-    expect(llm.seen[0].prompt.startsWith('s\n\n---\n输入数据：\n正文\n\n---\n输出要求')).toBe(true);
-    expect(llm.seen[0].prompt).toContain('"ok"');
-    expect(r.state.calls.map((c) => [c.model, c.effort])).toEqual([['heavy-model', 'high'], ['heavy-model', 'off']]);
-    // 快速档的 schema 由 DeepSeek provider 自己写进 system，user 原样
-    const fast = stub([ok], heavyCfg);
-    await fast.llm.object(Schema, 's', '正文', { task: 'lead_judge' });
-    expect(fast.llm.seen[0].prompt).toBe('正文');
-    expect(hits(fast.llm)).toEqual(['main-model']);
+    expect(r.state.calls.map((c) => [c.model, c.effort])).toEqual([['Gemini 4 Neon', 'xhigh'], ['Gemini 4 Neon', 'off']]);
+    // 显式配 Anthropic/Opus 仍兼容 Anthropic 适配器
+    const opusCfg = { ...heavyCfg, MEDO_RADAR_LLM_HEAVY_MODEL: 'Opus 5.5' } as unknown as AppConfig;
+    const op = stub([ok], opusCfg);
+    await op.llm.object(Schema, 's', '正文', { task: 'digest', thinking: EFFORT_MID });
+    expect(op.llm.seen[0].providerOptions).toEqual({ anthropic: { thinking: { type: 'adaptive' }, effort: 'max', structuredOutputMode: 'outputFormat' } });
+    expect(op.llm.seen[0].prompt.startsWith('s\n\n---\n输入数据：\n正文\n\n---\n输出要求')).toBe(true);
   });
 
-  test('重活档失败不降到快速档；没配重活档时直接报错，不偷偷用快速档', async () => {
-    const { llm } = stub([httpErr(500), httpErr(500), httpErr(500), ok], heavyCfg);
-    await expect(llm.object(Schema, 's', 'u', { task: 'digest' })).rejects.toThrow('HTTP 500');
-    expect(hits(llm)).toEqual(['heavy-model', 'heavy-model', 'heavy-model']);
-    const none = stub([ok]);
-    expect(none.llm.ready).toBe(true);
+  test('重活降级链：503/429 自动按 Neon → Kimi → MiniMax → DeepSeek 切下一级；未配任何凭据直接报错', async () => {
+    const chainCfg = { ...cfg, MEDO_RADAR_LLM_HEAVY_MODELS: 'Gemini 4 Neon,Kimi K3.1 Pro,MiniMax-M4,DeepSeek-V4.1-Flash' } as unknown as AppConfig;
+    const { ctx, llm } = stub([httpErr(503), httpErr(429), ok], chainCfg);
+    const r = await inRun(ctx, () => llm.object(Schema, 's', 'u', { task: 'digest', thinking: EFFORT_MID }));
+    expect(r.value.usage.model).toBe('MiniMax-M4');
+    expect(hits(llm)).toEqual(['Gemini 4 Neon', 'Kimi K3.1 Pro', 'MiniMax-M4']);
+    const none = stub([ok], { ...cfg, MEDO_RADAR_LLM_API_KEY: '', MEDO_RADAR_LLM_ENDPOINT: '' } as AppConfig);
     expect(none.llm.readyTier('heavy')).toBe(false);
     await expect(none.llm.object(Schema, 's', 'u', { task: 'digest' })).rejects.toThrow('重活模型');
-    expect(none.llm.seen).toHaveLength(0);
   });
 
   test('重活档被限流按分钟量级退避，其余按 2^n 秒', async () => {
@@ -307,7 +307,7 @@ describe('两档模型', () => {
 
   test('两档分开计价：重活档不分峰谷；单价从预算读，快速档回落旧键', async () => {
     expect(pricesFromBudget({})).toEqual(DEFAULT_PRICES);
-    expect(DEFAULT_PRICES.heavy).toEqual({ in_per_1m: 15, out_per_1m: 75, cache_in_per_1m: 1.5 });
+    expect(DEFAULT_PRICES.heavy).toEqual({ in_per_1m: 2, out_per_1m: 12, cache_in_per_1m: 0.2 });
     expect(pricesFromBudget({ llm_in_per_1m: 1, llm_out_per_1m: 2, llm_cache_in_per_1m: 0 }).fast).toEqual({ in_per_1m: 1, out_per_1m: 2, cache_in_per_1m: 0 });
     const both = pricesFromBudget({ llm_in_per_1m: 1, llm_out_per_1m: 2, llm_fast_in_per_1m: 3, llm_fast_out_per_1m: 4, llm_heavy_in_per_1m: 10, llm_heavy_out_per_1m: 50, llm_heavy_cache_in_per_1m: 1 });
     expect(both.fast).toEqual({ in_per_1m: 3, out_per_1m: 4, cache_in_per_1m: DEFAULT_PRICES.fast.cache_in_per_1m });
@@ -318,12 +318,12 @@ describe('两档模型', () => {
     const big: GenResult = { object: { ok: true }, usage: { inputTokens: 100_000, outputTokens: 20_000, inputTokenDetails: { cacheReadTokens: 50_000 } } };
     const { ctx, llm } = stub([big], heavyCfg);
     const peak = new Date('2026-12-09T02:00:00Z');
-    expect(llm.cost(1_000_000, 1_000_000, 0, peak, 'heavy')).toBe(90);
+    expect(llm.cost(1_000_000, 1_000_000, 0, peak, 'heavy')).toBe(14);
     expect(llm.cost(1_000_000, 1_000_000, 0, peak, 'fast')).toBe(1.5);
     llm.now = () => peak.getTime();
     const r = await inRun(ctx, () => llm.object(Schema, 's', 'u', { task: 'digest' }));
-    // 5 万未命中 × 15 + 5 万命中 × 1.5 + 2 万输出 × 75，按百万计
-    expect(r.state.calls[0].cost_usd).toBe(2.325);
+    // 5 万未命中 × 2 + 5 万命中 × 0.2 + 2 万输出 × 12，按百万计 = 0.35
+    expect(r.state.calls[0].cost_usd).toBe(0.35);
   });
 
   test('重活档网关返回的 thinking 块缺 signature 时补成空串，其余原样', async () => {

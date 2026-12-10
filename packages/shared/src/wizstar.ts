@@ -61,7 +61,7 @@ export type Lead = {
   contact_permission: ContactPermission; business_contacts: BusinessContact[];
   draft: string; draft_zh: string; draft_channel: string; draft_at: string | null;
   status: string; invalid_reason: string; invalid_note: string; owner_email: string; claimed_at: string | null;
-  merged_into: string; suppressed: boolean; locked_fields: string[]; judged_by: string; prompt_version: string;
+  merged_into: string; suppressed: boolean; locked_fields: string[]; judged_by: string; prompt_version: string; lessons_version?: number;
   first_seen: string; last_signal_at: string; judged_at: string | null; updated_at: string;
   /** 建联草稿引用的证据 id（EvidenceItem.id） */
   draft_evidence_ids: string[];
@@ -154,7 +154,7 @@ export type AnnotationField = (typeof ANNOTATION_FIELDS)[number];
 export const LEAD_LOCKABLE_FIELDS: readonly AnnotationField[] = ['user_type', 'fit', 'intent', 'reachability', 'org_type', 'track', 'scene'];
 export type Annotation = {
   target_type: AnnotationTarget; target_id: string; field: string; model_value: string; human_value: string;
-  prompt_version: string; model_tier: string; source_id: string; track: string; user_type: string; annotator_email: string; note: string; created_at: string;
+  prompt_version: string; lessons_version?: number; model_tier: string; source_id: string; track: string; user_type: string; annotator_email: string; note: string; created_at: string;
 };
 
 // ---------- 成员与角色 ----------
@@ -183,7 +183,7 @@ export type ModelTier = (typeof MODEL_TIERS)[number];
  */
 export const PROMPT_TIER: Record<string, ModelTier> = {
   enrich: 'fast', lead_judge: 'fast', cluster: 'fast', consolidate: 'fast', merge_check: 'fast',
-  lead_recheck: 'heavy', cards: 'heavy', suggest: 'heavy', capability_diff: 'heavy', digest: 'heavy', weekly: 'heavy', review: 'heavy', audit: 'heavy',
+  lead_recheck: 'heavy', cards: 'heavy', suggest: 'heavy', capability_diff: 'heavy', digest: 'heavy', weekly: 'heavy', review: 'heavy', audit: 'heavy', lessons: 'heavy',
 };
 /** 思考强度不走默认中档的提示词 */
 export const PROMPT_EFFORT: Record<string, 'off' | 'low' | 'high' | 'max'> = { review: 'max', capability_diff: 'max' };
@@ -223,14 +223,17 @@ export const PasswordChangeBody = z.object({ old_password: z.string().min(1), ne
 
 // ---------- 接口出参 ----------
 export type LeadListView = { items: Lead[]; total: number; facets: Record<string, { value: string; count: number }[]> };
-export type LeadDetailView = { lead: Lead; evidence: LeadEvidence[]; events: LeadEvent[]; annotations: Annotation[]; people: Lead[]; duplicates: Lead[] };
+export type LeadTimelineItem = { at: string; label: string; detail: string; actor: string; source: 'evidence' | 'event' };
+export type LeadDetailView = { lead: Lead; evidence: LeadEvidence[]; events: LeadEvent[]; annotations: Annotation[]; people: Lead[]; duplicates: Lead[]; timeline?: LeadTimelineItem[] };
 export type MeView = { user: string; role: Role };
 /** 每日简报的分区（PRD「网页」「简报与推送」），顺序即页面顺序 */
 export const BRIEF_SECTIONS = ['b2b_leads', 'suggestions', 'individuals', 'narratives', 'newcomers', 'wizstar_mentions'] as const;
 export const BRIEF_SECTION_LABEL: Record<(typeof BRIEF_SECTIONS)[number], string> = {
   b2b_leads: 'B 端销售线索', suggestions: '产品迭代建议', individuals: '个人用户建联', narratives: '竞品叙事辅助', newcomers: '新兴潜在竞品', wizstar_mentions: '外部提及 Wizstar',
 };
-export type WizBriefItem = { title: string; body: string; ref_type: 'lead' | 'suggestion' | 'card' | 'mention'; ref_id: string; urls: string[] };
+export type WizBriefItem = { title: string; body: string; ref_type: 'lead' | 'suggestion' | 'card' | 'mention'; ref_id: string; urls: string[]; snapshot_status?: string; current_status?: string; current_owner?: string };
+export type FreshnessMark = { kind: 'snapshot' | 'rolling'; last_ok_at: string | null; next_at: string; next_label: string; label: string };
+export type FreshnessView = Record<string, FreshnessMark>;
 export type WizBrief = {
   date: string; highlights: WizBriefItem[]; sections: Record<(typeof BRIEF_SECTIONS)[number], WizBriefItem[]>;
   markdown: string; generated_at: string; judged_by: string;

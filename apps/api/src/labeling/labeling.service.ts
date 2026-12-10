@@ -10,27 +10,23 @@ import { StoreService } from '../mentions/store.service';
 import { label, type Label } from '../mentions/types';
 import { isReleaseNoise } from '../collectors/free-sources.service';
 import { AMBIGUOUS_NAMES, DOMAIN_TERMS } from '../strategy/defaults';
+import { formatLessonsSection, selectLessons } from '../lessons/lessons.rules';
+import { AUDIT_SAMPLE_RATE, PREFILTER_V2_PLATFORMS, normalizeForPrefilter, normalizedTermIn, shouldSampleDropped, termHitV2 } from './prefilter-v2';
 import { StrategyService } from '../strategy/strategy.service';
 
 export { PROMPT_VERSION };
 export const RULE_MODEL = 'rule/no-term';
-export const PREFILTER_PLATFORMS = new Set(['reddit', 'reddit_comment', 'feed', 'producthunt']);
+export const PREFILTER_PLATFORMS = PREFILTER_V2_PLATFORMS;
 
-const reEsc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const termRe = new Map<string, RegExp>();
 /**
  * 一个词有没有命中。纯英文数字的词要求前面不是字母数字（dify 不该命中 modify，llm 不该命中 enrollment，cline 不该命中 decline），
  * 后面不限（agent 要能命中 agents，vibecod 要能命中 vibecoding）。带空格、点号或中文的词按子串找。
  */
 export function termIn(blob: string, term: string): boolean {
-  if (!/^[a-z0-9]+$/.test(term)) return blob.includes(term);
-  let re = termRe.get(term);
-  if (!re) { re = new RegExp(`(?<![a-z0-9])${reEsc(term)}`); termRe.set(term, re); }
-  return re.test(blob);
+  return normalizedTermIn(normalizeForPrefilter(blob), term);
 }
 export function termHit(row: Row, terms: readonly string[]): boolean {
-  const blob = `${row.title ?? ''} ${row.text ?? ''} ${row.community ?? ''}`.toLowerCase();
-  return terms.some((t) => termIn(blob, t));
+  return termHitV2(row, terms);
 }
 
 /** 预发布构建、子包版本这类发布噪音的规则标签（采集时已经跳过，这里兜住采集改动之前入库、换提示词版本后又被翻出来重判的存量）。 */
@@ -45,7 +41,7 @@ export const labelTokens = (n: number) => Math.min(32000, 400 * n + 4000);
 const RELEASE_PLATFORMS = new Set(['changelog', 'feed']);
 
 /** 拆成 [送模型的行, 直接写规则标签的 Label]。X / 更新日志 / HN 一律送模型（本身就是按词抓的），发布噪音除外。 */
-export function rulePrefilter(rows: Row[], terms: readonly string[] = DOMAIN_TERMS, version = PROMPT_VERSION): [Row[], Label[]] {
+export function rulePrefilter(rows: Row[], terms: readonly string[] = DOMAIN_TERMS, version = PROMPT_VERSION, sampleRate = 0): [Row[], Label[]] {
   const keep: Row[] = [], rules: Label[] = [];
   for (const r of rows) {
     if (RELEASE_PLATFORMS.has(String(r.platform)) && isReleaseNoise(String(r.title ?? ''))) {
@@ -54,7 +50,11 @@ export function rulePrefilter(rows: Row[], terms: readonly string[] = DOMAIN_TER
     }
     // 源本身挂了产品的（某产品的社区、Google News 关键词订阅）不预筛：它就是冲着这个产品抓的，产品名是日常词时正文里未必有别的命中词
     if (PREFILTER_PLATFORMS.has(String(r.platform)) && !String(r.brand_hint ?? '') && !termHit(r, terms)) {
-      rules.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, brand: 'other', summary_zh: '规则：正文不含任何产品或领域词', model: RULE_MODEL, prompt_version: version }));
+      if (sampleRate > 0 && shouldSampleDropped(`${String(r.platform)}:${String(r.external_id)}`, sampleRate)) {
+        keep.push({ ...r, _sampled_audit: 1 });
+      } else {
+        rules.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, brand: 'other', summary_zh: '规则：正文不含任何产品或领域词', model: RULE_MODEL, prompt_version: version }));
+      }
     } else keep.push(r);
   }
   return [keep, rules];
@@ -189,7 +189,7 @@ export class LabelingService {
       const rows = (await this.store.unlabeled(Math.max(limit * 4, 200), PROMPT_VERSION)).filter((r) => !seen.has(`${r.platform}:${r.external_id}`));
       if (!rows.length) break;
       for (const r of rows) seen.add(`${r.platform}:${r.external_id}`);
-      const [hit, rules] = rulePrefilter(rows, terms);
+      const [hit, rules] = rulePrefilter(rows, terms, PROMPT_VERSION, AUDIT_SAMPLE_RATE);
       // 近 7 天已经判过的订阅源内容的键只查一次；本批留下的会补进同一个集合
       if (hit.some((r) => DEDUP_PLATFORMS.has(String(r.platform)))) dup ??= new Set((await this.store.labeledRecent([...DEDUP_PLATFORMS], 7, PROMPT_VERSION)).flatMap(dupKeys));
       const [keep, dups] = dup ? foldDuplicates(hit, dup) : [hit, []];
@@ -219,11 +219,30 @@ export class LabelingService {
     if (!rows.length) return [[], {}];
     const aliases = await this.strategy.aliasMap();
     const tracks = await this.strategy.trackMap();
-    const system = await this.systemPrompt();
-    const r = await this.llm.object(LabelBatchSchema, system, packItems(rows), { maxOutputTokens: labelTokens(rows.length), task: 'label', thinking: EFFORT_MID, timeoutMs: LABEL_TIMEOUT_MS });
-    const byId = new Map(rows.map((x) => [`${x.platform}:${x.external_id}`, x as { platform: string; external_id: string }]));
+    const [baseSystem, allLessons, stratVer] = await Promise.all([this.systemPrompt(), this.strategy.lessons(), this.strategy.currentVersion()]);
+    const first = rows[0];
+    const pickedLessons = selectLessons(allLessons, {
+      prompt: 'enrich',
+      source_id: String(first.source_id ?? ''),
+      platform: String(first.platform ?? ''),
+      language: String(first.lang ?? ''),
+      text: rows.map((x) => `${x.title ?? ''} ${String(x.text ?? '').slice(0, 200)}`).join(' '),
+    });
+    const system = baseSystem + formatLessonsSection(pickedLessons, stratVer);
+    const r = await this.llm.object(LabelBatchSchema, system, packItems(rows), {
+      maxOutputTokens: labelTokens(rows.length), task: 'label', thinking: EFFORT_MID, timeoutMs: LABEL_TIMEOUT_MS,
+      lessonIds: pickedLessons.map((l) => l.lesson_id),
+    });
+    const byId = new Map(rows.map((x) => [`${x.platform}:${x.external_id}`, x as { platform: string; external_id: string; _sampled_audit?: number }]));
     const labels: Label[] = [];
-    for (const it of r.value.items) { const row = byId.get(it.id); if (row) labels.push(toLabel(it, row, aliases, r.usage.model, PROMPT_VERSION, tracks)); }
+    for (const it of r.value.items) {
+      const row = byId.get(it.id);
+      if (row) {
+        const lb = toLabel(it, row, aliases, r.usage.model, PROMPT_VERSION, tracks);
+        if (row._sampled_audit) lb.sampled_audit = true;
+        labels.push(lb);
+      }
+    }
     return [labels, { ...r.usage, returned: r.value.items.length, matched: labels.length }];
   }
 

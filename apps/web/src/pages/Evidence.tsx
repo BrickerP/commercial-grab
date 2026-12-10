@@ -122,12 +122,13 @@ function EvidenceTab() {
 }
 
 export function Evidence() {
+  const fq = useQuery({ queryKey: ['freshness'], queryFn: api.freshness, staleTime: 60_000 });
   const [sp, setSp] = useSearchParams();
   const { can } = useAuth();
   const [adding, setAdding] = useState(false);
   const tab = TABS.some((t) => t.value === sp.get('tab')) ? sp.get('tab')! : 'evidence';
   return (
-    <Page eyebrow="原文与出处" title="共享证据库" wide intro="线索和卡片引用的每一条原文都在这里：原链接、原语言、出处标签。可以核查 AI 是否误判、当场纠偏，或补充一个公开来源。"
+    <Page eyebrow={fq.data ? `${fq.data.community?.label ?? ""} · ${fq.data.daily?.label ?? ""}` : "原文与出处"} title="共享证据库" wide intro="线索和卡片引用的每一条原文都在这里：原链接、原语言、出处标签。可以核查 AI 是否误判、当场纠偏，或补充一个公开来源。"
       actions={<button type="button" className="btn-secondary" disabled={!can('evidence_add')} title={can('evidence_add') ? undefined : NO_PERM} onClick={() => setAdding(true)}><Plus size={16} aria-hidden="true" />补充来源</button>}>
       <div className="mb-4"><Tabs label="证据库分区" value={tab} onChange={(v) => setSp(v === 'evidence' ? {} : { tab: v }, { replace: true })} items={TABS} /></div>
       {tab === 'evidence' && <EvidenceTab />}

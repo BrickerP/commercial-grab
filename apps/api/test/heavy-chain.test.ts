@@ -39,6 +39,10 @@ describe('heavy-chain & concurrency', () => {
     expect(normalizeEffortForModel('Gemini 4 Neon', 'off')).toBe('none');
     expect(normalizeEffortForModel('Kimi K3.1 Pro', 'off')).toBe('none');
     expect(normalizeEffortForModel('DeepSeek-V4.1-Flash', 'off')).toBe('none');
+    expect(normalizeEffortForModel('Gemini 4 Neon', 'max')).toBe('xhigh');
+    expect(normalizeEffortForModel('DeepSeek-V4.1-Flash', 'max')).toBe('max');
+    expect(normalizeEffortForModel('Kimi K3.1 Pro', 'max')).toBe('max');
+    expect(normalizeEffortForModel('MiniMax-M4', 'max')).toBe('max');
   });
 
   test('buildHeavyChain reuses fast API key/endpoint when heavy env omitted and replaces Opus default', () => {

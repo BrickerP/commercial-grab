@@ -37,6 +37,8 @@ import { LabelingService } from './labeling/labeling.service';
 import { LlmService } from './llm/llm.service';
 import { PurseService } from './sources/purse.service';
 import { StoreService } from './mentions/store.service';
+import { LessonsService } from './lessons/lessons.service';
+import { AnnotationReplayService } from './review/annotation-replay.service';
 import { ReviewService } from './review/review.service';
 import { SourceStateService } from './sources/source-state.service';
 import { StrategyService } from './strategy/strategy.service';
@@ -48,7 +50,7 @@ import { TasksService } from './tasks/tasks.service';
 import { TopicsService } from './topics/topics.service';
 import { WeeklyService } from './weekly/weekly.service';
 
-export const CORE_PROVIDERS = [TaskContext, StrategyService, StoreService, AnalyticsService, LlmService, LabelingService, TopicsService, DigestService, ReviewService,
+export const CORE_PROVIDERS = [TaskContext, StrategyService, StoreService, AnalyticsService, LlmService, LabelingService, TopicsService, DigestService, AnnotationReplayService, LessonsService, ReviewService,
   GlasserService, XService, FreeSourcesService, RedditService, MonidCollectService, BackfillService, SourceStateService, TasksService, PipelineService, SessionService, FeedbackService, EvalService, WeeklyService,
   ApiKeysService, RequestLogService, V1Service, SqlService, DatasetOverviewService, PurseService, AdsStore, AdsService, MemberGuard, BackupService, ...LEADS_PROVIDERS, ...INTEL_PROVIDERS, ...AUTH_PROVIDERS];
 

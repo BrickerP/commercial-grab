@@ -88,7 +88,7 @@ export class TasksService {
     const dt = chDate(new Date());
     return this.db.insert('llm_calls', s.calls.map((c, i) => ({ dt, run_id: s.runId, kind: s.kind, task: c.task, seq: i + 1, model: c.model, effort: c.effort,
       attempt: c.attempt, outcome: c.outcome, prompt_sha: c.prompt_sha, tokens_in: c.tokens_in, cached_in: c.cached_in, tokens_out: c.tokens_out,
-      reasoning_out: c.reasoning_out, cost_usd: Math.round(c.cost_usd * 1e5) / 1e5, ms: c.ms, warnings: c.warnings.slice(0, 500), error: c.error.slice(0, 300), ran_at: new Date() })));
+      reasoning_out: c.reasoning_out, cost_usd: Math.round(c.cost_usd * 1e5) / 1e5, ms: c.ms, warnings: c.warnings.slice(0, 500), error: c.error.slice(0, 300), lesson_ids: c.lesson_ids ?? [], ran_at: new Date() })));
   }
 
   private write(s: RunState, status: string, trigger: string, input: unknown, output: unknown, error: string, started: Date, finished: Date | null) {
@@ -116,4 +116,18 @@ export class TasksService {
   }
   /** 最近一次成功的某类任务，简报页 / 首页显示「数据更新于」。 */
   async lastDone(kind: string): Promise<Task | undefined> { return (await this.list(1, kind)).find((t) => t.status === 'done'); }
+  /** 批量查询多种任务最近一次成功完成的时刻（用于页面时间标记，返回 ISO 字符串）。 */
+  async lastDoneMap(kinds: readonly string[]): Promise<Record<string, string | null>> {
+    const out: Record<string, string | null> = Object.fromEntries(kinds.map((k) => [k, null]));
+    if (!kinds.length) return out;
+    const rows = await this.db.query<Row>(`
+      SELECT k, max(fin) AS last_fin FROM (
+        SELECT run_id, argMax(kind, updated_at) AS k, argMax(status, updated_at) AS st, argMax(finished_at, updated_at) AS fin
+        FROM ${this.d}.tasks WHERE kind IN (${kinds.map((k) => `'${esc(k)}'`).join(', ')}) GROUP BY run_id HAVING st = 'done'
+      ) GROUP BY k`);
+    for (const r of rows) {
+      if (r.last_fin) out[String(r.k)] = new Date(`${String(r.last_fin).replace(' ', 'T')}Z`).toISOString();
+    }
+    return out;
+  }
 }

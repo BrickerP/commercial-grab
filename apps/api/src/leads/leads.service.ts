@@ -13,6 +13,7 @@ import { esc, stripTags } from '../common/util';
 import type { MemberCtx } from '../http/roles';
 import { LeadJudgeService, evidenceId, platformOfUrl, sourceLabelOf } from './lead-judge.service';
 import { LEAD_TRACKS, compareLeads, isSuppressed, normDomain, similarName, suppressSetOf, urlHash } from './lead-rules';
+import { buildLeadTimeline, extractDuplicateDecisionTarget } from './lead-state';
 import { LeadStore } from './lead.store';
 
 type ListQuery = z.infer<typeof LeadListQuery>;
@@ -85,12 +86,20 @@ export class LeadsService {
     const [evidence, events, annotations, active] = await Promise.all([this.store.evidence([id]), this.store.events(id), this.store.leadAnnotations(id), this.store.activeLeads()]);
     const titles = await this.mentionTitles(evidence.map((e) => e.mention_id));
     const ev = evidence.map((e) => ({ ...e, title: e.title || titles.get(e.mention_id) || '' }));
-    const decided = new Set(annotations.filter((a) => a.field === 'duplicate').map((a) => a.human_value.replace(/^(是|不是):/, '')));
+    const decided = new Set<string>();
+    for (const a of annotations) {
+      const d = extractDuplicateDecisionTarget(a);
+      if (d?.decided) decided.add(d.otherId);
+    }
     const theirs = await this.store.annotations('lead', active.map((l) => l.lead_id), 5000);
-    for (const a of theirs) if (a.field === 'duplicate' && a.human_value.replace(/^(是|不是):/, '') === id) decided.add(a.target_id);
+    for (const a of theirs) {
+      const d = extractDuplicateDecisionTarget(a);
+      if (d?.decided && d.otherId === id) decided.add(a.target_id);
+    }
     const duplicates = lead.merged_into || lead.suppressed ? [] : active.filter((l) => l.lead_id !== id && !decided.has(l.lead_id) && similarName(l.name, lead.name));
     const people = active.filter((l) => l.company_lead_id === id);
-    return { lead, evidence: ev, events, annotations, people, duplicates };
+    const timeline = buildLeadTimeline(ev, events);
+    return { lead, evidence: ev, events, annotations, people, duplicates, timeline };
   }
 
   // ---------- 流转 ----------
