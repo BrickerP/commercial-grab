@@ -67,7 +67,7 @@ export class ReviewService {
     // 预算占用按产品情报自己的花费对产品情报的月上限算
     const spend = Math.round((await this.store.monthSpend({ dataset: 'product_intel' })) * 100) / 100;
     const monthlyCap = Number(s.budget[DATASET_MONTHLY_BUDGET_KEY.product_intel] ?? 0);
-    return { window_days: days, auto_cooldown_sources: cooldown ?? (await this.strategy.autoTouchedSources(AUTO_COOLDOWN_DAYS)), budget_used_pct: monthlyCap > 0 ? Math.round((100 * spend) / monthlyCap) : null, products: s.products.map((p) => ({ name: p.name, label: p.label, aliases: p.aliases, enabled: p.enabled, is_own: p.is_own, track: p.track })), budget: s.budget, month_spend_usd: spend,
+    return { window_days: days, auto_cooldown_sources: cooldown ?? (await this.strategy.autoTouchedSources(AUTO_COOLDOWN_DAYS)), budget_used_pct: monthlyCap > 0 ? Math.round((100 * spend) / monthlyCap) : null, products: s.products.map((p) => ({ name: p.name, label: p.label, aliases: p.aliases, enabled: p.enabled, is_own: p.is_own, tier: p.tier, track: p.track, tracks: p.tracks })), budget: s.budget, month_spend_usd: spend,
       sources, clause_stats: clauses, pipeline_errors: (await this.analytics.pipelineErrors(days)).filter((e) => e.failing_now), emerging_products: emerging.products, emerging_communities: emerging.communities, recent_proposals: proposals, invalid_last_round: (lastRun?.rejected ?? []).slice(0, 5), visitor_feedback: visitor };
   }
 

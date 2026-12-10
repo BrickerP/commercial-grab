@@ -48,7 +48,7 @@ export function TopicDetail() {
   const quotes = mentions.filter((m) => m.quote_zh || m.quote).slice(0, 4);
   return (
     <Page title={spaced(t.title_override || t.title)} intro={<span className="flex flex-wrap items-center gap-2"><SignalChip value={t.kind} /><StatusBadge value={t.status} />{t.status_reason && <span className="text-sm">{t.status_reason}</span>}</span>}
-      actions={<><Link to={t.kind === '卡点' ? '/blockers' : `/topics?kind=${encodeURIComponent(t.kind)}`} className="btn-ghost">← 返回</Link>{user && <button type="button" className="btn-secondary" onClick={() => setEdit(true)}>编辑 / 合并</button>}</>}>
+      actions={<><Link to={t.kind === '用户卡点' ? '/blockers' : `/topics?kind=${encodeURIComponent(t.kind)}`} className="btn-ghost">← 返回</Link>{user && <button type="button" className="btn-secondary" onClick={() => setEdit(true)}>编辑 / 合并</button>}</>}>
       <div className="grid gap-5 lg:grid-cols-[2fr_1fr]">
         <div className="space-y-5">
           {t.description && <p className="text-base text-fg-secondary">{t.description}</p>}

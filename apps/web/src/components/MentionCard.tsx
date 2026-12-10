@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { decodeEntities } from '@medo-radar/shared';
+import { decodeEntities, SOURCE_ROLES, SOURCE_ROLE_LABEL } from '@medo-radar/shared';
 import { api, SIGNAL_TYPES, type Mention } from '../lib/api';
 import { engagement, platformName, spaced, timeAgo } from '../lib/format';
 import { ProductChip, SentimentChip, SignalChip } from './ui';
@@ -52,7 +52,7 @@ export function MentionCard({ m, admin, compact = false, productLabel }: { m: Me
               <option value="">（无）</option>{SIGNAL_TYPES.map((s) => <option key={s} value={s}>{s}</option>)}
             </select>
             <select aria-label="修正来源角色" className="input input-sm w-auto" value={m.source_role ?? ''} onChange={(e) => mut.mutate({ field: 'source_role', value: e.target.value })}>
-              <option value="">来源未判</option><option value="official">官方</option><option value="media">媒体</option><option value="user">用户说法</option><option value="promo">推广</option>
+              <option value="">来源未判</option>{SOURCE_ROLES.map((r) => <option key={r} value={r}>{SOURCE_ROLE_LABEL[r]}</option>)}
             </select>
             <button type="button" className="btn-ghost btn-sm" onClick={() => mut.mutate({ field: 'useful', value: m.useful ? '0' : '1' })}>{m.useful ? '标为没用' : '标为有用'}</button>
             <button type="button" className="btn-ghost btn-sm" onClick={() => mut.mutate({ field: 'relevant', value: m.relevant ? '0' : '1' })}>{m.relevant ? '标为无关' : '标为相关'}</button>

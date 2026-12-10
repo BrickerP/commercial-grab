@@ -1,9 +1,9 @@
 // MeDo 雷达 前端数据层：所有请求走同源 /api，写接口带 cookie。类型与枚举来自 @medo-radar/shared。
 import type { BudgetStatus, CreatorWebView, UgcAdView, UgcItemView, UgcPickView } from '@medo-radar/shared';
 export type { BudgetStatus };
-import type { ApiKeyView, ApiScope, AuditReport, OppItemView, OppScenario, ReplyPolicy, Brief, Budget, Change, DatasetCard, DatasetId, OpenDatasetId, Feedback, FeedbackKind, Highlight, Mention, Product, Proposal, QualityDrift, Report, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Task, Topic, Track, WeeklyDoc, WeeklyMeta } from '@medo-radar/shared';
+import type { ApiKeyView, ApiScope, AuditReport, OppItemView, OppScenario, ReplyPolicy, Brief, Budget, Change, DatasetCard, DatasetId, OpenDatasetId, Feedback, FeedbackKind, Highlight, Mention, Product, ProductTier, Proposal, QualityDrift, Report, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Task, Topic, Track, WeeklyDoc, WeeklyMeta } from '@medo-radar/shared';
 export type { CreatorWebView, UgcAdView, UgcItemView, UgcPickView };
-export type { OppItemView, OppScenario, ReplyPolicy, Track, SourceHealth, SourceState, Brief, Budget, DatasetCard, DatasetId, OpenDatasetId, Change, Feedback, FeedbackKind, Highlight, Mention, Product, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic, WeeklyDoc, WeeklyMeta };
+export type { OppItemView, OppScenario, ReplyPolicy, Track, SourceHealth, SourceState, Brief, Budget, DatasetCard, DatasetId, OpenDatasetId, Change, Feedback, FeedbackKind, Highlight, Mention, Product, ProductTier, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic, WeeklyDoc, WeeklyMeta };
 
 export class ApiError extends Error { status: number; constructor(status: number, msg: string) { super(msg); this.status = status; } }
 
@@ -32,7 +32,7 @@ export type StrategyView = {
   /** 采集步骤级的报错（不属于任何单个源），只对管理员返回 */
   pipeline_errors?: { step: string; failed_runs: number; last_error: string; last_error_at: string; failing_now: boolean }[];
 };
-export type MetaView = { products: { name: string; label: string; is_own: boolean; website: string; track: Track }[]; signal_types: readonly string[]; /** 已开放的数据集；stream = 内容流能看它 */ datasets: { id: DatasetId; name: string; stream: boolean }[] };
+export type MetaView = { products: { name: string; label: string; is_own: boolean; website: string; tier: ProductTier; track: Track; tracks: Track[] }[]; signal_types: readonly string[]; /** 已开放的数据集；stream = 内容流能看它 */ datasets: { id: DatasetId; name: string; stream: boolean }[] };
 export type BriefView = { report: Report | null; live: Brief; period: { start: string; end: string; label: string }; updated_at: string | null; unlabeled: number };
 export type UsageView = { month: string; total_cost: number; llm_cost: number; by_source: { provider: string; source: string; source_id: string; records: number; new_records: number; cost: number }[]; daily: { dt: string; provider: string; cost: number; records: number }[]; budget: Budget };
 
@@ -82,10 +82,12 @@ export { OPP_REQUESTER_LABEL, OPP_SCENARIO_LABEL, OPP_SCENARIOS, REPLY_POLICY_LA
 export { autoHighlights, parseBriefStats, HOME_TOPICS, HOME_TOPIC_MIN_PEOPLE, SOURCE_HEALTH, SOURCE_HEALTH_LABEL, SOURCE_PROVIDER, FEEDBACK_KINDS, LANDSCAPE_SIGNALS, MODULES, TRACKS, TRACK_HINT, TRACK_LABEL, PLATFORM_LABEL, SENTIMENT_LABEL, SOURCE_TYPE_LABEL, SOURCE_TYPES, SIGNAL_TYPES, TOPIC_KINDS, TOPIC_STATUS, TASK_KINDS } from '@medo-radar/shared';
 /** 信号色的 CSS 变量名（热力格、要点圆点用 color-mix 调深浅） */
 export const SIGNAL_VAR: Record<string, string> = {
-  需求: '--color-signal-demand', 卡点: '--color-signal-blocker', 产品动作: '--color-signal-move', 领域事件: '--color-signal-event', 可学做法: '--color-signal-learn', 口碑: '--color-signal-voice', 其他: '--color-neutral-300',
+  产品动作: '--color-signal-move', 新品发布: '--color-signal-event', 用户卡点: '--color-signal-blocker', 用户正反馈: '--color-signal-learn', 推广叙事: '--color-signal-voice',
+  需求求助: '--color-signal-demand', 招聘采购: '--color-signal-demand', 平台政策: '--color-warning', '提及 Wizstar': '--color-accent', 其他: '--color-neutral-300',
 };
 export const SIGNAL_COLOR: Record<string, string> = {
-  需求: 'bg-signal-demand', 卡点: 'bg-signal-blocker', 产品动作: 'bg-signal-move', 领域事件: 'bg-signal-event', 可学做法: 'bg-signal-learn', 口碑: 'bg-signal-voice', 其他: 'bg-neutral-300',
+  产品动作: 'bg-signal-move', 新品发布: 'bg-signal-event', 用户卡点: 'bg-signal-blocker', 用户正反馈: 'bg-signal-learn', 推广叙事: 'bg-signal-voice',
+  需求求助: 'bg-signal-demand', 招聘采购: 'bg-signal-demand', 平台政策: 'bg-warning', '提及 Wizstar': 'bg-accent', 其他: 'bg-neutral-300',
 };
 export const TASK_LABEL: Record<string, string> = {
   collect_hourly: '每小时采集', collect_daily: '每日采集', collect_reddit: 'Reddit 采集', label: 'AI 打标', cluster: '归并话题', consolidate: '话题去重', digest: '生成日报', weekly_digest: '生成近 7 天简报', review: '策略复盘', audit: '热点质检', source_state: '重算信源状态与额度', seed_defaults: '补齐出厂名单', recluster: '重新清洗话题', source_test: '试抓', pipeline: '打标 + 归并',

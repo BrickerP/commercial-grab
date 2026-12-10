@@ -71,7 +71,7 @@ export class PublicController {
   @Get('meta')
   async meta() {
     const s = await this.strategy.get();
-    return { products: s.products.filter((p) => p.enabled).map((p) => ({ name: p.name, label: p.label, is_own: p.is_own, website: p.website, track: p.track })), signal_types: SIGNAL_TYPES,
+    return { products: s.products.filter((p) => p.enabled).map((p) => ({ name: p.name, label: p.label, is_own: p.is_own, website: p.website, tier: p.tier, track: p.track, tracks: p.tracks })), signal_types: SIGNAL_TYPES,
       datasets: DATASETS.filter((d) => d.open).map((d) => ({ id: d.id, name: d.name, stream: (STREAM_DATASETS as readonly string[]).includes(d.id) })) };
   }
 

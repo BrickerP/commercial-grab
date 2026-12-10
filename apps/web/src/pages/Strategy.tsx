@@ -5,7 +5,7 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { FeedbackDialog } from '../components/FeedbackDialog';
 import { Markdown } from '../components/Markdown';
 import { Empty, ErrorBox, Loading, Modal, Page, Section, Select, Stat, Tabs } from '../components/ui';
-import type { AuditReport, QualityDrift } from '@medo-radar/shared';
+import { DEFAULT_TRACK, PRODUCT_TIERS, PRODUCT_TIER_LABEL, type AuditReport, type ProductTier, type QualityDrift } from '@medo-radar/shared';
 import { api, SOURCE_HEALTH, SOURCE_HEALTH_LABEL, SOURCE_PROVIDER, type SourceHealth, type SourceState, TRACKS, TRACK_HINT, TRACK_LABEL, SOURCE_TYPE_LABEL, SOURCE_TYPES, type Change, type Feedback, type Product, type Proposal, type Track, type Source, type SourceStat, type StrategyView } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDateTime, fmtUsd, pct } from '../lib/format';
@@ -173,26 +173,34 @@ function ProductsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
   const dirty = JSON.stringify(rows) !== JSON.stringify(s.products);
   const upd = (name: string, patch: Partial<Product>) => setRows(rows.map((r) => (r.name === name ? { ...r, ...patch } : r)));
   // 按赛道排在一起看；筛选只影响显示，保存的仍是整份名单
-  const shown = rows.filter((p) => !track || p.track === track).sort((x, y) => TRACKS.indexOf(x.track) - TRACKS.indexOf(y.track));
+  const shown = rows.filter((p) => !track || p.tracks.includes(track as Track)).sort((x, y) => TRACKS.indexOf(x.track) - TRACKS.indexOf(y.track));
+  // 改主赛道时把它挪到全部赛道的第一位，其余赛道保留
+  const setMain = (p: Product, t: Track) => upd(p.name, { track: t, tracks: [t, ...p.tracks.filter((x) => x !== t)] });
   return (
     <div>
-      <p className="mb-3 text-sm text-fg-secondary">打标时模型按这份名单识别产品；别名用来做规则预筛和归属。一个产品只归一条赛道，同一家公司的不同产品分开归。名单外的产品会出现在首页的「新产品」里，反复出现的由复盘 Agent 提议加入。</p>
+      <p className="mb-3 text-sm text-fg-secondary">打标时模型按这份名单识别产品；别名用来做规则预筛和归属。一个产品可以挂几条赛道，第一条是主赛道；打标时名单内产品的赛道只会落在它挂的赛道里。名单外的产品会出现在首页的「新产品」里，反复出现的由复盘 Agent 提议加入。</p>
       <dl className="mb-3 grid gap-x-4 gap-y-1 text-sm text-fg-tertiary sm:grid-cols-2">
         {TRACKS.map((t) => <div key={t}><dt className="inline font-medium text-fg-secondary">{TRACK_LABEL[t]}：</dt> <dd className="inline">{TRACK_HINT[t]}</dd></div>)}
       </dl>
-      <div className="mb-3"><Select label="赛道" value={track} onChange={setTrack} options={[{ value: '', label: `全部赛道（${rows.length}）` }, ...TRACKS.map((t) => ({ value: t, label: `${TRACK_LABEL[t]}（${rows.filter((r) => r.track === t).length}）` }))]} /></div>
+      <div className="mb-3"><Select label="赛道" value={track} onChange={setTrack} options={[{ value: '', label: `全部赛道（${rows.length}）` }, ...TRACKS.map((t) => ({ value: t, label: `${TRACK_LABEL[t]}（${rows.filter((r) => r.tracks.includes(t)).length}）` }))]} /></div>
       <div className="overflow-x-auto rounded-xl border border-border-l1">
         <table className="w-full min-w-[50rem] text-sm">
-          <thead className="bg-surface-l1 text-left text-xs text-fg-tertiary"><tr>{['启用', 'slug', '名称', '赛道', '别名（逗号分隔）', '官网', ''].map((h) => <th key={h} scope="col" className="px-3 py-2 font-medium">{h}</th>)}</tr></thead>
+          <thead className="bg-surface-l1 text-left text-xs text-fg-tertiary"><tr>{['启用', 'slug', '名称', '档位', '主赛道', '别名（逗号分隔）', '官网', ''].map((h) => <th key={h} scope="col" className="px-3 py-2 font-medium">{h}</th>)}</tr></thead>
           <tbody>{shown.map((p) => (
             <tr key={p.name} className="border-t border-border-l1">
               <td className="px-3 py-2"><input type="checkbox" aria-label={`启用 ${p.label}`} checked={p.enabled} disabled={!admin} onChange={(e) => upd(p.name, { enabled: e.target.checked })} /></td>
-              <td className="px-3 py-2 font-mono text-xs">{p.name}{p.is_own && <span className="ml-1 text-accent">我们</span>}</td>
+              <td className="px-3 py-2 font-mono text-xs">{p.name}{p.is_own && <span className="ml-1 text-accent">Wizstar</span>}</td>
               <td className="px-3 py-2"><input className="input input-sm w-36" aria-label="名称" value={p.label} disabled={!admin} onChange={(e) => upd(p.name, { label: e.target.value })} /></td>
               <td className="px-3 py-2">
-                <select className="input input-sm w-36" aria-label={`${p.label} 的赛道`} value={p.track} disabled={!admin} onChange={(e) => upd(p.name, { track: e.target.value as Track })}>
+                <select className="input input-sm w-28" aria-label={`${p.label} 的档位`} value={p.tier} disabled={!admin} onChange={(e) => upd(p.name, { tier: e.target.value as ProductTier })}>
+                  {PRODUCT_TIERS.map((t) => <option key={t} value={t}>{PRODUCT_TIER_LABEL[t]}</option>)}
+                </select>
+              </td>
+              <td className="px-3 py-2">
+                <select className="input input-sm w-36" aria-label={`${p.label} 的主赛道`} value={p.track} disabled={!admin} onChange={(e) => setMain(p, e.target.value as Track)}>
                   {TRACKS.map((t) => <option key={t} value={t}>{TRACK_LABEL[t]}</option>)}
                 </select>
+                {p.tracks.length > 1 && <div className="mt-1 text-xs text-fg-tertiary">也挂：{p.tracks.slice(1).map((t) => TRACK_LABEL[t]).join('、')}</div>}
               </td>
               <td className="px-3 py-2"><input className="input input-sm min-w-64 font-mono" aria-label="别名" value={p.aliases.join(', ')} disabled={!admin} onChange={(e) => upd(p.name, { aliases: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} /></td>
               <td className="px-3 py-2"><input className="input input-sm w-48" aria-label="官网" value={p.website} disabled={!admin} onChange={(e) => upd(p.name, { website: e.target.value })} /></td>
@@ -201,7 +209,7 @@ function ProductsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
           </tbody>
         </table>
       </div>
-      {admin && <div className="mt-3"><button type="button" className="btn-secondary btn-sm" onClick={() => { const slug = prompt('新产品 slug（小写字母数字连字符）'); if (slug && /^[a-z0-9][a-z0-9-]*$/.test(slug) && !rows.some((r) => r.name === slug)) setRows([...rows, { name: slug, label: slug, is_own: false, enabled: true, track: (track || 'app_builder') as Track, aliases: [], website: '', note: '' }]); }}>+ 新增产品</button></div>}
+      {admin && <div className="mt-3"><button type="button" className="btn-secondary btn-sm" onClick={() => { const slug = prompt('新产品 slug（小写字母数字连字符）'); if (slug && /^[a-z0-9][a-z0-9-]*$/.test(slug) && !rows.some((r) => r.name === slug)) { const t = (track || DEFAULT_TRACK) as Track; setRows([...rows, { name: slug, label: slug, is_own: false, enabled: true, tier: 'extended', track: t, tracks: [t], aliases: [], website: '', note: '' }]); } }}>+ 新增产品</button></div>}
       {admin && <SaveBar mut={mut} dirty={dirty} onSave={(reason) => mut.mutate({ value: rows, reason })} />}
     </div>
   );
@@ -372,7 +380,7 @@ function QualitySection({ q }: { q: QualityDrift }) {
         <DriftCell label="相关率" now={q.now.relevant_rate} prev={q.prev.relevant_rate} hint="" />
         <DriftCell label="有用率（相关里）" now={q.now.useful_rate} prev={q.prev.useful_rate} hint="" />
         <DriftCell label="人工改过的比例" now={q.now.override_rate} prev={q.prev.override_rate} hint="" />
-        <DriftCell label="需求与卡点里只有 1 条的话题" now={q.pain_singleton_rate} hint={`共 ${q.pain_topics} 个话题，越高说明归并越碎`} />
+        <DriftCell label="需求求助与用户卡点里只有 1 条的话题" now={q.pain_singleton_rate} hint={`共 ${q.pain_topics} 个话题，越高说明归并越碎`} />
       </dl>
       <p className="mt-3 text-xs text-fg-tertiary">相关率或有用率突然变化，多半是信息源或提示词出了问题；人工改得多，说明模型判得不准。</p>
     </Section>

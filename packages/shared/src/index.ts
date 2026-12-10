@@ -1,16 +1,24 @@
 // 前后端共用的枚举、类型与校验。后端 zod 校验入参，前端拿类型。
 import { z } from 'zod';
 import { DATASET_IDS, type DatasetId } from './datasets';
+import { CAPABILITY_DOMAINS, type SOURCE_LABELS } from './wizstar';
 
 // ---------- 枚举 ----------
-/** 信号类型：一条内容「是什么」。前五类会归并成话题。 */
-export const SIGNAL_TYPES = ['需求', '卡点', '产品动作', '领域事件', '可学做法', '口碑', '其他'] as const;
+/** 信号类型：一条内容「是什么」（口径见 docs/design/core/wizstar-radar-prd.md「判定流水线与模型」）。TOPIC_KINDS 里的会归并成话题。 */
+export const SIGNAL_TYPES = ['产品动作', '新品发布', '用户卡点', '用户正反馈', '推广叙事', '需求求助', '招聘采购', '平台政策', '提及 Wizstar', '其他'] as const;
 export type SignalType = (typeof SIGNAL_TYPES)[number];
-export const TOPIC_KINDS = ['需求', '卡点', '产品动作', '领域事件', '可学做法'] as const;
+/** 招聘采购交给线索判定，提及 Wizstar 单独成区，都不归话题 */
+export const TOPIC_KINDS = ['用户卡点', '需求求助', '用户正反馈', '产品动作', '新品发布', '推广叙事', '平台政策'] as const;
 export type TopicKind = (typeof TOPIC_KINDS)[number];
-/** 来源角色。official / media 的内容可以直接陈述；user 是个人说法，要带「有用户」限定；promo 一律不算情报。 */
-export const SOURCE_ROLES = ['official', 'media', 'user', 'promo'] as const;
+/** Wizstar 自家被提到时的信号类型：这类内容进「外部提及 Wizstar」，不占要点名额。 */
+export const WIZSTAR_SIGNAL: SignalType = '提及 Wizstar';
+/**
+ * 出处（底线规则「宣传与口碑隔离」）。official / media 可以直接陈述；ad 是竞品自己投的广告，只算宣传口径；
+ * user 是个人说法，要写成「一位用户称」；promo 是推广帖，不算独立用户反馈，只有推广叙事类才收。
+ */
+export const SOURCE_ROLES = ['official', 'media', 'ad', 'user', 'promo'] as const;
 export type SourceRole = (typeof SOURCE_ROLES)[number];
+export const SOURCE_ROLE_LABEL: Record<SourceRole, (typeof SOURCE_LABELS)[number]> = { official: '官方', media: '媒体报道', ad: '官方广告', user: '用户自述', promo: '推广帖' };
 
 /**
  * 热度分 0–6：粉丝量级（0–3）+ 互动量级（0–3），全部按数量级分档，不受单个极端值影响。
@@ -31,21 +39,22 @@ export const HOT_MIN_REACH = 3;
  * 情报价值分：决定各板块的排序，以及低于阈值的不进首页与简报（内容流里仍能查到）。
  * impact 是模型按锚点给的，其余都是代码算的硬指标，避免「模型觉得重要」一票定音。
  */
-export function valueScore(x: { useful: boolean; impact: number; reach: number; people?: number; source_role?: string; module?: string; own?: boolean }): number {
+export function valueScore(x: { useful: boolean; impact: number; reach: number; people?: number; source_role?: string; module?: string; wizstar?: boolean }): number {
   if (!x.useful || x.source_role === 'promo') return 0;
-  const role = x.source_role === 'official' ? 2 : x.source_role === 'media' ? 1 : 0;
+  const role = x.source_role === 'official' ? 2 : x.source_role === 'media' || x.source_role === 'ad' ? 1 : 0;
   const people = Math.min(3, Math.max(0, (x.people ?? 1) - 1));
-  const ours = x.module && x.module !== '其他' ? 1 : 0; // 落在我们也有的产品模块上，对 MeDo 更有参考价值
-  // 赛道不加权：各条赛道在首页有各自的名额（TRACK_SLOTS），用不着靠分数互相挤。只有谈到我们自己的加分
-  return Math.min(10, x.impact) + x.reach + role + people + ours + (x.own ? 2 : 0);
+  const ours = x.module && x.module !== '其他' ? 1 : 0; // 落在 Wizstar 的某个能力域上，能直接拿去对照能力基线
+  // 赛道不加权：各条赛道在首页有各自的名额（TRACK_SLOTS），用不着靠分数互相挤。只有谈到 Wizstar 自家的加分
+  return Math.min(10, x.impact) + x.reach + role + people + ours + (x.wizstar ? 2 : 0);
 }
 /** 低于此分的不进首页与简报。单人无传播的用户帖（impact 2 + reach 0）刚好在线下。 */
 export const VALUE_MIN = 4;
 
 export const SENTIMENTS = ['positive', 'negative', 'neutral', 'mixed'] as const;
-export const MODULES = ['生成质量', '部署与域名', '数据库与后端', '集成与接口', '计费与额度', '编辑与协作', '移动端', '模型与能力', '设计与界面', '其他'] as const;
+/** 模块就是能力基线的能力域：打标落到能力域上，卡片和建议的能力对照直接按它找能力。 */
+export const MODULES = CAPABILITY_DOMAINS;
 export const TOPIC_STATUS = ['待评估', '已确认', '已排期', '已上线', '不做'] as const;
-export const LABEL_OVERRIDE_FIELDS = ['relevant', 'useful', 'brand', 'sentiment', 'signal_type', 'module', 'topic', 'source_role'] as const;
+export const LABEL_OVERRIDE_FIELDS = ['relevant', 'useful', 'brand', 'sentiment', 'signal_type', 'module', 'topic', 'source_role', 'track'] as const;
 /**
  * ugc_ 开头的三类属于营销爆款数据集：主题搜索（params.platform + query）、对标账号（platform + handle）、竞品广告（network + page_id / domain）。
  * opp_search 属于机会帖数据集：一个 Reddit 版块（params.subreddit）× 几个搜索短语（queries，| 分隔），版规口径写在 reply_policy。
@@ -79,7 +88,7 @@ export const TASK_DATASET: Record<TaskKind, DatasetId | ''> = {
 };
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
-  enrich: 'enrich_v5', cluster: 'cluster_v4', consolidate: 'consolidate_v3', merge_check: 'merge_check_v1', digest: 'digest_v6', weekly: 'weekly_v2', review: 'review_v9', audit: 'audit_v1',
+  enrich: 'enrich_v6', cluster: 'cluster_v5', consolidate: 'consolidate_v4', merge_check: 'merge_check_v2', digest: 'digest_v6', weekly: 'weekly_v2', review: 'review_v9', audit: 'audit_v1',
   ugc_label: 'ugc_label_v3', opp_judge: 'opp_judge_v2',
   lead_judge: 'lead_judge_v1', cards: 'cards_v1', suggest: 'suggest_v1', capability_diff: 'capability_diff_v1',
 };
@@ -90,7 +99,7 @@ export const FEEDBACK_KINDS = ['信息源', '领域方向', '产品', '其他'] 
 export type FeedbackKind = (typeof FEEDBACK_KINDS)[number];
 export const FEEDBACK_STATUS = ['pending', 'adopted', 'dismissed'] as const;
 /** 首页全景表的列：哪些信号值得按产品横向比 */
-export const LANDSCAPE_SIGNALS = ['需求', '卡点', '产品动作', '可学做法'] as const;
+export const LANDSCAPE_SIGNALS = ['产品动作', '用户卡点', '用户正反馈', '推广叙事'] as const;
 
 export const PLATFORM_LABEL: Record<string, string> = {
   x: 'X', reddit: 'Reddit', reddit_comment: 'Reddit 评论', hn: 'Hacker News', producthunt: 'Product Hunt', changelog: '更新日志', feed: '博客 / 订阅源',
@@ -110,29 +119,35 @@ export const AUTO_ADD_PAID_TYPES: readonly SourceType[] = ['x_account', 'reddit_
 
 // ---------- 策略（白盒配置） ----------
 /**
- * 赛道。MeDo 做的是应用生成，正在并入通用 Agent 产品，所以要看的是整个 Agent 产品领域；
- * 一个产品只归一条赛道，按它的主要形态定，同一家公司的不同产品分开归（Manus 是通用 Agent，Manus Cue 是 Personal Agent）。
+ * 赛道（PRD「赛道与目标用户」），资源向前四条倾斜。赛道只决定关注场景，不决定用户类型。
+ * 一个产品、一条线索都可以涉及多条赛道：记主赛道（track）和全部赛道（tracks，主赛道在第一个）。
  */
-export const TRACKS = ['app_builder', 'general_agent', 'coding_agent', 'personal_agent', 'infra'] as const;
+export const TRACKS = ['live_avatar', 'realtime_avatar', 'avatar_video', 'video_gen', 'other_virtual'] as const;
 export type Track = (typeof TRACKS)[number];
-export const TRACK_LABEL: Record<Track, string> = { app_builder: '应用生成', general_agent: '通用 Agent', coding_agent: 'Coding Agent', personal_agent: 'Personal Agent', infra: 'Agent 底层' };
+export const isTrack = (v: unknown): v is Track => (TRACKS as readonly unknown[]).includes(v);
+export const TRACK_LABEL: Record<Track, string> = { live_avatar: '数字人直播', realtime_avatar: '数字人实时互动', avatar_video: '数字人视频', video_gen: '视频生成', other_virtual: '其他虚拟人场景' };
 export const TRACK_HINT: Record<Track, string> = {
-  app_builder: '一句话或对话生成应用、网站、小程序；含无代码建站',
-  general_agent: '按任务工作：给一个任务，自己规划、调工具、交付结果，做完即止',
-  coding_agent: '面向开发者的编码 Agent、IDE、CLI',
-  personal_agent: '常驻型：长期在线、有记忆、有自己的云端电脑和连接的应用，主动干活，关键动作先问人',
-  infra: '模型发布、MCP 与 Skill 等协议、Agent 框架、记忆、computer use、沙箱',
+  live_avatar: '面向群体观众长时间持续开播，含带弹幕或评论实时回复',
+  realtime_avatar: '一对一实时对话，或嵌入网页、移动端、线下终端（Kiosk）的实时交互',
+  avatar_video: '用可复用、长相一致的 AI 形象做预渲染成片（画面偶然带到人物不算）',
+  video_gen: '通用 AI 视频模型与创作工具；主打角色一致性的工具同时挂数字人视频',
+  other_virtual: '客服、门店大屏、游戏 NPC、虚拟艺人、教育、线下活动等相邻方向',
 };
+/** 判不出赛道时的归处：其他虚拟人场景本来就是「尚未明确的新场景」，不占主要资源。 */
+export const DEFAULT_TRACK: Track = 'other_virtual';
 /**
- * 一条内容归哪条赛道：谈的是名单里的产品就跟产品走（代码定，不听模型的）；否则用模型判的；
- * 都没有的是改版前的旧标签，当时只看应用生成这一块，名单外的归应用生成。
+ * 一条内容归哪条赛道：谈的是名单里的产品时，模型判的赛道落在该产品的赛道里就用它（HeyGen 的实时 API 归实时互动），
+ * 否则用产品的主赛道（代码定，不听模型的）；名单外的用模型判的；都没有的归 DEFAULT_TRACK。
+ * byName：产品 slug → 全部赛道，主赛道在第一个。
  */
-export function trackOf(brand: string, labelTrack: string | undefined, byName: Map<string, Track>): Track {
-  return byName.get(brand) ?? ((TRACKS as readonly string[]).includes(labelTrack ?? '') ? (labelTrack as Track) : 'app_builder');
+export function trackOf(brand: string, labelTrack: string | undefined, byName: Map<string, readonly Track[]>): Track {
+  const own = byName.get(brand);
+  if (own?.length) return isTrack(labelTrack) && own.includes(labelTrack) ? labelTrack : own[0];
+  return isTrack(labelTrack) ? labelTrack : DEFAULT_TRACK;
 }
 /**
  * 首页每个板块给每条赛道的名额：先保底（有内容的赛道至少露出 min 条），再按价值补齐，单条赛道不超过 max。
- * 讨论量最大的赛道（编码工具）因此占不满版面，量小的新赛道（Personal Agent）也不会被挤没。
+ * 讨论量最大的赛道（视频生成）因此占不满版面，量小的赛道（数字人实时互动）也不会被挤没。
  */
 export const TRACK_SLOTS = { topics: { min: 1, max: 4 }, events: { min: 3, max: 4 }, learnables: { min: 1, max: 3 } } as const;
 
@@ -140,17 +155,25 @@ export const TRACK_SLOTS = { topics: { min: 1, max: 4 }, events: { min: 3, max: 
  * 首页先放确定性高的内容（官方发布、媒体报道、新产品），用户反馈放后面并设门槛：
  * 官方与报道排在用户转述前面；用户反馈的话题要有这么多人在说才上首页，每类最多放这么多条。
  */
-export const sourceTier = (role?: string): number => (role === 'official' || role === 'media' ? 1 : 0);
+export const sourceTier = (role?: string): number => (role === 'official' || role === 'media' || role === 'ad' ? 1 : 0);
 export const HOME_TOPIC_MIN_PEOPLE = 2;
 export const HOME_TOPICS = 5;
 /** 要点卡里用户反馈最多占 1 条，且话题要有这么多不同的人在说（今日 / 近 7 天）。 */
-export const FEEDBACK_SIGNALS: readonly string[] = ['需求', '卡点', '口碑'];
+export const FEEDBACK_SIGNALS: readonly string[] = ['需求求助', '用户卡点', '用户正反馈'];
 export const FEEDBACK_HIGHLIGHT_MAX = 1;
 export const FEEDBACK_HIGHLIGHT_MIN_PEOPLE = { daily: 3, weekly: 5 } as const;
 /** 要点卡至少有这么多条：用户反馈被门槛挡掉后不够数时，用排在最前面的动态补。 */
 export const HIGHLIGHTS_MIN = 3;
 
-export type Product = { name: string; label: string; is_own: boolean; enabled: boolean; track: Track; aliases: string[]; website: string; note: string };
+/** 竞品档位：固定竞品（KU 定的名单）、扩展监控（名单外已上线较久的）、新兴竞品（观察席转入的）。 */
+export const PRODUCT_TIERS = ['fixed', 'extended', 'newcomer'] as const;
+export type ProductTier = (typeof PRODUCT_TIERS)[number];
+export const PRODUCT_TIER_LABEL: Record<ProductTier, string> = { fixed: '固定竞品', extended: '扩展监控', newcomer: '新兴竞品' };
+/**
+ * 产品名单里的一条。is_own 是 Wizstar 自家（有且只有一条）；track 是主赛道，tracks 是全部赛道且第一个就是 track；
+ * note 写关注重点。
+ */
+export type Product = { name: string; label: string; is_own: boolean; enabled: boolean; tier: ProductTier; track: Track; tracks: Track[]; aliases: string[]; website: string; note: string };
 export type Source = {
   id: string; type: SourceType; name: string; enabled: boolean;
   /** 属于哪个数据集：决定由哪条流水线采集、内容进哪张表、花哪份预算。早于数据集的策略快照里没有，读取时按产品情报补上 */
@@ -399,22 +422,23 @@ export type Brief = {
   counts: { total: number; relevant: number; useful: number; cost_usd: number; sources: number; signals?: Record<string, number> };
   /** 产品 × 信号：本期有用内容按产品分行，每行按 LANDSCAPE_SIGNALS 计数 */
   landscape?: { product: string; total: number; cells: Record<string, number> }[];
-  /** 本期「卡点」按产品模块分布 */
+  /** 本期「用户卡点」按能力域分布 */
   modules?: Record<string, number>;
   /** track 是 v5 加的赛道，旧报告没有 */
   topics: { topic_id: string; kind: string; title: string; count: number; /** 本期提到的不同作者数；旧报告没有 */ people?: number; delta: number; products: string[]; why: string; is_new?: boolean; track?: Track }[];
   /** source_role / value 是 v4 加的：前者决定转述口吻，后者是排序用的价值分；旧报告没有 */
   events: { title: string; product: string; dt: string; url: string; summary: string; source_role?: string; value?: number; track?: Track; signal?: string }[];
   learnables: { title: string; why: string; url: string; source_role?: string; value?: number; track?: Track }[];
-  /** 名单外新冒出来的产品：本期被判为「产品动作」、主角不在产品名单里的内容，按产品名去重。v5 新增 */
+  /** 名单外新冒出来的产品：本期被判为「新品发布」或「产品动作」、主角不在产品名单里的内容，按产品名去重。v5 新增 */
   newcomers?: { name: string; title: string; summary: string; url: string; dt: string; track: Track; sources: number }[];
-  medo: { summary: string; url: string; sentiment: string }[];
+  /** 外部提及 Wizstar：单独成区，不占要点名额 */
+  wizstar: { summary: string; url: string; sentiment: string }[];
 };
 /** 报告里存的 stats 是 Brief 形状（有 topics 与 counts）才用；旧格式或坏 JSON 返回 null，调用方退回实时统计。 */
 export function parseBriefStats(raw: string | undefined): Brief | null {
   try {
     const v = JSON.parse(raw || '{}') as Partial<Brief>;
-    return Array.isArray(v.topics) && v.counts && typeof v.counts === 'object' ? { headline: '', events: [], learnables: [], medo: [], ...v } as Brief : null;
+    return Array.isArray(v.topics) && v.counts && typeof v.counts === 'object' ? { headline: '', events: [], learnables: [], wizstar: [], ...v } as Brief : null;
   } catch { return null; }
 }
 /**
@@ -424,8 +448,8 @@ export function parseBriefStats(raw: string | undefined): Brief | null {
 export function autoHighlights(b: Pick<Brief, 'events' | 'learnables' | 'newcomers'>): Highlight[] {
   const out: Highlight[] = b.events.slice(0, 3).map((e) => ({ text: e.title, signal: e.signal || '产品动作', url: e.url }));
   const n = b.newcomers?.[0];
-  if (n && !out.some((h) => h.url === n.url)) { out.push({ text: `新产品 ${n.name}：${n.title}`, signal: '产品动作', url: n.url }); }   // 新产品最好的那条可能已经在前三条动态里
-  if (b.learnables[0]) { out.push({ text: `值得学：${b.learnables[0].title}`, signal: '可学做法', url: b.learnables[0].url }); }
+  if (n && !out.some((h) => h.url === n.url)) { out.push({ text: `新产品 ${n.name}：${n.title}`, signal: '新品发布', url: n.url }); }   // 新产品最好的那条可能已经在前三条动态里
+  if (b.learnables[0]) { out.push({ text: `值得借鉴：${b.learnables[0].title}`, signal: '用户正反馈', url: b.learnables[0].url }); }
   return out.slice(0, 5);
 }
 /** 质检结果：热点里「只读标题会误解原文」的疑似条目，管理员可以一键采纳改写。 */

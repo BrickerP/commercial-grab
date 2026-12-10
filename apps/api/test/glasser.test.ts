@@ -245,7 +245,7 @@ describe('采集（库）', () => {
     const x = mod.get(XService);
     const src = await byName('X · Lovable 提及');
     await store.recordUsage({ provider: 'glasser', source: 'x_search', brand: 'lovable', records: 0, newRecords: 0, runId: 'fill-day', costUsd: Number(DEFAULT_BUDGET.glasser_daily_usd) + 0.1, sourceId: src.id, dataset: 'product_intel' });
-    const own = (await strategy.sources('product_intel')).find((s) => s.type === 'x_search' && s.product === 'medo')!;
+    const own = { ...(await strategy.sources('product_intel')).find((s) => s.type === 'x_search' && s.id !== src.id)!, product: (await strategy.ownProduct())!.name };
     const r3 = await x.runSources([src, own], new FakeGlasser(() => anyapi({ items: [] }))) as any;
     expect(r3.sources[src.id]).toBe('skipped: daily budget');
     expect(r3.sources[own.id]).toMatchObject({ got: 0 });

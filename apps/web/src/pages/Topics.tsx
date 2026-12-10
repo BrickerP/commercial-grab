@@ -36,7 +36,7 @@ export function TopicRow({ t }: { t: Topic }) {
 export function Topics({ blockers = false }: { blockers?: boolean }) {
   const { user } = useAuth();
   const [sp, setSp] = useSearchParams();
-  const kind = blockers ? '卡点' : sp.get('kind') || '需求';
+  const kind = blockers ? '用户卡点' : sp.get('kind') || '需求求助';
   // 默认收起只有 1 条的长尾话题：它们多半还没被归并，看了也判断不了热度
   const tail = sp.get('tail') === '1';
   const f = { status: sp.get('status') || '', product: sp.get('product') || '', q: sp.get('q') || '', order: sp.get('order') || 'hot' };
@@ -50,8 +50,8 @@ export function Topics({ blockers = false }: { blockers?: boolean }) {
   const hidden = q.data?.hidden ?? 0;
   const intro = blockers ? '用户在哪一步卡住、报什么错。同一类问题归成一条，直接当文档、FAQ 或排期的选题。' : '同一个意思的话归成一个话题：多少人在说、趋势往哪走、来自哪些产品的用户。';
   return (
-    <Page eyebrow={blockers ? '用户在哪里卡住' : '用户想要什么'} title={blockers ? '卡点' : '需求与话题'} intro={intro}>
-      {!blockers && <div className="mb-4"><Tabs label="话题类型" value={kind} onChange={(v) => set('kind', v)} items={TOPIC_KINDS.filter((k) => k !== '卡点').map((k) => ({ value: k, label: k }))} /></div>}
+    <Page eyebrow={blockers ? '用户在哪里卡住' : '用户想要什么'} title={blockers ? '用户卡点' : '需求与话题'} intro={intro}>
+      {!blockers && <div className="mb-4"><Tabs label="话题类型" value={kind} onChange={(v) => set('kind', v)} items={TOPIC_KINDS.filter((k) => k !== '用户卡点').map((k) => ({ value: k, label: k }))} /></div>}
       <form className="mb-4 flex flex-wrap items-center gap-2" role="search" onSubmit={(e) => e.preventDefault()}>
         <input className="input w-full sm:w-64" type="search" placeholder="搜话题，回车搜索" aria-label="搜索话题" defaultValue={f.q} key={f.q} onKeyDown={(e) => { if (e.key === 'Enter') set('q', (e.target as HTMLInputElement).value.trim()); }} />
         <Select label="状态" value={f.status} onChange={(v) => set('status', v)} options={[{ value: '', label: '全部状态' }, ...TOPIC_STATUS.map((s) => ({ value: s, label: s }))]} />

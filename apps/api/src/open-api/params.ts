@@ -3,7 +3,7 @@ import { API_PAGE_MAX, SIGNAL_TYPES, TRACKS } from '@medo-radar/shared';
 import { ApiProblem } from './problem';
 
 export type Q = Record<string, string | string[] | undefined>;
-export const ROLES = ['user', 'official', 'media', 'promo'] as const;
+export const ROLES = ['user', 'official', 'media', 'ad', 'promo'] as const;
 
 const one = (q: Q, k: string): string | undefined => { const v = q[k]; const s = Array.isArray(v) ? v[v.length - 1] : v; return s === undefined || s === '' ? undefined : String(s); };
 

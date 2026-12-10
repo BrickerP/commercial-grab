@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom';
 import { HighlightRow } from '../components/Highlights';
 import { Markdown } from '../components/Markdown';
 import { Distribution, Empty, ErrorBox, Loading, MoreLink, NewBadge, Page, Section, SignalDot, Tabs } from '../components/ui';
+import { SOURCE_ROLE_LABEL, type SourceRole } from '@medo-radar/shared';
 import { api, autoHighlights, HOME_TOPICS, HOME_TOPIC_MIN_PEOPLE, parseBriefStats, LANDSCAPE_SIGNALS, SIGNAL_VAR, TRACKS, TRACK_HINT, TRACK_LABEL, type Brief as BriefT, type BriefView, type Track } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDateTime, fmtUsd, spaced } from '../lib/format';
@@ -12,7 +13,7 @@ import { useProductLabel, useProductTrack } from '../lib/products';
 
 type Period = BriefView['period'];
 const RANGE_KEY = 'radar-brief-range';
-const SHORT: Record<string, string> = { 产品动作: '动作', 可学做法: '做法' };
+const SHORT: Record<string, string> = { 产品动作: '动作', 用户卡点: '卡点', 用户正反馈: '好评', 推广叙事: '叙事' };
 const WEEKDAY = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const md = (day: string) => `${Number(day.slice(5, 7))} 月 ${Number(day.slice(8, 10))} 日`;
 const weekday = (day: string) => WEEKDAY[new Date(day + 'T00:00:00Z').getUTCDay()];
@@ -20,7 +21,7 @@ const weekday = (day: string) => WEEKDAY[new Date(day + 'T00:00:00Z').getUTCDay(
 const streamHref = (p: Period, extra: Record<string, string>) => `/stream?${new URLSearchParams({ start: p.start, end: p.end, ...extra }).toString()}`;
 
 /** 简报页的用户反馈：只放多人在说的话题，每类前几条。单人单条的在话题页里看。 */
-const homeTopics = (topics: BriefT['topics'], kind: '需求' | '卡点', track: Track | '') =>
+const homeTopics = (topics: BriefT['topics'], kind: '需求求助' | '用户卡点', track: Track | '') =>
   topics.filter((t) => t.kind === kind && (t.people ?? 0) >= HOME_TOPIC_MIN_PEOPLE && (!track || t.track === track)).slice(0, HOME_TOPICS);
 
 function Hero({ b, d, fromReport, type }: { b: BriefT; d: BriefView; fromReport: boolean; type: 'daily' | 'weekly' }) {
@@ -108,7 +109,7 @@ function Landscape({ b, period, track }: { b: BriefT; period: Period; track: Tra
               {rows.map((r) => (
                 <tr key={r.product}>
                   <th scope="row" className="pr-2 text-left font-medium">
-                    <Link to={streamHref(period, { product: r.product })} className="flex items-baseline gap-2 truncate hover:underline"><span className={`truncate ${r.product === 'medo' ? 'text-accent' : ''}`}>{label(r.product)}</span><span className="hidden text-xs font-normal tabular-nums text-fg-quaternary sm:inline">{r.total}</span></Link>
+                    <Link to={streamHref(period, { product: r.product })} className="flex items-baseline gap-2 truncate hover:underline"><span className={`truncate ${r.product === 'wizstar' ? 'text-accent' : ''}`}>{label(r.product)}</span><span className="hidden text-xs font-normal tabular-nums text-fg-quaternary sm:inline">{r.total}</span></Link>
                   </th>
                   {LANDSCAPE_SIGNALS.map((s) => {
                     const v = r.cells[s] ?? 0;
@@ -127,8 +128,8 @@ function Landscape({ b, period, track }: { b: BriefT; period: Period; track: Tra
           </table>
         </div>
         <div>
-          <h3 className="mb-2 text-sm font-medium text-fg-secondary">卡点集中在哪</h3>
-          {Object.keys(modules).length ? <Distribution data={modules} colorOf={() => 'bg-signal-blocker'} hrefOf={(k) => streamHref(period, { signal: '卡点', module: k })} /> : <p className="text-sm text-fg-tertiary">这段时间卡点不多，看不出集中在哪。</p>}
+          <h3 className="mb-2 text-sm font-medium text-fg-secondary">用户卡点集中在哪</h3>
+          {Object.keys(modules).length ? <Distribution data={modules} colorOf={() => 'bg-signal-blocker'} hrefOf={(k) => streamHref(period, { signal: '用户卡点', module: k })} /> : <p className="text-sm text-fg-tertiary">这段时间卡点不多，看不出集中在哪。</p>}
         </div>
       </div>
     </details>
@@ -137,9 +138,9 @@ function Landscape({ b, period, track }: { b: BriefT; period: Period; track: Tra
 
 /** 这句话是谁说的。官方与用户说法要让读者一眼分得开，否则一个人的做法会被读成产品的官方能力。 */
 function RoleTag({ role }: { role?: string }) {
-  const text = role === 'official' ? '官方' : role === 'media' ? '报道' : role === 'user' ? '用户说法' : '';
+  const text = role ? SOURCE_ROLE_LABEL[role as SourceRole] : '';
   if (!text) return null;
-  return <span className={`ml-2 inline-block shrink-0 rounded px-1.5 py-0.5 align-middle text-[11px] font-normal ${role === 'official' ? 'bg-accent/10 text-accent' : 'bg-surface-l1 text-fg-tertiary'}`}>{text}</span>;
+  return <span className={`ml-2 inline-block shrink-0 rounded px-1.5 py-0.5 align-middle text-[11px] font-normal ${role === 'official' || role === 'ad' ? 'bg-accent/10 text-accent' : 'bg-surface-l1 text-fg-tertiary'}`}>{text}</span>;
 }
 
 /** 赛道标签：只在「全部赛道」视图里出现，筛到单条赛道后就不用重复标了。 */
@@ -150,7 +151,7 @@ function TrackTag({ track }: { track?: Track }) {
 
 /** 赛道筛选条：数字是本期这条赛道在简报页露出的条数。选中后下面所有板块只看这条赛道。 */
 function TrackBar({ b, value, onChange }: { b: BriefT; value: Track | ''; onChange: (t: Track | '') => void }) {
-  const count = (t: Track) => [...b.events, ...b.learnables, ...(b.newcomers ?? [])].filter((x) => x.track === t).length + homeTopics(b.topics, '需求', t).length + homeTopics(b.topics, '卡点', t).length;
+  const count = (t: Track) => [...b.events, ...b.learnables, ...(b.newcomers ?? [])].filter((x) => x.track === t).length + homeTopics(b.topics, '需求求助', t).length + homeTopics(b.topics, '用户卡点', t).length;
   const items: { value: Track | ''; label: string; n?: number; hint?: string }[] = [{ value: '', label: '全部赛道' }, ...TRACKS.map((t) => ({ value: t, label: TRACK_LABEL[t], n: count(t), hint: TRACK_HINT[t] }))];
   return (
     <div role="group" aria-label="按赛道筛选" className="mt-5 flex flex-wrap gap-2">
@@ -167,7 +168,7 @@ function TrackBar({ b, value, onChange }: { b: BriefT; value: Track | ''; onChan
 /** 产品名也是一个标签，和 RoleTag 同样的尺寸与圆角；点进去是这个产品的内容流。 */
 function ProductTag({ value, label }: { value: string; label?: string }) {
   if (!value || value === 'other') return null;
-  const own = value === 'medo';
+  const own = value === 'wizstar';
   return (
     <Link to={`/stream?product=${encodeURIComponent(value)}`} onClick={(e) => e.stopPropagation()}
       className={`ml-2 inline-block shrink-0 rounded px-1.5 py-0.5 align-middle text-[11px] font-normal transition-colors ${own ? 'bg-accent/10 text-accent' : 'bg-surface-l1 text-fg-tertiary hover:text-fg-secondary'}`}>
@@ -176,9 +177,9 @@ function ProductTag({ value, label }: { value: string; label?: string }) {
   );
 }
 
-function TopicList({ items, kind, showTrack }: { items: BriefT['topics']; kind: '需求' | '卡点'; showTrack: boolean }) {
+function TopicList({ items, kind, showTrack }: { items: BriefT['topics']; kind: '需求求助' | '用户卡点'; showTrack: boolean }) {
   const label = useProductLabel();
-  if (!items.length) return <Empty text={kind === '需求' ? '这段时间没有多人在提的需求' : '这段时间没有多人反映的卡点'} />;
+  if (!items.length) return <Empty text={kind === '需求求助' ? '这段时间没有多人在提的需求' : '这段时间没有多人反映的卡点'} />;
   return (
     <ol className="-mx-2">
       {items.map((t, i) => (
@@ -222,7 +223,7 @@ function EventRow({ e }: { e: BriefT['events'][number] }) {
  * 每条的写法见 EventRow。旧报告的条目没有赛道，归在最后一段。
  */
 function Events({ items, grouped }: { items: BriefT['events']; grouped: boolean }) {
-  if (!items.length) return <Empty text="这段时间没有产品动作或领域事件" />;
+  if (!items.length) return <Empty text="这段时间没有产品动作、新品发布或平台政策" />;
   if (!grouped) return <ul className="grid gap-x-10 gap-y-4 lg:grid-cols-2">{items.map((e, i) => <EventRow key={i} e={e} />)}</ul>;
   const groups = [...TRACKS.map((t) => ({ key: t as string, title: TRACK_LABEL[t], rows: items.filter((e) => e.track === t) })), { key: 'none', title: '其他', rows: items.filter((e) => !e.track) }].filter((g) => g.rows.length);
   return (
@@ -277,7 +278,7 @@ export function Brief() {
   // 话题也用实时的：赛道是后加的字段，旧报告里的话题没有，用实时统计才能按赛道筛
   const b: BriefT | undefined = d ? (stats ? { ...d.live, ...stats, topics: d.live.topics, events: d.live.events, learnables: d.live.learnables, newcomers: d.live.newcomers, landscape: d.live.landscape ?? stats.landscape, modules: stats.modules ?? d.live.modules, counts: { ...d.live.counts, ...stats.counts, signals: stats.counts.signals ?? d.live.counts.signals } } : d.live) : undefined;
   const inTrack = <T extends { track?: Track }>(xs: T[]) => (track ? xs.filter((x) => x.track === track) : xs);
-  const demands = homeTopics(b?.topics ?? [], '需求', track), blockers = homeTopics(b?.topics ?? [], '卡点', track);
+  const demands = homeTopics(b?.topics ?? [], '需求求助', track), blockers = homeTopics(b?.topics ?? [], '用户卡点', track);
   const events = inTrack(b?.events ?? []), learnables = inTrack(b?.learnables ?? []), newcomers = inTrack(b?.newcomers ?? []);
   const title = d ? (type === 'daily' ? <>{md(d.period.start)}<span className="ml-2 text-fg-tertiary">{weekday(d.period.start)}</span></> : <>{md(d.period.start)} – {md(d.period.end)}</>) : type === 'daily' ? '今日简报' : '近 7 天简报';
   return (
@@ -289,15 +290,15 @@ export function Brief() {
           <Hero b={b} d={d} fromReport={fromReport} type={type} />
           <TrackBar b={b} value={track} onChange={setTrack} />
           {/* 从上到下按确定性排：官方与报道里的动态 → 新产品 → 值得学的做法 → 用户反馈（多人在说的才放）。每块通栏，块内宽屏两列 */}
-          <Section className="mt-5" title={track ? `${TRACK_LABEL[track]}在发生什么` : '各赛道在发生什么'} kicker="产品动作 · 领域事件 · 官方与报道在前" aside={<MoreLink to="/timeline">时间线</MoreLink>}><Events items={events} grouped={!track} /></Section>
+          <Section className="mt-5" title={track ? `${TRACK_LABEL[track]}在发生什么` : '各赛道在发生什么'} kicker="产品动作 · 新品发布 · 平台政策 · 官方与报道在前" aside={<MoreLink to="/timeline">时间线</MoreLink>}><Events items={events} grouped={!track} /></Section>
           <Newcomers items={newcomers} showTrack={!track} />
-          <Section className="mt-5" title="值得学的做法" kicker="别人是怎么做的" aside={<MoreLink to={streamHref(d.period, { signal: '可学做法' })}>更多</MoreLink>}>
+          <Section className="mt-5" title="值得借鉴的好评" kicker="用户说了具体好在哪里" aside={<MoreLink to={streamHref(d.period, { signal: '用户正反馈' })}>更多</MoreLink>}>
             {learnables.length ? (
               <ul className="grid gap-3 lg:grid-cols-2">
                 {learnables.map((l, i) => (
                   <li key={i}>
                     <a href={l.url} target="_blank" rel="noopener noreferrer" className="group block h-full rounded-xl border border-border-l1 p-3.5 transition-colors hover:border-border-l3">
-                      <span className="flex items-start gap-2 font-medium leading-snug"><SignalDot value="可学做法" className="mt-1.5" /><span><span className="group-hover:underline">{spaced(l.title)}</span><RoleTag role={l.source_role} />{!track && <TrackTag track={l.track} />}</span></span>
+                      <span className="flex items-start gap-2 font-medium leading-snug"><SignalDot value="用户正反馈" className="mt-1.5" /><span><span className="group-hover:underline">{spaced(l.title)}</span><RoleTag role={l.source_role} />{!track && <TrackTag track={l.track} />}</span></span>
                       {l.why && <span className="mt-1 block pl-4 text-sm text-fg-tertiary line-clamp-2">{l.why}</span>}
                     </a>
                   </li>
@@ -305,26 +306,26 @@ export function Brief() {
               </ul>
             ) : <Empty text="这段时间没有值得学的做法" />}
           </Section>
-          <Section className="mt-5" title="用户在说什么" kicker={`需求与卡点 · 只放 ${HOME_TOPIC_MIN_PEOPLE} 人以上在说的`}>
+          <Section className="mt-5" title="用户在说什么" kicker={`需求求助与用户卡点 · 只放 ${HOME_TOPIC_MIN_PEOPLE} 人以上在说的`}>
             <div className="grid gap-x-10 gap-y-6 lg:grid-cols-2">
               <div className="min-w-0">
                 <div className="mb-1 flex items-center justify-between gap-3"><h3 className="text-sm font-semibold text-fg-secondary">想要什么</h3><MoreLink to="/topics">全部需求</MoreLink></div>
-                <TopicList items={demands} kind="需求" showTrack={!track} />
+                <TopicList items={demands} kind="需求求助" showTrack={!track} />
               </div>
               <div className="min-w-0">
                 <div className="mb-1 flex items-center justify-between gap-3"><h3 className="text-sm font-semibold text-fg-secondary">在哪里卡住</h3><MoreLink to="/blockers">全部卡点</MoreLink></div>
-                <TopicList items={blockers} kind="卡点" showTrack={!track} />
+                <TopicList items={blockers} kind="用户卡点" showTrack={!track} />
               </div>
             </div>
           </Section>
-          <section aria-labelledby="medo-title" className="rise mt-5 rounded-2xl border border-accent/25 bg-accent/5 p-5 sm:p-6">
+          <section aria-labelledby="wizstar-title" className="rise mt-5 rounded-2xl border border-accent/25 bg-accent/5 p-5 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 id="medo-title" className="flex items-center gap-2 font-semibold"><span className="h-2 w-2 rounded-full bg-accent" aria-hidden="true" />有人提到 MeDo 吗</h2>
-              <MoreLink to="/stream?product=medo&mode=relevant&days=30">近 30 天全部提及</MoreLink>
+              <h2 id="wizstar-title" className="flex items-center gap-2 font-semibold"><span className="h-2 w-2 rounded-full bg-accent" aria-hidden="true" />外部提及 Wizstar</h2>
+              <MoreLink to="/stream?product=wizstar&mode=relevant&days=30">近 30 天全部提及</MoreLink>
             </div>
-            {b.medo.length ? (
+            {b.wizstar.length ? (
               <ul className="mt-3 space-y-2">
-                {b.medo.map((m, i) => (
+                {b.wizstar.map((m, i) => (
                   <li key={i} className="flex items-start gap-2 text-sm">
                     <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${m.sentiment === 'negative' ? 'bg-danger' : m.sentiment === 'positive' ? 'bg-success' : 'bg-neutral-300'}`} aria-hidden="true" />
                     <span className="sr-only">{m.sentiment === 'negative' ? '负面' : m.sentiment === 'positive' ? '正面' : '中性'}</span>
@@ -332,7 +333,7 @@ export function Brief() {
                   </li>
                 ))}
               </ul>
-            ) : <p className="mt-2 text-sm text-fg-secondary">这段时间没人提到 {label('medo')}。</p>}
+            ) : <p className="mt-2 text-sm text-fg-secondary">这段时间没有外部提及 {label('wizstar')}。</p>}
           </section>
           <Landscape b={b} period={d.period} track={track} />
         </>

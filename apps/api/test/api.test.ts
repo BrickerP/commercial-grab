@@ -27,15 +27,15 @@ beforeAll(async () => {
   const now = new Date(); now.setUTCDate(now.getUTCDate() - 1); now.setUTCHours(12, 0, 0, 0); // 昨天中午：落在「今日简报」的统计区间里
   const store = app.get(StoreService);
   await store.upsertMentions([
-    mention({ platform: 'x', external_id: '10', brand_hint: 'medo', source_id: 'x_search-001', author: 'alice', text: 'medo.dev shipped custom domains, love it', url: 'https://x.com/a/status/10', published_at: now, metrics: { likes: 12 } }),
-    mention({ platform: 'reddit', external_id: 'r1', brand_hint: 'lovable', source_id: 'reddit_subreddit-023', title: 'Lovable deploy broken', text: 'lovable.dev deploy fails with white screen', community: 'lovable', url: 'https://reddit.com/r/lovable/comments/r1/x/', published_at: now, metrics: { upvotes: 30, comments: 9 } }),
+    mention({ platform: 'x', external_id: '10', brand_hint: 'wizstar', source_id: 'x_search-001', author: 'alice', text: 'wizstar.com shipped Thai voices, love it', url: 'https://x.com/a/status/10', published_at: now, metrics: { likes: 12 } }),
+    mention({ platform: 'reddit', external_id: 'r1', brand_hint: 'heygen', source_id: 'reddit_subreddit-023', title: 'HeyGen deploy broken', text: 'heygen.dev deploy fails with white screen', community: 'heygen', url: 'https://reddit.com/r/heygen/comments/r1/x/', published_at: now, metrics: { upvotes: 30, comments: 9 } }),
     mention({ platform: 'reddit', external_id: 'r2', brand_hint: '', title: 'My cat', text: 'pictures of my cat', community: 'cats', published_at: now }),
   ]);
   await store.upsertLabels([
-    label({ platform: 'x', external_id: '10', relevant: true, useful: false, brand: 'medo', sentiment: 'positive', signal_type: '口碑', impact: 4, module: '部署与域名', summary_zh: '用户夸 MeDo 上线了自定义域名', model: 'm', prompt_version: PROMPT_VERSION }),
-    label({ platform: 'reddit', external_id: 'r1', relevant: true, useful: true, why_useful: '具体故障', brand: 'lovable', products: ['lovable'], sentiment: 'negative', signal_type: '卡点', topic: '部署后页面白屏', impact: 6, module: '部署与域名', summary_zh: 'Lovable 部署后白屏', quote: 'deploy fails with white screen', quote_zh: '部署失败白屏', model: 'm', prompt_version: PROMPT_VERSION }),
+    label({ platform: 'x', external_id: '10', relevant: true, useful: false, brand: 'wizstar', sentiment: 'positive', signal_type: '用户正反馈', impact: 4, module: '平台与站点', summary_zh: '用户夸 Wizstar 上线了泰语配音', model: 'm', prompt_version: PROMPT_VERSION }),
+    label({ platform: 'reddit', external_id: 'r1', relevant: true, useful: true, why_useful: '具体故障', brand: 'heygen', products: ['heygen'], sentiment: 'negative', signal_type: '用户卡点', topic: '部署后页面白屏', impact: 6, module: '平台与站点', summary_zh: 'HeyGen 部署后白屏', quote: 'deploy fails with white screen', quote_zh: '部署失败白屏', model: 'm', prompt_version: PROMPT_VERSION }),
   ]);
-  await store.recordUsage({ provider: 'glasser', source: 'reddit_posts', brand: 'lovable', records: 100, newRecords: 90, runId: 'run', costUsd: 0.15, sourceId: 'reddit_subreddit-023', dataset: 'product_intel' });
+  await store.recordUsage({ provider: 'glasser', source: 'reddit_posts', brand: 'heygen', records: 100, newRecords: 90, runId: 'run', costUsd: 0.15, sourceId: 'reddit_subreddit-023', dataset: 'product_intel' });
 });
 afterAll(async () => { await app.get(ClickHouseService).command(`DROP DATABASE IF EXISTS ${DB}`); await app.close(); });
 const srv = () => app.getHttpServer();
@@ -53,9 +53,9 @@ test('health, overview (service), mentions', async () => {
   const overview = (days: number, brand = '') => app.get(AnalyticsService).overview(rangeOf(days), brand);
   expect((await request(srv()).get('/api/health')).body.status).toBe('ok');
   const ov = await overview(7);
-  expect(ov).toMatchObject({ total: 3, relevant: 2, useful: 1, unlabeled: 1 }); expect(ov.by.brand).toEqual({ medo: 1, lovable: 1 }); expect(ov.by.module).toEqual({ 部署与域名: 2 });
+  expect(ov).toMatchObject({ total: 3, relevant: 2, useful: 1, unlabeled: 1 }); expect(ov.by.brand).toEqual({ wizstar: 1, heygen: 1 }); expect(ov.by.module).toEqual({ 平台与站点: 2 });
   expect(ov.daily[0]).toMatchObject({ total: 2, useful: 1 });
-  expect((await overview(7, 'lovable')).relevant).toBe(1);
+  expect((await overview(7, 'heygen')).relevant).toBe(1);
   expect((await request(srv()).get('/api/overview')).status).not.toBe(200); // 公开概览接口已下线
   const items = (await request(srv()).get('/api/mentions?days=7&useful_only=1')).body.items;
   expect(items).toHaveLength(1); expect(items[0]).toMatchObject({ external_id: 'r1', topic: '部署后页面白屏', quote_zh: '部署失败白屏', source_id: 'reddit_subreddit-023', topic_id: '' });
@@ -75,8 +75,8 @@ test('admin session and override merge', async () => {
   expect(await request(srv()).get('/api/admin/me')).toMatchObject({ status: 200, body: { user: '' } }); // 访客不报 401
   expect((await request(srv()).post('/api/admin/overrides').set('Cookie', cookie).send(body)).body.ok).toBe(true);
   expect((await request(srv()).post('/api/admin/overrides').set('Cookie', cookie).send({ ...body, field: 'bogus' })).status).toBe(400);
-  const m = (await request(srv()).get('/api/mentions?days=7&brand=medo')).body.items[0];
-  expect(m.sentiment).toBe('negative'); expect(m.signal_type).toBe('口碑');
+  const m = (await request(srv()).get('/api/mentions?days=7&brand=wizstar')).body.items[0];
+  expect(m.sentiment).toBe('negative'); expect(m.signal_type).toBe('用户正反馈');
   await request(srv()).post('/api/admin/overrides').set('Cookie', cookie).send({ platform: 'x', external_id: '10', field: 'useful', value: '1' });
   expect((await app.get(AnalyticsService).overview(rangeOf(7))).useful).toBe(2);
 });
@@ -102,13 +102,13 @@ test('visitors never see money: strategy, brief, tasks and usage are gated', asy
   for (const path of ['/api/admin/usage', '/api/admin/tasks', '/api/admin/tasks/x', '/api/admin/proposals', '/api/admin/feedback']) expect((await request(srv()).get(path)).status).toBe(401);
   for (const path of ['/api/usage', '/api/tasks', '/api/proposals']) expect((await request(srv()).get(path)).status).not.toBe(200);
   const meta = (await request(srv()).get('/api/meta')).body;
-  expect(meta.products.find((p: any) => p.name === 'medo')).toMatchObject({ label: 'MeDo', is_own: true }); expect(meta.budget).toBeUndefined();
+  expect(meta.products.find((p: any) => p.name === 'wizstar')).toMatchObject({ label: 'Wizstar', is_own: true, tier: 'fixed', track: 'live_avatar' }); expect(meta.budget).toBeUndefined();
 });
 
 test('strategy read, put, rollback, source stats', async () => {
   const s = (await request(srv()).get('/api/strategy').set('Cookie', cookie)).body;
-  expect(s.products.map((p: any) => p.name)).toEqual(expect.arrayContaining(['medo', 'lovable', 'cursor']));
-  expect(s.prompts.map((p: any) => p.name)).toEqual(['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'weekly', 'review', 'audit', 'ugc_label', 'opp_judge']); expect(s.prompts[0].customized).toBe(false);
+  expect(s.products.map((p: any) => p.name)).toEqual(expect.arrayContaining(['wizstar', 'heygen', 'kling']));
+  expect(s.prompts.map((p: any) => p.name)).toEqual(['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'weekly', 'review', 'audit', 'ugc_label', 'opp_judge', 'lead_judge', 'cards', 'suggest', 'capability_diff']); expect(s.prompts[0].customized).toBe(false);
   expect(s.versions.map((v: any) => v.version)).toEqual([1]);
   expect(s.source_stats['reddit_subreddit-023']).toMatchObject({ records: 100, new_records: 90, labeled: 1, relevant: 1, useful: 1 });
   expect((await request(srv()).put('/api/admin/strategy').send({ key: 'budget', value: {} })).status).toBe(401);
@@ -169,8 +169,8 @@ test('topics: cluster via task, list, detail, update, merge', async () => {
   expect(done.output).toMatchObject({ pending: 1, assigned: 1, created: 1 });
   const tasks = (await request(srv()).get('/api/admin/tasks').set('Cookie', cookie)).body.items;
   expect(tasks[0]).toMatchObject({ kind: 'cluster', status: 'done', trigger: 'manual:u', run_id: run.body.run_id }); expect(tasks[0].tokens_in).toBe(100);
-  const list = (await request(srv()).get('/api/topics?kind=卡点')).body;
-  expect(list.items).toHaveLength(1); expect(list.items[0]).toMatchObject({ title: '部署后页面白屏', mention_count: 1, products: ['lovable'], platforms: ['reddit'] });
+  const list = (await request(srv()).get('/api/topics?kind=用户卡点')).body;
+  expect(list.items).toHaveLength(1); expect(list.items[0]).toMatchObject({ title: '部署后页面白屏', mention_count: 1, products: ['heygen'], platforms: ['reddit'] });
   const tid = list.items[0].topic_id;
   const det = (await request(srv()).get(`/api/topics/${tid}`)).body;
   expect(det.topic.topic_id).toBe(tid); expect(det.mentions[0]).toMatchObject({ external_id: 'r1', topic_id: tid });
@@ -178,36 +178,36 @@ test('topics: cluster via task, list, detail, update, merge', async () => {
   expect((await request(srv()).post('/api/admin/topics').set('Cookie', cookie).send({ topic_id: tid, status: '已排期', status_reason: '下个版本' })).body.topic).toMatchObject({ status: '已排期' });
   expect((await request(srv()).get('/api/topics?status=已排期')).body.items).toHaveLength(1);
   // 合并：先造第二个话题
-  await app.get(ClickHouseService).insert('topics', [{ topic_id: 'tmp2', kind: '卡点', title: '白屏', title_override: '', description: '', status: '待评估', status_reason: '', merged_into: '', mention_count: 1, author_count: 0, products: [], platforms: [], first_seen: new Date(), last_seen: new Date(), sample_ids: [], daily: '[]', new_7d: 0, prev_7d: 0, updated_by: 't', updated_at: new Date() }]);
-  expect((await request(srv()).get('/api/topics?kind=卡点')).body.items).toHaveLength(2);
+  await app.get(ClickHouseService).insert('topics', [{ topic_id: 'tmp2', kind: '用户卡点', title: '白屏', title_override: '', description: '', status: '待评估', status_reason: '', merged_into: '', mention_count: 1, author_count: 0, products: [], platforms: [], first_seen: new Date(), last_seen: new Date(), sample_ids: [], daily: '[]', new_7d: 0, prev_7d: 0, updated_by: 't', updated_at: new Date() }]);
+  expect((await request(srv()).get('/api/topics?kind=用户卡点')).body.items).toHaveLength(2);
   const merged = (await request(srv()).post('/api/admin/topics').set('Cookie', cookie).send({ topic_id: tid, merge_into: 'tmp2' })).body.topic;
   expect(merged.topic_id).toBe('tmp2'); expect(merged.mention_count).toBe(1);
-  expect((await request(srv()).get('/api/topics?kind=卡点')).body.items.map((t: any) => t.topic_id)).toEqual(['tmp2']);
+  expect((await request(srv()).get('/api/topics?kind=用户卡点')).body.items.map((t: any) => t.topic_id)).toEqual(['tmp2']);
   expect((await request(srv()).get('/api/mentions?days=7&topic_id=tmp2')).body.items).toHaveLength(1);
   // 被人工合并掉的话题不能被归并「复活」：模型再新建同名话题时，提及要落到合并目标，旧话题保持 merged
   const store = app.get(StoreService);
   const when = new Date(); when.setUTCHours(when.getUTCHours() - 1);
-  await store.upsertMentions([mention({ platform: 'reddit', external_id: 'r3', brand_hint: 'lovable', source_id: 'reddit_subreddit-023', title: 'white screen again', text: 'lovable deploy white screen again', community: 'lovable', url: 'https://reddit.com/r/lovable/comments/r3/x/', published_at: when })]);
-  await store.upsertLabels([label({ platform: 'reddit', external_id: 'r3', relevant: true, useful: true, brand: 'lovable', signal_type: '卡点', topic: '部署后页面白屏', impact: 5, summary_zh: '又白屏', model: 'm', prompt_version: PROMPT_VERSION })]);
+  await store.upsertMentions([mention({ platform: 'reddit', external_id: 'r3', brand_hint: 'heygen', source_id: 'reddit_subreddit-023', title: 'white screen again', text: 'heygen deploy white screen again', community: 'heygen', url: 'https://reddit.com/r/heygen/comments/r3/x/', published_at: when })]);
+  await store.upsertLabels([label({ platform: 'reddit', external_id: 'r3', relevant: true, useful: true, brand: 'heygen', signal_type: '用户卡点', topic: '部署后页面白屏', impact: 5, summary_zh: '又白屏', model: 'm', prompt_version: PROMPT_VERSION })]);
   const again = await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'cluster' })).body.run_id);
   expect(again.output).toMatchObject({ pending: 1, assigned: 1, created: 0 });
-  expect((await request(srv()).get('/api/topics?kind=卡点')).body.items.map((t: any) => [t.topic_id, t.mention_count])).toEqual([['tmp2', 2]]);
+  expect((await request(srv()).get('/api/topics?kind=用户卡点')).body.items.map((t: any) => [t.topic_id, t.mention_count])).toEqual([['tmp2', 2]]);
   expect((await request(srv()).get(`/api/topics/${tid}`)).body.topic.merged_into).toBe('tmp2');
   // 不能并回一个已经并进自己的话题（会成环）
   expect((await request(srv()).post('/api/admin/topics').set('Cookie', cookie).send({ topic_id: 'tmp2', merge_into: tid })).status).toBe(400);
   // 链式合并：tmp2 再并入 tmp3 后，模型又「新建」旧标题时要一路落到 tmp3
-  await app.get(ClickHouseService).insert('topics', [{ topic_id: 'tmp3', kind: '卡点', title: '部署白屏', title_override: '', description: '', status: '待评估', status_reason: '', merged_into: '', mention_count: 0, author_count: 0, products: [], platforms: [], first_seen: new Date(), last_seen: new Date(), sample_ids: [], daily: '[]', new_7d: 0, prev_7d: 0, updated_by: 't', updated_at: new Date() }]);
+  await app.get(ClickHouseService).insert('topics', [{ topic_id: 'tmp3', kind: '用户卡点', title: '部署白屏', title_override: '', description: '', status: '待评估', status_reason: '', merged_into: '', mention_count: 0, author_count: 0, products: [], platforms: [], first_seen: new Date(), last_seen: new Date(), sample_ids: [], daily: '[]', new_7d: 0, prev_7d: 0, updated_by: 't', updated_at: new Date() }]);
   expect((await request(srv()).post('/api/admin/topics').set('Cookie', cookie).send({ topic_id: 'tmp2', merge_into: 'tmp3' })).body.topic).toMatchObject({ topic_id: 'tmp3', mention_count: 2 });
-  await store.upsertMentions([mention({ platform: 'reddit', external_id: 'r4', brand_hint: 'lovable', source_id: 'reddit_subreddit-023', title: 'still white screen', text: 'lovable deploy white screen still', community: 'lovable', url: 'https://reddit.com/r/lovable/comments/r4/x/', published_at: when })]);
-  await store.upsertLabels([label({ platform: 'reddit', external_id: 'r4', relevant: true, useful: true, brand: 'lovable', signal_type: '卡点', topic: '部署后页面白屏', impact: 5, summary_zh: '还白屏', model: 'm', prompt_version: PROMPT_VERSION })]);
+  await store.upsertMentions([mention({ platform: 'reddit', external_id: 'r4', brand_hint: 'heygen', source_id: 'reddit_subreddit-023', title: 'still white screen', text: 'heygen deploy white screen still', community: 'heygen', url: 'https://reddit.com/r/heygen/comments/r4/x/', published_at: when })]);
+  await store.upsertLabels([label({ platform: 'reddit', external_id: 'r4', relevant: true, useful: true, brand: 'heygen', signal_type: '用户卡点', topic: '部署后页面白屏', impact: 5, summary_zh: '还白屏', model: 'm', prompt_version: PROMPT_VERSION })]);
   await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'cluster' })).body.run_id);
-  expect((await request(srv()).get('/api/topics?kind=卡点')).body.items.map((t: any) => [t.topic_id, t.mention_count])).toEqual([['tmp3', 3]]);
+  expect((await request(srv()).get('/api/topics?kind=用户卡点')).body.items.map((t: any) => [t.topic_id, t.mention_count])).toEqual([['tmp3', 3]]);
 });
 
 test('首页总览（没有当期报告）：上一期报告的要点不拿来用，按简报页规则从实时数据摘；条数和简报页实时统计一致；信源按健康状态分别计数', async () => {
   const pw = periodOf('weekly');
   const db = app.get(ClickHouseService);
-  const old = { headline: '上一期的标题', highlights: [{ text: '上一期的要点', signal: '产品动作', url: 'https://old.example/x' }], counts: { total: 999, relevant: 1, useful: 1, cost_usd: 0, sources: 1 }, topics: [], events: [], learnables: [], medo: [] };
+  const old = { headline: '上一期的标题', highlights: [{ text: '上一期的要点', signal: '产品动作', url: 'https://old.example/x' }], counts: { total: 999, relevant: 1, useful: 1, cost_usd: 0, sources: 1 }, topics: [], events: [], learnables: [], wizstar: [] };
   await db.insert('reports', [{ report_type: 'weekly', period_start: pw.prev.start.toISOString().slice(0, 10), period_end: new Date(pw.prev.end.getTime() - 1).toISOString().slice(0, 10), summary_md: 'old', stats: JSON.stringify(old), ku_doc_url: '' }]);
   const ids = (await app.get(StrategyService).sources('product_intel')).map((x) => x.id);
   await db.insert('source_stats', [['healthy', ids[0]], ['degraded', ids[1]], ['degraded', ids[2]], ['failed', ids[3]]].map(([health, source_id]) => ({ source_id, health })));
@@ -241,13 +241,13 @@ test('brief and digest', async () => {
   const b0 = (await request(srv()).get('/api/brief')).body;
   expect(b0.report).toBeNull(); expect(b0.live.counts).toMatchObject({ relevant: 2, useful: 2 });
   expect(b0.live.topics.map((t: any) => t.title)).toEqual(['部署白屏']); // 上个用例把它一路合并进了 tmp3
-  expect(b0.live.medo).toHaveLength(1);
-  expect(b0.live.landscape).toEqual(expect.arrayContaining([expect.objectContaining({ product: 'lovable', cells: { 卡点: 1 } })]));
-  expect(b0.live.modules).toEqual({ 部署与域名: 1 }); expect(b0.live.counts.signals).toMatchObject({ 卡点: 1 });
+  expect(b0.live.wizstar).toHaveLength(1);
+  expect(b0.live.landscape).toEqual(expect.arrayContaining([expect.objectContaining({ product: 'heygen', cells: { 用户卡点: 1 } })]));
+  expect(b0.live.modules).toEqual({ 平台与站点: 1 }); expect(b0.live.counts.signals).toMatchObject({ 用户卡点: 1 });
   expect(b0.live.topics[0].is_new).toBe(true);
   expect(b0.live.topics[0]).toMatchObject({ count: 1, people: 1 }); // 不同作者数：简报据此区分个例与普遍
   llm.handler = (system) => (system.includes('简报')
-    ? { headline: 'h', markdown: 'md', highlights: [{ text: '白屏是最集中的卡点', signal: '卡点', topic_id: 'tmp3' }, { text: '编的', signal: '产品动作', url: 'https://made.up/x' }] }
+    ? { headline: 'h', markdown: 'md', highlights: [{ text: '白屏是最集中的卡点', signal: '用户卡点', topic_id: 'tmp3' }, { text: '编的', signal: '产品动作', url: 'https://made.up/x' }] }
     : { items: [] });
   const run = await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'digest' })).body.run_id);
   expect(run.status).toBe('done'); expect((run.output as any).markdown).toBe('md'); expect((run.output as any).brief.headline).toBe('h');
@@ -264,21 +264,21 @@ test('brief and digest', async () => {
   // 「各家在做什么」每个产品最多 2 条
   const y = new Date(); y.setUTCDate(y.getUTCDate() - 1); y.setUTCHours(10, 0, 0, 0);
   const store = app.get(StoreService);
-  await store.upsertMentions([1, 2, 3].map((i) => mention({ platform: 'x', external_id: `bolt${i}`, brand_hint: 'bolt', text: `bolt ships thing ${i}`, url: `https://x.com/b/status/${i}`, published_at: y })));
-  await store.upsertLabels([1, 2, 3].map((i) => label({ platform: 'x', external_id: `bolt${i}`, relevant: true, useful: true, brand: 'bolt', signal_type: '产品动作', topic: `Bolt 发布功能 ${i}`, impact: 5, summary_zh: `Bolt 发布功能 ${i}`, model: 'm', prompt_version: PROMPT_VERSION })));
+  await store.upsertMentions([1, 2, 3].map((i) => mention({ platform: 'x', external_id: `akool${i}`, brand_hint: 'akool', text: `akool ships thing ${i}`, url: `https://x.com/b/status/${i}`, published_at: y })));
+  await store.upsertLabels([1, 2, 3].map((i) => label({ platform: 'x', external_id: `akool${i}`, relevant: true, useful: true, brand: 'akool', signal_type: '产品动作', topic: `Akool 发布功能 ${i}`, impact: 5, summary_zh: `Akool 发布功能 ${i}`, model: 'm', prompt_version: PROMPT_VERSION })));
   const events = (await request(srv()).get('/api/brief')).body.live.events;
-  expect(events.filter((e: any) => e.product === 'bolt')).toHaveLength(2);
+  expect(events.filter((e: any) => e.product === 'akool')).toHaveLength(2);
   // 归因与热度门槛：官方来源直接进；个人帖没人看的不进，万粉且有互动的才进；推广帖一律不进
   const role = (id: string, source_role: string, metrics: Record<string, number>, topic: string) => Promise.all([
-    store.upsertMentions([mention({ platform: 'x', external_id: id, text: `replit ${topic}`, url: `https://x.com/u/status/${id}`, metrics, published_at: y })]),
-    store.upsertLabels([label({ platform: 'x', external_id: id, relevant: true, useful: true, brand: 'replit', signal_type: '产品动作', topic, impact: 3, source_role, summary_zh: topic, model: 'm', prompt_version: PROMPT_VERSION })]),
+    store.upsertMentions([mention({ platform: 'x', external_id: id, text: `tavus ${topic}`, url: `https://x.com/u/status/${id}`, metrics, published_at: y })]),
+    store.upsertLabels([label({ platform: 'x', external_id: id, relevant: true, useful: true, brand: 'tavus', signal_type: '产品动作', topic, impact: 3, source_role, summary_zh: topic, model: 'm', prompt_version: PROMPT_VERSION })]),
   ]);
-  await role('off1', 'official', {}, 'Replit 官方发布 A');
-  await role('usr1', 'user', { followers: 200, likes: 1 }, '有用户说 Replit 做了 B');
-  await role('usr2', 'user', { followers: 50_000, likes: 40 }, '大 V 说 Replit 做了 C');
+  await role('off1', 'official', {}, 'Tavus 官方发布 A');
+  await role('usr1', 'user', { followers: 200, likes: 1 }, '有用户说 Tavus 做了 B');
+  await role('usr2', 'user', { followers: 50_000, likes: 40 }, '大 V 说 Tavus 做了 C');
   await role('pro1', 'promo', { followers: 90_000, likes: 500 }, '第三方推广 D');
-  const titles = (await request(srv()).get('/api/brief')).body.live.events.filter((e: any) => e.product === 'replit').map((e: any) => e.title);
-  expect(titles.sort()).toEqual(['Replit 官方发布 A', '大 V 说 Replit 做了 C']);
+  const titles = (await request(srv()).get('/api/brief')).body.live.events.filter((e: any) => e.product === 'tavus').map((e: any) => e.title);
+  expect(titles.sort()).toEqual(['Tavus 官方发布 A', '大 V 说 Tavus 做了 C']);
 });
 
 test('首页总览（当期报告已生成）：「今日」「近 7 天」与简报页头部是同一个数；要点取当期报告；花费与待打标只给管理员', async () => {
@@ -291,7 +291,7 @@ test('首页总览（当期报告已生成）：「今日」「近 7 天」与�
   expect(mk.sources.total).toBe((await app.get(StrategyService).sources('marketing_ugc')).length);
   expect(visitor[0].useful_label).toBe('有用');
   const pi = visitor[0];
-  expect(pi).toMatchObject({ name: 'Agent 领域产品情报', unlabeled: null, month_spend_usd: null, headline: 'h' });   // 上一个用例生成了当期近 7 天简报
+  expect(pi).toMatchObject({ name: 'Wizstar 竞品情报', unlabeled: null, month_spend_usd: null, headline: 'h' });   // 上一个用例生成了当期近 7 天简报
   expect(pi.highlights).toEqual([{ text: '编的', signal: '产品动作' }]);
   for (const [type, card] of [['weekly', pi.week], ['daily', pi.day]] as const) {
     const b = (await request(srv()).get(`/api/brief?type=${type}`)).body;
@@ -303,7 +303,7 @@ test('首页总览（当期报告已生成）：「今日」「近 7 天」与�
   expect(admin.month_spend_usd).toBeGreaterThanOrEqual(0.15); expect(typeof admin.unlabeled).toBe('number');
   expect(admins[1]).toMatchObject({ id: 'marketing_ugc', month_spend_usd: 0, unlabeled: 0 });
   // 内容流的数据集选项来自 meta；没有内容流的数据集直接 400
-  expect((await request(srv()).get('/api/meta')).body.datasets).toEqual([{ id: 'product_intel', name: 'Agent 领域产品情报', stream: true }, { id: 'marketing_ugc', name: '营销爆款内容', stream: false }, { id: 'opportunities', name: '社区机会帖', stream: false }]);
+  expect((await request(srv()).get('/api/meta')).body.datasets).toEqual([{ id: 'product_intel', name: 'Wizstar 竞品情报', stream: true }, { id: 'marketing_ugc', name: '营销爆款内容', stream: false }, { id: 'opportunities', name: '社区机会帖', stream: false }]);
   expect((await request(srv()).get('/api/mentions?dataset=marketing_ugc')).status).toBe(400);
   expect((await request(srv()).get('/api/mentions?dataset=product_intel&days=7')).status).toBe(200);
 });
@@ -312,22 +312,22 @@ test('质检：抽查热点标题与原文是否相符，官方来源不送检�
   const store = app.get(StoreService);
   const now = new Date();
   const put = (id: string, source_role: string, topic: string) => Promise.all([
-    store.upsertMentions([mention({ platform: 'x', external_id: id, text: `asked lovable to build a storefront with fetchsandbox ${id}`, url: `https://x.com/u/status/${id}`, published_at: now })]),
-    store.upsertLabels([label({ platform: 'x', external_id: id, relevant: true, useful: true, brand: 'lovable', signal_type: '可学做法', topic, impact: 3, source_role, summary_zh: topic, model: 'm', prompt_version: PROMPT_VERSION })]),
+    store.upsertMentions([mention({ platform: 'x', external_id: id, text: `asked heygen to build a storefront with fetchsandbox ${id}`, url: `https://x.com/u/status/${id}`, published_at: now })]),
+    store.upsertLabels([label({ platform: 'x', external_id: id, relevant: true, useful: true, brand: 'heygen', signal_type: '用户正反馈', topic, impact: 3, source_role, summary_zh: topic, model: 'm', prompt_version: PROMPT_VERSION })]),
   ]);
-  await put('aud-user', 'user', 'Lovable 零配置跑通 Stripe 支付');
-  await put('aud-official', 'official', 'Lovable 上线支付模板');
+  await put('aud-user', 'user', 'HeyGen 零配置跑通 Stripe 支付');
+  await put('aud-official', 'official', 'HeyGen 上线支付模板');
   llm.handler = (system, user) => {
     if (!system.includes('质检员')) return { items: [] };
     const ids = [...user.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]);
-    return { items: ids.map((id) => (id === 'x:aud-user' ? { id, ok: false, problem: '归因错', fix: '有用户用 Lovable 加 fetchsandbox 沙箱跑通支付流程' } : { id, ok: true })) };
+    return { items: ids.map((id) => (id === 'x:aud-user' ? { id, ok: false, problem: '归因错', fix: '有用户用 HeyGen 加 fetchsandbox 沙箱跑通支付流程' } : { id, ok: true })) };
   };
   const run = await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'audit' })).body.run_id);
   expect(run.status).toBe('done');
   const sent = llm.calls[llm.calls.length - 1].user;
   expect(sent).toContain('x:aud-user'); expect(sent).not.toContain('x:aud-official'); // 官方来源产品当主语本来就对，不送检
   const last = (await request(srv()).get('/api/admin/proposals').set('Cookie', cookie)).body.last_audit;
-  expect(last.suspects).toEqual([expect.objectContaining({ id: 'x:aud-user', problem: '归因错', fix: '有用户用 Lovable 加 fetchsandbox 沙箱跑通支付流程', topic: 'Lovable 零配置跑通 Stripe 支付' })]);
+  expect(last.suspects).toEqual([expect.objectContaining({ id: 'x:aud-user', problem: '归因错', fix: '有用户用 HeyGen 加 fetchsandbox 沙箱跑通支付流程', topic: 'HeyGen 零配置跑通 Stripe 支付' })]);
   // 采纳改写 = 写一条 topic 的人工修正；之后这条不再送检
   expect((await request(srv()).post('/api/admin/overrides').set('Cookie', cookie).send({ platform: 'x', external_id: 'aud-user', field: 'topic', value: last.suspects[0].fix })).status).toBe(200);
   const again = await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'audit' })).body.run_id);
@@ -505,8 +505,8 @@ test('bad query params are 400, not 500', async () => {
 });
 
 test('topics: single-mention long tail can be hidden with a count of what was hidden', async () => {
-  const all = (await request(srv()).get('/api/topics?kind=卡点')).body;
-  const min2 = (await request(srv()).get('/api/topics?kind=卡点&min_count=2')).body;
+  const all = (await request(srv()).get('/api/topics?kind=用户卡点')).body;
+  const min2 = (await request(srv()).get('/api/topics?kind=用户卡点&min_count=2')).body;
   expect(min2.items.every((t: any) => t.mention_count >= 2)).toBe(true);
   expect(min2.items.length + min2.hidden).toBe(all.items.length); expect(all.hidden).toBe(0);
 });
@@ -605,10 +605,10 @@ test('a collect step that failed in the daily run stops alerting once the hourly
   expect((await analytics.pipelineErrors(7)).find((e) => e.step === 'probe_step')).toMatchObject({ failed_runs: 1, failing_now: false });
 });
 
-test('提示词里的产品清单带上赛道', async () => {
+test('提示词里的产品清单带上档位与全部赛道', async () => {
   const lines = await app.get(StrategyService).productLines();
-  expect(lines).toContain('cursor：Cursor（Coding Agent）');
-  expect(lines).toContain('lovable：Lovable（应用生成）');
-  expect(lines).toContain('manus-cue：Manus Cue（Personal Agent）');
-  expect(lines).toContain('（应用生成，我们自己）');
+  expect(lines).toContain('kling：Kling（可灵）（固定竞品；视频生成）');
+  expect(lines).toContain('heygen：HeyGen / LiveAvatar（固定竞品；数字人视频、数字人实时互动）');
+  expect(lines).toContain('hedra：Hedra（扩展监控；数字人视频、视频生成）');
+  expect(lines).toContain('wizstar：Wizstar（Wizstar 自家；数字人直播、数字人实时互动、数字人视频、视频生成）');
 });

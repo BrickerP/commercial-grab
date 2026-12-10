@@ -18,7 +18,7 @@ const NAV_GROUPS: { id: string; label: string; items: NavItem[] }[] = [
   { id: 'intel', label: '产品情报', items: [
     { to: '/brief', label: '简报', short: '简报', icon: Newspaper },
     { to: '/topics', label: '需求与话题', short: '需求', icon: Lightbulb },
-    { to: '/blockers', label: '卡点', short: '卡点', icon: TriangleAlert },
+    { to: '/blockers', label: '用户卡点', short: '卡点', icon: TriangleAlert },
     { to: '/timeline', label: '产品动态', short: '动态', icon: Activity },
     { to: '/weekly', label: '周报', short: '周报', icon: FileText },
   ] },

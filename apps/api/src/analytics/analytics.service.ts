@@ -31,7 +31,7 @@ export class AnalyticsService {
             coalesce(nullIf(o_module, ''), l.module) AS module,
             l.summary_zh,
             coalesce(nullIf(o_topic, ''), l.topic) AS topic,
-            l.quote, l.quote_zh, l.has_comparison, coalesce(nullIf(o_role, ''), l.source_role) AS source_role, l.judged_last AS judged_at, l.prompt_version, l.model, l.track
+            l.quote, l.quote_zh, l.has_comparison, coalesce(nullIf(o_role, ''), l.source_role) AS source_role, l.judged_last AS judged_at, l.prompt_version, l.model, coalesce(nullIf(o_track, ''), l.track) AS track
      FROM (SELECT platform, external_id, argMax(relevant, judged_at) AS relevant, argMax(useful, judged_at) AS useful, argMax(why_useful, judged_at) AS why_useful,
                   argMax(brand, judged_at) AS brand, argMax(products, judged_at) AS products,
                   argMax(sentiment, judged_at) AS sentiment, argMax(signal_type, judged_at) AS signal_type,
@@ -47,7 +47,8 @@ export class AnalyticsService {
                        argMaxIf(value, updated_at, field = 'signal_type') AS o_signal,
                        argMaxIf(value, updated_at, field = 'module') AS o_module,
                        argMaxIf(value, updated_at, field = 'topic') AS o_topic,
-                       argMaxIf(value, updated_at, field = 'source_role') AS o_role
+                       argMaxIf(value, updated_at, field = 'source_role') AS o_role,
+                       argMaxIf(value, updated_at, field = 'track') AS o_track
                 FROM ${d}.label_overrides GROUP BY platform, external_id) AS o
        ON o.platform = l.platform AND o.external_id = l.external_id)`;
   }
@@ -128,7 +129,7 @@ export class AnalyticsService {
       byProduct.set(p, row);
     }
     const bySignal = Object.fromEntries((await this.db.query<Row>(`SELECT v.signal_type AS k, count() AS c ${base} AND v.signal_type != '' GROUP BY k ORDER BY c DESC`)).map((x) => [String(x.k), Number(x.c)]));
-    const modules = Object.fromEntries((await this.db.query<Row>(`SELECT v.module AS k, count() AS c ${base} AND v.signal_type = '卡点' AND v.module NOT IN ('', '其他') GROUP BY k ORDER BY c DESC LIMIT 8`)).map((x) => [String(x.k), Number(x.c)]));
+    const modules = Object.fromEntries((await this.db.query<Row>(`SELECT v.module AS k, count() AS c ${base} AND v.signal_type = '用户卡点' AND v.module NOT IN ('', '其他') GROUP BY k ORDER BY c DESC LIMIT 8`)).map((x) => [String(x.k), Number(x.c)]));
     return { rows: [...byProduct.values()].sort((a, b) => b.total - a.total).slice(0, maxProducts), signals: bySignal, modules };
   }
 
@@ -235,7 +236,7 @@ export class AnalyticsService {
     const t = (await this.db.query<Row>(`SELECT count() AS topics, countIf(a.c = 1) AS singles
       FROM (SELECT topic_id, count() AS c FROM ${this.assignmentsSql()} WHERE topic_id != '' GROUP BY topic_id) AS a
       INNER JOIN (SELECT topic_id, argMax(kind, updated_at) AS topic_kind, argMax(merged_into, updated_at) AS mi FROM ${d}.topics GROUP BY topic_id) AS t ON t.topic_id = a.topic_id
-      WHERE t.mi = '' AND t.topic_kind IN ('需求', '卡点')`))[0];
+      WHERE t.mi = '' AND t.topic_kind IN ('需求求助', '用户卡点')`))[0];
     const topics = Number(t?.topics ?? 0);
     return { days: n, now: win('now'), prev: win('prev'), pain_topics: topics, pain_singleton_rate: rate(Number(t?.singles ?? 0), topics) };
   }

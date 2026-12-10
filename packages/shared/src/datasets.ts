@@ -7,8 +7,8 @@
  */
 export const DATASETS = [
   {
-    id: 'product_intel', name: 'Agent 领域产品情报', open: true,
-    description: 'X、Reddit、Hacker News、Product Hunt、官方更新页、博客与媒体上关于 Agent 产品（五条赛道）的内容，模型判过相关、有用、信号类型、产品与赛道，并归并成话题。',
+    id: 'product_intel', name: 'Wizstar 竞品情报', open: true,
+    description: '社媒、社区、官方更新页、在投广告与媒体上关于数字人直播、实时数字人、数字人视频与 AI 视频生成产品（Wizstar 与竞品）的多语种内容，模型判过相关、有用、信号类型、来源、产品与赛道，并归并成话题。',
   },
   {
     id: 'marketing_ugc', name: '营销爆款内容', open: true,

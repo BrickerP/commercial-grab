@@ -113,11 +113,11 @@ test('pages: 页面重定向过时，相对链接按最终地址补全，条目 
 test('topics: a topic whose mentions are all gone is zeroed and hidden', async () => {
   const topics = mod.get(TopicsService);
   const now = new Date();
-  await db.insert('topics', [{ topic_id: 'orphan1', kind: '需求', title: '孤儿话题', title_override: '', description: '', status: '待评估', status_reason: '', merged_into: '', mention_count: 3, author_count: 2, products: [], platforms: [],
+  await db.insert('topics', [{ topic_id: 'orphan1', kind: '需求求助', title: '孤儿话题', title_override: '', description: '', status: '待评估', status_reason: '', merged_into: '', mention_count: 3, author_count: 2, products: [], platforms: [],
     first_seen: now, last_seen: now, sample_ids: ['x:1'], daily: '[]', new_7d: 3, prev_7d: 0, updated_by: 't', updated_at: now }]);
-  expect((await topics.list({ kind: '需求' })).map((t) => t.topic_id)).toContain('orphan1');
+  expect((await topics.list({ kind: '需求求助' })).map((t) => t.topic_id)).toContain('orphan1');
   await topics.refresh();
-  expect((await topics.list({ kind: '需求' })).map((t) => t.topic_id)).not.toContain('orphan1');
+  expect((await topics.list({ kind: '需求求助' })).map((t) => t.topic_id)).not.toContain('orphan1');
   expect(await topics.get('orphan1')).toMatchObject({ mention_count: 0, new_7d: 0 });
 });
 

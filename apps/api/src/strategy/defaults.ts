@@ -1,129 +1,96 @@
 // 策略默认值：产品名单、信息源、预算。第一次启动写成第 1 版；之后只从 config 表读，这里的改动不会覆盖线上。
-// 关键词要精确：裸 lovable 是英文常用词，一周 8800 条几乎全是噪音；用域名和带产品限定的词组。
-// Reddit 主要按社区发现：按关键词发现的帖子只有约 30% 正文含品牌词，按社区拉最新帖 10/10 相关（2026-09-17 实测）。
-// 官号 handle 以 X counts 接口实测为准（2026-09-17）。信息源在 2026-09-17 逐个探测过可达性，403 / 404 的没收。
+// 产品名单按 docs/design/core/wizstar-radar-prd.md「竞品」：Wizstar 自家 + KU 定的 15 个固定竞品 + 扩展监控。
+// 别名要精确：产品名是日常词的（runway、luma、captions、sora……）进 AMBIGUOUS_NAMES，规则预筛只认它们的带限定别名。
 import { UGC_CREATOR_BATCHES } from './ugc-creators';
-import { BLOGGER_ID_PREFIX, type Budget, type Product, type ReplyPolicy, type Source, type SourceType, type Track } from '@medo-radar/shared';
+import { BLOGGER_ID_PREFIX, type Budget, type Product, type ProductTier, type ReplyPolicy, type Source, type SourceType, type Track } from '@medo-radar/shared';
 
-const P = (name: string, label: string, aliases: string[], website: string, extra: Partial<Product> = {}): Product =>
-  ({ name, label, is_own: false, enabled: true, track: TRACK_SEED[name] ?? 'app_builder', aliases, website, note: '', ...extra });
-
-/**
- * 产品赛道的出厂值。也用于给早于赛道功能的存量策略补默认值（存量策略里只有竞品 / 相邻 / 参考三层）。
- * 同一家公司的不同产品分开归：Manus 是通用 Agent，Manus Cue 是 Personal Agent；Claude 是通用 Agent，Claude Code 是 Coding Agent。
- */
-export const TRACK_SEED: Record<string, Track> = {
-  // 应用生成：一句话 / 对话生成应用、网站、小程序；含无代码建站
-  medo: 'app_builder', lovable: 'app_builder', bolt: 'app_builder', v0: 'app_builder', replit: 'app_builder', base44: 'app_builder', emergent: 'app_builder',
-  softgen: 'app_builder', tempo: 'app_builder', rork: 'app_builder', magicpatterns: 'app_builder', 'figma-make': 'app_builder', circleeai: 'app_builder',
-  webflow: 'app_builder', framer: 'app_builder', bubble: 'app_builder', glide: 'app_builder', softr: 'app_builder', wix: 'app_builder',
-  // 通用 Agent：按任务工作
-  manus: 'general_agent', genspark: 'general_agent', chatgpt: 'general_agent', claude: 'general_agent', gemini: 'general_agent', perplexity: 'general_agent',
-  'ms-copilot': 'general_agent', flowith: 'general_agent', skywork: 'general_agent', 'minimax-agent': 'general_agent', lindy: 'general_agent',
-  // Coding Agent：面向开发者的编码 Agent / IDE / CLI
-  cursor: 'coding_agent', 'claude-code': 'coding_agent', codex: 'coding_agent', opencode: 'coding_agent', copilot: 'coding_agent', windsurf: 'coding_agent', kiro: 'coding_agent',
-  'gemini-cli': 'coding_agent', devin: 'coding_agent', amp: 'coding_agent', cline: 'coding_agent', openhands: 'coding_agent', factory: 'coding_agent', augment: 'coding_agent',
-  zed: 'coding_agent', warp: 'coding_agent',
-  // Personal Agent：常驻、有记忆、主动干活
-  'meta-muse': 'personal_agent', 'openai-dots': 'personal_agent', 'gemini-spark': 'personal_agent', 'grok-bot': 'personal_agent', 'manus-cue': 'personal_agent',
-  'alexa-plus': 'personal_agent', instinct: 'personal_agent', hark: 'personal_agent', poke: 'personal_agent', today: 'personal_agent', alfred: 'personal_agent',
-  simular: 'personal_agent', openclaw: 'personal_agent', 'hermes-agent': 'personal_agent',
-  // Agent 底层：协议、框架、记忆、computer use、沙箱
-  mcp: 'infra', 'agent-skills': 'infra', 'openai-agents-sdk': 'infra', 'claude-agent-sdk': 'infra', langgraph: 'infra', 'browser-use': 'infra', mem0: 'infra',
-  letta: 'infra', cua: 'infra', e2b: 'infra', composio: 'infra', llamaindex: 'infra', 'ai-sdk': 'infra', dify: 'infra', n8n: 'infra',
-};
-
-/** 2026-10 范围扩大之前就在出厂名单里的产品。补齐出厂名单时不碰它们：线上没有，就是人删掉的。 */
-export const LEGACY_PRODUCTS = new Set(['medo', 'lovable', 'bolt', 'v0', 'replit', 'base44', 'manus', 'emergent', 'cursor', 'windsurf', 'claude-code', 'kiro', 'copilot', 'softgen', 'tempo', 'rork',
-  'magicpatterns', 'figma-make', 'webflow', 'framer', 'glide', 'softr', 'bubble']);
+/** tracks 的第一个是主赛道；note 写关注重点。 */
+const P = (name: string, label: string, tier: ProductTier, tracks: [Track, ...Track[]], aliases: string[], website: string, note: string, extra: Partial<Product> = {}): Product =>
+  ({ name, label, is_own: false, enabled: true, tier, track: tracks[0], tracks, aliases, website, note, ...extra });
 
 // 只能往末尾加：线上策略按 slug 对齐，顺序只影响展示
 export const DEFAULT_PRODUCTS: Product[] = [
-  P('medo', 'MeDo', ['medo.dev', 'medo ai', 'miaoda', '秒哒'], 'https://medo.dev', { is_own: true }),
-  P('lovable', 'Lovable', ['lovable.dev', 'lovable ai', 'lovable app'], 'https://lovable.dev'),
-  P('bolt', 'Bolt', ['bolt.new', 'boltdotnew', 'stackblitz bolt'], 'https://bolt.new'),
-  P('v0', 'v0', ['v0.dev', 'v0.app', 'v0 by vercel', 'vercel v0'], 'https://v0.app'),
-  P('replit', 'Replit Agent', ['replit agent', 'replit'], 'https://replit.com'),
-  P('base44', 'Base44', ['base44.com'], 'https://base44.com'),
-  P('manus', 'Manus', ['manus.im', 'manus ai', 'manus agent'], 'https://manus.im'),
-  P('emergent', 'Emergent', ['emergent.sh', 'emergent ai'], 'https://emergent.sh'),
-  P('cursor', 'Cursor', ['cursor.com', 'cursor ai', 'cursor agent'], 'https://cursor.com'),
-  P('windsurf', 'Windsurf', ['windsurf.com', 'codeium'], 'https://windsurf.com'),
-  P('claude-code', 'Claude Code', ['claude code'], 'https://claude.com/product/claude-code'),
-  P('kiro', 'Kiro', ['kiro.dev', 'aws kiro'], 'https://kiro.dev'),
-  P('copilot', 'GitHub Copilot / Spark', ['github copilot', 'github spark', 'copilot workspace'], 'https://github.com/features/copilot'),
-  P('softgen', 'Softgen', ['softgen.ai'], 'https://softgen.ai'),
-  P('tempo', 'Tempo', ['tempo.new', 'tempo labs'], 'https://www.tempo.new'),
-  P('rork', 'Rork', ['rork.com', 'rork app'], 'https://rork.com'),
-  P('magicpatterns', 'Magic Patterns', ['magicpatterns.com', 'magic patterns'], 'https://www.magicpatterns.com'),
-  P('figma-make', 'Figma Make', ['figma make'], 'https://www.figma.com/make/'),
-  P('webflow', 'Webflow', ['webflow.com'], 'https://webflow.com'),
-  P('framer', 'Framer', ['framer.com'], 'https://www.framer.com'),
-  P('glide', 'Glide', ['glideapps.com', 'glide apps'], 'https://www.glideapps.com'),
-  P('softr', 'Softr', ['softr.io'], 'https://www.softr.io'),
-  P('bubble', 'Bubble', ['bubble.io'], 'https://bubble.io'),
-  P('wix', 'Wix', ['wix.com'], 'https://www.wix.com'),
-  // 通用 Agent
-  P('genspark', 'Genspark', ['genspark.ai', 'genspark ai'], 'https://www.genspark.ai'),
-  P('chatgpt', 'ChatGPT', ['chatgpt agent', 'chatgpt', 'openai operator'], 'https://chatgpt.com'),
-  P('claude', 'Claude', ['claude cowork', 'claude.ai', 'claude ai'], 'https://claude.ai'),
-  P('gemini', 'Gemini', ['gemini agent', 'gemini app', 'google gemini'], 'https://gemini.google.com'),
-  P('perplexity', 'Perplexity', ['perplexity.ai', 'perplexity comet', 'comet browser'], 'https://www.perplexity.ai'),
-  P('ms-copilot', 'Microsoft Copilot', ['microsoft copilot', 'copilot studio', 'm365 copilot'], 'https://copilot.microsoft.com'),
-  P('flowith', 'Flowith', ['flowith.io', 'flowith neo'], 'https://flowith.io'),
-  P('skywork', 'Skywork', ['skywork.ai'], 'https://skywork.ai'),
-  P('minimax-agent', 'MiniMax Agent', ['minimax agent', 'minimax.io'], 'https://www.minimax.io'),
-  P('lindy', 'Lindy', ['lindy.ai', 'lindy ai'], 'https://www.lindy.ai'),
-  // Coding Agent
-  P('codex', 'Codex', ['openai codex', 'codex cli'], 'https://openai.com/codex'),
-  P('opencode', 'OpenCode', ['opencode.ai', 'sst opencode'], 'https://opencode.ai'),
-  P('gemini-cli', 'Gemini CLI', ['gemini cli'], 'https://github.com/google-gemini/gemini-cli'),
-  P('devin', 'Devin', ['devin ai', 'devin.ai', 'cognition devin'], 'https://devin.ai'),
-  P('amp', 'Amp', ['ampcode', 'amp code', 'sourcegraph amp'], 'https://ampcode.com'),
-  P('cline', 'Cline', ['cline.bot', 'cline ai'], 'https://cline.bot'),
-  P('openhands', 'OpenHands', ['open hands', 'all hands ai'], 'https://www.all-hands.dev'),
-  P('factory', 'Factory', ['factory.ai', 'factory droid', 'droid cli'], 'https://factory.ai'),
-  P('augment', 'Augment Code', ['augment code', 'augmentcode'], 'https://www.augmentcode.com'),
-  P('zed', 'Zed', ['zed.dev', 'zed editor'], 'https://zed.dev'),
-  P('warp', 'Warp', ['warp.dev', 'warp terminal'], 'https://www.warp.dev'),
-  // Personal Agent
-  P('meta-muse', 'Meta Muse', ['meta muse', 'muse agent'], 'https://www.meta.ai'),
-  P('openai-dots', 'OpenAI dots', ['openai dots', 'chatgpt dots'], 'https://openai.com'),
-  P('gemini-spark', 'Gemini Spark', ['gemini spark'], 'https://gemini.google.com'),
-  P('grok-bot', 'Grok Bot', ['grok bot', 'grok bots'], 'https://x.ai'),
-  P('manus-cue', 'Manus Cue', ['manus cue'], 'https://manus.im'),
-  P('alexa-plus', 'Alexa+', ['alexa+', 'alexa plus'], 'https://www.amazon.com/alexa'),
-  P('instinct', 'Instinct', ['instinct ai', 'instinct agents'], ''),
-  P('hark', 'Hark', ['hark pro', 'hark ai'], ''),
-  P('poke', 'Poke', ['poke.com', 'poke ai', 'interaction company'], 'https://poke.com'),
-  P('today', 'Today', ['today.ai'], 'https://today.ai'),
-  P('alfred', 'alfred_', ['alfred_', 'get-alfred'], ''),
-  P('simular', 'Simular', ['simular ai', 'simular sai', 'sai agent'], 'https://www.simular.ai'),
-  P('openclaw', 'OpenClaw', ['open claw', 'clawdbot', 'moltbot'], 'https://openclaw.ai'),
-  P('hermes-agent', 'Hermes Agent', ['hermes agent'], 'https://hermes-agent.nousresearch.com'),
-  // Agent 底层
-  P('mcp', 'MCP', ['model context protocol', 'mcp server', 'mcp servers'], 'https://modelcontextprotocol.io'),
-  P('agent-skills', 'Agent Skills', ['agent skills', 'claude skills', 'skill.md'], ''),
-  P('openai-agents-sdk', 'OpenAI Agents SDK', ['agents sdk', 'agentkit'], 'https://github.com/openai/openai-agents-python'),
-  P('claude-agent-sdk', 'Claude Agent SDK', ['claude agent sdk'], 'https://github.com/anthropics/claude-agent-sdk-python'),
-  P('langgraph', 'LangGraph / LangChain', ['langgraph', 'langchain'], 'https://www.langchain.com'),
-  P('browser-use', 'Browser Use', ['browser use', 'browser-use'], 'https://browser-use.com'),
-  P('mem0', 'mem0', ['mem0.ai'], 'https://mem0.ai'),
-  P('letta', 'Letta', ['letta.com', 'memgpt'], 'https://www.letta.com'),
-  P('cua', 'Cua', ['trycua', 'cua.ai'], 'https://github.com/trycua/cua'),
-  P('e2b', 'E2B', ['e2b.dev'], 'https://e2b.dev'),
-  P('composio', 'Composio', ['composio.dev'], 'https://composio.dev'),
-  P('llamaindex', 'LlamaIndex', ['llama index', 'llamaindex'], 'https://www.llamaindex.ai'),
-  P('ai-sdk', 'Vercel AI SDK', ['ai sdk', 'vercel ai sdk'], 'https://ai-sdk.dev'),
-  P('dify', 'Dify', ['dify.ai'], 'https://dify.ai'),
-  P('n8n', 'n8n', ['n8n.io'], 'https://n8n.io'),
+  P('wizstar', 'Wizstar', 'fixed', ['live_avatar', 'realtime_avatar', 'avatar_video', 'video_gen'], ['wizstar.com', 'wizstar ai', '百度一镜', '百度一鏡', '慧播星', 'huiboxing'], 'https://www.wizstar.com',
+    '百度一镜（原慧播星）的海外版；外部提及 Wizstar 单独成区', { is_own: true }),
+  // 固定竞品（KU 定的 15 个）
+  P('byteplus-ai-live', 'BytePlus AI Live', 'fixed', ['live_avatar'], ['byteplus ai live', 'byteplus live', 'byteplus 直播'], 'https://www.byteplus.com',
+    '商品库、实时回评、TikTok 与 Shopee 推流能力'),
+  P('anylive', 'AnyLive（AnyMind）', 'fixed', ['live_avatar'], ['anylive', 'anymind anylive', 'anymind group', 'anymindgroup'], 'https://anymindgroup.com',
+    '东南亚多市场、多品牌的复制打法（三星八个市场、Shopee 台湾接入）；另抓官方新闻稿和客户案例'),
+  P('heygen', 'HeyGen / LiveAvatar', 'fixed', ['avatar_video', 'realtime_avatar'], ['heygen.com', 'heygen ai', 'liveavatar', 'liveavatar.com', 'heygen interactive avatar', 'heygen streaming avatar'], 'https://www.heygen.com',
+    '一致性形象与实时 API'),
+  P('tavus', 'Tavus', 'fixed', ['realtime_avatar'], ['tavus.io', 'tavus ai', 'tavus cvi'], 'https://www.tavus.io',
+    '企业级 API 与白标方案的商业化'),
+  P('synthesia', 'Synthesia', 'fixed', ['avatar_video', 'realtime_avatar'], ['synthesia.io', 'synthesia ai'], 'https://www.synthesia.io',
+    '大客户付费逻辑，向实时互动的延伸'),
+  P('d-id', 'D-ID', 'fixed', ['avatar_video', 'realtime_avatar'], ['d-id.com', 'd-id ai', 'd-id agents', 'd-id studio'], 'https://www.d-id.com',
+    '视频生成与实时 Agent 共用形象和 API'),
+  P('akool', 'Akool', 'fixed', ['avatar_video', 'realtime_avatar'], ['akool.com', 'akool ai'], 'https://akool.com',
+    '视频、实时互动与多语本地化的打包售卖'),
+  P('deepbrain', 'DeepBrain AI / AI STUDIOS', 'fixed', ['avatar_video', 'realtime_avatar'], ['deepbrain ai', 'deepbrain', 'aistudios', 'aistudios.com', 'deepbrain.io'], 'https://www.aistudios.com',
+    '金融、门店等线下实时数字人终端的部署'),
+  P('colossyan', 'Colossyan', 'fixed', ['avatar_video'], ['colossyan.com', 'colossyan creator'], 'https://www.colossyan.com',
+    '把文档和课件工作流转成数字人课程'),
+  P('google-veo', 'Google Veo', 'fixed', ['video_gen'], ['google veo', 'veo 3', 'veo3', 'veo 3.1', 'veo 4', 'google flow', 'flow by google'], 'https://deepmind.google/models/veo/',
+    'Google 怎样通过工具矩阵（Flow 等）分发模型能力'),
+  P('kling', 'Kling（可灵）', 'fixed', ['video_gen'], ['kling ai', 'klingai', 'klingai.com', 'kling 2', 'kling 3', 'kling 4', '可灵', '可靈'], 'https://klingai.com',
+    '模型、创作者产品与 API 三线并进'),
+  P('runway', 'Runway', 'fixed', ['video_gen'], ['runwayml', 'runway ml', 'runwayml.com', 'runway gen-4', 'runway gen4', 'runway aleph', 'runway act-two'], 'https://runwayml.com',
+    '影视及专业团队的真实痛点与需求'),
+  P('luma', 'Luma', 'fixed', ['video_gen'], ['luma ai', 'lumalabs', 'luma labs', 'lumalabs.ai', 'luma dream machine', 'luma ray'], 'https://lumalabs.ai',
+    '角色一致性与品牌资产的演进路径'),
+  P('seedance', 'Seedance', 'fixed', ['video_gen'], ['seedance 2', 'seedance 1', 'seedance pro', 'byteplus seedance', 'doubao seedance'], 'https://seed.bytedance.com',
+    '只跟模型和 API 更新、BytePlus 生态分发，不作为独立产品对比；只抓官网、文档、BytePlus 博客与模型页'),
+  P('iriam', 'IRIAM', 'fixed', ['other_virtual'], ['iriam.com', 'iriam app'], 'https://www.iriam.com',
+    '虚拟艺人、直播与创作者生态；社区讨论基本是日语，不在采集语言里，产出以官方来源为主'),
+  // 扩展监控：数字人直播
+  P('genpio', 'Genpio', 'extended', ['live_avatar'], ['genpio ai'], '', '2026-08 上线，43 个平台推流；官网待核实'),
+  P('syntopia', 'Syntopia', 'extended', ['live_avatar'], ['syntopia ai', 'syntopia live'], '', '2026-10 进入国际市场，主打 TikTok Shop 和 Shopee Live、可自助购买；官网待核实'),
+  P('upperlive', 'UpperLive', 'extended', ['live_avatar'], ['upper live'], '', '泰国的 AI 直播；官网待核实'),
+  P('guiji', '硅基智能', 'extended', ['live_avatar', 'avatar_video'], ['硅基智能', '矽基智能', 'silicon intelligence', 'guiji ai', 'guiji.ai'], 'https://www.guiji.ai', '国内数字人直播与数字人视频'),
+  P('zenvideo', '腾讯智影', 'extended', ['live_avatar', 'avatar_video'], ['腾讯智影', '騰訊智影', 'tencent zenvideo', 'zenvideo'], 'https://zenvideo.qq.com', '腾讯的数字人直播与视频创作平台'),
+  // 扩展监控：数字人实时互动
+  P('soul-machines', 'Soul Machines', 'extended', ['realtime_avatar'], ['soul machines', 'soulmachines', 'soulmachines.com'], 'https://www.soulmachines.com', '企业实时数字人'),
+  P('uneeq', 'UneeQ', 'extended', ['realtime_avatar'], ['uneeq digital humans', 'digitalhumans.com'], 'https://www.digitalhumans.com', '企业实时数字人'),
+  P('simli', 'Simli', 'extended', ['realtime_avatar'], ['simli.com', 'simli ai'], 'https://www.simli.com', '实时数字人 API'),
+  P('anam', 'Anam', 'extended', ['realtime_avatar'], ['anam.ai', 'anam ai'], 'https://anam.ai', '实时数字人 API'),
+  // 扩展监控：数字人视频
+  P('captions', 'Captions', 'extended', ['avatar_video'], ['captions.ai', 'captions app', 'captions ai'], 'https://www.captions.ai', 'AI 口播与剪辑 App'),
+  P('hedra', 'Hedra', 'extended', ['avatar_video', 'video_gen'], ['hedra.com', 'hedra ai', 'hedra character'], 'https://www.hedra.com', '角色说话视频'),
+  P('arcads', 'Arcads', 'extended', ['avatar_video'], ['arcads.ai', 'arcads ai'], 'https://www.arcads.ai', 'AI UGC 广告'),
+  P('creatify', 'Creatify', 'extended', ['avatar_video'], ['creatify.ai', 'creatify ai'], 'https://creatify.ai', '电商 AI 广告视频'),
+  P('argil', 'Argil', 'extended', ['avatar_video'], ['argil.ai', 'argil ai'], 'https://www.argil.ai', '创作者数字分身'),
+  P('vidnoz', 'Vidnoz', 'extended', ['avatar_video'], ['vidnoz.com', 'vidnoz ai'], 'https://www.vidnoz.com', '免费数字人视频'),
+  P('jogg', 'Jogg', 'extended', ['avatar_video'], ['jogg.ai', 'jogg ai'], 'https://www.jogg.ai', 'AI UGC 与数字人广告'),
+  P('pippit', 'Pippit', 'extended', ['avatar_video'], ['pippit.ai', 'pippit ai', 'capcut pippit'], 'https://www.pippit.ai', 'CapCut 的电商视频工具'),
+  P('topview', 'Topview', 'extended', ['avatar_video'], ['topview.ai', 'topview ai'], 'https://www.topview.ai', '电商 AI 视频与数字人'),
+  // 扩展监控：视频生成与多模型创作平台
+  P('sora', 'Sora', 'extended', ['video_gen'], ['openai sora', 'sora 2', 'sora app', 'sora.com'], 'https://sora.com', 'OpenAI 的视频模型与 App'),
+  P('pika', 'Pika', 'extended', ['video_gen'], ['pika.art', 'pika labs', 'pika ai'], 'https://pika.art', '视频生成'),
+  P('hailuo', 'Hailuo（海螺）', 'extended', ['video_gen'], ['hailuo ai', 'hailuoai', 'minimax hailuo', '海螺 ai', '海螺ai', '海螺视频', '海螺影片'], 'https://hailuoai.video', 'MiniMax 的视频生成'),
+  P('vidu', 'Vidu', 'extended', ['video_gen'], ['vidu.com', 'vidu ai', 'shengshu vidu'], 'https://www.vidu.com', '生数科技的视频生成'),
+  P('pixverse', 'PixVerse', 'extended', ['video_gen'], ['pixverse.ai', 'pixverse ai'], 'https://pixverse.ai', '视频生成'),
+  P('higgsfield', 'Higgsfield', 'extended', ['video_gen'], ['higgsfield.ai', 'higgsfield ai'], 'https://higgsfield.ai', '多模型创作平台'),
+  P('wan', 'Wan', 'extended', ['video_gen'], ['wan.video', 'wan 2', 'wan2', 'tongyi wanxiang', '通义万相', '通義萬相'], 'https://wan.video', '阿里通义万相视频模型'),
+  P('openart', 'OpenArt', 'extended', ['video_gen'], ['openart.ai', 'openart ai'], 'https://openart.ai', '多模型创作平台'),
+  P('pollo-ai', 'Pollo AI', 'extended', ['video_gen'], ['pollo ai', 'pollo.ai'], 'https://pollo.ai', '多模型创作平台'),
+  P('deevid-ai', 'DeeVid AI', 'extended', ['video_gen'], ['deevid ai', 'deevid.ai', 'deevid'], 'https://deevid.ai', '多模型创作平台'),
+  P('leonardo-ai', 'Leonardo.Ai', 'extended', ['video_gen'], ['leonardo.ai', 'leonardo ai'], 'https://leonardo.ai', '图片与视频创作平台'),
+  P('invideo-ai', 'invideo AI', 'extended', ['video_gen'], ['invideo ai', 'invideo.io', 'invideo'], 'https://invideo.io', '提示词生成整片'),
+  P('flova', 'Flova', 'extended', ['video_gen'], ['flova ai', 'flova.ai'], '', '多模型创作平台；官网待核实'),
+  // 扩展监控：视频翻译（五条赛道外的能力线，挂在数字人视频下）
+  P('rask', 'Rask', 'extended', ['avatar_video'], ['rask.ai', 'rask ai'], 'https://www.rask.ai', '视频翻译与唇形同步'),
+  P('elevenlabs-dubbing', 'ElevenLabs Dubbing', 'extended', ['avatar_video'], ['elevenlabs dubbing', 'elevenlabs dubbing studio', 'eleven labs dubbing'], 'https://elevenlabs.io/dubbing', '视频翻译与配音'),
+  P('vozo', 'Vozo', 'extended', ['avatar_video'], ['vozo.ai', 'vozo ai'], 'https://www.vozo.ai', '视频翻译与唇形同步'),
+  P('perso-ai', 'Perso.ai', 'extended', ['avatar_video'], ['perso.ai', 'perso ai'], 'https://perso.ai', '视频翻译与数字人'),
 ];
 
 /**
- * 这些产品名是日常英文词：不拿产品名本身当规则预筛的命中词（否则含 today / amp / factory 的内容全部放行，预筛等于没有），
- * 只用它们的别名（today.ai、ampcode、factory droid……）。归属判断仍然由模型看上下文来做。
+ * 这些产品名或显示名是日常词：不拿它们本身当规则预筛的命中词（否则含 runway / captions / sora 的内容全部放行，预筛等于没有），
+ * 只用它们的带限定别名（runwayml、captions.ai、openai sora……）。归属判断仍然由模型看上下文来做。
+ * kling 会命中 klingon、jogg 会命中 jogging、d-id 会命中 android-id。
  */
-export const AMBIGUOUS_NAMES = new Set(['today', 'instinct', 'poke', 'hark', 'amp', 'factory', 'warp', 'zed', 'cua', 'alfred', 'alfred_']);
+export const AMBIGUOUS_NAMES = new Set(['runway', 'luma', 'kling', 'captions', 'sora', 'pika', 'wan', 'jogg', 'argil', 'rask', 'anam', 'd-id', 'syntopia', 'invideo', 'deevid', 'deepbrain']);
 
 // 这一段的 id 由位置计数器生成，往中间插一条会让后续 id 整体错位，只能往末尾加；新增的源写到下面的 V4_SOURCES（id 由类型 + 关键参数生成）。
 let n = 0;
@@ -447,8 +414,24 @@ export const DEFAULT_BUDGET: Budget = {
   reddit_comment_posts_per_day: 20, label_batch: 10, label_max_batches_per_run: 160, label_concurrency: 1, label_gap_ms: 2000,
 };
 
-/** 领域词：规则预筛用，正文 / 标题 / 社区里一个都不含的 Reddit / YouTube / 订阅源内容不送模型。产品别名会在运行时并进来。 */
-export const DOMAIN_TERMS = ['vibe cod', 'vibecod', 'app builder', 'ai builder', 'no-code', 'nocode', 'no code', 'low-code', 'lowcode', 'website builder', 'site builder',
-  'generate an app', 'build an app', 'build apps', 'build a saas', 'ai coding', 'coding agent', 'ai agent', 'subagent', 'multiagent', 'multi-agent', 'copilot', 'codex', 'text to app', 'prompt to app', 'ai generated app', 'ai website',
-  // 2026-10 范围扩到 Agent 全赛道
-  'agent', 'llm', 'mcp', 'chatgpt', 'openai', 'anthropic', 'claude', 'gemini', 'computer use', 'ai assistant', 'ai model', '智能体', '大模型'];
+/**
+ * 领域词：规则预筛用，正文 / 标题 / 社区里一个都不含的 Reddit / 订阅源 / Product Hunt 内容不送模型。产品别名会在运行时并进来。
+ * 每种采集语言一套（英语、印尼语、马来语、越南语、泰语、繁体中文，另带简体中文）：数字人直播、实时数字人、数字人视频、AI 视频生成，
+ * 以及直播带货本身（卖家在讨论直播运营的帖子也是线索来源）。
+ */
+export const DOMAIN_TERMS = [
+  // 英语
+  'ai avatar', 'digital human', 'virtual human', 'virtual host', 'virtual presenter', 'ai host', 'ai presenter', 'ai spokesperson', 'ai actor', 'ai influencer', 'talking head', 'talking avatar', 'talking photo',
+  'lip sync', 'lipsync', 'lip-sync', 'interactive avatar', 'streaming avatar', 'conversational avatar', 'realtime avatar', 'real-time avatar', 'avatar api', 'kiosk avatar',
+  'ai live stream', 'ai livestream', 'ai live streaming', 'ai streamer', 'virtual streamer', 'vtuber', 'live commerce', 'livestream shopping', 'live shopping', 'live selling', 'shopee live', 'tiktok live', 'tiktok shop', 'lazada live',
+  'ai video', 'video generator', 'video generation', 'text to video', 'text-to-video', 'image to video', 'image-to-video', 'video model', 'ugc ads', 'ai ugc', 'faceless video', 'ai clone', 'voice clone', 'video translation', 'ai dubbing', 'video dubbing',
+  // 印尼语、马来语
+  'avatar ai', 'manusia digital', 'host virtual', 'host ai', 'live jualan', 'jualan live', 'live shopee', 'siaran langsung', 'video ai', 'buat video ai', 'pembuat video', 'presenter ai', 'dubbing ai', 'terjemahan video', 'hos maya', 'hos ai', 'penstriman langsung',
+  // 越南语
+  'người ảo', 'nhân vật ảo', 'người dẫn ảo', 'mc ảo', 'idol ảo', 'livestream ai', 'livestream bán hàng', 'bán hàng livestream', 'tạo video ai', 'tạo video bằng ai', 'lồng tiếng ai', 'dịch video',
+  // 泰语
+  'มนุษย์ดิจิทัล', 'อวตาร', 'ไลฟ์สด', 'ไลฟ์ขายของ', 'วิดีโอ ai', 'วิดีโอai', 'สร้างวิดีโอ', 'พรีเซนเตอร์ ai', 'พากย์เสียง',
+  // 繁体与简体中文
+  '數位人', '數字人', '数字人', '虛擬人', '虚拟人', '虛擬主播', '虚拟主播', 'ai主播', 'ai 主播', 'ai直播', 'ai 直播', '直播帶貨', '直播带货', '無人直播', '无人直播',
+  'ai影片', 'ai 影片', 'ai视频', 'ai 视频', '影片生成', '视频生成', '文生影片', '文生视频', '圖生影片', '图生视频', '對嘴', '对口型', 'ai配音', 'ai 配音', '口播', '虛擬偶像', '虚拟偶像',
+];
