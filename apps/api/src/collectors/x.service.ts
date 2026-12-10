@@ -52,7 +52,7 @@ export function accountSteps(handle: string, cursor?: string): Step[] {
   const h = handle.replace(/^@/, '');
   const steps: Step[] = [{ provider: 'anyapi', endpoint: '/twitter.user_posts', input: { handle: h, ...(cursor ? { cursor } : {}) } }];
   // ScrapeCreators 只有第一页（不分页）：AnyAPI 整页失败时至少把最新的那批拿回来
-  if (!cursor) steps.push({ provider: 'scrapecreators', endpoint: '/v1/twitter/user-tweets', input: { handle: h, trim: true } });
+  if (!cursor) steps.push({ provider: 'scrapecreators', endpoint: '/twitter/user-tweets', input: { handle: h, trim: true } });
   return steps;
 }
 export function searchSteps(query: string, cursor?: string): Step[] {

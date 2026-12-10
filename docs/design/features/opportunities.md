@@ -45,7 +45,7 @@ DDL 在 `apps/api/ddl/011_opportunities.sql`，不写 `mentions` 与 `ugc_items`
 
 ## 采集
 
-- 每个源对每个短语调一次 Glasser AnyAPI 的 `/reddit.subreddit_search`（`sort=new`，`timeframe=week`），解析 `data.posts`（`apps/api/src/opportunities/parse.ts`）。帖子 id 不合法、不属于这个版块的丢掉。
+- 每个源对每个短语调一次 Monid 上 AnyAPI 的 `/reddit.subreddit_search`（`sort=new`，`timeframe=week`），解析 `data.posts`（`apps/api/src/opportunities/parse.ts`）。帖子 id 不合法、不属于这个版块的丢掉。
 - **回看按源记**：一个源还没回看过（上线第一轮、之后新加的版块），这一轮对它的每个短语取一次 `timeframe=month` 的最新一页（不翻页，所以是「近 30 天里最新的一页」，不是 30 天全量）。这个源跑完（没有整体失败、没被花费闸门拦在半路）才记进 `state` 的 `('opp', 'backfill').done`；之后每轮只看近一周。手动 `opp_collect` 带 `{"backfill": true}` 让全部源再回看一次。回看也走同一个花费闸门。
 - **本地短语过滤**：Reddit 版块内搜索按词匹配、不认短语，搜 `booking page` 会把只含 page 的帖子也带回来。标题与正文里一个场景锚点都没有的（`OPP_ANCHORS`）、没命中 `must` 的不入库，只记条数。
 - 一轮里同一个帖子被多个短语搜到只入库一次。每次调用记一行 `usage`（`dataset = opportunities`、`source_id`、抓回与新入库条数）；一个源所有短语都失败才算这一轮失败。
@@ -63,8 +63,8 @@ DDL 在 `apps/api/ddl/011_opportunities.sql`，不写 `mentions` 与 `ugc_items`
 
 ## 预算与费用
 
-- 日预算 `opportunities_daily_usd`（出厂 0.10 美元）与月上限 `opportunities_monthly_usd`（出厂 3 美元），只看机会帖自己的花费（`usage.dataset = opportunities`，Glasser 与模型合计）。默认值在 `DEFAULT_BUDGET`。
-- 闸门是按数据集通用的 `PurseService`（`apps/api/src/sources/purse.service.ts`，营销也改用它）：每次 Glasser 调用前先在进程里占 `CALL_RESERVE_USD`、每批判定占 $0.01（每次约 $0.002，一批最坏试 3 次，留了余量），再重查当天与当月的实际花费加上在途占位，到了就不放行，这一类后面的调用记成跳过。Glasser 的占位记完账就放；模型调用的占位要等任务结束把模型费写进 `usage` 之后才放（`TaskContext.releaseAfterUsage`），不然下一批会按还没记账的余额放行；这一批模型费是 0（订阅制模型）就马上放，没有要等的账，留着只会让一轮判定被自己的占位顶到日预算（2026-12-07 首轮回补判到第 8 批就停在 $0.10）。命令行任务与评测的 `--fetch` 在另一个进程里，只按已记账的花费判。
+- 日预算 `opportunities_daily_usd`（出厂 0.10 美元）与月上限 `opportunities_monthly_usd`（出厂 3 美元），只看机会帖自己的花费（`usage.dataset = opportunities`，付费采集与模型合计）。默认值在 `DEFAULT_BUDGET`。
+- 闸门是按数据集通用的 `PurseService`（`apps/api/src/sources/purse.service.ts`，营销也改用它）：每次 Monid 调用前先在进程里占 `CALL_RESERVE_USD`、每批判定占 $0.01（每次约 $0.002，一批最坏试 3 次，留了余量），再重查当天与当月的实际花费加上在途占位，到了就不放行，这一类后面的调用记成跳过。Monid 的占位记完账就放；模型调用的占位要等任务结束把模型费写进 `usage` 之后才放（`TaskContext.releaseAfterUsage`），不然下一批会按还没记账的余额放行；这一批模型费是 0（订阅制模型）就马上放，没有要等的账，留着只会让一轮判定被自己的占位顶到日预算（2026-12-07 首轮回补判到第 8 批就停在 $0.10）。命令行任务与评测的 `--fetch` 在另一个进程里，只按已记账的花费判。
 - **估算**（2026-12-07 按营销实测的 Reddit 单价约 $0.00034～0.0004 / 次）：7 个版块 × 10 个短语 = 70 次一轮，约 $0.03；每天两轮约 $0.05，一个月约 $1.5，在日 0.10、月 3 美元以内。第一次回看 30 天是同样 70 次，约 $0.03，只做一次。模型每批约 $0.002，按官方价记账。合格帖按调研估一天 1～2 条。
 
 ## 定时与任务
@@ -94,7 +94,7 @@ DDL 在 `apps/api/ddl/011_opportunities.sql`，不写 `mentions` 与 `ugc_items`
 - 托帖判据样本少，可能把正常的经验分享帖判成托帖；被判托帖的仍在库里，可以带 `include_planted=true` 复核。
 - 锁帖、归档、评论数只是最近一次搜到时的状态，超过一周没再搜到的帖子不会更新。
 - 回看时一个源只要不是整体失败就记成回看过：只有部分短语失败的，失败的那几个短语不再补回看。
-- Glasser 调用超时或连不上时拿不到 `charge_usd`，这一次记 $0；如果服务商那边其实已经扣费，`usage` 会偏少，对账以 Glasser 后台为准（与营销同样的写法）。
+- Monid 调用超时或连不上时拿不到 `cost.value`，这一次记 $0；如果服务商那边其实已经扣费，`usage` 会偏少，对账以 Monid 后台为准（与营销同样的写法）。
 
 ## QA
 

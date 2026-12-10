@@ -35,7 +35,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 | `apps/api/ddl` | 建表与增量 DDL，按编号递增 |
 | `apps/api/prompts` | 提示词默认文件，当前版本见 `PROMPT_FILES`（`packages/shared/src/index.ts`） |
 | `apps/api/evals` | 评测黄金集与说明（`apps/api/evals/README.md`） |
-| `apps/api/test` | Jest 测试，对着本地 ClickHouse，模型与 Glasser 用假实现（`apps/api/test/helpers.ts`） |
+| `apps/api/test` | Jest 测试，对着本地 ClickHouse，模型与 Monid 用假实现（`apps/api/test/helpers.ts`） |
 
 ## 怎么工作
 
@@ -47,7 +47,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 
 ## 上下游
 
-- 依赖：ClickHouse Cloud、Glasser、模型服务（企业模型平台上的 DeepSeek V4.1 Flash）、各免费来源。
+- 依赖：ClickHouse Cloud、Monid、模型服务（企业模型平台上的 DeepSeek V4.1 Flash）、各免费来源。
 - 被调：网页（`/api`）、其他业务与问雷达 Skill（`/v1`）、开发机分发脚本（`/v1`）。
 - 配置全部来自环境变量（`apps/api/src/config/config.ts`），本地与线上的变量表见 `docs/reference/development.md`「环境变量」。
 

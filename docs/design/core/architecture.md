@@ -116,7 +116,7 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 
 ## 网络与凭据
 
-- 集群访问不到公司内网（`*.baidu-int.com`，含 KU 与如流）。需要写 KU、推如流的分发放在开发机上，经公网 API 读雷达（`docs/design/features/reports.md`「分发」）。Glasser、模型服务、HN、Product Hunt、各更新页都从集群直连。
+- 集群访问不到公司内网（`*.baidu-int.com`，含 KU 与如流）。需要写 KU、推如流的分发放在开发机上，经公网 API 读雷达（`docs/design/features/reports.md`「分发」）。Monid、模型服务、HN、Product Hunt、各更新页都从集群直连。
 - 集群的 ingress-nginx 开了 `use-forwarded-headers`，请求头里的 `X-Forwarded-Host` 可以伪造。所以服务端判断入口只看原始 `Host`（`apps/api/src/open-api/auth.guard.ts`），公网 Ingress 用 `upstream-vhost` 把 Host 固定成 `radar-api.dev.medo.dev`。
 - 抓外部页面与订阅源时逐跳检查目标地址，指向内网、回环或元数据地址的请求直接拦掉（`apps/api/src/common/safe-fetch.ts`）。
 - 凭据只在 Secret `medo-radar-runtime`（键名见 `deploy/secret.example.yaml`）。
@@ -127,7 +127,7 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 - **月度闸门**：按数据集各算各的，不用全平台合计。产品情报当月（含模型费）花到 `competitor_stop_usd` 停竞品与领域的付费采集，花到 `monthly_cap_usd` 只留自家产品的采集，打标也停；复盘 Agent 的预算占用与自动加源的花费判据也按产品情报自己的花费对 `monthly_cap_usd` 算。营销花到 `marketing_ugc_monthly_usd` 停营销的采集、快照、基线与打标；机会帖花到 `opportunities_monthly_usd` 停机会帖的采集与判定。各数据集花多少都不停别的数据集。
 - **日预算**：每个数据集一份（「数据集」一节）；产品情报的是 `glasser_daily_usd`，自家产品的源不占；营销的是 `marketing_ugc_daily_usd`，估算见 `docs/design/features/marketing-ugc.md`「预算与费用」；机会帖的是 `opportunities_daily_usd`，估算见 `docs/design/features/opportunities.md`「预算与费用」。
 - **预算提醒**：闸门的定位是防跑飞，按正常花费的数倍设（2026-12-09 起三个数据集都是日 $5、月 $150，产品情报竞品停采线 $140）。各数据集的预算状态由 `PurseService.status()` 统一算，口径同各自的闸门：本月花到月上限的 80%（`BUDGET_WARN_RATIO`）为「快到上限」，日预算、月上限或竞品停采线到了为「已停」。管理员页面顶部按状态显示黄 / 红横幅（`/api/admin/budget-status`）；开发机每 30 分钟读 `/v1/budget`（要带 Key）单聊管理员：已停每个数据集每道闸门每天一次，快到上限每个数据集每月一次（`docs/design/features/reports.md`「分发」）。
-- **采集**：X 与 Reddit 经 Glasser 按次扣费，以每次调用返回的 `charge_usd` 记账。
+- **采集**：X、Reddit、营销与机会帖经 Monid 按次扣费，以每次调用返回的 `cost.value` 记账。
 - **模型**：按 DeepSeek 官方价记账：非峰值输入 $0.15、输出 $0.60、缓存命中的输入 $0.003（每百万 token，策略预算页的 `llm_*_per_1m`）；峰值时段（UTC 周一至周五 01:00–04:00、06:00–10:00）按调用开始时间整体 2 倍（中国法定节假日官方算非峰值，这里不区分，略高估）。思考 token 算在输出里。实际账单以企业模型平台为准。模型费计入各数据集的日预算与月上限（「月度闸门」「日预算」）。
 - **量级**（2026-10 按 token 计费时实测）：打标 5249 条 $0.68、16 分钟；归并一轮 800 条约 $0.4、19 分钟；简报与复盘每次约 $0.01～0.03；重新清洗按有用内容条数算，约 1500 条时 $0.5、22 分钟，约 5900 条时要两小时左右。
 - 费用在任务结束时才写入 `usage` 与 `llm_calls`：被发版或重启打断的任务，已发生的模型调用不入账，对账以服务商后台为准。

@@ -25,19 +25,19 @@ export function postSteps(s: Source): Step[] {
     const subreddit = sub(s.params.subreddit);
     return [
       { provider: 'anyapi', endpoint: '/reddit.subreddit_posts', input: { subreddit, sort: 'new', limit: 50 } },
-      { provider: 'scrapecreators', endpoint: '/v1/reddit/subreddit', input: { subreddit, sort: 'new', trim: true } },
+      { provider: 'scrapecreators', endpoint: '/reddit/subreddit-posts', input: { subreddit, sort: 'new', trim: true } },
     ];
   }
   const query = `"${String(s.params.keyword).replace(/"/g, '')}"`;
   return [
     { provider: 'anyapi', endpoint: '/reddit.search', input: { query, sort: 'new', timeframe: 'week' } },
-    { provider: 'scrapecreators', endpoint: '/v1/reddit/search', input: { query, sort: 'new', timeframe: 'week', trim: true } },
+    { provider: 'scrapecreators', endpoint: '/reddit/search', input: { query, sort: 'new', timeframe: 'week', trim: true } },
   ];
 }
 export function commentSteps(url: string): Step[] {
   return [
     { provider: 'anyapi', endpoint: '/reddit.post_comments', input: { url } },
-    { provider: 'scrapecreators', endpoint: '/v1/reddit/post/comments', input: { url, trim: true } },
+    { provider: 'scrapecreators', endpoint: '/reddit/post-comments', input: { url, trim: true } },
   ];
 }
 

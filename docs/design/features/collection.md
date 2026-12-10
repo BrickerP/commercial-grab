@@ -6,7 +6,7 @@ status: active
 
 # 信息源与采集
 
-目录：信息源类型 · Glasser · 出厂名单 · 健康状态 · 付费额度 · 打标前的收敛 · 采集硬事实 · 决策记录
+目录：信息源类型 · Monid · 出厂名单 · 健康状态 · 付费额度 · 打标前的收敛 · 采集硬事实 · 决策记录
 
 信息源的**定义**（类型、参数、归属产品、启用与否）在带版本的策略里（`docs/design/features/strategy.md`）；**运行状态**（健康、质量、额度）在 `source_stats` 表，每天早上由 `source_state` 任务重算，不产生策略版本。代码在 `apps/api/src/collectors/` 与 `apps/api/src/sources/`。
 
@@ -17,23 +17,25 @@ status: active
 | `feed` | 直连 | 免费 | RSS / Atom：官方博客、GitHub releases、Newsletter、媒体、播客与 YouTube 频道（只取标题与简介）、Google News 关键词订阅、Product Hunt AI 类目、GitHub Trending、Hacker News 首页高分 |
 | `changelog` | 直连 | 免费 | 名单内产品的官方更新页与博客（有订阅源的读订阅源，没有的解析页面）、GitHub releases。打标时算官方来源 |
 | `hn_query` | Algolia | 免费 | Hacker News 关键词搜索 |
-| `reddit_subreddit` / `reddit_keyword` | Glasser | 按次 | 社区按最新排序抓帖子，关键词按精确短语搜近一周；只收 3 天内，每源每轮的新帖上限是源上的 `cap`（没设时用 `POSTS_NEW_PER_RUN`，`apps/api/src/collectors/reddit.service.ts`）。评论只抓近 3 天、已判有用（或还没打标但所在社区挂了产品）、发出 6 小时以上、至少 3 条评论的帖子，每天最多 `reddit_comment_posts_per_day` 个 |
-| `x_account` | Glasser | 按次 | 官号时间线，从最新一页往回翻到上次抓到的那条；只收本人原创与自己的串推，置顶不算。自家产品的官号每小时抓 |
-| `x_search` | Glasser | 按次 | 关键词搜索（最新优先，每页 20 条），只给自家品牌与应用生成赛道的直接竞品 |
-| `x_account`（博主） | Glasser | 按次 | 行业博主的个人账号：id 以 `x_blogger-` 开头、参数 `kind = blogger`，名单是 `apps/api/src/strategy/defaults.ts` 的 `BLOGGERS`（2026-11 第一批）与 `BLOGGERS_2`（2026-12-08 第二批，各家产品与模型的负责人、一线工程师和长期写实测的开发者）。帖子是个人观点，不算官方来源；预算分配器不对他们降频停抓，复盘的自动规则也不碰；第一次抓回看 7 天。周报的「博主观点」读的就是这批人 |
-| `ugc_search` / `ugc_creator` / `ugc_ads` | Glasser | 按次 | 营销爆款数据集的主题搜索、对标账号、竞品广告，只能放在 `marketing_ugc`，由营销采集任务跑（`docs/design/features/marketing-ugc.md`「发现」） |
-| `opp_search` | Glasser | 按次 | 社区机会帖：一个 Reddit 版块 + 一组搜索短语 + 版规口径，只能放在 `opportunities`，由机会帖采集任务跑（`docs/design/features/opportunities.md`「信息源与版规口径」） |
+| `reddit_subreddit` / `reddit_keyword` | Monid | 按次 | 社区按最新排序抓帖子，关键词按精确短语搜近一周；只收 3 天内，每源每轮的新帖上限是源上的 `cap`（没设时用 `POSTS_NEW_PER_RUN`，`apps/api/src/collectors/reddit.service.ts`）。评论只抓近 3 天、已判有用（或还没打标但所在社区挂了产品）、发出 6 小时以上、至少 3 条评论的帖子，每天最多 `reddit_comment_posts_per_day` 个 |
+| `x_account` | Monid | 按次 | 官号时间线，从最新一页往回翻到上次抓到的那条；只收本人原创与自己的串推，置顶不算。自家产品的官号每小时抓 |
+| `x_search` | Monid | 按次 | 关键词搜索（最新优先，每页 20 条），只给自家品牌与应用生成赛道的直接竞品 |
+| `x_account`（博主） | Monid | 按次 | 行业博主的个人账号：id 以 `x_blogger-` 开头、参数 `kind = blogger`，名单是 `apps/api/src/strategy/defaults.ts` 的 `BLOGGERS`（2026-11 第一批）与 `BLOGGERS_2`（2026-12-08 第二批，各家产品与模型的负责人、一线工程师和长期写实测的开发者）。帖子是个人观点，不算官方来源；预算分配器不对他们降频停抓，复盘的自动规则也不碰；第一次抓回看 7 天。周报的「博主观点」读的就是这批人 |
+| `ugc_search` / `ugc_creator` / `ugc_ads` | Monid | 按次 | 营销爆款数据集的主题搜索、对标账号、竞品广告，只能放在 `marketing_ugc`，由营销采集任务跑（`docs/design/features/marketing-ugc.md`「发现」） |
+| `opp_search` | Monid | 按次 | 社区机会帖：一个 Reddit 版块 + 一组搜索短语 + 版规口径，只能放在 `opportunities`，由机会帖采集任务跑（`docs/design/features/opportunities.md`「信息源与版规口径」） |
 
 没有自己社区的产品（Personal Agent 赛道的大多数）靠官号、官方更新页和 Google News 关键词订阅覆盖。
 
-## Glasser
+## Monid
 
-- 付费源全部经 Glasser，一个账号一把 Key（Secret 里的 `MEDO_GLASSER_API_KEY`），客户端在 `apps/api/src/collectors/glasser.ts`。
+- 付费源全部经 Monid，一个账号一把 Key（Secret 里的 `MEDO_MONID_API_KEY`），客户端在 `apps/api/src/collectors/glasser.ts`（`GlasserClient`）。
 - 每个动作先走 AnyAPI，失败或没有结果再换 ScrapeCreators（`runChain`）。请求超时、轮询出错这类「可能已经扣费」的错误不换下一家，整条链停下，避免同一批数据付两次钱。
-- 请求必须带显式 User-Agent（否则被 Cloudflare 1010 拦）和 `Idempotency-Key`；200 是同步结果，202 要按 Run id 轮询；被拒（余额不足、没有端点权限、参数不合法）不产生 Run、不扣钱。AnyAPI 的结果包两层（`output.output.data`）。Run 状态是大写（`COMPLETED`）。
-- 输出大于约 1MB 时 `output` 为空，结果在 `response_file` 的链接里，客户端按链接取回（`GlasserClient.withFile`）。链接来自服务商返回，按不可信处理：Key 只发给 Glasser 自己的域名，且不跟重定向；其他链接（预签名的存储地址）只收 https、不带 Key、不跟重定向，域名解析到内网、回环或元数据地址的拒绝（复用 `safe-fetch.ts`）；响应体限 `FILE_MAX_BYTES`（30 MB），取不回按失败算。
-- 每次调用按返回的 `charge_usd` 记账。余额缓存 5 分钟，低于 `glasser_low_balance_usd` 时策略中心预算页标红，`/v1/status` 的 `collection_funds_low` 为 true。
-- Glasser 里的 Bright Data 端点只能按单个链接取详情，不用于发现内容。
+- 请求必须带显式 User-Agent（否则被 Cloudflare 1010 拦）和 `Idempotency-Key`；200 是同步结果，202 要按 Run id 轮询 `GET /v1/runs/:runId`；被拒（余额不足、没有端点权限、参数不合法）不产生 Run、不扣钱。AnyAPI 的结果包一层（`output.data`）。Run 状态是大写（`COMPLETED`）。
+- `input` 分 `body` 与 `queryParams`：AnyAPI 的参数直接当 body，ScrapeCreators 在 Monid 上是 GET 端点，参数放进 `input.queryParams`（值转成字符串）。
+- 输出大于约 1MB 时 `output` 为空，结果在 `responseFile` 的链接里，客户端按链接取回（`GlasserClient.withFile`）。链接来自服务商返回，按不可信处理：Key 只发给 Monid 自己的域名，且不跟重定向；其他链接（预签名的存储地址）只收 https、不带 Key、不跟重定向，域名解析到内网、回环或元数据地址的拒绝（复用 `safe-fetch.ts`）；响应体限 `FILE_MAX_BYTES`（30 MB），取不回按失败算。
+- 每次调用按返回的 `cost.value` 记账。余额缓存 5 分钟，低于 `glasser_low_balance_usd` 时策略中心预算页标红，`/v1/status` 的 `collection_funds_low` 为 true。
+- X 搜索、Meta 与 Google 广告只有 AnyAPI 一条线，没有备用：Monid 目录里没有对应的备用端点。Instagram 搜索用 `anyapi /instagram.reels_search`。
+- 预算与费用表里的服务商名仍是 `glasser`（`usage.provider`、`glasser_daily_usd`、`glasser_price_per_item`、`glasser_low_balance_usd`）：这些是已上线策略快照和历史费用行里的键，改名会让线上预算读不回来。页面上显示的「Glasser」指的就是这笔付费采集的钱。
 
 ## 出厂名单
 
@@ -98,3 +100,4 @@ status: active
 - 2026-10-19：预发布构建与子包补丁版本采集时跳过、不送模型：它们几乎都被判成有用，单个子包话题堆到过 51 条。正式版本照收。
 - 2026-11-05：X 关键词搜索不作为用户原声的主要来源，预算只补到现有源的需要量，不加从业者名单。
 - 2026-12-02：付费采集统一经 Glasser，AnyAPI 为主、ScrapeCreators 备用。
+- 2026-12-10：付费采集网关从 Glasser 换成 Monid，接口形状（`provider` + `endpoint` + `input`、202 轮询、按 Run 实收）一致，换掉的只有地址、字段名和备用端点。Monid 目录里没有的备用端点直接删掉（X 搜索的 Apify `apidojo/tweet-scraper`，Meta 与 Google 广告的 ScrapeCreators 备用），不另找替代；Instagram 搜索原来只有 ScrapeCreators，Monid 上没有，换成 AnyAPI。预算键与 `usage.provider` 不改名，见「Monid」。

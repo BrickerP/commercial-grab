@@ -1,18 +1,19 @@
-// Glasser 数据 API：雷达所有付费采集（X、Reddit）都经它走，一把 Key、一个余额、按 Run 实收记账。
+// Monid 数据 API：雷达所有付费采集（X、Reddit、营销、机会帖）都经它走，一把 Key、一个余额、按 Run 实收记账。
 // 一个 Run = 调一次某家服务商的某个端点。同步端点在超时内直接返回结果；异步端点返回 202，再按 Run id 轮询。
-// 实测边界（2026-12-02）：
+// 接口形状按 docs.monid.ai 与 2026-12-10 的一次真实调用（anyapi /google_ads.company_ads）核对：
 // - 不带 User-Agent（或带 Python / curl 默认 UA）会被 Cloudflare 按 1010 拦截，必须显式设 UA。
-// - 每次请求都要带 Idempotency-Key：同一个 key 重发只会拿回原来的 Run，不会再扣一次钱。
-// - status 是 COMPLETED 不代表成功：服务商返回非 2xx 时也是 COMPLETED，错误体在 provider_response.error 里；FAILED 的 Run 也可能有费用。
-// - 费用以 charge_usd 为准（字符串）；ScrapeCreators 空结果照收，AnyAPI 多数空结果不收。
+// - 每次请求都带 Idempotency-Key：Monid 文档没写它认不认，带上无害，认的话同一个 key 重发只会拿回原来的 Run。
+// - status 是 COMPLETED 不代表成功：服务商返回非 2xx 时也是 COMPLETED，错误体在 providerResponse.error 里；FAILED 的 Run 也可能有费用。
+// - 费用在 cost.value（数字，美元）。2026-12-10 实测：服务商返回 200 但结果为空时照样收费（google_ads 查一个没投广告的域名，40 条空结果收了 $0.00039），
+//   所以空结果不能当失败去换下一家，否则同一批数据付两次。服务商报错（providerResponse.httpStatus 非 2xx）时 cost.value 为 0。
 // - 状态是全大写（QUEUED / RUNNING / COMPLETED / FAILED）。
-// - 输出大于约 1MB 时 output 为 null，结果在 response_file 的下载链接里（2026-12-07 抓 apify 列表时遇到），要按链接取回。
+// - 输出大于约 1MB 时 output 为 null，结果在 responseFile 的下载链接里，要按链接取回。
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { assertPublicUrl, readCapped, type Resolver } from '../common/safe-fetch';
 import { APP_CONFIG, type AppConfig } from '../config/config';
 
-const BASE = 'https://api.glasser.ai';
+const BASE = 'https://api.monid.ai';
 const UA = 'medo-radar/1.0 (+https://medo.dev; internal product research)';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** 大输出文件的体积上限，超过按「取回失败」处理（一页搜索 / 时间线通常几百 KB） */
@@ -40,48 +41,55 @@ export class GlasserError extends Error {
   constructor(message: string, readonly uncertain = false) { super(message); }
 }
 
+/** Query Params 最终拼进 URL，值都按字符串传（布尔、数字照 URL 的写法转）。 */
+function stringly(input: Record<string, unknown>): Record<string, string> {
+  return Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, String(v)]));
+}
+
 function toRun(d: Record<string, any>): GlasserRun {
-  const pr = d.provider_response ?? {};
-  const http = Number(pr.http_status ?? 0) || 0;
+  const pr = d.providerResponse ?? {};
+  const http = Number(pr.httpStatus ?? 0) || 0;
   const failure = d.failure ? JSON.stringify(d.failure).slice(0, 200) : '';
   const providerError = pr.error ? JSON.stringify(pr.error).slice(0, 200) : '';
   return {
-    id: String(d.id ?? ''), provider: String(d.provider ?? ''), endpoint: String(d.endpoint ?? ''), status: String(d.status ?? ''),
-    output: d.output ?? null, http, charge: Number(d.charge_usd ?? 0) || 0, error: failure || providerError,
-    responseFile: String(d.response_file?.url ?? d.response_file?.download_url ?? '') || undefined,
+    id: String(d.runId ?? ''), provider: String(d.provider ?? ''), endpoint: String(d.endpoint ?? ''), status: String(d.status ?? ''),
+    output: d.output ?? null, http, charge: Number(d.cost?.value ?? 0) || 0, error: failure || providerError,
+    responseFile: String(d.responseFile?.url ?? '') || undefined,
   };
 }
 
 export class GlasserClient implements GlasserApi {
   /** resolve：取回大输出前解析外部链接的域名用（测试里替换成固定结果）；不给就走系统 DNS。 */
   constructor(private readonly key: string, private readonly fetcher: typeof fetch = fetch, private readonly resolve?: Resolver) {
-    if (!key) throw new GlasserError('缺 MEDO_GLASSER_API_KEY');
+    if (!key) throw new GlasserError('缺 MEDO_MONID_API_KEY');
   }
   private headers(extra: Record<string, string> = {}) {
     return { Authorization: `Bearer ${this.key}`, 'Content-Type': 'application/json', 'User-Agent': UA, Accept: 'application/json', ...extra };
   }
   async run(provider: string, endpoint: string, input: Record<string, unknown>): Promise<GlasserRun> {
-    const body = JSON.stringify({ provider, endpoint, input });
+    // Monid 的 input 分 body / queryParams / pathParams（官方 CLI @monid-ai/cli 0.2.0 的 run() 就这样组装）。
+    // ScrapeCreators 在 Monid 上的端点都是 GET、参数只有 Query Params；AnyAPI 是 JSON body，直接给一个普通对象也会被当成 body。
+    const body = JSON.stringify({ provider, endpoint, input: provider === 'scrapecreators' ? { queryParams: stringly(input) } : input });
     let r: Response;
     let text: string;
     try {
-      r = await this.fetcher(`${BASE}/v1/runs`, { method: 'POST', headers: this.headers({ 'Idempotency-Key': randomUUID() }), body, signal: AbortSignal.timeout(150_000) });
+      r = await this.fetcher(`${BASE}/v1/run`, { method: 'POST', headers: this.headers({ 'Idempotency-Key': randomUUID() }), body, signal: AbortSignal.timeout(150_000) });
       text = await r.text();
     } catch (e) {
       const name = (e as Error).name;
-      if (name === 'TimeoutError' || name === 'AbortError') throw new GlasserError('Glasser 150 秒没返回结果', true);
-      throw new GlasserError(`连不上 Glasser：${(e as Error).message}`.slice(0, 200));
+      if (name === 'TimeoutError' || name === 'AbortError') throw new GlasserError('Monid 150 秒没返回结果', true);
+      throw new GlasserError(`连不上 Monid：${(e as Error).message}`.slice(0, 200));
     }
     let d: Record<string, any> = {};
     try { d = JSON.parse(text); } catch { /* 下面按状态码报错 */ }
     if (r.status === 200) return this.withFile(toRun(d));
-    if (r.status === 202) return this.withFile(await this.poll(String(d.id ?? '')));
+    if (r.status === 202) return this.withFile(await this.poll(String(d.runId ?? '')));
     // 拒绝（余额不足、Key 没有这个端点的权限、参数不合法）不产生 Run、不扣钱
-    throw new GlasserError(`Glasser ${r.status}: ${String(d.message ?? d.error ?? text).slice(0, 200)}`);
+    throw new GlasserError(`Monid ${r.status}: ${String(d.message ?? d.error ?? text).slice(0, 200)}`);
   }
   /**
-   * 大输出不内联：按 response_file 的链接取回，放回 output。取不回来时 output 仍为 null，runOk 会判失败。
-   * 链接来自服务商返回，按不可信处理：Glasser 自己的域名带 Key、不跟重定向（跟了 Key 会被带到别处）；
+   * 大输出不内联：按 responseFile 的链接取回，放回 output。取不回来时 output 仍为 null，runOk 会判失败。
+   * 链接来自服务商返回，按不可信处理：Monid 自己的域名带 Key、不跟重定向（跟了 Key 会被带到别处）；
    * 其他链接（预签名的存储地址）只收 https、不带 Key、不跟重定向，域名解析到内网 / 回环 / 元数据地址的拒绝；响应体限 FILE_MAX_BYTES。
    */
   private async withFile(run: GlasserRun): Promise<GlasserRun> {
@@ -99,7 +107,7 @@ export class GlasserClient implements GlasserApi {
     } catch (e) { return { ...run, error: `取回大输出失败：${(e as Error).message}`.slice(0, 200) }; }
   }
   private async poll(id: string): Promise<GlasserRun> {
-    if (!id) throw new GlasserError('Glasser 202 没有返回 Run id');
+    if (!id) throw new GlasserError('Monid 202 没有返回 Run id');
     const t0 = Date.now();
     for (;;) {
       await sleep(5_000);
@@ -107,13 +115,13 @@ export class GlasserClient implements GlasserApi {
       let run: GlasserRun;
       try {
         const r = await this.fetcher(`${BASE}/v1/runs/${encodeURIComponent(id)}`, { headers: this.headers(), signal: AbortSignal.timeout(30_000) });
-        if (!r.ok) throw new GlasserError(`Glasser 查询 Run ${r.status}`, true);
+        if (!r.ok) throw new GlasserError(`Monid 查询 Run ${r.status}`, true);
         run = toRun((await r.json()) as Record<string, any>);
       } catch (e) {
-        throw e instanceof GlasserError ? e : new GlasserError(`Glasser 查询 Run ${id} 失败：${(e as Error).message}`.slice(0, 200), true);
+        throw e instanceof GlasserError ? e : new GlasserError(`Monid 查询 Run ${id} 失败：${(e as Error).message}`.slice(0, 200), true);
       }
       if (!['QUEUED', 'RUNNING'].includes(run.status)) return run;
-      if (Date.now() - t0 > 300_000) throw new GlasserError(`Glasser Run ${id} 5 分钟未完成`, true);
+      if (Date.now() - t0 > 300_000) throw new GlasserError(`Monid Run ${id} 5 分钟未完成`, true);
     }
   }
 }
@@ -143,7 +151,7 @@ export async function runChain(api: GlasserApi, steps: Step[], accept: (output: 
       if (e instanceof GlasserError && e.uncertain) break;
     }
   }
-  const err = new ChainError(`Glasser 全部失败：${tried.join(' | ')}`.slice(0, 400), charge);
+  const err = new ChainError(`Monid 全部失败：${tried.join(' | ')}`.slice(0, 400), charge);
   throw err;
 }
 
@@ -166,12 +174,12 @@ export class GlasserService {
   /** 测试里替换成假实现 */
   override?: GlasserApi;
   constructor(@Inject(APP_CONFIG) private readonly cfg: AppConfig) {}
-  client(): GlasserApi { return this.override ?? new GlasserClient(this.cfg.MEDO_GLASSER_API_KEY); }
+  client(): GlasserApi { return this.override ?? new GlasserClient(this.cfg.MEDO_MONID_API_KEY); }
   /** 账户可用余额（美元）；没配 Key 或查询失败返回 null。 */
   private balanceCache?: { at: number; v: number | null };
   /** 可用余额（美元），缓存 5 分钟：/v1/status 会频繁调用。查不到返回 null。 */
   async balance(): Promise<number | null> {
-    if (!this.cfg.MEDO_GLASSER_API_KEY) return null;
+    if (!this.cfg.MEDO_MONID_API_KEY) return null;
     if (this.balanceCache && Date.now() - this.balanceCache.at < 300_000) return this.balanceCache.v;
     const v = await this.fetchBalance();
     this.balanceCache = { at: Date.now(), v };
@@ -179,10 +187,12 @@ export class GlasserService {
   }
   private async fetchBalance(): Promise<number | null> {
     try {
-      const r = await fetch(`${BASE}/v1/balance`, { headers: { Authorization: `Bearer ${this.cfg.MEDO_GLASSER_API_KEY}`, 'User-Agent': UA, Accept: 'application/json' }, signal: AbortSignal.timeout(15_000) });
+      const r = await fetch(`${BASE}/v1/wallet/balance`, { headers: { Authorization: `Bearer ${this.cfg.MEDO_MONID_API_KEY}`, 'User-Agent': UA, Accept: 'application/json' }, signal: AbortSignal.timeout(15_000) });
       if (!r.ok) return null;
       const d = (await r.json()) as Record<string, unknown>;
-      const v = Number(d.available_usd ?? d.balance_usd);
+      // { balance: { value, currency }, held: { value, currency } }：可用余额是 balance 减掉在途占用的 held
+      const bal = d.balance as { value?: unknown } | undefined, held = d.held as { value?: unknown } | undefined;
+      const v = Number(bal?.value) - (Number(held?.value) || 0);
       return Number.isFinite(v) ? v : null;
     } catch { return null; }
   }
