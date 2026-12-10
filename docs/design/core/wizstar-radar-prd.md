@@ -420,7 +420,7 @@ Wizstar 雷达是面向 B 端增长和产品迭代的线索与决策系统：从
 
 - 每个提示词归哪一档写在共享包的常量里（和 `PROMPT_NAMES` 放一起），评测可以按调用覆盖模型；改档位是代码改动，不放进策略。
 - 重活档与快速档共用同一套 OpenAI 兼容端点和协议（`response_format: json_object` + 宽松 JSON 解析），不需要单独的 Anthropic 协议适配。配置是 `MEDO_RADAR_LLM_HEAVY_API_KEY`、`MEDO_RADAR_LLM_HEAVY_ENDPOINT`（未配时复用 `MEDO_RADAR_LLM_API_KEY` / `ENDPOINT`）与 `MEDO_RADAR_LLM_HEAVY_MODELS`（逗号分隔的降级链，默认 `Gemini 4 Neon,Kimi K3.1 Pro,MiniMax-M4,DeepSeek-V4.1-Flash`），只放本机环境变量。
-- **思考档位翻译（2026-12-10 OneAPI 实测）**：四个模型都支持 `reasoning_effort: high / max`；`off` 时除 `MiniMax-M4` 外发 `reasoning_effort: "none"`，`MiniMax-M4` 不支持 `"none"`（报 400），自动改为 `low`。业务调用沿用 `EFFORT_MID`（`high`）；`review`、`capability_diff` 用 `max`。开思考时不传温度。
+- **思考档位翻译（2026-12-10 OneAPI 实测）**：四个模型都支持 `reasoning_effort: high / max`；`off` 时除 `MiniMax-M4` 外发 `reasoning_effort: "none"`，`MiniMax-M4` 不支持 `"none"`（报 400），自动改为 `low`。业务默认思考档位提高到最高档（`EFFORT_MID = 'max'`）：DeepSeek-V4.1-Flash、Kimi K3.1 Pro、MiniMax-M4 发 `max`，Gemini 4 Neon 自动映射为 `xhigh`（2026-12-10 实测均通过）。开思考时不传温度。
 - **故障降级链**：仅在 429、5xx、超时、网络错误、无可用账号或连续 schema 失败时按序切下一级；401/402/403 鉴权错误直接失败，不切链。全链都失败时任务失败、进任务页并进入退避重试。
 - **按真实命中模型记录**：`llm_calls.model`、`leads.judged_by`、`annotations` 与卡片/建议如实记录**实际命中的模型名**（如 `heavy:Gemini 4 Neon` 或 `heavy:Kimi K3.1 Pro`），标注统计和回放按真实模型拆看，不会把不同模型的质量混在一起。
 - **按模型档限并发**：所有任务共用两个上限，同一时刻调快速模型的最多 4 个、重活模型最多 2 个（`LlmService` 里按模型档各一个信号量），不只限任务内部；网关返回 429、503 时按重试退避或切链。上限放在策略的预算段，上线后按实测调。
