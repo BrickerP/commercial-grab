@@ -1,13 +1,29 @@
+import { useId } from 'react';
+
 export const BRAND = 'Wizstar 雷达';
 
-/** 雷达标：拱形身体 + 头顶小环天线 + 招牌表情，天线上方橙点是雷达信号。与 favicon 同源，品牌色不随主题变。 */
+/** Wizstar 品牌标：青蓝紫渐变双翼 + 顶部星芒。与 favicon 同源，品牌色不随主题变。 */
 export function LogoMark({ size = 32 }: { size?: number }) {
+  const uid = useId();
+  const wingId = `wizstar-wing-${uid}`;
+  const starId = `wizstar-star-${uid}`;
   return (
     <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true" className="shrink-0">
-      <circle cx="16" cy="2.6" r="2" fill="#FF6A13" />
-      <path fill="#2F6BFF" fillRule="evenodd" d="M13 8.2a3 3 0 1 0 6 0a3 3 0 1 0-6 0ZM14.9 8.2a1.1 1.1 0 1 0 2.2 0a1.1 1.1 0 1 0-2.2 0Z" />
-      <path fill="#2F6BFF" d="M5 21A11 11 0 0 1 27 21V27A2 2 0 0 1 25 29H20.8A2 2 0 0 1 18.8 27V22.5A2.8 2.8 0 0 0 13.2 22.5V27A2 2 0 0 1 11.2 29H7A2 2 0 0 1 5 27Z" />
-      <path fill="none" stroke="#1F1B16" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.25" d="M13.9 15.5L14.7 13.9M15.9 15.5L16.7 13.9M15.2 17.5q1.9.3 2.9-1.3l.7.4" />
+      <defs>
+        <linearGradient id={wingId} x1="1" y1="16" x2="31" y2="16" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#0EDEEF" />
+          <stop offset="48%" stopColor="#047EFF" />
+          <stop offset="100%" stopColor="#AC78FF" />
+        </linearGradient>
+        <linearGradient id={starId} x1="12" y1="9.4" x2="20" y2="9.4" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#0CE0F0" />
+          <stop offset="50%" stopColor="#047EFF" />
+          <stop offset="100%" stopColor="#9A7BFF" />
+        </linearGradient>
+      </defs>
+      <path fill={`url(#${starId})`} d="M16 5.6Q16.9 8.5 19.8 9.4Q16.9 10.3 16 13.2Q15.1 10.3 12.2 9.4Q15.1 8.5 16 5.6Z" />
+      <path fill={`url(#${wingId})`} d="M1 7.2C8.6 9.8 14.9 12.4 14.9 17.1C14.9 21.1 12.7 23.7 9.9 26.2C7.8 19.6 4.7 13.1 1 7.2Z" />
+      <path fill={`url(#${wingId})`} d="M31 7.2C23.4 9.8 17.1 12.4 17.1 17.1C17.1 21.1 19.3 23.7 22.1 26.2C24.2 19.6 27.3 13.1 31 7.2Z" />
     </svg>
   );
 }
