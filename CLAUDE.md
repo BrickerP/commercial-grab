@@ -58,7 +58,7 @@ MeDo 雷达是 MeDo 的外部公开数据底座：统一从公开渠道采集内
 
 ## 文档路由
 
-- **产品与架构**：产品口径、信号类型、赛道 `docs/design/core/product.md`；进程与数据流、定时、数据表、模型服务、部署拓扑与网络边界、成本 `docs/design/core/architecture.md`。
+- **产品与架构**：产品口径、信号类型、赛道 `docs/design/core/product.md`；进程与数据流、定时、数据表、模型服务、部署拓扑与网络边界、成本 `docs/design/core/architecture.md`；Wizstar 雷达重构的落地规格（线索档案、卡片、能力基线、平台 AI 直播政策、人工标注与自进化、两档模型、停用的 MeDo 能力、开发分工）`docs/design/core/wizstar-radar-prd.md`。
 - **各功能**：信息源、Monid 采集、信源状态与付费额度 `docs/design/features/collection.md`；打标、话题归并与去重、质检 `docs/design/features/labeling-and-topics.md`；策略、提案与自进化 `docs/design/features/strategy.md`；日报、简报、周报与 KU / 如流分发 `docs/design/features/reports.md`；网页、管理员与访客建议 `docs/design/features/web-console.md`；对外数据 API 与 Key `docs/design/features/open-api.md`；营销爆款数据集（发现、爆款、对标账号、竞品广告、每日精选）`docs/design/features/marketing-ugc.md`；社区机会帖数据集（Reddit 求助帖、版规口径、判定）`docs/design/features/opportunities.md`。
 - **代码**：各目录的档案与改它从哪下手 `docs/design/modules/index.md`。
 - **开发与协作**：本地环境、命令、测试与代码规范 `docs/reference/development.md`；提示词版本与评测 `docs/reference/prompts-and-evals.md`；提交、CR、审查与交付 `docs/reference/collaboration.md`。
