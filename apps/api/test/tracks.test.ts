@@ -140,10 +140,10 @@ describe('赛道改版', () => {
     const read = await strategy.get();
     expect(read.sources.length).toBe(cur.sources.length);
     expect(read.sources.every((s) => s.dataset === 'product_intel')).toBe(true);
-    // 营销里加一个和产品情报官号同名的账号：补齐出厂名单不把它当成产品情报已有的那个
+    // 线索里加一个和产品情报官号同名的账号：补齐出厂名单不把它当成产品情报已有的那个
     const off = V4_SOURCES.find((s) => s.type === 'x_account' && s.params.handle === 'cognition')!;
-    expect(sourceKey({ ...off, dataset: 'marketing_ugc' })).not.toBe(sourceKey(off));
-    await strategy.setMany({ sources: [...read.sources.filter((s) => sourceKey(s) !== sourceKey(off)), { ...off, id: 'mkt-cognition', dataset: 'marketing_ugc' }] }, 'u', '营销也看 cognition');
+    expect(sourceKey({ ...off, dataset: 'leads' })).not.toBe(sourceKey(off));
+    await strategy.setMany({ sources: [...read.sources.filter((s) => sourceKey(s) !== sourceKey(off)), { ...off, id: 'leads-cognition', dataset: 'leads' }] }, 'u', '线索也看 cognition');
     expect((await strategy.seedDefaults('u', [off], false)).sources).toEqual([off.id]);
   });
 
@@ -154,7 +154,7 @@ describe('赛道改版', () => {
     const first = await pipeline.seedOnce() as Record<string, { products: string[] }>;
     expect(first['2026-10'].products).toEqual(['hark']);
     await strategy.setMany({ products: (await strategy.get()).products.filter((p) => p.name !== 'hark') }, 'u', '人把 hark 删了');
-    expect(await pipeline.seedOnce()).toEqual({ '2026-10': { skipped: 'already seeded' }, '2026-11-bloggers': { skipped: 'already seeded' }, '2026-12-bloggers': { skipped: 'already seeded' }, '2026-12-marketing': { skipped: 'already seeded' }, '2026-12-creators-1': { skipped: 'already seeded' }, '2026-12-opportunities': { skipped: 'already seeded' } });
+    expect(await pipeline.seedOnce()).toEqual({ '2026-10': { skipped: 'already seeded' }, '2026-11-bloggers': { skipped: 'already seeded' }, '2026-12-bloggers': { skipped: 'already seeded' }, '2026-12-ads': { skipped: 'already seeded' } });
     expect((await strategy.get()).products.some((p) => p.name === 'hark')).toBe(false);
   });
 

@@ -9,7 +9,7 @@ import { stripTags } from '../src/common/util';
 import { decodeEntities, type Topic } from '@medo-radar/shared';
 import { xQuery } from '../src/collectors/x.service';
 import { capImpact, isOfficialSource, LabelBatchSchema, LabelingService, RULE_MODEL, RULE_RELEASE_NOISE_MODEL, rulePrefilter, termIn, toLabel } from '../src/labeling/labeling.service';
-import { isPublicHttpsUrl, AUTO_ADD_MAX_SPEND_RATIO, AUTO_APPLY_MAX, AUTO_DISABLE_MIN_LABELED, AUTO_NARROW_MIN_LABELED, HOT_MIN_REACH, TRACKS, TRACK_SLOTS, VALUE_MIN, trackOf, type Track, autoApplyRule, narrowsQuery, queryClauses, queryFilters, rawClauses, reachScore, valueScore, type AutoApplyCtx } from '@medo-radar/shared';
+import { HOT_MIN_REACH, TRACKS, TRACK_SLOTS, VALUE_MIN, trackOf, type Track, queryClauses, reachScore, valueScore } from '@medo-radar/shared';
 import { spread } from '../src/digest/digest.service';
 import { DEFAULT_PRODUCTS, DEFAULT_SOURCES, TRACK_SEED, V4_SOURCES } from '../src/strategy/defaults';
 import { validateSource, withTrackDefaults } from '../src/strategy/strategy.service';
@@ -89,7 +89,7 @@ test('出厂信息源：id 唯一且合规，归属的产品都在名单里，�
     expect(s.id).toMatch(/^[a-z0-9][a-z0-9_-]{0,60}$/);
     expect(s.product === '' || names.has(s.product)).toBe(true);
     expect(validateSource(s)).toBe(null);
-    if (s.type === 'feed' || s.type === 'changelog') expect(isPublicHttpsUrl(s.params.url)).toBe(true);
+    if (s.type === 'feed' || s.type === 'changelog') expect(new URL(s.params.url).protocol).toBe('https:');
   }
   // 同一个地址 / 账号 / 社区不重复登记
   const key = (s: (typeof DEFAULT_SOURCES)[number]) => `${s.type}|${Object.values(s.params).join('|').toLowerCase().replace(/\/+$/, '')}`;
@@ -177,173 +177,8 @@ test('xQuery adds retweet / reply filters', () => {
 
 test('查询按 OR 子句拆开，过滤器不算子句', () => {
   expect(queryClauses('("ai app builder" OR "no-code ai" OR app generator) -is:reply')).toEqual(['ai app builder', 'no-code ai', 'app generator']);
-  expect(queryFilters('("a" OR "b") -is:reply -lang:pt')).toEqual(['-is:reply', '-lang:pt']);
   expect(queryClauses('claude code')).toEqual(['claude code']);        // 单子句源：拆不出多个，不参与子句 ROI
   expect(queryClauses('from:v0 -is:retweet')).toEqual(['from:v0']);
-});
-
-test('只删子句才算收窄：加词、改过滤器、去引号、删光都不算', () => {
-  const q = '("a" OR "b" OR "c") -is:reply';
-  expect(narrowsQuery(q, '("a" OR "b") -is:reply')).toBe(true);
-  expect(narrowsQuery(q, '("a") -is:reply')).toBe(true);
-  expect(narrowsQuery(q, '("a" OR "b" OR "d") -is:reply')).toBe(false);   // 换了个新词
-  expect(narrowsQuery(q, '("a" OR "b")')).toBe(false);                    // 偷偷去掉了过滤器
-  expect(narrowsQuery(q, '("a" OR "b") -is:reply -lang:pt')).toBe(false); // 偷偷加了过滤器
-  expect(narrowsQuery(q, q)).toBe(false);                                 // 没变
-  expect(narrowsQuery(q, '() -is:reply')).toBe(false);                    // 删光
-  // 去掉引号是放宽而不是收窄："a b" 是精确短语，a b 是两个词的 AND，召回面大得多
-  expect(narrowsQuery('("ai app builder" OR "no-code ai") -is:reply', '(ai app builder) -is:reply')).toBe(false);
-  expect(narrowsQuery('("a" OR "b" OR "c") -is:reply', '(a OR b) -is:reply')).toBe(false);
-  // 原查询就没写括号时判不了：追加的过滤器只绑最后一个分支，删词的净效果不一定是收窄
-  expect(narrowsQuery('a OR b OR c -is:reply', 'a OR b -is:reply')).toBe(false);
-  expect(narrowsQuery('a OR b OR c -is:reply', 'a OR b')).toBe(false);
-  // 塞一个 - 分支进括号是极大放宽：(x OR -is:reply) 匹配所有非回复推文
-  expect(narrowsQuery('(v0.dev OR v0.app OR "v0 by vercel")', '(v0.dev OR -is:reply)')).toBe(false);
-  expect(narrowsQuery('("a" OR "b" OR -spam)', '("a")')).toBe(true);   // 删掉 - 分支本身是收窄
-  // 引号里的 OR 不是分隔符
-  expect(rawClauses('("a OR b" OR "c")')).toEqual(['"a OR b"', '"c"']);
-  expect(narrowsQuery('("a OR b" OR "c")', '("a OR b")')).toBe(true);
-  expect(narrowsQuery('("a OR b" OR "c")', '(b" OR "c")')).toBe(false);
-  // 括号外还有 OR 的查询判不了包含关系，一律不认
-  expect(narrowsQuery('(x OR y) a OR b', '(x) b OR a')).toBe(false);
-  // 丢掉括号是放宽：追加的 -is:retweet / -is:reply 只绑最后一个 OR 分支
-  expect(narrowsQuery('("a" OR "b" OR "c") -is:reply', '"a" OR "b" -is:reply')).toBe(false);
-  expect(narrowsQuery('("a" OR "b" OR "c") -is:reply', '"a" -is:reply')).toBe(true);   // 只剩一个子句时可以不写括号
-  // 小写 or 在 X 里是普通词，不是运算符
-  expect(narrowsQuery('(a or b)', '(a)')).toBe(false);
-  expect(narrowsQuery('("a" OR "b" OR "c")', '("a" or "b")')).toBe(false);
-  expect(rawClauses('(a or b)')).toEqual(['a or b']);
-  // -(a OR b) 是排除组，删里面的词等于少排除，是放宽
-  expect(narrowsQuery('x -(b OR c)', 'x -(b)')).toBe(false);
-});
-
-describe('低风险提案自动落地的判据', () => {
-  const ctx: AutoApplyCtx = {
-    sources: {
-      's1': { type: 'x_search', cap: 40, enabled: true, product: 'lovable', params: { query: '("a" OR "b") -is:reply' } },
-      's2': { type: 'reddit_subreddit', cap: 0, enabled: true, product: '', params: { subreddit: 'test' } },
-      's3': { type: 'x_account', cap: 20, enabled: false, product: 'cursor', params: { handle: 'x' } },
-      'own': { type: 'x_search', cap: 0, enabled: true, product: 'medo', params: { query: '("a" OR "b") -is:reply' } },
-      'multi': { type: 'x_search', cap: 30, enabled: true, product: 'bolt', params: { query: '("a" OR "b") -is:reply', lang: 'en' } },
-      'hn': { type: 'hn_query', cap: 30, enabled: true, product: '', params: { query: '("a" OR "b") -is:reply' } },
-      'good': { type: 'reddit_subreddit', cap: 25, enabled: true, product: 'lovable', params: { subreddit: 'lovable' } },
-      'fresh': { type: 'reddit_subreddit', cap: 25, enabled: true, product: '', params: { subreddit: 'new' } },
-      'cool': { type: 'reddit_subreddit', cap: 25, enabled: true, product: '', params: { subreddit: 'cool' } },
-      'added': { type: 'reddit_subreddit', cap: 10, enabled: true, product: '', params: { subreddit: 'added' } },
-      'small': { type: 'reddit_subreddit', cap: 8, enabled: true, product: '', params: { subreddit: 'small' } },
-      'frac': { type: 'reddit_subreddit', cap: 40, enabled: true, product: '', params: { subreddit: 'frac' } },
-      'near': { type: 'reddit_subreddit', cap: 50, enabled: true, product: '', params: { subreddit: 'near' } },
-      'unl': { type: 'reddit_subreddit', cap: 0, enabled: true, product: '', params: { subreddit: 'unl' } },
-      'unlf': { type: 'reddit_subreddit', cap: 0, enabled: true, product: '', params: { subreddit: 'unlf' } },
-    },
-    ownProducts: ['medo'],
-    cooldownSources: ['cool'],
-    budget: { monthSpendUsd: 20, monthlyCapUsd: 120 },
-    stats: { s1: { labeled: 90, useful: 11 }, s2: { labeled: AUTO_DISABLE_MIN_LABELED, useful: 0 }, s3: { labeled: 0, useful: 0 },
-      good: { labeled: 100, useful: 60 }, fresh: { labeled: AUTO_DISABLE_MIN_LABELED - 1, useful: 0 },
-      cool: { labeled: 100, useful: 2 }, added: { labeled: 100, useful: 60 }, small: { labeled: 100, useful: 2 }, near: { labeled: 100, useful: 60 }, unl: { labeled: 100, useful: 2 }, unlf: { labeled: 100, useful: 2 }, frac: { labeled: 51, useful: 10 } },
-    clauseStats: {
-      s1: { a: { labeled: 60, useful: 9 }, b: { labeled: AUTO_NARROW_MIN_LABELED, useful: 1 } },
-      hn: { a: { labeled: 60, useful: 9 }, b: { labeled: AUTO_NARROW_MIN_LABELED, useful: 0 } },
-      multi: { a: { labeled: 60, useful: 9 }, b: { labeled: AUTO_NARROW_MIN_LABELED, useful: 0 } },
-      own: { a: { labeled: 60, useful: 9 }, b: { labeled: AUTO_NARROW_MIN_LABELED, useful: 0 } },
-    },
-  };
-  const rule = (changes: Parameters<typeof autoApplyRule>[0]) => autoApplyRule(changes, ctx)?.rule ?? null;
-
-  test('停抓零产出源、收窄查询认下来', () => {
-    expect(rule([{ key: 'sources', op: 'update', id: 's2', value: { enabled: false } }])).toBe('停抓零产出源');
-    expect(rule([{ key: 'sources', op: 'update', id: 's1', value: { params: { query: '("a") -is:reply' } } }])).toBe('收窄查询子句');
-    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 's1', value: { params: { query: '("a") -is:reply' } } }], ctx)?.why).toContain('b');
-  });
-
-  test('调上限不再自动落地：付费源抓多少条由预算分配器每天算', () => {
-    for (const v of [20, 80, 0, 5]) expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: v }])).toBe(null);
-    expect(rule([{ key: 'sources', op: 'update', id: 'good', value: { cap: 50 } }])).toBe(null);
-  });
-
-  test('加产品、加免费源、加 X 官号与 Reddit 源能自动落地；加 X 搜索与自家产品的源留给人', () => {
-    expect(rule([{ key: 'products', op: 'add', id: 'newco', value: { name: 'newco', label: 'NewCo', aliases: ['newco.ai'] } }])).toBe('加产品');
-    expect(rule([{ key: 'products', op: 'add', id: 'evil', value: { name: 'evil', label: 'Evil', is_own: true } }])).toBe(null);   // 不许自动换掉「我们自己」
-    expect(rule([{ key: 'products', op: 'add', value: { label: '没有 slug' } }])).toBe(null);
-    expect(rule([{ key: 'sources', op: 'add', value: { type: 'feed', name: 'Some blog', params: { url: 'https://example.com/feed' } } }])).toBe('加免费源');
-    expect(rule([{ key: 'sources', op: 'add', value: { type: 'hn_query', name: 'x', params: { query: 'a' } } }])).toBe('加免费源');
-    expect(rule([{ key: 'sources', op: 'add', value: { type: 'reddit_subreddit', name: 'r/x', params: { subreddit: 'x' } } }])).toBe('加 Reddit 源');
-    expect(rule([{ key: 'sources', op: 'add', value: { type: 'x_account', name: '@newco', params: { handle: 'newco' }, product: 'newco' } }])).toBe('加 X 官号');
-    expect(rule([{ key: 'sources', op: 'add', value: { type: 'x_search', name: 'x', params: { query: '(a)' } } }])).toBe(null);          // 关键词搜索的量没有上界
-    expect(rule([{ key: 'sources', op: 'add', value: { type: 'feed', name: 'own', params: { url: 'https://example.com/feed' }, product: 'medo' } }])).toBe(null);
-    expect(rule([{ key: 'sources', op: 'add', value: { type: 'feed', name: 'off', params: { url: 'https://example.com/feed' }, enabled: false } }])).toBe(null);
-    expect(rule([{ key: 'sources', op: 'add', value: { type: '不存在的类型', name: 'x', params: {} } }])).toBe(null);
-    expect(rule([{ key: 'sources', op: 'add', value: null }])).toBe(null);
-    // 自动加的源不许自带上限和频率；页面与订阅源只认公网 https 域名（线索可能来自匿名访客建议）
-    const feedAdd = (v: Record<string, unknown>) => rule([{ key: 'sources', op: 'add', value: { type: 'feed', name: 'f', params: { url: 'https://example.com/feed' }, ...v } }]);
-    expect(feedAdd({ cap: 0, schedule: 'daily' })).toBe('加免费源');
-    expect(feedAdd({ dataset: 'product_intel' })).toBe('加免费源');
-    expect(feedAdd({ dataset: 'marketing_ugc' })).toBe(null);   // 复盘只管产品情报的源
-    expect(feedAdd({ cap: 1000 })).toBe(null);
-    expect(feedAdd({ schedule: 'hourly' })).toBe(null);
-    for (const url of ['http://example.com/feed', 'https://10.0.0.5/feed', 'https://localhost/feed', 'https://metabase/feed', 'https://svc.cluster.local/feed', 'https://foo.internal/x', 'https://user:pw@example.com/feed', 'https://example.com:8443/feed', 'not a url', ''])
-      expect(feedAdd({ params: { url } })).toBe(null);
-    expect(rule([{ key: 'sources', op: 'add', value: { type: 'changelog', name: 'c', params: { url: 'http://169.254.169.254/latest' } } }])).toBe(null);
-    expect(isPublicHttpsUrl('https://blog.example.co.uk/a?b=1')).toBe(true);
-    // 加付费源要看月预算余量；免费源不看
-    const tight = { ...ctx, budget: { monthSpendUsd: 120 * AUTO_ADD_MAX_SPEND_RATIO, monthlyCapUsd: 120 } };
-    const acct = [{ key: 'sources' as const, op: 'add' as const, value: { type: 'x_account', name: '@newco', params: { handle: 'newco' } } }];
-    expect(autoApplyRule(acct, tight)).toBe(null);
-    expect(autoApplyRule(acct, { ...ctx, budget: undefined })).toBe(null);
-    expect(autoApplyRule(acct, { ...ctx, budget: { monthSpendUsd: Number.NaN, monthlyCapUsd: 120 } })).toBe(null);
-    expect(autoApplyRule([{ key: 'sources', op: 'add', value: { type: 'feed', name: 'b', params: { url: 'https://example.com/feed' } } }], tight)?.rule).toBe('加免费源');
-  });
-
-  test('冷却期内不再自动动同一个源', () => {
-    const dead = { ...ctx, stats: { ...ctx.stats, cool: { labeled: 100, useful: 0 } } };
-    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'cool', value: { enabled: false } }], dead)).toBe(null);
-    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'cool', value: { enabled: false } }], { ...dead, cooldownSources: [] })?.rule).toBe('停抓零产出源');
-  });
-
-  test('放宽、改名单、动预算与提示词都不认', () => {
-    expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: 80 }])).toBe(null);        // 提高上限
-    expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'cap', value: 0 }])).toBe(null);         // 改成不限
-    expect(rule([{ key: 'sources', op: 'update', id: 's1', value: { enabled: false } }])).toBe(null);      // 有产出的源不自动停
-    expect(rule([{ key: 'sources', op: 'update', id: 's3', value: { enabled: true } }])).toBe(null);       // 重新启用
-    expect(rule([{ key: 'sources', op: 'remove', id: 's1' }])).toBe(null);
-    expect(rule([{ key: 'products', op: 'remove', id: 'lovable' }])).toBe(null);
-    expect(rule([{ key: 'products', op: 'update', id: 'lovable', field: 'track', value: 'infra' }])).toBe(null);
-    expect(rule([{ key: 'budget', op: 'update', field: 'x_price_per_post', value: 0.001 }])).toBe(null);
-    expect(rule([{ key: 'prompts', op: 'set', field: 'enrich', value: 'x' }])).toBe(null);
-    expect(rule([{ key: 'sources', op: 'update', id: 's1', field: 'schedule', value: 'hourly' }])).toBe(null);
-    expect(rule([{ key: 'sources', op: 'update', id: '不存在', field: 'cap', value: 1 }])).toBe(null);
-    expect(rule([])).toBe(null);
-    expect(rule([{ key: 'sources', op: 'update', id: 'own', field: 'cap', value: 10 }])).toBe(null);                          // 自家产品的源不限流
-    expect(rule([{ key: 'sources', op: 'update', id: 'own', value: { params: { query: '("a") -is:reply' } } }])).toBe(null);  // 自家产品的源也不收窄
-  });
-
-  test('收窄里夹带别的改动、或改了别的参数键就不认', () => {
-    expect(rule([{ key: 'sources', op: 'update', id: 's1', value: { params: { query: '("a") -is:reply' }, cap: 80 } }])).toBe(null);
-    expect(rule([{ key: 'sources', op: 'update', id: 's2', value: { params: { subreddit: '别的社区' } } }])).toBe(null);
-    expect(rule([{ key: 'sources', op: 'update', id: 's1', value: { params: {} } }])).toBe(null);
-    // params 有多个键时，query 收窄了但另一个键被改掉，也不认
-    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'multi', value: { params: { query: '("a") -is:reply', lang: 'ja' } } }], ctx)).toBe(null);
-    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'multi', value: { params: { query: '("a") -is:reply', lang: 'en' } } }], ctx)?.rule).toBe('收窄查询子句');
-  });
-
-  test('删子句要有数据支撑：有产出的、以及统计里查不到的都不许自动删', () => {
-    const drop = (q: string, c = ctx) => autoApplyRule([{ key: 'sources', op: 'update', id: 's1', value: { params: { query: q } } }], c)?.rule ?? null;
-    expect(drop('("a") -is:reply')).toBe('收窄查询子句');   // 删 b：抓够样本且只有 1 条有用
-    expect(drop('("b") -is:reply')).toBe(null);             // 删 a：60 抓 9 有用
-    // 分子句统计靠正文文本匹配，靠链接命中的子句在统计里是 0 条，不能当「死子句」放行
-    expect(drop('("a") -is:reply', { ...ctx, clauseStats: { s1: { a: { labeled: 60, useful: 9 } } } })).toBe(null);
-    expect(drop('("a") -is:reply', { ...ctx, clauseStats: undefined })).toBe(null);
-    expect(drop('("a") -is:reply', { ...ctx, clauseStats: { s1: { a: { labeled: 60, useful: 9 }, b: { labeled: AUTO_NARROW_MIN_LABELED - 1, useful: 0 } } } })).toBe(null);
-    // HN 走全文检索，括号与 OR 都不是运算符，删词是放宽，不走这条规则
-    expect(autoApplyRule([{ key: 'sources', op: 'update', id: 'hn', value: { params: { query: '("a") -is:reply' } } }], ctx)).toBe(null);
-  });
-
-  test('一条提案只做一件事', () => {
-    expect(rule([{ key: 'sources', op: 'update', id: 's2', value: { enabled: false } }, { key: 'sources', op: 'add', value: { type: 'feed', name: 'b', params: { url: 'https://example.com/feed' } } }])).toBe(null);
-    expect(rule([{ key: 'sources', op: 'update', id: 's2', value: { cap: 15, enabled: false } }])).toBe(null);
-    expect(AUTO_APPLY_MAX).toBe(3);
-  });
 });
 
 test('extractEntries parses HTML headings, Atom feeds and Markdown changelogs', async () => {

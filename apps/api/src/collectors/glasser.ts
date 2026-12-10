@@ -1,4 +1,4 @@
-// Monid 数据 API：雷达所有付费采集（X、Reddit、营销、机会帖）都经它走，一把 Key、一个余额、按 Run 实收记账。
+// Monid 数据 API：雷达所有付费采集（X、Reddit、竞品广告）都经它走，一把 Key、一个余额、按 Run 实收记账。
 // 一个 Run = 调一次某家服务商的某个端点。同步端点在超时内直接返回结果；异步端点返回 202，再按 Run id 轮询。
 // 接口形状按 docs.monid.ai 与 2026-12-10 的一次真实调用（anyapi /google_ads.company_ads）核对：
 // - 不带 User-Agent（或带 Python / curl 默认 UA）会被 Cloudflare 按 1010 拦截，必须显式设 UA。

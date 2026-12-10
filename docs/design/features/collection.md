@@ -20,9 +20,8 @@ status: active
 | `reddit_subreddit` / `reddit_keyword` | Monid | 按次 | 社区按最新排序抓帖子，关键词按精确短语搜近一周；只收 3 天内，每源每轮的新帖上限是源上的 `cap`（没设时用 `POSTS_NEW_PER_RUN`，`apps/api/src/collectors/reddit.service.ts`）。评论只抓近 3 天、已判有用（或还没打标但所在社区挂了产品）、发出 6 小时以上、至少 3 条评论的帖子，每天最多 `reddit_comment_posts_per_day` 个 |
 | `x_account` | Monid | 按次 | 官号时间线，从最新一页往回翻到上次抓到的那条；只收本人原创与自己的串推，置顶不算。自家产品的官号每小时抓 |
 | `x_search` | Monid | 按次 | 关键词搜索（最新优先，每页 20 条），只给自家品牌与应用生成赛道的直接竞品 |
-| `x_account`（博主） | Monid | 按次 | 行业博主的个人账号：id 以 `x_blogger-` 开头、参数 `kind = blogger`，名单是 `apps/api/src/strategy/defaults.ts` 的 `BLOGGERS`（2026-11 第一批）与 `BLOGGERS_2`（2026-12-08 第二批，各家产品与模型的负责人、一线工程师和长期写实测的开发者）。帖子是个人观点，不算官方来源；预算分配器不对他们降频停抓，复盘的自动规则也不碰；第一次抓回看 7 天。周报的「博主观点」读的就是这批人 |
-| `ugc_search` / `ugc_creator` / `ugc_ads` | Monid | 按次 | 营销爆款数据集的主题搜索、对标账号、竞品广告，只能放在 `marketing_ugc`，由营销采集任务跑（`docs/design/features/marketing-ugc.md`「发现」） |
-| `opp_search` | Monid | 按次 | 社区机会帖：一个 Reddit 版块 + 一组搜索短语 + 版规口径，只能放在 `opportunities`，由机会帖采集任务跑（`docs/design/features/opportunities.md`「信息源与版规口径」） |
+| `x_account`（博主） | Monid | 按次 | 行业博主的个人账号：id 以 `x_blogger-` 开头、参数 `kind = blogger`，名单是 `apps/api/src/strategy/defaults.ts` 的 `BLOGGERS`（2026-11 第一批）与 `BLOGGERS_2`（2026-12-08 第二批，各家产品与模型的负责人、一线工程师和长期写实测的开发者）。帖子是个人观点，不算官方来源；预算分配器不对他们降频停抓；第一次抓回看 7 天。周报的「博主观点」读的就是这批人 |
+| `ugc_ads` | Monid | 按次 | 竞品在投广告：Meta 按数字主页 id（`page_id`）查广告库，Google 按域名（`domain`）查广告透明度中心。只能放在 `product_intel`、必须挂一个产品；每天跟 daily 流水线抓一次（`AdsService.collect`，`apps/api/src/ads/ads.service.ts`），写 `ads` 表，不进 `mentions`、不打标。闸门同 X 采集：日预算 `glasser_daily_usd`（自家产品不占）、竞品停采线与月上限。出厂名单是 `apps/api/src/strategy/defaults.ts` 的 `AD_SOURCES`。网页与内部读接口 `GET /api/ads?product=&days=`（要登录） |
 
 没有自己社区的产品（Personal Agent 赛道的大多数）靠官号、官方更新页和 Google News 关键词订阅覆盖。
 
@@ -52,7 +51,7 @@ status: active
 - 失效的源平时不抓，每周一试抓一次，恢复后自动回来；连续失败 3 轮以上的非每小时源隔天重试。自家产品的源不跳过。手动跑采集并指定了源或类型时，不按健康状态跳过，方便修好后马上验证。
 - 质量分 = 健康 0.25 + 新鲜度 0.15 + 活跃度 0.1 + 有用率 0.5（判过不足 10 条时有用率按 0.3 计）。
 - 订阅源与页面带 `If-None-Match` / `If-Modified-Since` 请求，304 记成功但不解析。
-- 免费源自动停抓：非自家、非官方更新的免费源，近 14 天模型判过 20 条以上且有用率低于 5% 的停用；一天最多停 5 个，写成一次策略版本；同一个源 30 天内不重复处理，人重新启用后不会被反复停掉。
+- 低产出免费源只出停抓提案：非自家、非官方更新的免费源，近 14 天模型判过 20 条以上且有用率低于 5% 的，重算信源状态时出一条停抓提案（提案人 `system:source-quality`），管理员批准才停；一天最多提 5 个，同一个源 30 天内不重复提（`apps/api/src/sources/source-state.service.ts` 的 `MUTE_*`）。
 - 失败的源不记 `usage`，报错在采集任务输出里，每天还原进 `source_stats`。不属于单个源的步骤级报错由 `pipelineErrors`（`apps/api/src/analytics/analytics.service.ts`）汇总，策略中心顶部标红，复盘输入里也带上。
 
 ## 付费额度
@@ -61,7 +60,7 @@ status: active
 
 - 每个付费源当日需要量 = 近 7 天日均新入库 × 1.3 + 2；新源或打标样本不足 20 条时至少给 10 条探索额度；不低于一次请求的最小量（20 条）。
 - 每个数据集一个预算池，各分各的（`docs/design/core/architecture.md`「数据集」）；下面讲的是一个池里怎么分。
-- 当日预算（产品情报是 `glasser_daily_usd`，营销是 `marketing_ugc_daily_usd`，机会帖是 `opportunities_daily_usd`）按 `glasser_price_per_item` 折成条数分给付费源，不够时所有源按同一比例缩；缩完不足最小量的改成隔几天抓一次，最长 6 天，再长就给 0 并写明原因。不让成本最低的源把预算拿光：拿不到额度的源没有新样本，排名永远翻不了身。
+- 当日预算（产品情报是 `glasser_daily_usd`，其他数据集见 `DATASET_DAILY_BUDGET_KEY`）按 `glasser_price_per_item` 折成条数分给付费源，不够时所有源按同一比例缩；缩完不足最小量的改成隔几天抓一次，最长 6 天，再长就给 0 并写明原因。不让成本最低的源把预算拿光：拿不到额度的源没有新样本，排名永远翻不了身。
 - 每条有用内容的成本高于同类中位数 3 倍的源（打标 20 条以上）先降到每 3 天一次，14 天没有改善就停抓。
 - 自家产品的源不限量、不占预算。人工设的 `cap` 仍然生效，取两者较小值。
 - 采集时再封一次顶：当日花到预算就不再触发（只算本数据集当天的花费，`StoreService.daySpend`）；月度闸门见 `docs/design/core/architecture.md`「成本」。
@@ -101,3 +100,4 @@ status: active
 - 2026-11-05：X 关键词搜索不作为用户原声的主要来源，预算只补到现有源的需要量，不加从业者名单。
 - 2026-12-02：付费采集统一经 Glasser，AnyAPI 为主、ScrapeCreators 备用。
 - 2026-12-10：付费采集网关从 Glasser 换成 Monid，接口形状（`provider` + `endpoint` + `input`、202 轮询、按 Run 实收）一致，换掉的只有地址、字段名和备用端点。Monid 目录里没有的备用端点直接删掉（X 搜索的 Apify `apidojo/tweet-scraper`，Meta 与 Google 广告的 ScrapeCreators 备用），不另找替代；Instagram 搜索原来只有 ScrapeCreators，Monid 上没有，换成 AnyAPI。预算键与 `usage.provider` 不改名，见「Monid」。
+- 2026-12-10：免费源按有用率自动停抓改成只出停抓提案，管理员批准才停；竞品广告（`ugc_ads`）从营销数据集移到产品情报，改为每天抓一次（广告库按天更新）。

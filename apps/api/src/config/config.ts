@@ -11,7 +11,7 @@ export const ConfigSchema = z.object({
   MEDO_CH_USER: z.string().default(''),
   MEDO_CH_PASS: z.string().default(''),
   MEDO_CH_SECURE: bool(true),               // 本地 Docker 测试关 TLS
-  // Monid 数据 API：X、Reddit、营销、机会帖等付费采集都经它走
+  // Monid 数据 API：X、Reddit、竞品广告等付费采集都经它走
   MEDO_MONID_API_KEY: z.string().default(''),
   // 模型服务：企业模型平台（Databricks AI Gateway）的 OpenAI 兼容端点（带 /v1），不设兜底。Key 或端点为空时调用模型会直接报错
   MEDO_RADAR_LLM_API_KEY: z.string().default(''),

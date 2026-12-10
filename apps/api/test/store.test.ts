@@ -49,10 +49,10 @@ test('upsert dedup, unlabeled, state, usage', async () => {
   expect(await store.monthSpend({ provider: 'free' })).toBeCloseTo(0.03, 6);
 
   // 费用按数据集记：各数据集的日预算与月上限都各算各的（月度按 usage.dataset 分开合计）；不传数据集时是全平台合计
-  await store.recordUsage({ provider: 'glasser', source: 'tiktok_search', brand: '', records: 20, newRecords: 20, runId: 'mkt:1', costUsd: 0.4, sourceId: 'mkt-1', dataset: 'marketing_ugc' });
+  await store.recordUsage({ provider: 'glasser', source: 'x_search', brand: '', records: 20, newRecords: 20, runId: 'leads:1', costUsd: 0.4, sourceId: 'leads-1', dataset: 'leads' });
   expect(await store.daySpend('glasser', 'product_intel')).toBeCloseTo(0.2, 6);
   expect(await store.daySpend('glasser', 'product_intel', 'medo')).toBeCloseTo(0.15, 6);
-  expect(await store.daySpend('glasser', 'marketing_ugc')).toBeCloseTo(0.4, 6);
+  expect(await store.daySpend('glasser', 'leads')).toBeCloseTo(0.4, 6);
   expect(await store.monthSpend({ dataset: 'product_intel' })).toBeCloseTo(0.23, 6);
   expect(await store.monthSpend()).toBeCloseTo(0.63, 6);
 });

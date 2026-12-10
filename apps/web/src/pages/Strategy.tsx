@@ -30,17 +30,15 @@ function SaveBar({ mut, dirty, onSave, label = '保存并生成新版本' }: { m
 }
 
 // ---------- 信息源 ----------
-/** 营销的三类源参数不止一个，用 JSON 编辑；数据集跟着类型走（营销源只能在 marketing_ugc）。 */
-const UGC_PARAM_HINT: Record<string, string> = {
-  ugc_search: '参数 JSON，例如 {"platform": "x", "query": "vibe coding", "min_faves": "500"}；platform 取 x / tiktok / youtube / instagram / threads / linkedin',
-  ugc_creator: '参数 JSON，例如 {"platform": "tiktok", "handle": "someone", "category": "游戏"}；platform 取 x / tiktok / youtube',
+/** 竞品广告源参数不止一个，用 JSON 编辑；它只能在产品情报里，而且要填归属产品。 */
+const JSON_PARAM_HINT: Record<string, string> = {
   ugc_ads: '参数 JSON：Meta 用 {"network": "meta", "page_id": "数字主页 id", "advertiser": "名称"}，Google 用 {"network": "google", "domain": "example.com", "advertiser": "名称"}',
 };
 function ParamsJson({ s, setS }: { s: Source; setS: (s: Source) => void }) {
   const [text, setText] = useState(JSON.stringify(s.params));
   const [bad, setBad] = useState(false);
   return (
-    <label className="text-sm text-fg-tertiary sm:col-span-2">{UGC_PARAM_HINT[s.type]}
+    <label className="text-sm text-fg-tertiary sm:col-span-2">{JSON_PARAM_HINT[s.type]}
       <input className="input mt-1 font-mono" value={text} aria-invalid={bad} onChange={(e) => setText(e.target.value)}
         onBlur={() => { try { const v = JSON.parse(text) as Record<string, unknown>; setBad(false); setS({ ...s, params: Object.fromEntries(Object.entries(v).map(([k, x]) => [k, String(x)])) }); } catch { setBad(true); } }} />
       {bad && <span className="text-xs text-danger">不是合法的 JSON 对象</span>}
@@ -49,12 +47,12 @@ function ParamsJson({ s, setS }: { s: Source; setS: (s: Source) => void }) {
 }
 function SourceEditor({ s, setS, onTest }: { s: Source; setS: (s: Source) => void; onTest: (s: Source) => void }) {
   const key = PARAM_KEY[s.type];
-  const ugc = s.type in UGC_PARAM_HINT;
+  const json = s.type in JSON_PARAM_HINT;
   return (
     <div className="grid gap-3 sm:grid-cols-2">
-      <label className="text-sm text-fg-tertiary">类型<select className="input mt-1" value={s.type} onChange={(e) => { const type = e.target.value as Source['type']; setS({ ...s, type, params: {}, dataset: type in UGC_PARAM_HINT ? 'marketing_ugc' : 'product_intel' }); }}>{SOURCE_TYPES.map((t) => <option key={t} value={t}>{SOURCE_TYPE_LABEL[t]}</option>)}</select></label>
+      <label className="text-sm text-fg-tertiary">类型<select className="input mt-1" value={s.type} onChange={(e) => { const type = e.target.value as Source['type']; setS({ ...s, type, params: {}, dataset: 'product_intel' }); }}>{SOURCE_TYPES.map((t) => <option key={t} value={t}>{SOURCE_TYPE_LABEL[t]}</option>)}</select></label>
       <label className="text-sm text-fg-tertiary">名称<input className="input mt-1" value={s.name} onChange={(e) => setS({ ...s, name: e.target.value })} /></label>
-      {ugc ? <ParamsJson key={s.type} s={s} setS={setS} />
+      {json ? <ParamsJson key={s.type} s={s} setS={setS} />
         : key && <label className="text-sm text-fg-tertiary sm:col-span-2">{PARAM_HINT[s.type]}<input className="input mt-1 font-mono" value={s.params[key] ?? ''} onChange={(e) => setS({ ...s, params: { ...s.params, [key]: e.target.value } })} /></label>}
       <label className="text-sm text-fg-tertiary">归属产品（slug，空 = 领域）<input className="input mt-1" value={s.product} onChange={(e) => setS({ ...s, product: e.target.value })} /></label>
       <div className="grid grid-cols-2 gap-3">
@@ -230,7 +228,7 @@ function PromptsTab({ s, admin }: { s: StrategyView; admin: boolean }) {
 }
 
 // ---------- 预算 ----------
-const BUDGET_LABEL: Record<string, string> = { monthly_cap_usd: '产品情报每月上限（美元）', marketing_ugc_daily_usd: '营销爆款每日预算（美元）', marketing_ugc_monthly_usd: '营销爆款每月上限（美元）', competitor_stop_usd: '停止非自家采集的线（美元）', glasser_daily_usd: 'Glasser 每日预算（美元，不含自家产品）', glasser_price_per_item: 'Glasser 估算单价（美元 / 条，只用于分额度）', glasser_low_balance_usd: 'Glasser 余额提醒线（美元）', llm_cache_in_per_1m: '模型缓存输入价 / 百万 token（非峰值，峰值按 2 倍）', llm_in_per_1m: '模型输入价 / 百万 token（非峰值，峰值按 2 倍）', llm_out_per_1m: '模型输出价 / 百万 token（非峰值，峰值按 2 倍）', reddit_comment_posts_per_day: '每天抓评论的帖子数', label_batch: '每批打标条数', label_max_batches_per_run: '每轮最多批数', label_concurrency: '打标并发批数', label_gap_ms: '打标批间隔（毫秒）' };
+const BUDGET_LABEL: Record<string, string> = { monthly_cap_usd: '产品情报每月上限（美元）', competitor_stop_usd: '停止非自家采集的线（美元）', glasser_daily_usd: 'Glasser 每日预算（美元，不含自家产品）', glasser_price_per_item: 'Glasser 估算单价（美元 / 条，只用于分额度）', glasser_low_balance_usd: 'Glasser 余额提醒线（美元）', llm_cache_in_per_1m: '模型缓存输入价 / 百万 token（非峰值，峰值按 2 倍）', llm_in_per_1m: '模型输入价 / 百万 token（非峰值，峰值按 2 倍）', llm_out_per_1m: '模型输出价 / 百万 token（非峰值，峰值按 2 倍）', reddit_comment_posts_per_day: '每天抓评论的帖子数', label_batch: '每批打标条数', label_max_batches_per_run: '每轮最多批数', label_concurrency: '打标并发批数', label_gap_ms: '打标批间隔（毫秒）' };
 function BudgetTab({ s, admin }: { s: StrategyView; admin: boolean }) {
   const [b, setB] = useState(s.budget);
   const mut = useSave('budget');
@@ -240,7 +238,7 @@ function BudgetTab({ s, admin }: { s: StrategyView; admin: boolean }) {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {Object.keys(b).map((k) => <label key={k} className="text-sm text-fg-tertiary">{BUDGET_LABEL[k] ?? k}<input className="input mt-1" type="number" step="any" value={b[k]} disabled={!admin} onChange={(e) => setB({ ...b, [k]: Number(e.target.value) })} /></label>)}
       </div>
-      <p className="mt-3 text-sm text-fg-secondary">产品情报本月已花 {fmtUsd(s.month_spend)}。付费源（X 与 Reddit，经 Glasser）每天抓多少条由系统按「Glasser 每日预算」和各源的真实新增量、单条有用内容成本来分；到「停止线」后只跑自家产品的付费源，到「产品情报每月上限」后连打标也停。营销爆款按自己的每日预算与每月上限单独计算，两边互不挤占。</p>
+      <p className="mt-3 text-sm text-fg-secondary">产品情报本月已花 {fmtUsd(s.month_spend)}。付费源（X 与 Reddit，经 Glasser）每天抓多少条由系统按「Glasser 每日预算」和各源的真实新增量、单条有用内容成本来分；到「停止线」后只跑自家产品的付费源，到「产品情报每月上限」后连打标也停。其他数据集按自己的每日预算与每月上限单独计算，互不挤占。</p>
       {admin && <SaveBar mut={mut} dirty={dirty} onSave={(reason) => mut.mutate({ value: b, reason })} />}
     </div>
   );
@@ -286,7 +284,7 @@ function ProposalCard({ p, s, admin, target = false }: { p: Proposal; s: Strateg
   const [open, setOpen] = useState(p.status === 'pending');
   const mut = useMutation({ mutationFn: (d: 'approve' | 'reject') => api.decide(p.proposal_id, d, note), onSuccess: () => { qc.invalidateQueries({ queryKey: ['proposals'] }); qc.invalidateQueries({ queryKey: ['strategy'] }); } });
   const STATUS: Record<string, string> = { pending: '待审批', approved: '已批准', rejected: '已拒绝' };
-  const auto = p.status === 'approved' && p.decided_by.startsWith('agent:');   // 收紧且可回滚的改动由复盘 Agent 自己落地
+  const auto = p.status === 'approved' && p.decided_by.startsWith('agent:');   // 自动采纳取消之前由复盘 Agent 自己落地的旧记录
   return (
     // id 供深链：/config/proposals#proposal-<id>
     <li id={`proposal-${p.proposal_id}`} className={`card scroll-mt-20 p-5 ${target ? 'ring-2 ring-accent/50' : ''}`}>

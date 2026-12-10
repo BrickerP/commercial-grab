@@ -1,15 +1,13 @@
 // 周报：每周三写上一周三到本周二的周报。结构化数据由 SQL 算（沿用简报的选材规则），正文由模型写成 HTML，
 // 清理后存 weekly_reports 表；同一份周报重新生成或人改稿都是新版本，页面读最新版。
 import { Injectable, Logger } from '@nestjs/common';
-import { OPP_SCENARIO_LABEL, UGC_PLATFORM_LABEL, isBloggerSource, type OppScenario, type UgcPlatform, type WeeklyDoc, type WeeklyKind, type WeeklyMeta } from '@medo-radar/shared';
+import { isBloggerSource, type WeeklyDoc, type WeeklyKind, type WeeklyMeta } from '@medo-radar/shared';
 import { z } from 'zod';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc } from '../common/util';
 import { DigestService, type periodOf } from '../digest/digest.service';
 import { EFFORT_MID, LlmService } from '../llm/llm.service';
-import { UgcStore } from '../marketing/ugc.store';
-import { OppStore } from '../opportunities/opp.store';
 import { StrategyService } from '../strategy/strategy.service';
 import { sanitizeWeeklyHtml } from './sanitize';
 
@@ -30,8 +28,6 @@ export function weekRangeOf(weekStart: string): { start: Date; end: Date } {
   return { start, end: new Date(start.getTime() + 7 * DAY) };
 }
 export const weekDocId = (start: Date) => `w-${ymd(start)}`;
-/** 周报「本周营销爆款」一栏给模型的条数：爆款前 10、机会帖代表 3 条。 */
-export const WEEKLY_HITS = 10, WEEKLY_OPPS = 3;
 const mdLabel = (iso: string) => `${Number(iso.slice(5, 7))} 月 ${Number(iso.slice(8, 10))} 日`;
 
 type Period = ReturnType<typeof periodOf>;
@@ -54,8 +50,7 @@ export function evidenceOf(data: unknown): { urls: Set<string>; quotes: string[]
 @Injectable()
 export class WeeklyService {
   private readonly log = new Logger('weekly');
-  constructor(private readonly db: ClickHouseService, private readonly digest: DigestService, private readonly analytics: AnalyticsService, private readonly llm: LlmService, private readonly strategy: StrategyService,
-    private readonly ugc: UgcStore, private readonly opp: OppStore) {}
+  constructor(private readonly db: ClickHouseService, private readonly digest: DigestService, private readonly analytics: AnalyticsService, private readonly llm: LlmService, private readonly strategy: StrategyService) {}
   private get d() { return this.db.database; }
 
   // ---------- 读 ----------
@@ -133,39 +128,7 @@ export class WeeklyService {
       bloggers,
       complaints: await topicsOf('卡点', 8),
       requests: await topicsOf('需求', 5),
-      ...(await this.marketingOf(range)),
     };
-  }
-
-  /**
-   * 「本周营销爆款」的素材：这一周进了爆款的内容（按首次打标时间）与这一周首次判定合格的机会帖（按首次判定时间），每条只算进一期，口径见两个 store 方法。
-   * 两边都没有就不给 marketing，模型整栏省掉；只有一边有就只给那一边。爆款作者只有已跟踪的对标账号带名字，其余不带（不点名普通用户）。
-   */
-  async marketingOf(range: { start: Date; end: Date }): Promise<{ marketing?: Record<string, unknown> }> {
-    const hits = await this.ugc.hitsIn(range, WEEKLY_HITS);
-    const opps = await this.opp.qualifiedIn(range, WEEKLY_OPPS);
-    if (!hits.total && !opps.qualified) return {};
-    const out: Record<string, unknown> = {};
-    if (hits.total) out.hits = {
-      total: hits.total,
-      top: hits.top.map((h) => ({
-        platform: h.platform, platform_label: UGC_PLATFORM_LABEL[h.platform as UgcPlatform] ?? h.platform,
-        // 周报对外可读：只有已跟踪的对标账号写名字，其余作者不给名字，模型只能写成「一位 X 用户」（采集数据里没有平台认证字段，认证账号也按普通作者处理）
-        ...(h.tracked ? { author: h.author, author_name: h.author_name, author_role: '对标账号' } : { author_role: '普通作者' }),
-        dt: h.published_at.slice(0, 10), url: h.url,
-        hook_zh: h.hook_zh, summary_zh: h.summary_zh, format: h.format, theme: h.theme, replicable: h.replicable, replicate_how: h.replicate_how, risk: h.risk, score: h.score, engagement: h.engagement,
-        metrics: h.metrics,
-      })),
-    };
-    if (opps.qualified) out.opportunities = {
-      qualified: opps.qualified,
-      by_scenario: Object.entries(opps.by_scenario).map(([scenario, n]) => ({ scenario, scenario_label: OPP_SCENARIO_LABEL[scenario as OppScenario] ?? scenario, n })).sort((a, b) => b.n - a.n),
-      top: opps.top.map((r) => ({
-        scenario: String(r.scenario), scenario_label: OPP_SCENARIO_LABEL[String(r.scenario) as OppScenario] ?? String(r.scenario), community: `r/${String(r.community)}`, url: String(r.url), title: String(r.title),
-        summary_zh: String(r.summary_zh), asks_for_tool: Number(r.asks_for_tool) === 1, reply_policy: String(r.reply_policy), comments: Number(r.comments) || 0, dt: String(r.published_at).slice(0, 10),
-      })),
-    };
-    return { marketing: out };
   }
 
   // ---------- 生成 ----------

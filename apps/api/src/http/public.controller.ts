@@ -44,7 +44,7 @@ export class PublicController {
 
   @Get('mentions') @UseGuards(MemberGuard)
   async mentions(@Query() q: Record<string, string>) {
-    // 内容流只接 STREAM_DATASETS 的内容表（现在只有产品情报）；营销爆款的原文走 /api/marketing
+    // 内容流只接 STREAM_DATASETS 的内容表（现在只有产品情报）
     if (q.dataset && !(STREAM_DATASETS as readonly string[]).includes(q.dataset)) { throw new BadRequestException(`数据集 ${q.dataset} 没有内容流`); }
     return { items: await this.analytics.mentionsQuery(rangeOf(num(q.days, 7), q.start, q.end), {
       brand: q.brand, product: q.product, platform: q.platform, signal_type: q.signal_type, source_id: q.source_id, topic_id: q.topic_id, q: q.q, kind: q.kind, module: q.module,

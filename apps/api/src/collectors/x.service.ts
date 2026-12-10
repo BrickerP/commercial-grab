@@ -118,7 +118,7 @@ export class XService {
     const b = await this.strategy.budget();
     const own = (await this.strategy.ownProduct())?.name ?? '';
     const run = newRunId('x');
-    // 月度闸门只看产品情报自己的当月花费（含模型费）：营销等别的数据集花多少都不挤占这里
+    // 月度闸门只看产品情报自己的当月花费（含模型费）：别的数据集花多少都不挤占这里
     const spent = await this.store.monthSpend({ dataset: 'product_intel' });
     const cap = Number(b[DATASET_MONTHLY_BUDGET_KEY.product_intel] || 0);
     const stop = spent >= Number(b.competitor_stop_usd) || (cap > 0 && spent >= cap);

@@ -13,8 +13,6 @@ import { ApiKeysService, newSecret, sha256 } from '../src/open-api/keys.service'
 import { RequestLogService } from '../src/open-api/request-log.service';
 import { checkSql, explain } from '../src/open-api/sql.service';
 import { specRoutes } from '../src/open-api/spec';
-import { V1OpportunitiesController } from '../src/opportunities/opp.controller';
-import { V1MarketingController } from '../src/marketing/marketing.controller';
 import { V1Controller } from '../src/open-api/v1.controller';
 import { V1Service, decodeCursor, encodeCursor, isOffsetCursor } from '../src/open-api/v1.service';
 
@@ -144,35 +142,14 @@ test('revoked and expired keys stop working', async () => {
   expect((await request(srv()).post('/api/admin/api-keys/k-000000000000/revoke').set('Cookie', cookie)).status).toBe(404);
   const exp = await keys.create({ name: 'exp', owner: 'o', scopes: ['read'], datasets: ['*'], rate_per_min: 5, sql_per_min: 0, expires_days: 1, note: '' }, 't');
   expect(await keys.verify(exp.key, new Date(Date.now() + 2 * 86400_000))).toBeNull();
-  const ds = await keys.create({ name: 'other-ds', owner: 'o', scopes: ['read'], datasets: ['opportunities'], rate_per_min: 5, sql_per_min: 0, expires_days: 0, note: '' }, 't');
+  const ds = await keys.create({ name: 'other-ds', owner: 'o', scopes: ['read'], datasets: ['leads'], rate_per_min: 5, sql_per_min: 0, expires_days: 0, note: '' }, 't');
   expect((await request(srv()).get('/v1/items').set('X-API-Key', ds.key)).body.code).toBe('dataset_forbidden');
   // 不读数据的接口不按数据集拦：只有别的数据集权限的 Key 也能看自己是谁、有哪些数据集
-  expect((await request(srv()).get('/v1/me').set('X-API-Key', ds.key)).body).toMatchObject({ name: 'other-ds', datasets: ['opportunities'] });
+  expect((await request(srv()).get('/v1/me').set('X-API-Key', ds.key)).body).toMatchObject({ name: 'other-ds', datasets: ['leads'] });
   expect((await request(srv()).get('/v1/datasets').set('X-API-Key', ds.key)).status).toBe(200);
-  // 营销数据集：只授权产品情报的 Key 读不了，* 的 Key 自动能读；办公网匿名可读（数据集已开放）
   const pi = await keys.create({ name: 'pi-only', owner: 'o', scopes: ['read'], datasets: ['product_intel'], rate_per_min: 5, sql_per_min: 0, expires_days: 0, note: '' }, 't');
-  const denied = await request(srv()).get('/v1/marketing/items').set('X-API-Key', pi.key);
-  expect([denied.status, denied.body.code]).toEqual([403, 'dataset_forbidden']);
   expect((await request(srv()).get('/v1/items').set('X-API-Key', pi.key)).status).toBe(200);
-  const mk = await keys.create({ name: 'mkt-only', owner: 'o', scopes: ['read'], datasets: ['marketing_ugc'], rate_per_min: 5, sql_per_min: 0, expires_days: 0, note: '' }, 't');
-  expect((await request(srv()).get('/v1/marketing/picks').set('X-API-Key', mk.key)).status).toBe(200);
-  expect((await request(srv()).get('/v1/items').set('X-API-Key', mk.key)).body.code).toBe('dataset_forbidden');
-  expect((await request(srv()).get('/v1/marketing/creators').set('X-API-Key', exp.key)).status).toBe(200);   // 授权 * 的 Key
-  expect((await request(srv()).get('/v1/marketing/creators?category=none').set('X-API-Key', exp.key)).status).toBe(200);
-  expect((await request(srv()).get(`/v1/marketing/creators?category=${'x'.repeat(41)}`).set('X-API-Key', exp.key)).status).toBe(400);   // 分类最长 40 字
-  expect((await request(srv()).get('/v1/marketing/items').set('Host', OFFICE)).status).toBe(200);
-  // 机会帖数据集：只授权机会帖的 Key 能读机会帖、读不了营销；只授权营销的读不了机会帖
-  expect((await request(srv()).get('/v1/opportunities/items').set('X-API-Key', ds.key)).status).toBe(200);
-  expect((await request(srv()).get('/v1/marketing/items').set('X-API-Key', ds.key)).body.code).toBe('dataset_forbidden');
-  expect((await request(srv()).get('/v1/opportunities/items/changes').set('X-API-Key', mk.key)).body.code).toBe('dataset_forbidden');
-  expect((await request(srv()).get('/v1/marketing/items?platform=reddit').set('X-API-Key', exp.key)).body.code).toBe('invalid_param');
-  // 办公网免 Key 的通道（这把测试 Key 每分钟只有 5 次）
-  expect((await request(srv()).get('/v1/marketing/items?offtopic=all').set('Host', OFFICE)).body.code).toBe('invalid_param');
-  expect((await request(srv()).get('/v1/marketing/items?offtopic=only').set('Host', OFFICE)).status).toBe(200);
-  const ch = await request(srv()).get('/v1/marketing/items/changes?since=2026-01-01&include_offtopic=true').set('Host', OFFICE);
-  expect([ch.status, Array.isArray(ch.body.removed)]).toEqual([200, true]);
-  expect((await request(srv()).get('/v1/marketing/items/x/nope').set('X-API-Key', exp.key)).body.code).toBe('not_found');
-  expect((await request(srv()).get('/api/marketing/items?days=99').set('Cookie', cookie)).status).toBe(400);
+  expect((await request(srv()).get('/v1/marketing/items').set('X-API-Key', pi.key)).status).toBe(404);
 });
 
 test('per-key rate limit returns 429 with Retry-After', async () => {
@@ -295,9 +272,8 @@ test('topics, topic detail, products, summary, overview, sources, reports, statu
   expect((await get('/v1/weekly/bad')).status).toBe(400);
   expect((await get('/v1/status')).body).toMatchObject({ collection_funds_low: false });
   // 只列已开放的数据集，字段和开放前一样
-  expect((await get('/v1/datasets')).body.data).toEqual([{ id: 'product_intel', name: 'Agent 领域产品情报', description: expect.stringContaining('Agent 产品') },
-    { id: 'marketing_ugc', name: '营销爆款内容', description: expect.stringContaining('起量') }, { id: 'opportunities', name: '社区机会帖', description: expect.stringContaining('Reddit') }]);
-  expect((await get('/v1')).body.datasets).toEqual(['product_intel', 'marketing_ugc', 'opportunities']);
+  expect((await get('/v1/datasets')).body.data).toEqual([{ id: 'product_intel', name: 'Agent 领域产品情报', description: expect.stringContaining('Agent 产品') }]);
+  expect((await get('/v1')).body.datasets).toEqual(['product_intel']);
 });
 
 test('sql: macros, row cap, read-only checks, errors', async () => {
@@ -356,28 +332,18 @@ test('budget: 要带 Key（办公网匿名也不行）；黄 / 红两档跟各�
 
   const strategy = app.get(StrategyService), store = app.get(StoreService);
   const own = (await strategy.ownProduct())?.name ?? '';
-  await strategy.set('budget', { ...(await strategy.budget()), glasser_daily_usd: 5, monthly_cap_usd: 150, competitor_stop_usd: 140, marketing_ugc_daily_usd: 5, marketing_ugc_monthly_usd: 150, opportunities_daily_usd: 5, opportunities_monthly_usd: 150 }, 'test');
+  await strategy.set('budget', { ...(await strategy.budget()), glasser_daily_usd: 5, monthly_cap_usd: 150, competitor_stop_usd: 140 }, 'test');
   const get = async () => (await request(srv()).get('/v1/budget').set('X-API-Key', readKey)).body;
   const ok = await get();
-  expect(ok).toMatchObject({ level: 'ok', warn_ratio: 0.8 });
-  expect(ok.items.map((x: { dataset: string }) => x.dataset)).toEqual(['product_intel', 'marketing_ugc', 'opportunities']);
-  expect(ok.items.every((x: { level: string; message: string }) => x.level === 'ok' && x.message === '')).toBe(true);
+  expect(ok).toMatchObject({ level: 'stopped', warn_ratio: 0.8 });
+  expect(ok.items.map((x: { dataset: string }) => x.dataset)).toEqual(['product_intel', 'leads', 'product_suggestions']);
+  // 还没配预算的数据集日预算为 0：闸门停着，整体是红；产品情报自己是绿
+  expect(ok.items.find((x: { dataset: string }) => x.dataset === 'product_intel')).toMatchObject({ level: 'ok', message: '' });
+  expect(ok.items.find((x: { dataset: string }) => x.dataset === 'leads')).toMatchObject({ level: 'stopped', stops: ['day'] });
+  expect(ok.items.find((x: { dataset: string }) => x.dataset === 'leads').message).toMatch(/线索日预算为 0/);
 
-  const use = (dataset: 'product_intel' | 'marketing_ugc' | 'opportunities', provider: string, costUsd: number, runId: string, brand = '') =>
+  const use = (dataset: 'product_intel', provider: string, costUsd: number, runId: string, brand = '') =>
     store.recordUsage({ provider, source: 'test', brand, records: 0, newRecords: 0, runId, costUsd, dataset });
-  // 营销：本月 125（含模型费）≥ 150 × 0.8 → 黄；今天也花了 125，日预算 5 → 红（日预算先停）
-  await use('marketing_ugc', 'llm', 125, 'b-m1');
-  let r = await get();
-  let m = r.items.find((x: { dataset: string }) => x.dataset === 'marketing_ugc');
-  expect(m).toMatchObject({ level: 'stopped', stops: ['day'] });
-  expect(m.message).toMatch(/营销今天已花 \$125\.00，到了日预算 \$5\.00/);
-  expect(r.level).toBe('stopped');
-  // 调高营销日预算后只剩黄
-  await strategy.set('budget', { ...(await strategy.budget()), marketing_ugc_daily_usd: 500 }, 'test');
-  m = (await get()).items.find((x: { dataset: string }) => x.dataset === 'marketing_ugc');
-  expect(m).toMatchObject({ level: 'warn', stops: [] });
-  expect(m.message).toMatch(/本月已花 \$125\.00，到了月上限 \$150\.00 的 83%/);
-
   // 产品情报：模型费不算日预算（日预算只看 Glasser、不算自家产品），但算月上限与竞品停采线
   await use('product_intel', 'llm', 141, 'b-p1');
   await use('product_intel', 'glasser', 9, 'b-p2', own);
@@ -402,7 +368,7 @@ test('invalid keys are rate limited per IP before hitting the database', async (
 });
 
 test('OpenAPI spec covers every /v1 route', () => {
-  const routes = ([[V1Controller, '/v1'], [V1MarketingController, '/v1/marketing'], [V1OpportunitiesController, '/v1/opportunities']] as const).flatMap(([ctl, base]) => {
+  const routes = ([[V1Controller, '/v1']] as const).flatMap(([ctl, base]) => {
     const proto = ctl.prototype as unknown as Record<string, unknown>;
     return Object.getOwnPropertyNames(proto).filter((n) => n !== 'constructor' && Reflect.getMetadata(PATH_METADATA, proto[n] as object) !== undefined).map((n) => {
       const p = String(Reflect.getMetadata(PATH_METADATA, proto[n] as object));

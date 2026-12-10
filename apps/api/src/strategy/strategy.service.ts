@@ -1,8 +1,8 @@
 // 策略（白盒配置）：产品名单 / 信息源 / 预算 / 提示词。每次改动写一行 strategy_versions（含完整快照，可回滚），读取取最新版本。
 // 提案（proposals）：复盘 Agent 或人提出的改动，批准时通过 applyChanges 落成新版本。
-// Agent 只能自己批准 autoApplyRule 认下的几类低风险改动（见 review.service），其余一律等人批。
+// 提案一律等管理员批准才落地，复盘 Agent 和系统任务都只能提。
 import { Inject, Injectable } from '@nestjs/common';
-import { DATASET_IDS, REPLY_POLICIES, isDatasetId, isReplyPolicy, oppQueries, TRACKS, TRACK_LABEL, PROMPT_FILES, UGC_CREATOR_PLATFORMS, UGC_PLATFORMS, isUgcPlatform, PROMPT_NAMES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type DatasetId, type Change, type Product, type Proposal, type Source, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
+import { DATASET_IDS, isDatasetId, TRACKS, TRACK_LABEL, PROMPT_FILES, PROMPT_NAMES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type DatasetId, type Change, type Product, type Proposal, type Source, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -25,8 +25,7 @@ export const SourceSchema = z.object({
   schedule: z.enum(['hourly', 'daily']).default('daily'), note: z.string().max(500).default(''), added_by: z.string().max(64).default(''), added_at: z.string().max(32).default(''),
 });
 const REQUIRED_PARAM: Record<string, string | null> = { x_search: 'query', x_account: 'handle', reddit_subreddit: 'subreddit', reddit_keyword: 'keyword', hn_query: 'query', feed: 'url', changelog: 'url', producthunt: null,
-  ugc_search: 'query', ugc_creator: 'handle', ugc_ads: 'network', opp_search: 'subreddit' };
-const UGC_TYPES = new Set(['ugc_search', 'ugc_creator', 'ugc_ads']);
+  ugc_ads: 'network' };
 /**
  * 赛道是后加的字段：存量策略的快照里没有（只有更早的 tier：竞品 / 相邻 / 参考），按出厂值补上；
  * 出厂值里也没有的，参考类归 Coding Agent（当时的参考类都是编码工具），其余归应用生成。不用改库也不用人工重存一次。
@@ -54,15 +53,13 @@ function fillTrack<T>(p: T): T {
  * 判断两个信息源是不是同一个：类型 + 规范化后的关键参数。
  * 采集器对写法是宽容的（@handle、r/社区、带不带 www 都认），所以这里也要抹平，否则同一个账号会被当成两个源各抓一遍。
  * 订阅源与更新页按地址比，不分类型：同一个地址登记成两种类型会各入库一份。
- * 不同数据集里的同一个账号是两个源：产品情报看 Lovable 官号发了什么功能，营销看它哪条帖子起量，各抓各判。
+ * 不同数据集里的同一个账号是两个源，各抓各判。
  */
 export function sourceKey(s: Source): string {
   const v = (k: string) => String(s.params[k] ?? '').trim().toLowerCase();
   const ds = s.dataset;
   if (s.type === 'x_account') return `${ds}|x_account|${v('handle').replace(/^@/, '')}`;
   if (s.type === 'reddit_subreddit') return `${ds}|reddit_subreddit|${v('subreddit').replace(/^\/?r\//, '')}`;
-  // 机会帖一个版块一个源：短语、口径改了还是同一个源
-  if (s.type === 'opp_search') return `${ds}|opp_search|${v('subreddit').replace(/^\/?r\//, '')}`;
   if (s.type === 'feed' || s.type === 'changelog') return `${ds}|url|${v('url').replace(/^https?:\/\/(www\.)?/, '').replace(/\/+$/, '')}`;
   return `${ds}|${s.type}|${Object.keys(s.params).sort().map((k) => v(k)).join('|')}`;
 }
@@ -71,21 +68,13 @@ export function validateSource(s: Source): string | null {
   const p = REQUIRED_PARAM[s.type];
   if (p && !s.params[p]) return `${s.type} 需要参数 ${p}`;
   if ((s.type === 'feed' || s.type === 'changelog') && !/^https?:\/\//.test(s.params.url)) return 'url 必须以 http(s):// 开头';
-  // 营销的三类源只有营销采集会跑，挂到别的数据集上没人抓
-  if (UGC_TYPES.has(s.type) && s.dataset !== 'marketing_ugc') return `${s.type} 类型的源只能放在 marketing_ugc 数据集`;
-  if (s.type === 'ugc_search' && !isUgcPlatform(s.params.platform)) return `platform 只能是 ${UGC_PLATFORMS.join(' / ')}`;
-  if (s.type === 'ugc_creator' && !(UGC_CREATOR_PLATFORMS as readonly string[]).includes(s.params.platform)) return `对标账号的 platform 只能是 ${UGC_CREATOR_PLATFORMS.join(' / ')}`;
+  // 竞品广告只有产品情报的每日采集会跑，挂到别的数据集上没人抓；广告按竞品查看，必须指向一个产品
   if (s.type === 'ugc_ads') {
+    if (s.dataset !== 'product_intel') return 'ugc_ads 类型的源只能放在 product_intel 数据集';
+    if (!s.product) return '竞品广告源要填 product（属于哪个竞品）';
     if (s.params.network === 'meta' && !/^\d{5,20}$/.test(s.params.page_id ?? '')) return 'Meta 广告源需要数字 page_id（按公司名查会撞同名品牌）';
     if (s.params.network === 'google' && !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(s.params.domain ?? '')) return 'Google 广告源需要 domain（如 lovable.dev）';
     if (s.params.network !== 'meta' && s.params.network !== 'google') return 'network 只能是 meta / google';
-  }
-  // 机会帖：一个版块一个源，搜索短语与版规口径都要写明 —— 口径随每条数据返回，缺了运营不知道能不能回
-  if (s.type === 'opp_search') {
-    if (s.dataset !== 'opportunities') return 'opp_search 类型的源只能放在 opportunities 数据集';
-    if (!/^[A-Za-z0-9_]{2,40}$/.test(String(s.params.subreddit ?? '').replace(/^\/?r\//, ''))) return 'subreddit 写版块名，例如 smallbusiness';
-    if (!oppQueries(s.params.queries).length) return 'opp_search 需要参数 queries（搜索短语，| 分隔）';
-    if (!isReplyPolicy(s.params.reply_policy)) return `reply_policy 只能是 ${REPLY_POLICIES.join(' / ')}`;
   }
   return null;
 }
@@ -118,7 +107,7 @@ export class StrategyService {
     return s;
   }
   async products(enabledOnly = true): Promise<Product[]> { const p = (await this.get()).products; return enabledOnly ? p.filter((x) => x.enabled) : p; }
-  /** 某个数据集的信息源。必须指明数据集：各数据集的源由各自的流水线采集，混在一起会把营销的源抓进产品情报的表。 */
+  /** 某个数据集的信息源。必须指明数据集：各数据集的源由各自的流水线采集，混在一起会把别的数据集的源抓进产品情报的表。 */
   async sources(dataset: DatasetId, enabledOnly = true, schedule?: 'hourly' | 'daily'): Promise<Source[]> {
     let s = (await this.get()).sources.filter((x) => x.dataset === dataset);
     if (enabledOnly) s = s.filter((x) => x.enabled);
@@ -320,7 +309,7 @@ export class StrategyService {
     await this.preview(p.changes); // 提案本身必须能套上去，否则不收
     const id = newRunId('prop');
     const now = new Date();
-    const dataset = proposalDataset(p.changes, by, (await this.get()).sources);
+    const dataset = proposalDataset(p.changes, (await this.get()).sources);
     await this.db.insert('proposals', [{ proposal_id: id, created_by: by, dataset, status: 'pending', title: p.title.slice(0, 200), reason: p.reason.slice(0, 2000), evidence: p.evidence.slice(0, 8000),
       changes: JSON.stringify(p.changes), decided_by: '', decision_note: '', applied_version: 0, created_at: now, updated_at: now }]);
     return id;
@@ -333,26 +322,6 @@ export class StrategyService {
         argMax(applied_version, updated_at) AS applied_version, min(created_at) AS created_first, max(updated_at) AS updated_last
       FROM ${this.d}.proposals GROUP BY proposal_id ${having ? `HAVING ${having}` : ''} ORDER BY created_first DESC LIMIT ${Math.trunc(limit)}`);
     return rows.map(({ created_first, updated_last, ...r }) => ({ ...r, created_at: created_first, updated_at: updated_last, changes: JSON.parse(String(r.changes || '[]')), applied_version: Number(r.applied_version) })) as unknown as Proposal[];
-  }
-  /**
-   * 最近 days 天被批准的提案动过的源 id，给 autoApplyRule 当冷却名单。
-   * 自动采纳与人工批准都算：前者防复盘在同一个方向上反复加码，后者让人刚定下的上限能安稳待一周。
-   * 已知缺口：直接走 PUT /strategy 或回滚改的源不在这里（那条路没有逐源的改动记录）。
-   */
-  async autoTouchedSources(days: number): Promise<string[]> {
-    // 直接在 SQL 里按裁决时间筛，不走 proposals()：那个方法按创建时间排序并截断 200 条，
-    // 早创建、晚批准的提案会被截掉，该源第二天就能被自动改回去
-    const rows = await this.db.query<Row>(`SELECT changes FROM (
-        SELECT proposal_id, argMax(status, updated_at) AS st, argMax(changes, updated_at) AS changes, max(updated_at) AS decided_at
-        FROM ${this.d}.proposals GROUP BY proposal_id
-        HAVING st = 'approved' AND decided_at >= now() - INTERVAL ${Math.trunc(days)} DAY)`);
-    const out = new Set<string>();
-    for (const r of rows) {
-      let cs: Change[] = [];
-      try { cs = JSON.parse(String(r.changes || '[]')) as Change[]; } catch { continue; }
-      for (const c of cs) if (c.key === 'sources' && c.id) out.add(c.id);
-    }
-    return [...out];
   }
   /**
    * 待处理超过 days 天的提案自动驳回，备注写明是过期：复盘每天都会按最新数据重新提，留着旧的只会让收件箱越积越多、
@@ -368,15 +337,13 @@ export class StrategyService {
     return n;
   }
   async proposal(id: string): Promise<Proposal | undefined> { return (await this.proposals('', 1000)).find((p) => p.proposal_id === id); }
-  /** precheck 在锁内、拿到当前策略之后跑：自动采纳要在这里再确认一次判据，否则「算的时候合格、落地时已被别人改过」 */
-  decide(id: string, decision: 'approve' | 'reject', by: string, note = '', precheck?: (p: Proposal, cur: Strategy) => string | null): Promise<{ status: string; version?: number }> {
-    return this.serial('decide', () => this.decideOnce(id, decision, by, note, precheck));
+  decide(id: string, decision: 'approve' | 'reject', by: string, note = ''): Promise<{ status: string; version?: number }> {
+    return this.serial('decide', () => this.decideOnce(id, decision, by, note));
   }
-  private async decideOnce(id: string, decision: 'approve' | 'reject', by: string, note = '', precheck?: (p: Proposal, cur: Strategy) => string | null): Promise<{ status: string; version?: number }> {
+  private async decideOnce(id: string, decision: 'approve' | 'reject', by: string, note = ''): Promise<{ status: string; version?: number }> {
     const p = await this.proposal(id);
     if (!p) throw new Error('提案不存在');
     if (p.status !== 'pending') throw new Error(`提案已经是 ${p.status}`);
-    if (precheck) { const why = precheck(p, await this.get()); if (why) throw new Error(why); }
     let version: number | undefined;
     if (decision === 'approve') version = await this.applyChanges(p.changes, by, `批准提案「${p.title}」${note ? '：' + note : ''}`);
     const status = decision === 'approve' ? 'approved' : 'rejected';
@@ -396,16 +363,15 @@ function newId(type: string): string {
 }
 
 /**
- * 提案属于哪个数据集：营销复盘建的算营销；改到（或新增）别的数据集的源，算那个数据集；其余算产品情报。
+ * 提案属于哪个数据集：改到（或新增）别的数据集的源，算那个数据集；其余算产品情报。
  * 复盘回喂「最近提过什么」按它在库里筛，不用先取一大批再在代码里滤。
  */
-export function proposalDataset(changes: Change[], by: string, sources: Source[]): DatasetId {
-  if (by === 'agent:ugc-review') return 'marketing_ugc';
+export function proposalDataset(changes: Change[], sources: Source[]): DatasetId {
   const dsOf = new Map(sources.map((x) => [x.id, x.dataset]));
   for (const c of changes) {
     if (c.key !== 'sources') continue;
     const v = c.value as { dataset?: string; type?: string; id?: string } | undefined;
-    const ds = (c.id && dsOf.get(c.id)) || (v && typeof v === 'object' && (isDatasetId(v.dataset) ? v.dataset : String(v.type ?? '').startsWith('ugc_') ? 'marketing_ugc' : String(v.type ?? '').startsWith('opp_') ? 'opportunities' : v.id ? dsOf.get(v.id) : undefined));
+    const ds = (c.id && dsOf.get(c.id)) || (v && typeof v === 'object' && (isDatasetId(v.dataset) ? v.dataset : v.id ? dsOf.get(v.id) : undefined));
     if (ds && ds !== 'product_intel') return ds;
   }
   return 'product_intel';

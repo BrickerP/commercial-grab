@@ -45,7 +45,7 @@ pnpm lint && pnpm typecheck && pnpm build      # 提交前必过；lint 里含�
 | --- | --- |
 | `MEDO_CH_HOST` `MEDO_CH_PORT` `MEDO_CH_USER` `MEDO_CH_PASS` | ClickHouse 连接；`MEDO_CH_SECURE=0` 关 TLS（只用于本地 Docker） |
 | `MEDO_RADAR_DB_DATABASE` | 库名，默认 `medo_radar`（测试与本地镜像用别的库名） |
-| `MEDO_MONID_API_KEY` | Monid 的 Key：X、Reddit、营销与机会帖的付费采集 |
+| `MEDO_MONID_API_KEY` | Monid 的 Key：X、Reddit 与竞品广告的付费采集 |
 | `MEDO_RADAR_READER_USER` `MEDO_RADAR_READER_PASS` | `/v1/sql` 用的只读账号；不配则 SQL 接口返回 503 |
 | `MEDO_RADAR_OFFICE_HOSTS` | 允许匿名读 `/v1` 的主机名（逗号分隔），默认空：`/v1` 一律要 Key |
 | `MEDO_RADAR_LLM_API_KEY` `MEDO_RADAR_LLM_ENDPOINT` | 模型服务（企业模型平台 Databricks AI Gateway）的 Key 与 OpenAI 兼容端点（带 `/v1`）；为空时调用模型直接报错。工作区域名不进仓库 |
