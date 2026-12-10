@@ -136,7 +136,7 @@ export function planEnrichSteps(
 }
 
 /** 过滤明显不是公司官网的第三方目录/招聘站/聚合站/社媒域名。 */
-const SEARCH_SKIP_DOMAINS = /(google\.|gstatic\.|facebook\.com|instagram\.com|tiktok\.com|youtube\.com|linkedin\.com|jobstreet|indeed|glassdoor|glints|kalibrr|karir|jobsdb|vietnamworks|topcv|jobthai|jobsid|wikipedia|crunchbase|dnb\.com|zoominfo|opencorporates|rocketreach|seedtable|pitchbook|bloomberg|reuters|shopee\.|lazada\.|tokopedia\.|amazon\.|x\.com|twitter\.com|reddit\.com|medium\.com|tracxn|cbinsights|apollo\.io|signalhire|lusha|leadiq|kompass|yellowpages|yelp|trustpilot|g2\.com|capterra|glassdoor|indeed|scribd|slideshare|issuu|pinterest|quora)/i;
+const SEARCH_SKIP_DOMAINS = /(google\.|gstatic\.|facebook\.com|instagram\.com|tiktok\.com|youtube\.com|linkedin\.com|jobstreet|indeed|glassdoor|glints|kalibrr|karir|jobsdb|vietnamworks|topcv|jobthai|jobsid|518\.com\.tw|104\.com\.tw|1111\.com\.tw|yes123\.com|yourator\.co|cakeresume|cake\.me|seek\.com|careerbuilder|monster\.com|bosszhipin|liepin|zhipin|archify\.com|wikipedia|crunchbase|dnb\.com|zoominfo|opencorporates|rocketreach|seedtable|pitchbook|bloomberg|reuters|shopee\.|lazada\.|tokopedia\.|amazon\.|x\.com|twitter\.com|reddit\.com|medium\.com|tracxn|cbinsights|apollo\.io|signalhire|lusha|leadiq|kompass|yellowpages|yelp|trustpilot|g2\.com|capterra|scribd|slideshare|issuu|pinterest|quora|ctos|mysme|ssm\.com\.my|dbd\.go\.th|masothue\.com|hosocongty\.vn|tratencongty\.com|findcompany\.com\.tw|twincn\.com|opentax\.com)/i;
 
 /**
  * 从 litescrape /google/search 返回里提取官网域名和 LinkedIn 公司页：
@@ -222,7 +222,7 @@ export function parseCompanyWebsiteHtml(html: string, siteUrl: string): {
   const contactLinks = html.match(/href=["']([^"']*(?:contact|partner|business|collab|inquiry|cooperation|lien-he|hubungi|ติดต่อ)[^"']*)["']/gi) ?? [];
   for (const m of contactLinks.slice(0, 4)) {
     const href = /href=["']([^"']+)["']/i.exec(m)?.[1];
-    if (!href || href.startsWith('mailto:') || href.startsWith('tel:') || href.startsWith('#')) continue;
+    if (!href || href.startsWith('mailto:') || href.startsWith('tel:') || href.startsWith('#') || /(login|signin|signup|register|vip_login|customer_service|help-helpser)/i.test(href)) continue;
     try {
       const abs = new URL(href, siteUrl).toString();
       if (/^https?:\/\//i.test(abs)) {

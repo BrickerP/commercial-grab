@@ -105,7 +105,10 @@ export class LeadJudgeService {
   async enrichPending(limit = ENRICH_DEFAULT_CAP): Promise<{ checked: number; enriched: number; rechecked: number; cost: number }> {
     if (!this.enricher) return { checked: 0, enriched: 0, rechecked: 0, cost: 0 };
     const ctx = await this.context();
-    const active = [...ctx.leads.values()].filter((l) => (l.domain || l.profile_urls.length || (l.name && l.name.trim().length >= 2)) && (l.user_type === 'b2b' || l.intent === '高'));
+    const score = (l: Lead) => (l.user_type === 'b2b' ? 10 : 0) + (l.fit === '高' ? 5 : 0) + (l.intent === '高' ? 4 : 0) + (l.queue === 'nurture' ? 3 : 0);
+    const active = [...ctx.leads.values()]
+      .filter((l) => (l.domain || l.profile_urls.length || (l.name && l.name.trim().length >= 2)) && (l.user_type === 'b2b' || l.intent === '高'))
+      .sort((a, b) => score(b) - score(a) || b.last_signal_at.localeCompare(a.last_signal_at));
     const evMap = await this.store.eventsFor(active.map((l) => l.lead_id));
     let checked = 0, enriched = 0, rechecked = 0, cost = 0;
     const api = (() => { try { return this.glasser?.client(); } catch { return undefined; } })();
