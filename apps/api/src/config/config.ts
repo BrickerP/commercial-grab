@@ -25,6 +25,7 @@ export const ConfigSchema = z.object({
   MEDO_RADAR_DIGEST_TOKEN: z.string().default(''),
   // 备份：ClickHouse 配置里允许做备份的磁盘名；第二位置是本机目录（外接盘或网盘的同步目录），空 = 不复制
   MEDO_RADAR_BACKUP_DISK: z.string().default('backups'),
+  MEDO_RADAR_BACKUP_DIR: z.string().default(''),
   MEDO_RADAR_BACKUP_COPY_DIR: z.string().default(''),
   // 首个管理员（邮箱与密码）：members 表里没有启用的管理员时启动建号，之后改密码在页面上做，不再读这两项
   MEDO_RADAR_ADMIN_USER: z.string().trim().default(''),

@@ -22,11 +22,11 @@ export class SpaController {
     if (rel !== '/' && f.startsWith(dist) && existsSync(f) && statSync(f).isFile()) {
       // 带内容哈希的构建产物可以永久缓存；其余静态文件名不随内容变，每次按 ETag 校验，发版后立即换新
       res.setHeader('Cache-Control', rel.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache');
-      return res.sendFile(f);
+      return res.sendFile(f, { dotfiles: 'allow' });
     }
     // 发版后旧页面还会请求上一版的分块文件：直接 404，别回退成 index.html（nosniff 下会被当成坏脚本），前端收到加载失败会自动刷新一次
     if (rel.startsWith('/assets/')) throw new NotFoundException('asset not found');
     res.setHeader('Cache-Control', 'no-cache'); // 入口页每次校验，发版后立即拿到新资源清单
-    return res.sendFile(join(dist, 'index.html'));
+    return res.sendFile(join(dist, 'index.html'), { dotfiles: 'allow' });
   }
 }

@@ -21,11 +21,13 @@ export function expiredBackups(files: string[], now: Date, keepDays = BACKUP_KEE
 @Injectable()
 export class BackupService {
   private readonly disk: string;
+  private readonly hostDir: string;
   private readonly copyDir: string;
   /** 轮询间隔，测试里替换。 */
   sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
   constructor(private readonly db: ClickHouseService, @Inject(APP_CONFIG) cfg: AppConfig) {
     this.disk = cfg.MEDO_RADAR_BACKUP_DISK;
+    this.hostDir = cfg.MEDO_RADAR_BACKUP_DIR;
     this.copyDir = cfg.MEDO_RADAR_BACKUP_COPY_DIR;
   }
 
@@ -66,6 +68,7 @@ export class BackupService {
 
   /** 备份磁盘在本机的目录；磁盘不是本地盘、或 ClickHouse 跑在容器里（给的是容器内路径）时返回 ''。 */
   private async diskPath(): Promise<string> {
+    if (this.hostDir) return access(this.hostDir).then(() => this.hostDir).catch(() => '');
     const r = await this.db.queryOne<Row>(`SELECT path FROM system.disks WHERE name = '${esc(this.disk)}' AND type = 'Local' LIMIT 1`).catch(() => undefined);
     const path = r?.path ? String(r.path) : '';
     return path && (await access(path).then(() => true, () => false)) ? path : '';
