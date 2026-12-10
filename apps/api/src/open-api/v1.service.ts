@@ -4,7 +4,7 @@
 // - total 是话题全部时间、全部产品的累计。
 // - people 是有署名的不同作者数，不能跨话题相加；去重人数看 stats。
 import { Injectable } from '@nestjs/common';
-import { PROMPT_VERSION, SIGNAL_TYPES, TRACKS, type DatasetId, type Product } from '@medo-radar/shared';
+import { DEFAULT_TRACK, PROMPT_VERSION, SIGNAL_TYPES, TRACKS, type DatasetId, type Product } from '@medo-radar/shared';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc } from '../common/util';
@@ -24,6 +24,8 @@ export const DATASET: DatasetId = 'product_intel';
 const lit = (v: unknown) => `'${esc(v)}'`;
 const since = (days: number, col = 'published_at') => `${col} >= now() - INTERVAL ${Math.trunc(days)} DAY`;
 const TEXT_MAX = 2000;
+/** 产品 × 信号表的列：除「其他」以外的全部信号类型 */
+const BOARD_SIGNALS = SIGNAL_TYPES.filter((x) => x !== '其他');
 /** 赛道标签从这天才有：更早的对比期 prev 不完整 */
 export const TRACK_SINCE = '2026-10-02';
 
@@ -57,13 +59,16 @@ export class V1Service {
   /** changes 不给最近几秒写入的内容（测试里设 0） */
   settleSeconds = 5;
 
-  /** 赛道表达式：名单里的产品按名单，否则用模型判的，再没有归应用生成（与网页 trackOf 一致）。 */
+  /** 赛道表达式，与 shared 的 trackOf 同一口径：名单里的产品在它的赛道里取模型判的、否则取主赛道；名单外用模型判的，再没有归 DEFAULT_TRACK。 */
   private trackExpr(products: Product[]): string {
-    const named = products.filter((p) => p.track);
+    const named = products.filter((p) => p.tracks.length);
     const tracks = `[${TRACKS.map(lit).join(',')}]`;
-    const fallback = `if(has(${tracks}, v.track), v.track, 'app_builder')`;
+    const fallback = `if(has(${tracks}, v.track), v.track, ${lit(DEFAULT_TRACK)})`;
     if (!named.length) return fallback;
-    return `if(has([${named.map((p) => lit(p.name)).join(',')}], v.brand), transform(v.brand, [${named.map((p) => lit(p.name)).join(',')}], [${named.map((p) => lit(p.track)).join(',')}], ''), ${fallback})`;
+    const names = `[${named.map((p) => lit(p.name)).join(',')}]`;
+    // transform 不能返回数组，「产品挂了这条赛道」按 slug|赛道 拼成一个字符串集合来查
+    const pairs = `[${named.flatMap((p) => p.tracks.map((t) => lit(`${p.name}|${t}`))).join(',')}]`;
+    return `if(has(${names}, v.brand), if(has(${pairs}, concat(v.brand, '|', v.track)), v.track, transform(v.brand, ${names}, [${named.map((p) => lit(p.track)).join(',')}], '')), ${fallback})`;
   }
 
   /** 原文 + 最新标签（含人工改动）+ 话题归属 + 赛道，一条内容一行。 */
@@ -249,10 +254,10 @@ export class V1Service {
 
   async products() {
     const s = await this.strategy.get();
-    return { data: s.products.filter((p) => p.enabled).map((p) => ({ slug: p.name, label: p.label, track: p.track, is_own: p.is_own, website: p.website, aliases: p.aliases })) };
+    return { data: s.products.filter((p) => p.enabled).map((p) => ({ slug: p.name, label: p.label, tier: p.tier, track: p.track, tracks: p.tracks, is_own: p.is_own, website: p.website, aliases: p.aliases })) };
   }
 
-  /** 某产品口径的一页：信号构成、话题排行、还没归进话题的需求与卡点、官方动作。 */
+  /** 某产品口径的一页：信号构成、话题排行、还没归进话题的需求求助与用户卡点、官方动作。 */
   async productSummary(slug: string, days: number, limit = 8) {
     const p = slugOr400(slug);
     const s = await this.strategy.get();
@@ -267,16 +272,16 @@ export class V1Service {
       const near = [...new Set([...s.products.filter((x) => x.name !== p && (x.name.includes(p) || p.includes(x.name) || x.label.toLowerCase().includes(p))).map((x) => x.name), ...similar.map((r) => String(r.product))])].filter((x) => x !== p);
       throw new ApiProblem(404, 'unknown_product', `近 ${days} 天没有提到 ${p} 的有用内容${near.length ? `；名字相近的有：${near.slice(0, 8).join('、')}` : '；用 /v1/products 看名单，或加大 days'}`);
     }
-    const untopiced = [...base, since(days), "signal IN ('卡点', '需求')", "topic_id = ''"];
+    const untopiced = [...base, since(days), "signal IN ('用户卡点', '需求求助')", "topic_id = ''"];
     const uCount = (await this.db.query<Row>(`SELECT toUInt32(count()) AS n FROM ${I} WHERE ${untopiced.join(' AND ')}`))[0];
     const uItems = await this.db.query<Row>(`SELECT * FROM ${I} WHERE ${untopiced.join(' AND ')} ORDER BY published_at DESC LIMIT ${Math.trunc(limit)}`);
     const actions = await this.db.query<Row>(`SELECT * FROM ${I} WHERE useful = 1 AND brand = ${lit(p)} AND role = 'official' AND signal = '产品动作' AND ${cur} ORDER BY published_at DESC LIMIT ${Math.trunc(limit)}`);
-    const [blockers, needs] = await Promise.all(['卡点', '需求'].map((kind) => this.topicRank({ days, product: p, kind, limit })));
+    const [blockers, needs] = await Promise.all(['用户卡点', '需求求助'].map((kind) => this.topicRank({ days, product: p, kind, limit })));
     return {
       product: prod ? { slug: prod.name, label: prod.label, track: prod.track, is_own: prod.is_own, website: prod.website, listed: true } : { slug: p, label: p, track: '', is_own: false, website: '', listed: false },
       days,
       mix: mix.map((r) => ({ signal: String(r.signal), role: String(r.role), n: Number(r.n), people: Number(r.people), prev: Number(r.prev) })),
-      topics: { 卡点: { data: blockers.data, stats: blockers.stats }, 需求: { data: needs.data, stats: needs.stats } },
+      topics: { 用户卡点: { data: blockers.data, stats: blockers.stats }, 需求求助: { data: needs.data, stats: needs.stats } },
       coverage: blockers.coverage.items ? await this.coverage(days, { product: p }) : blockers.coverage,
       untopiced: { n: Number(uCount?.n ?? 0), items: uItems.map((r) => this.item(r)) },
       official_actions: actions.map((r) => this.item(r)),
@@ -289,12 +294,12 @@ export class V1Service {
     const base = [...this.conds({ track }), since(2 * days)];
     const cur = since(days);
     const signals = await this.db.query<Row>(`SELECT signal, toUInt32(countIf(${cur})) AS n, toUInt32(countIf(NOT (${cur}))) AS prev FROM ${I} WHERE ${base.join(' AND ')} GROUP BY signal HAVING n > 0 ORDER BY n DESC`);
-    const cells = SIGNAL_TYPES.slice(0, 6).map((s, i) => `toUInt32(countIf(${cur} AND signal = ${lit(s)})) AS s${i}`).join(', ');
+    const cells = BOARD_SIGNALS.map((s, i) => `toUInt32(countIf(${cur} AND signal = ${lit(s)})) AS s${i}`).join(', ');
     const board = await this.db.query<Row>(`SELECT brand AS product, toUInt32(countIf(${cur})) AS n, toUInt32(countIf(NOT (${cur}))) AS prev, ${cells} FROM ${I} WHERE ${base.join(' AND ')} GROUP BY brand HAVING n > 0 ORDER BY n DESC LIMIT 15`);
     return {
       days, track: track ?? null,
       signals: signals.map((r) => ({ signal: String(r.signal), n: Number(r.n), prev: Number(r.prev) })),
-      products: board.map((r) => ({ product: String(r.product), n: Number(r.n), prev: Number(r.prev), by_signal: Object.fromEntries(SIGNAL_TYPES.slice(0, 6).map((s, i) => [s, Number(r[`s${i}`])])) })),
+      products: board.map((r) => ({ product: String(r.product), n: Number(r.n), prev: Number(r.prev), by_signal: Object.fromEntries(BOARD_SIGNALS.map((s, i) => [s, Number(r[`s${i}`])])) })),
       // 涨得最快：至少 3 条且比上一段多
       rising_topics: (await this.topicRank({ days, track, sort: 'growth', limit: 30 })).data.filter((t) => t.n >= 3 && t.n > t.prev).slice(0, 10),
       top_topics: (await this.topicRank({ days, track, limit: 10 })).data,

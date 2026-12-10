@@ -17,7 +17,7 @@ const P = {
   product: q('product', '产品 slug（如 lovable、claude-code）。口径是「提到这个产品」，包括拿它做对比的内容'),
   track: q('track', '赛道', en(TRACKS)),
   signal: q('signal', '信号类型', en(SIGNAL_TYPES)),
-  role: q('role', '谁说的：user 用户自述、official 官方、media 报道、promo 推广', en(ROLES)),
+  role: q('role', '谁说的：user 用户自述、official 官方、media 媒体报道、ad 官方广告、promo 推广帖', en(ROLES)),
   words: q('q', '关键词，可重复（q=额度&q=credits），任一命中即可（match=all 时要全部命中）。中英文都给：摘要是中文，原文多是英文', { type: 'array', items: { type: 'string' } }),
   fullText: q('full_text', '返回完整原文（默认截到 2000 字符）', { type: 'boolean', default: false }),
 };
@@ -91,8 +91,8 @@ op('get', '/v1/topics', {
 op('get', '/v1/topics/{id}', { tag: '话题', summary: '一个话题：说明、按产品分布、原文', description: '不带 days 时产品分布和原文都是全部时间的。已被合并的话题自动跟到合并后的话题，data.merged_from 是原 id。data.sample_url 是话题最有代表性的一条原文。',
   params: [path('id', '话题 id'), P.product, P.role, q('days', '只看最近多少天', int(30, 1, 365)), P.limit(20)], ok: { type: 'object', properties: { data: { type: 'object' }, by_product: { type: 'array', items: { type: 'object' } }, items: { type: 'array', items: ref('Item') } } } });
 
-op('get', '/v1/products', { tag: '产品', summary: '跟踪的产品名单（slug、名称、赛道、是否自家）', ok: list({ type: 'object' }) });
-op('get', '/v1/products/{slug}/summary', { tag: '产品', summary: '某产品一页看完：信号 × 来源角色、卡点与需求话题（按该产品口径计数）、还没归进话题的卡点与需求、官方动作',
+op('get', '/v1/products', { tag: '产品', summary: '跟踪的产品名单（slug、名称、档位、主赛道与全部赛道、是否 Wizstar 自家）', ok: list({ type: 'object' }) });
+op('get', '/v1/products/{slug}/summary', { tag: '产品', summary: '某产品一页看完：信号 × 来源角色、用户卡点与需求求助话题（按该产品口径计数）、还没归进话题的用户卡点与需求求助、官方动作',
   description: '口径是「提到这个产品」。时间范围内没有提到它的有用内容时返回 404，detail 里列出名字相近的产品。不在跟踪名单里的产品也能查（product.listed = false）。',
   params: [path('slug', '产品 slug'), P.days(30), q('limit', '每个列表最多几条', int(8, 1, 100))], ok: { type: 'object' } });
 op('get', '/v1/overview', { tag: '产品', summary: '领域全景：信号类型总数、产品 × 信号、条数最多与涨得最快（至少 3 条且比上一段多）的话题、话题覆盖', params: [P.days(7), P.track], ok: { type: 'object' } });
@@ -192,7 +192,7 @@ td code{word-break:break-all}.note{background:#fff;border:1px solid #e3e6eb;bord
 <li>赛道标签从 2026-10-02 才有；全库数据从 2026 年 9 月中旬起量。</li><li>产品、信号类型、话题归属由模型判断，会有错；下结论前看原文（<code>url</code>）。雷达只覆盖它抓取名单里的产品和渠道。</li></ul></div>
 <h2 id="example">示例</h2>
 <pre>curl -H "Authorization: Bearer $RADAR_API_KEY" \\
-  "https://radar-api.dev.medo.dev/v1/items?product=lovable&amp;signal=卡点&amp;role=user&amp;days=7&amp;limit=50"</pre>
+  "https://radar-api.dev.medo.dev/v1/items?product=lovable&amp;signal=用户卡点&amp;role=user&amp;days=7&amp;limit=50"</pre>
 <h2 id="errors">错误</h2>
 <div class="note"><p>错误统一为 <code>application/problem+json</code>：<code>{"type","title","status","code","detail"}</code>。常见 code：<code>key_required</code>、<code>invalid_key</code>、<code>insufficient_scope</code>、<code>rate_limited</code>、<code>invalid_param</code>、<code>invalid_cursor</code>、<code>not_found</code>、<code>unknown_product</code>、<code>dataset_forbidden</code>、<code>cursor_too_deep</code>、<code>invalid_sql</code>、<code>sql_error</code>、<code>sql_timeout</code>。</p></div>
 ${sections}

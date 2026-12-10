@@ -58,7 +58,7 @@ export function SignalChip({ value, small = false }: { value: string; small?: bo
 }
 export function ProductChip({ value, label, own = false, small = false }: { value: string; label?: string; own?: boolean; small?: boolean }) {
   if (!value || value === 'other') return null;
-  return <Link to={`/evidence?tab=all&product=${encodeURIComponent(value)}`} className={`chip ${small ? 'chip-sm' : ''} hover:border-border-l3 ${own || value === 'medo' ? 'border-accent/40 bg-accent/10 text-accent' : ''}`}>{label ?? (value === 'industry' ? '领域整体' : value)}</Link>;
+  return <Link to={`/evidence?tab=all&product=${encodeURIComponent(value)}`} className={`chip ${small ? 'chip-sm' : ''} hover:border-border-l3 ${own || value === 'wizstar' ? 'border-accent/40 bg-accent/10 text-accent' : ''}`}>{label ?? (value === 'industry' ? '领域整体' : value)}</Link>;
 }
 export function SentimentChip({ value }: { value: string }) {
   const cls: Record<string, string> = { positive: 'text-success', negative: 'text-danger', mixed: 'text-warning', neutral: 'text-fg-tertiary' };

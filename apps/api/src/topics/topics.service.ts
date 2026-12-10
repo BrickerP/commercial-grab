@@ -1,4 +1,4 @@
-// 话题：把「有用」且带 topic 短句的提及归并成话题（需求 / 卡点 / 产品动作 / 领域事件 / 可学做法）。
+// 话题：把「有用」且带 topic 短句的提及归并成话题（种类见 TOPIC_KINDS）。
 // 归并靠模型：给它已有话题标题 + 新条目，让它选「归入哪个」或「新建」。统计列由 refresh 从归属表重算，人工字段（标题覆盖 / 状态 / 合并）永远保留。
 import { Injectable } from '@nestjs/common';
 import { TOPIC_KINDS, type Mention, type Topic } from '@medo-radar/shared';

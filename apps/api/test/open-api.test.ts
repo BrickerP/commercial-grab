@@ -34,30 +34,30 @@ beforeAll(async () => {
   app.get(V1Service).settleSeconds = 0;
   const store = app.get(StoreService);
   await store.upsertMentions([
-    mention({ platform: 'reddit', external_id: 't3_a1', brand_hint: 'lovable', source_id: 'reddit_subreddit-001', author: 'u1', title: 'Credits burn fast', text: 'lovable credits run out after two prompts', url: 'https://reddit.com/r/lovable/a1', published_at: hoursAgo(5) }),
-    mention({ platform: 'reddit', external_id: 't3_a2', brand_hint: 'lovable', source_id: 'reddit_subreddit-001', author: 'u2', title: 'Pricing', text: 'the quota is too small', url: 'https://reddit.com/r/lovable/a2', published_at: hoursAgo(30) }),
-    mention({ platform: 'x', external_id: '900', brand_hint: 'bolt', source_id: 'x_search-001', author: 'u3', text: 'bolt vs lovable credits', url: 'https://x.com/u3/status/900', published_at: hoursAgo(10) }),
-    mention({ platform: 'x', external_id: '901', brand_hint: 'lovable', source_id: 'x_account-001', author: 'lovable_dev', text: 'Shipped: more credits on Pro', url: 'https://x.com/lovable_dev/status/901', published_at: hoursAgo(3) }),
+    mention({ platform: 'reddit', external_id: 't3_a1', brand_hint: 'heygen', source_id: 'reddit_subreddit-001', author: 'u1', title: 'Credits burn fast', text: 'heygen credits run out after two prompts', url: 'https://reddit.com/r/heygen/a1', published_at: hoursAgo(5) }),
+    mention({ platform: 'reddit', external_id: 't3_a2', brand_hint: 'heygen', source_id: 'reddit_subreddit-001', author: 'u2', title: 'Pricing', text: 'the quota is too small', url: 'https://reddit.com/r/heygen/a2', published_at: hoursAgo(30) }),
+    mention({ platform: 'x', external_id: '900', brand_hint: 'akool', source_id: 'x_search-001', author: 'u3', text: 'akool vs heygen credits', url: 'https://x.com/u3/status/900', published_at: hoursAgo(10) }),
+    mention({ platform: 'x', external_id: '901', brand_hint: 'heygen', source_id: 'x_account-001', author: 'lovable_dev', text: 'Shipped: more credits on Pro', url: 'https://x.com/lovable_dev/status/901', published_at: hoursAgo(3) }),
     mention({ platform: 'x', external_id: '902', brand_hint: '', author: 'u4', text: 'my lunch', published_at: hoursAgo(2) }),
-    mention({ platform: 'reddit', external_id: 't3_old', brand_hint: 'lovable', author: 'u5', text: 'credits old complaint', published_at: hoursAgo(24 * 10) }),
+    mention({ platform: 'reddit', external_id: 't3_old', brand_hint: 'heygen', author: 'u5', text: 'credits old complaint', published_at: hoursAgo(24 * 10) }),
   ]);
   const base = { relevant: true, useful: true, model: 'm', prompt_version: PROMPT_VERSION, impact: 5, module: '计费' };
   await store.upsertLabels([
-    label({ ...base, platform: 'reddit', external_id: 't3_a1', brand: 'lovable', products: ['lovable'], sentiment: 'negative', signal_type: '卡点', source_role: 'user', summary_zh: '额度两次提示就用完', topic: '额度消耗快' }),
-    label({ ...base, platform: 'reddit', external_id: 't3_a2', brand: 'lovable', products: ['lovable'], sentiment: 'negative', signal_type: '卡点', source_role: 'user', summary_zh: '套餐额度太少', topic: '额度少' }),
-    label({ ...base, platform: 'x', external_id: '900', brand: 'bolt', products: ['bolt', 'lovable'], sentiment: 'neutral', signal_type: '口碑', source_role: 'user', summary_zh: '对比 Bolt 和 Lovable 的额度' }),
-    label({ ...base, platform: 'x', external_id: '901', brand: 'lovable', products: ['lovable'], sentiment: 'positive', signal_type: '产品动作', source_role: 'official', summary_zh: 'Lovable Pro 增加额度' }),
+    label({ ...base, platform: 'reddit', external_id: 't3_a1', brand: 'heygen', products: ['heygen'], sentiment: 'negative', signal_type: '用户卡点', source_role: 'user', summary_zh: '额度两次提示就用完', topic: '额度消耗快' }),
+    label({ ...base, platform: 'reddit', external_id: 't3_a2', brand: 'heygen', products: ['heygen'], sentiment: 'negative', signal_type: '用户卡点', source_role: 'user', summary_zh: '套餐额度太少', topic: '额度少' }),
+    label({ ...base, platform: 'x', external_id: '900', brand: 'akool', products: ['akool', 'heygen'], sentiment: 'neutral', signal_type: '用户正反馈', source_role: 'user', summary_zh: '对比 Akool 和 HeyGen 的额度' }),
+    label({ ...base, platform: 'x', external_id: '901', brand: 'heygen', products: ['heygen'], sentiment: 'positive', signal_type: '产品动作', source_role: 'official', summary_zh: 'HeyGen Pro 增加额度' }),
     label({ ...base, platform: 'x', external_id: '902', useful: false, relevant: false, brand: '', products: [], sentiment: 'neutral', signal_type: '其他', source_role: 'user', summary_zh: '' }),
-    label({ ...base, platform: 'reddit', external_id: 't3_old', brand: 'lovable', products: ['lovable'], sentiment: 'negative', signal_type: '卡点', source_role: 'user', summary_zh: '旧的额度抱怨' }),
+    label({ ...base, platform: 'reddit', external_id: 't3_old', brand: 'heygen', products: ['heygen'], sentiment: 'negative', signal_type: '用户卡点', source_role: 'user', summary_zh: '旧的额度抱怨' }),
   ]);
   const db = app.get(ClickHouseService);
   const now = new Date();
-  await db.insert('topics', [{ topic_id: 'aaaabbbbccccdddd', kind: '卡点', title: '额度消耗太快', title_override: '', description: '用户抱怨额度不够用', status: '待评估', status_reason: '', merged_into: '', mention_count: 9, author_count: 7,
-    products: ['lovable'], platforms: ['reddit'], first_seen: hoursAgo(24 * 10), last_seen: now, sample_ids: ['reddit:t3_a2', 'reddit:t3_a1'], daily: '[]', new_7d: 0, prev_7d: 0, updated_by: 't', updated_at: now }]);
+  await db.insert('topics', [{ topic_id: 'aaaabbbbccccdddd', kind: '用户卡点', title: '额度消耗太快', title_override: '', description: '用户抱怨额度不够用', status: '待评估', status_reason: '', merged_into: '', mention_count: 9, author_count: 7,
+    products: ['heygen'], platforms: ['reddit'], first_seen: hoursAgo(24 * 10), last_seen: now, sample_ids: ['reddit:t3_a2', 'reddit:t3_a1'], daily: '[]', new_7d: 0, prev_7d: 0, updated_by: 't', updated_at: now }]);
   await db.insert('topic_assignments', [
-    { platform: 'reddit', external_id: 't3_a1', topic_id: 'aaaabbbbccccdddd', kind: '卡点', assigned_at: now, assigned_by: 't' },
-    { platform: 'reddit', external_id: 't3_a2', topic_id: 'aaaabbbbccccdddd', kind: '卡点', assigned_at: now, assigned_by: 't' },
-    { platform: 'reddit', external_id: 't3_old', topic_id: 'aaaabbbbccccdddd', kind: '卡点', assigned_at: now, assigned_by: 't' },
+    { platform: 'reddit', external_id: 't3_a1', topic_id: 'aaaabbbbccccdddd', kind: '用户卡点', assigned_at: now, assigned_by: 't' },
+    { platform: 'reddit', external_id: 't3_a2', topic_id: 'aaaabbbbccccdddd', kind: '用户卡点', assigned_at: now, assigned_by: 't' },
+    { platform: 'reddit', external_id: 't3_old', topic_id: 'aaaabbbbccccdddd', kind: '用户卡点', assigned_at: now, assigned_by: 't' },
   ]);
   const login = await request(srv()).post('/api/admin/login').send({ user: 'admin@example.com', password: 'pw' });
   cookie = login.headers['set-cookie'][0].split(';')[0];
@@ -167,22 +167,22 @@ test('items: filters, keyword hit order, stats, cursor paging, bad params', asyn
   const all = (await get('days=7')).body;
   expect(all.data.map((i: { id: string }) => i.id)).toEqual(['x:901', 'reddit:t3_a1', 'x:900', 'reddit:t3_a2']);
   expect(all.next_cursor).toBeNull();
-  expect(all.data[1]).toMatchObject({ dataset: 'product_intel', product: 'lovable', signal: '卡点', role: 'user', summary: '额度两次提示就用完', topic_id: 'aaaabbbbccccdddd', topic_title: '额度消耗太快', useful: true, track: 'app_builder' });
-  // product = 提到即算（含 bolt 的对比），brand = 只要主产品
-  expect((await get('product=lovable')).body.data).toHaveLength(4);
-  expect((await get('brand=lovable')).body.data).toHaveLength(3);
-  expect((await get('product=lovable&signal=卡点&role=user')).body.data.map((i: { id: string }) => i.id)).toEqual(['reddit:t3_a1', 'reddit:t3_a2']);
+  expect(all.data[1]).toMatchObject({ dataset: 'product_intel', product: 'heygen', signal: '用户卡点', role: 'user', summary: '额度两次提示就用完', topic_id: 'aaaabbbbccccdddd', topic_title: '额度消耗太快', useful: true, track: 'avatar_video' });
+  // product = 提到即算（含 akool 的对比），brand = 只要主产品
+  expect((await get('product=heygen')).body.data).toHaveLength(4);
+  expect((await get('brand=heygen')).body.data).toHaveLength(3);
+  expect((await get('product=heygen&signal=用户卡点&role=user')).body.data.map((i: { id: string }) => i.id)).toEqual(['reddit:t3_a1', 'reddit:t3_a2']);
   // 关键词：摘要命中排前面，只在原文命中的 hit = text
   const kw = (await get('q=额度&q=quota&stats=true')).body;
   expect(kw.data[0].hit).toBe('summary');
   expect(kw.stats).toMatchObject({ matched: 4, in_summary: 4 });
   const text = (await get('q=credits&in=all&stats=true')).body;
   expect(text.data.map((i: { id: string; hit: string }) => [i.id, i.hit])).toEqual([['reddit:t3_a1', 'summary'], ['x:901', 'text'], ['x:900', 'text']]); // 标题算摘要侧
-  expect(text.stats.by_product[0]).toMatchObject({ product: 'lovable', n: 2 });
+  expect(text.stats.by_product[0]).toMatchObject({ product: 'heygen', n: 2 });
   expect((await get('q=credits&in=summary')).body.data).toHaveLength(1);
   // useful=false 看全部；since/until
   expect((await get('useful=false&days=1')).body.data.map((i: { id: string }) => i.id)).toContain('x:902');
-  expect((await get(`since=${hoursAgo(24 * 11).toISOString()}&product=lovable`)).body.data).toHaveLength(5);
+  expect((await get(`since=${hoursAgo(24 * 11).toISOString()}&product=heygen`)).body.data).toHaveLength(5);
   // 翻页
   const p1 = (await get('limit=3')).body;
   expect(p1.data).toHaveLength(3);
@@ -197,7 +197,7 @@ test('items: filters, keyword hit order, stats, cursor paging, bad params', asyn
     expect(r.headers['content-type']).toContain('application/problem+json');
   }
   // 原文默认截断，单条接口给全文
-  expect((await request(srv()).get('/v1/items/reddit/t3_a1').set('Host', OFFICE)).body.data).toMatchObject({ id: 'reddit:t3_a1', text: 'lovable credits run out after two prompts' });
+  expect((await request(srv()).get('/v1/items/reddit/t3_a1').set('Host', OFFICE)).body.data).toMatchObject({ id: 'reddit:t3_a1', text: 'heygen credits run out after two prompts' });
   expect((await request(srv()).get('/v1/items/reddit/nope').set('Host', OFFICE)).status).toBe(404);
 });
 
@@ -215,7 +215,7 @@ test('items/changes: keyset feed by label time, resumable', async () => {
   const none = (await get(`useful=true&cursor=${rest.next_cursor}`)).body;
   expect(none).toMatchObject({ data: [], has_more: false, next_cursor: rest.next_cursor });
   // 改标签后再次出现
-  await app.get(StoreService).upsertLabels([label({ platform: 'x', external_id: '900', relevant: true, useful: true, brand: 'bolt', products: ['bolt'], sentiment: 'neutral', signal_type: '口碑', source_role: 'user', summary_zh: '改过', model: 'm', prompt_version: PROMPT_VERSION, impact: 1, module: '' })]);
+  await app.get(StoreService).upsertLabels([label({ platform: 'x', external_id: '900', relevant: true, useful: true, brand: 'akool', products: ['akool'], sentiment: 'neutral', signal_type: '用户正反馈', source_role: 'user', summary_zh: '改过', model: 'm', prompt_version: PROMPT_VERSION, impact: 1, module: '' })]);
   const again = (await get(`useful=true&cursor=${rest.next_cursor}`)).body;
   expect(again.data.map((i: { id: string; summary: string }) => [i.id, i.summary])).toEqual([['x:900', '改过']]);
   // 人工改动也算变化：管理员把一条改成没用，默认（不带 useful）的增量里能拿到 useful = false
@@ -235,34 +235,34 @@ test('items/changes: keyset feed by label time, resumable', async () => {
 
 test('topics, topic detail, products, summary, overview, sources, reports, status, datasets', async () => {
   const get = (p: string) => request(srv()).get(p).set('Host', OFFICE);
-  const t = (await get('/v1/topics?product=lovable&days=7')).body;
-  expect(t.data[0]).toMatchObject({ topic_id: 'aaaabbbbccccdddd', title: '额度消耗太快', n: 2, people: 2, prev: 1, total: 9, sample_url: 'https://reddit.com/r/lovable/a1' });
+  const t = (await get('/v1/topics?product=heygen&days=7')).body;
+  expect(t.data[0]).toMatchObject({ topic_id: 'aaaabbbbccccdddd', title: '额度消耗太快', n: 2, people: 2, prev: 1, total: 9, sample_url: 'https://reddit.com/r/heygen/a1' });
   expect(t.stats).toMatchObject({ topics: 1, n: 2, people: 2 });
-  expect(t.coverage).toMatchObject({ items: 3, untopiced: 1 }); // x:900 在上一个测试里改了标签，不再提到 lovable
+  expect(t.coverage).toMatchObject({ items: 3, untopiced: 1 }); // x:900 在上一个测试里改了标签，不再提到 heygen
   expect((await get('/v1/topics?q=不存在的词')).body.data).toHaveLength(0);
   expect((await get('/v1/topics?ids=aaaabbbbccccdddd')).body.data).toHaveLength(1);
   const one = (await get('/v1/topics/aaaabbbbccccdddd')).body;
-  expect(one.data).toMatchObject({ title: '额度消耗太快', total: 9, sample_url: 'https://reddit.com/r/lovable/a2' });
-  expect(one.by_product[0]).toMatchObject({ product: 'lovable', n: 3, from_users: 3 });
+  expect(one.data).toMatchObject({ title: '额度消耗太快', total: 9, sample_url: 'https://reddit.com/r/heygen/a2' });
+  expect(one.by_product[0]).toMatchObject({ product: 'heygen', n: 3, from_users: 3 });
   expect(one.items).toHaveLength(3);
   expect((await get('/v1/topics/aaaabbbbccccdddd?days=7')).body.items).toHaveLength(2);
   expect((await get('/v1/topics/ffffffffffffffff')).status).toBe(404);
-  await app.get(ClickHouseService).insert('topics', [{ topic_id: 'eeeeeeeeeeeeeeee', kind: '卡点', title: '额度不够', title_override: '', description: '', status: '待评估', status_reason: '', merged_into: 'aaaabbbbccccdddd', mention_count: 1, author_count: 1,
+  await app.get(ClickHouseService).insert('topics', [{ topic_id: 'eeeeeeeeeeeeeeee', kind: '用户卡点', title: '额度不够', title_override: '', description: '', status: '待评估', status_reason: '', merged_into: 'aaaabbbbccccdddd', mention_count: 1, author_count: 1,
     products: [], platforms: [], first_seen: new Date(), last_seen: new Date(), sample_ids: [], daily: '[]', new_7d: 0, prev_7d: 0, updated_by: 't', updated_at: new Date() }]);
   expect((await get('/v1/topics/eeeeeeeeeeeeeeee')).body.data).toMatchObject({ topic_id: 'aaaabbbbccccdddd', merged_from: 'eeeeeeeeeeeeeeee' });
   const products = (await get('/v1/products')).body.data;
-  expect(products.find((p: { slug: string }) => p.slug === 'lovable')).toMatchObject({ track: 'app_builder' });
-  const sum = (await get('/v1/products/lovable/summary?days=7')).body;
-  expect(sum.product.slug).toBe('lovable');
+  expect(products.find((p: { slug: string }) => p.slug === 'heygen')).toMatchObject({ track: 'avatar_video', tracks: ['avatar_video', 'realtime_avatar'], tier: 'fixed' });
+  const sum = (await get('/v1/products/heygen/summary?days=7')).body;
+  expect(sum.product.slug).toBe('heygen');
   expect(sum.official_actions.map((i: { id: string }) => i.id)).toEqual(['x:901']);
-  expect(sum.topics['卡点'].data[0].topic_id).toBe('aaaabbbbccccdddd');
+  expect(sum.topics['用户卡点'].data[0].topic_id).toBe('aaaabbbbccccdddd');
   expect(sum.product.listed).toBe(true);
-  const unknown = await get('/v1/products/lovabl/summary');
+  const unknown = await get('/v1/products/heyge/summary');
   expect(unknown.status).toBe(404);
-  expect(unknown.body.detail).toContain('lovable');
+  expect(unknown.body.detail).toContain('heygen');
   const ov = (await get('/v1/overview?days=7')).body;
-  expect(ov.signals.find((s: { signal: string }) => s.signal === '卡点')).toMatchObject({ n: 2 });
-  expect(ov.products[0]).toMatchObject({ product: 'lovable' });
+  expect(ov.signals.find((s: { signal: string }) => s.signal === '用户卡点')).toMatchObject({ n: 2 });
+  expect(ov.products[0]).toMatchObject({ product: 'heygen' });
   expect(ov.top_topics[0].topic_id).toBe('aaaabbbbccccdddd');
   expect(ov.rising_topics).toEqual([]); // 只有 2 条，不到 3 条不算涨
   expect((await get('/v1/sources')).body.data.length).toBeGreaterThan(0);
@@ -272,13 +272,13 @@ test('topics, topic detail, products, summary, overview, sources, reports, statu
   expect((await get('/v1/weekly/bad')).status).toBe(400);
   expect((await get('/v1/status')).body).toMatchObject({ collection_funds_low: false });
   // 只列已开放的数据集，字段和开放前一样
-  expect((await get('/v1/datasets')).body.data).toEqual([{ id: 'product_intel', name: 'Agent 领域产品情报', description: expect.stringContaining('Agent 产品') }]);
+  expect((await get('/v1/datasets')).body.data).toEqual([{ id: 'product_intel', name: 'Wizstar 竞品情报', description: expect.stringContaining('数字人直播') }]);
   expect((await get('/v1')).body.datasets).toEqual(['product_intel']);
 });
 
 test('sql: macros, row cap, read-only checks, errors', async () => {
   const sql = (query: string, extra: Record<string, unknown> = {}) => request(srv()).post('/v1/sql').set('Authorization', `Bearer ${sqlKey}`).send({ query, ...extra });
-  const r = await sql("SELECT id_count FROM (SELECT count() AS id_count FROM {items} WHERE brand = 'lovable' AND useful = 1)");
+  const r = await sql("SELECT id_count FROM (SELECT count() AS id_count FROM {items} WHERE brand = 'heygen' AND useful = 1)");
   expect(r.status).toBe(200);
   expect(r.body.columns[0].name).toBe('id_count');
   expect(r.body.rows).toEqual([[4]]);

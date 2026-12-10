@@ -1,4 +1,4 @@
-// AI 打标 v2：相关 → 有用 → 信号类型 / 话题短句 / 产品 / 摘要 / 原话。提示词在策略中心可改（{{PRODUCTS}} 由产品名单渲染）。
+// AI 打标：相关 → 有用 → 赛道 / 出处 / 信号类型 / 能力域 / 话题短句 / 产品 / 中文摘要 / 原话。提示词在策略中心可改（{{PRODUCTS}} 由产品名单渲染）。
 // 规则预筛：正文和标题都不含任何产品别名 / 领域词的 Reddit / YouTube / 订阅源记录不送模型，直接记一条 relevant=0 的规则标签，省钱。
 // 重复折叠：订阅源之间同一篇文章（同链接或同标题）只让模型判一次，其余记规则标签。
 import { Injectable } from '@nestjs/common';
@@ -99,6 +99,10 @@ export function isOfficialSource(row: { platform?: unknown; source_id?: unknown 
   const sid = String(row.source_id ?? '');
   return String(row.platform) === 'changelog' || sid.startsWith('x_account') || sid.startsWith('changelog');
 }
+/** 官方广告同样由抓取方式决定：广告库源抓的是竞品自己投的广告。 */
+export function isAdSource(row: { source_id?: unknown }): boolean {
+  return String(row.source_id ?? '').startsWith('ugc_ads');
+}
 function metricsOf(r: Row): Record<string, number> {
   let metrics: any = r.metrics ?? {};
   if (typeof metrics === 'string') { try { metrics = JSON.parse(metrics); } catch { metrics = {}; } }
@@ -111,7 +115,7 @@ export function packItems(rows: Row[], maxChars = 1200): string {
     const metrics = metricsOf(r);
     return {
       id: `${r.platform}:${r.external_id}`, platform: r.platform, kind: r.kind ?? '', hint_product: r.brand_hint ?? '', community: r.community ?? '', author: String(r.author ?? '').slice(0, 40),
-      source: isOfficialSource(r) ? 'official' : String(r.source_id ?? '').startsWith(BLOGGER_ID_PREFIX) ? 'blogger' : '',
+      source: isOfficialSource(r) ? 'official' : isAdSource(r) ? 'ad' : String(r.source_id ?? '').startsWith(BLOGGER_ID_PREFIX) ? 'blogger' : '',
       engagement: Object.fromEntries(Object.entries(metrics).filter(([, v]) => v)), title: String(r.title ?? '').slice(0, 200), text: String(r.text ?? '').slice(0, maxChars),
     };
   }));
@@ -133,28 +137,28 @@ export type LabelItem = z.infer<typeof LabelItemSchema>;
 
 /**
  * 单人用户帖的影响力上限：模型容易因为「内容听起来厉害」给高分，但没人看的帖子不该排到前面。
- * 官方与媒体来源不受限（发版本身就是事件，不看互动量）。
+ * 官方、媒体与官方广告不受限（发版、投放本身就是事件，不看互动量）。
  */
 export function capImpact(impact: number, role: string, reach: number): number {
-  if (role === 'official' || role === 'media') return impact;
+  if (role === 'official' || role === 'media' || role === 'ad') return impact;
   return Math.min(impact, reach <= 1 ? 3 : reach === 2 ? 5 : 10);
 }
 
-export function toLabel(it: LabelItem, row: { platform: string; external_id: string; source_id?: unknown; metrics?: unknown }, aliases: Map<string, string>, model: string, version: string, tracks: Map<string, Track> = new Map()): Label {
+export function toLabel(it: LabelItem, row: { platform: string; external_id: string; source_id?: unknown; metrics?: unknown }, aliases: Map<string, string>, model: string, version: string, tracks: Map<string, readonly Track[]> = new Map()): Label {
   const products = [...new Set(it.products.map((p) => p.toLowerCase().trim()).filter(Boolean))].map((p) => aliases.get(p) ?? p).slice(0, 10);
   let brand = it.brand.toLowerCase().trim();
   if (brand !== 'industry' && brand !== 'other') brand = aliases.get(brand) ?? (products.find((p) => aliases.has(p)) ?? 'other');
   const clusterable = (TOPIC_KINDS as readonly string[]).includes(it.signal_type);
-  // 来源角色：抓取方式能确定是官方的以代码为准；推广帖不算情报
-  const role = !it.relevant ? '' : isOfficialSource(row) ? 'official' : it.source_role === 'official' ? 'user' : it.source_role;
-  const useful = it.relevant && it.useful && role !== 'promo';
+  // 出处：抓取方式能确定是官方或官方广告的以代码为准，模型自称官方的降成用户说法；推广帖不算独立用户反馈，只有推广叙事收
+  const role = !it.relevant ? '' : isOfficialSource(row) ? 'official' : isAdSource(row) ? 'ad' : it.source_role === 'official' ? 'user' : it.source_role;
+  const useful = it.relevant && it.useful && (role !== 'promo' || it.signal_type === '推广叙事');
   const impact = capImpact(Math.max(1, Math.min(10, Math.trunc(it.impact) || 2)), role, reachScore(row.platform, metricsOf(row as Row)));
   return label({
     platform: row.platform, external_id: row.external_id, relevant: it.relevant, useful, why_useful: useful ? it.why_useful : '',
     brand: it.relevant ? brand : 'other', products, sentiment: it.sentiment, signal_type: it.relevant ? it.signal_type : '',
     impact, source_role: role, module: it.relevant && it.module !== '其他' ? it.module : (it.relevant ? '其他' : ''),
     summary_zh: it.summary_zh, topic: useful && clusterable ? it.topic : '', quote: it.quote, quote_zh: it.quote_zh, has_comparison: it.has_comparison, model, prompt_version: version,
-    // 赛道：谈的是名单里的产品就跟产品走，不听模型的（Manus Cue 永远是 Personal Agent）；名单外的用模型判的
+    // 赛道：谈的是名单里的产品时只在该产品的赛道里选（Seedance 永远是视频生成）；名单外的用模型判的
     track: it.relevant ? trackOf(brand, it.track, tracks) : '',
   });
 }

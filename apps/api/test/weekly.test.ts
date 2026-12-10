@@ -54,13 +54,13 @@ describe('周报生成与改稿', () => {
     ]);
     await store.upsertLabels([
       lab('w1', { brand: 'cursor', signal_type: '产品动作', topic: 'Cursor 3.0 默认模型换成 Opus 5.5', summary_zh: 'Cursor 发布 3.0，默认模型换成 Opus 5.5', source_role: 'official', impact: 7, track: 'coding_agent' }),
-      lab('7001', { brand: 'other', signal_type: '口碑', summary_zh: '歸藏认为 GPT 6.2 astra 表现不行', quote: 'GPT 6.2 astra 不太行', source_role: 'media', impact: 6 }),
-      lab('c1', { platform: 'reddit', brand: 'lovable', signal_type: '卡点', topic: '额度消耗太快', quote: '改几轮额度就见底，提示词没执行也照扣', quote_zh: '改几轮额度就见底，提示词没执行也照扣', source_role: 'user', impact: 5, track: 'app_builder' }),
-      lab('c2', { platform: 'reddit', brand: 'lovable', signal_type: '卡点', topic: '额度消耗太快', quote: 'credits are gone after two prompts', quote_zh: '两条提示词额度就没了', source_role: 'user', impact: 5, track: 'app_builder' }),
+      lab('7001', { brand: 'other', signal_type: '用户正反馈', summary_zh: '歸藏认为 GPT 6.2 astra 表现不行', quote: 'GPT 6.2 astra 不太行', source_role: 'media', impact: 6 }),
+      lab('c1', { platform: 'reddit', brand: 'lovable', signal_type: '用户卡点', topic: '额度消耗太快', quote: '改几轮额度就见底，提示词没执行也照扣', quote_zh: '改几轮额度就见底，提示词没执行也照扣', source_role: 'user', impact: 5, track: 'app_builder' }),
+      lab('c2', { platform: 'reddit', brand: 'lovable', signal_type: '用户卡点', topic: '额度消耗太快', quote: 'credits are gone after two prompts', quote_zh: '两条提示词额度就没了', source_role: 'user', impact: 5, track: 'app_builder' }),
     ]);
-    await db.insert('topics', [{ topic_id: 'tp1', kind: '卡点', title: '额度消耗太快', title_override: '', description: '额度见底', status: '待评估', status_reason: '', merged_into: '', mention_count: 2, author_count: 2, products: ['lovable'], platforms: ['reddit'],
+    await db.insert('topics', [{ topic_id: 'tp1', kind: '用户卡点', title: '额度消耗太快', title_override: '', description: '额度见底', status: '待评估', status_reason: '', merged_into: '', mention_count: 2, author_count: 2, products: ['lovable'], platforms: ['reddit'],
       first_seen: new Date('2026-11-13T10:00:00Z'), last_seen: new Date('2026-11-13T10:00:00Z'), sample_ids: [], daily: '[]', new_7d: 2, prev_7d: 0, updated_by: 't', updated_at: new Date() }]);
-    await db.insert('topic_assignments', ['c1', 'c2'].map((id) => ({ platform: 'reddit', external_id: id, topic_id: 'tp1', kind: '卡点', assigned_by: 't', assigned_at: new Date() })));
+    await db.insert('topic_assignments', ['c1', 'c2'].map((id) => ({ platform: 'reddit', external_id: id, topic_id: 'tp1', kind: '用户卡点', assigned_by: 't', assigned_at: new Date() })));
 
   });
   afterAll(async () => { await mod.close(); });

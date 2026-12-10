@@ -101,7 +101,7 @@ export class WeeklyService {
       if (posts.length) bloggers.push({ handle: s.params.handle, name: s.params.display || s.params.handle, group: s.params.group ?? '', posts });
     }
 
-    // 卡点与需求：每个话题带几条原话
+    // 用户卡点与需求求助：每个话题带几条原话
     const quotesOf = async (topicId: string) => {
       const rows = await this.analytics.mentionsQuery(range, { topic_id: topicId, order: 'impact', limit: 12, relevant_only: true });
       const seen = new Set<string>();
@@ -122,12 +122,12 @@ export class WeeklyService {
       period: { start: ymd(range.start), end: endLabel, label: `${mdLabel(ymd(range.start))} ～ ${mdLabel(endLabel)}` },
       counts: { relevant: brief.counts.relevant, useful: brief.counts.useful, prev_relevant: prevOv.relevant, prev_useful: prevOv.useful, sources: brief.counts.sources },
       competitor: {
-        events, newcomers: brief.newcomers ?? [], medo: brief.medo, learnables: brief.learnables.map((l) => ({ title: l.title, why: l.why, url: l.url, track: l.track, source_role: l.source_role })),
+        events, newcomers: brief.newcomers ?? [], wizstar: brief.wizstar, learnables: brief.learnables.map((l) => ({ title: l.title, why: l.why, url: l.url, track: l.track, source_role: l.source_role })),
         landscape: (brief.landscape ?? []).slice(0, 14),
       },
       bloggers,
-      complaints: await topicsOf('卡点', 8),
-      requests: await topicsOf('需求', 5),
+      complaints: await topicsOf('用户卡点', 8),
+      requests: await topicsOf('需求求助', 5),
     };
   }
 

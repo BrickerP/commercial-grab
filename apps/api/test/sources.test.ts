@@ -257,6 +257,11 @@ describe('db-backed', () => {
     const rs = Array.from({ length: MUTE_MIN_LABELED }, (_, i) => mention({ platform: 'feed', external_id: `rule-${i}`, title: `r ${i}`, text: 'x', source_id: feed2.id, published_at: new Date() }));
     await store.upsertMentions(rs);
     await store.upsertLabels(rs.map((m) => label({ platform: m.platform, external_id: m.external_id, relevant: false, brand: 'other', prompt_version: 'enrich_v4', model: 'rule/no-term' })));
+    // 任取一个付费源挂到自家产品上：自家的源不分额度
+    const ownName = (await strategy.ownProduct())!.name;
+    const cur = await strategy.get();
+    const own = { ...cur.sources.find((s) => s.type === 'x_search' && s.dataset === 'product_intel' && s.id !== search.id)!, product: ownName };
+    await strategy.setMany({ sources: cur.sources.map((s) => (s.id === own.id ? own : s)) }, 'u', '自家产品的源');
     const out = await state.refresh();
     expect(out.mute_proposed).toEqual([feed.id]);
     expect((await strategy.sources('product_intel', false)).find((s) => s.id === feed.id)!.enabled).toBe(true);
@@ -284,7 +289,6 @@ describe('db-backed', () => {
     expect(st[search.id].health).toBe('unknown');                    // 被预算跳过不算成功也不算失败
     expect(st[search.id].quota).toBeGreaterThan(0);                  // 付费源拿到当日额度（glasser_daily_usd）
     expect(st[acct.id].quota).toBeGreaterThan(0);
-    const own = (await strategy.sources('product_intel')).find((s) => s.type === 'x_search' && s.product === 'medo')!;
     expect(st[own.id].quota).toBe(-1);
 
     // 采集计划：失效的源平时跳过、周一试抓；额度 0 的付费源跳过；连续失败的隔天再试
@@ -316,7 +320,8 @@ describe('db-backed', () => {
     const xRan: string[][] = [];
     (x as any).runSources = async (srcs: { id: string }[]) => { xRan.push(srcs.map((s) => s.id)); return { sources: Object.fromEntries(srcs.map((s) => [s.id, { got: 0, new: 0 }])) }; };
     const all = await strategy.sources('product_intel');
-    const ownAcct = all.find((s) => s.type === 'x_account' && s.product === 'medo')!, acct = await byName('X 官号 @v0'), search = await byName('X · Bolt 提及');
+    const acct = await byName('X 官号 @v0'), search = await byName('X · Bolt 提及');
+    const ownAcct = { ...all.find((s) => s.type === 'x_account' && s.id !== acct.id)!, product: (await strategy.ownProduct())!.name };
     const res = await pipeline.collectSources([ownAcct, acct, search]);
     expect(xRan).toEqual([[ownAcct.id, acct.id]]);                    // search 额度 0 被跳过
     expect((res.skipped as Record<string, string>)[search.id]).toBe('当日预算已分完');
