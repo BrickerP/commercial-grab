@@ -1,0 +1,9 @@
+[Unit]
+Description=MeDo 雷达预算提醒：每 30 分钟检查一次
+
+[Timer]
+OnCalendar=*-*-* *:05/30:00
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

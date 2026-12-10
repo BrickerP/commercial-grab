@@ -16,7 +16,20 @@ python3 tools/radar-dist/radar_dist.py preview --day 2026-11-10   # 只打印，
 python3 tools/radar-dist/radar_dist.py run --day 2026-11-10 --force   # 重写 KU（不会重复推群）
 ```
 
-安装：`cp tools/radar-dist/systemd/* ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now medo-radar-dist.timer`。
+## 预算提醒 `radar-dist/radar_dist.py budget`
+
+定时器 `medo-radar-budget.timer` 每 30 分钟（每小时 05、35 分）读一次 `/v1/budget`，和雷达管理员页面顶部的预算横幅同一份状态：
+
+- 某个数据集本月花到月上限的 80%：单聊 `ADMIN`「快到上限」，每个数据集每月一次。
+- 日预算、月上限或产品情报的竞品停采线到了（付费采集已停）：单聊「已停」，每个数据集每道闸门每个 UTC 日一次（日预算北京时间早上 8 点换天）。
+- 同一轮新触发的合成一条；单聊发不出去时发到群 `GROUP_ID` 并 @`ADMIN`。发出去后才记状态（同一个 `state.json`），发失败下一轮再来；检查本身出错时私聊一次。
+
+```sh
+python3 tools/radar-dist/radar_dist.py budget --dry-run   # 只打印要发的消息，不发、不记状态
+python3 tools/radar-dist/radar_dist.py budget --test      # 发一条测试消息（带当前各数据集花费），检查如流通道
+```
+
+安装：`cp tools/radar-dist/systemd/* ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now medo-radar-dist.timer medo-radar-budget.timer`。
 
 ## 问雷达
 

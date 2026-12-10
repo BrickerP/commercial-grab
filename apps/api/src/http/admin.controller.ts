@@ -14,6 +14,7 @@ import { TopicsService } from '../topics/topics.service';
 import { AdminSessionGuard, AdminUser } from './guards';
 import { SessionService } from './session.service';
 import { ZodPipe } from './zod.pipe';
+import { PurseService } from '../sources/purse.service';
 
 @Controller('api/admin')
 export class AdminController {
@@ -22,7 +23,8 @@ export class AdminController {
   // 换 IP 也挡住：全站每小时最多 50 次失败，超过后所有登录暂停到窗口过去
   private readonly globalFails = new RateLimiter(50, 3600_000);
   constructor(private readonly session: SessionService, private readonly db: ClickHouseService, private readonly strategy: StrategyService, private readonly topics: TopicsService, private readonly pipeline: PipelineService,
-    private readonly analytics: AnalyticsService, private readonly tasks: TasksService, private readonly review: ReviewService, private readonly feedback: FeedbackService) {}
+    private readonly analytics: AnalyticsService, private readonly tasks: TasksService, private readonly review: ReviewService, private readonly feedback: FeedbackService,
+    private readonly purse: PurseService) {}
 
   @Post('login') @HttpCode(200)
   login(@Body(new ZodPipe(LoginSchema)) body: { user: string; password: string }, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
@@ -66,6 +68,9 @@ export class AdminController {
   }
 
   // ---------- 任务与费用（只给管理员） ----------
+  /** 各数据集的预算状态：页面顶部的预算横幅读它（快到月上限黄色、闸门已停红色）。 */
+  @Get('budget-status') @UseGuards(AdminSessionGuard)
+  budgetStatus() { return this.purse.status(); }
   @Get('usage') @UseGuards(AdminSessionGuard)
   async usage(@Query('month') month?: string) {
     return { ...(await this.analytics.usageSummary(month || undefined)), budget: await this.strategy.budget() };

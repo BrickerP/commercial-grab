@@ -102,6 +102,11 @@ op('get', '/v1/docs', { tag: '基础', summary: '文档页', scope: 'public', ok
 op('get', '/v1/me', { tag: '基础', summary: '当前调用方：Key 名称、权限、限额；匿名时 anonymous = true', ok: { type: 'object' } });
 op('get', '/v1/datasets', { tag: '基础', summary: '数据集列表', ok: list({ type: 'object', properties: { id: { type: 'string' }, name: { type: 'string' }, description: { type: 'string' } } }) });
 op('get', '/v1/status', { tag: '基础', summary: '数据新鲜度：最近一次采集完成时间、待打标条数、采集资金是否偏低', ok: { type: 'object', properties: { last_collect_at: { type: ['string', 'null'] }, unlabeled: { type: 'integer' }, collection_funds_low: { type: 'boolean' } } } });
+op('get', '/v1/budget', { tag: '基础', summary: '各数据集的预算状态：今天与本月花费、日预算、月上限、竞品停采线，以及是否快到上限（warn）或闸门已停（stopped）。要带 Key，办公网匿名也不行', ok: { type: 'object', properties: {
+  at: { type: 'string', format: 'date-time' }, month: { type: 'string' }, level: { type: 'string', enum: ['ok', 'warn', 'stopped'] }, warn_ratio: { type: 'number' },
+  items: { type: 'array', items: { type: 'object', properties: { dataset: { type: 'string' }, name: { type: 'string' }, level: { type: 'string', enum: ['ok', 'warn', 'stopped'] },
+    stops: { type: 'array', items: { type: 'string', enum: ['day', 'month', 'competitor'] } }, day_spend: { type: 'number' }, day_cap: { type: 'number' }, month_spend: { type: 'number' },
+    month_cap: { type: 'number' }, competitor_stop: { type: ['number', 'null'] }, message: { type: 'string' } } } } } } });
 
 op('get', '/v1/items', {
   tag: '内容', summary: '列内容 / 关键词搜索',

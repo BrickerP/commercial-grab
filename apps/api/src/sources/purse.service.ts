@@ -5,7 +5,7 @@
 // 只管本进程：命令行（pnpm cli run …）起的任务和评测的 --fetch 回抓在另一个进程里，看不见这里的在途占位，只按 usage 里已经记下的花费判。
 // 它们一次只跑一个、单次花费在美分以下，最坏多花一两次调用的钱，下一次调用就会被已记账的花费拦住。
 import { Injectable } from '@nestjs/common';
-import { DATASET_DAILY_BUDGET_KEY, DATASET_MONTHLY_BUDGET_KEY, type DatasetId } from '@medo-radar/shared';
+import { BUDGET_WARN_RATIO, DATASET_DAILY_BUDGET_KEY, DATASET_IDS, DATASET_MONTHLY_BUDGET_KEY, type BudgetDatasetStatus, type BudgetLevel, type BudgetStatus, type DatasetId } from '@medo-radar/shared';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
 
@@ -51,5 +51,50 @@ export class PurseService {
       if (month >= monthCap) return `${who}本月已花 $${month.toFixed(2)}，到了${who}月上限 $${monthCap}`;
     }
     return '';
+  }
+
+  /**
+   * 各数据集的预算状态，给页面横幅和开发机上的如流提醒用。口径和真正拦花费的闸门一致：
+   * - 产品情报：日预算只看 Glasser、不算自家产品（x / reddit 采集里的判法）；月上限与竞品停采线看当月全部花费（含模型费），到了月上限打标也停。
+   * - 营销、机会帖：日预算与月上限都看这个数据集的全部花费（含模型费），同 reason()。
+   * 日预算按 UTC 的「今天」算，北京时间早上 8 点换天；月上限按 UTC 的月份，北京时间 1 日早上 8 点换月。
+   */
+  async status(now = new Date()): Promise<BudgetStatus> {
+    const b = await this.strategy.budget();
+    const own = (await this.strategy.ownProduct())?.name ?? '';
+    const items: BudgetDatasetStatus[] = [];
+    for (const ds of DATASET_IDS) {
+      const pi = ds === 'product_intel';
+      const dayCap = Number(b[DATASET_DAILY_BUDGET_KEY[ds]] ?? 0), monthCap = Number(b[DATASET_MONTHLY_BUDGET_KEY[ds]] ?? 0);
+      const competitor = pi ? Number(b.competitor_stop_usd ?? 0) : 0;
+      const day = pi ? await this.store.daySpend('glasser', ds, own) : await this.store.daySpend('', ds);
+      const month = await this.store.monthSpend({ dataset: ds });
+      const who = NAME[ds], usd = (n: number) => `$${n.toFixed(2)}`;
+      const stops: BudgetDatasetStatus['stops'] = [];
+      const lines: string[] = [];
+      if (monthCap > 0 && month >= monthCap) {
+        stops.push('month');
+        lines.push(`${who}本月已花 ${usd(month)}，到了月上限 ${usd(monthCap)}：${pi ? '只留自家产品的采集，打标也停' : '付费采集与打标都停'}。下月 1 日（北京时间 8 点）恢复，或在策略中心调高月上限。`);
+      } else if (pi && competitor > 0 && month >= competitor) {
+        stops.push('competitor');
+        lines.push(`产品情报本月已花 ${usd(month)}，到了竞品停采线 ${usd(competitor)}：竞品与领域的付费采集已停，只留自家产品。下月 1 日恢复，或在策略中心调高。`);
+      }
+      // 产品情报的日预算给 0 表示不设；营销与机会帖给 0 等于不让花（同 reason()）
+      if (pi ? dayCap > 0 && day >= dayCap : !(dayCap > 0) || day >= dayCap) {
+        stops.push('day');
+        lines.push(dayCap > 0
+          ? `${who}今天已花 ${usd(day)}${pi ? '（Glasser，不含自家产品）' : ''}，到了日预算 ${usd(dayCap)}：今天的付费采集已停${pi ? '（自家产品照抓）' : ''}，北京时间明早 8 点自动恢复。`
+          : `${who}日预算为 0，付费采集不会运行。`);
+      }
+      let level: BudgetLevel = stops.length ? 'stopped' : 'ok';
+      if (level === 'ok' && monthCap > 0 && month >= monthCap * BUDGET_WARN_RATIO) {
+        level = 'warn';
+        lines.push(`${who}本月已花 ${usd(month)}，到了月上限 ${usd(monthCap)} 的 ${Math.floor((month / monthCap) * 100)}%。`);
+      }
+      const r = (n: number) => Math.round(n * 1e4) / 1e4;
+      items.push({ dataset: ds, name: who, level, stops, day_spend: r(day), day_cap: dayCap, month_spend: r(month), month_cap: monthCap, competitor_stop: pi ? competitor : null, message: lines.join(' ') });
+    }
+    const level: BudgetLevel = items.some((x) => x.level === 'stopped') ? 'stopped' : items.some((x) => x.level === 'warn') ? 'warn' : 'ok';
+    return { at: now.toISOString(), month: now.toISOString().slice(0, 7), level, warn_ratio: BUDGET_WARN_RATIO, items };
   }
 }

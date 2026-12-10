@@ -7,6 +7,7 @@ MeDo 雷达简报分发：把雷达已经生成好的日报写进 KU，再往如
 
   radar_dist.py run [--day YYYY-MM-DD] [--force]   定时任务入口：缺什么补什么，已经做过的跳过
   radar_dist.py preview [--day YYYY-MM-DD]          只打印 KU 正文与群消息，不写不发
+  radar_dist.py budget [--dry-run | --test]         预算提醒（每 30 分钟）：快到月上限、闸门已停时单聊管理员；--test 发一条测试消息检查通道
 
 --day 是北京时间的「今天」：日报统计的是前一天；周三另推上周三到本周二的周报（雷达网页「周报」页，正文是模型写的 HTML，只在雷达里存，不写 KU）。
 """
@@ -339,6 +340,76 @@ def notify_admin(cfg, text):
         print(f"通知管理员失败：{e}", file=sys.stderr)
 
 
+def send_admin(cfg, text):
+    """单聊管理员；单聊发不出去时改发雷达群并 @管理员。出错就抛，返回实际走的渠道。"""
+    token = infoflow_token(cfg)
+    try:
+        infoflow_post("/api/v1/app/message/send", token, {"touser": cfg["ADMIN"], "msgtype": "text", "text": {"content": text[:1800]}})
+        return "单聊"
+    except Exception as e:
+        print(f"单聊发送失败，改发群：{e}", file=sys.stderr)
+    infoflow_post("/api/v1/robot/msg/groupmsgsend", token, {"message": {
+        "header": {"toid": int(cfg["GROUP_ID"]), "totype": "GROUP", "msgtype": "TEXT", "clientmsgid": int(time.time() * 1000), "role": "robot"},
+        "body": [{"type": "TEXT", "content": text[:1800] + "\n"}, {"type": "AT", "atuserids": [cfg["ADMIN"]], "atall": False}]}})
+    return "群"
+
+
+# ---------- 预算提醒 ----------
+def budget_lines(s):
+    """各数据集一行：今天与本月的花费和上限，测试消息与 dry-run 用。"""
+    out = []
+    for it in s["items"]:
+        comp = f"，竞品停采线 ${it['competitor_stop']:.2f}" if it.get("competitor_stop") else ""
+        out.append(f"- {it['name']}：今天 ${it['day_spend']:.2f} / 日预算 ${it['day_cap']:.2f}，本月 ${it['month_spend']:.2f} / 月上限 ${it['month_cap']:.2f}{comp}（{ {'ok': '正常', 'warn': '快到上限', 'stopped': '已停'}[it['level']] }）")
+    return out
+
+
+def budget_check(cfg, now, dry_run=False, test=False):
+    """
+    读 /v1/budget（和雷达页面横幅同一份状态），按两档提醒管理员：
+    - 已停（日预算、月上限或竞品停采线到了）：每个数据集每道闸门每天（UTC 日，和日预算同一个「今天」）提醒一次；
+    - 快到上限（本月花到月上限的 80%）：每个数据集每月提醒一次。
+    同一轮里新触发的合成一条消息；发出去以后才记状态，发失败下一轮再来。
+    """
+    s = api(cfg, "/v1/budget")
+    page = cfg["RADAR_URL"].rstrip("/") + "/strategy/budget"
+    if test:
+        text = "\n".join(["【测试】MeDo 雷达预算提醒通道检查，不是真的超预算。当前各数据集：", *budget_lines(s), "", "预算页：" + page])
+        if dry_run:
+            print(text)
+            return
+        print(f"测试消息已发（{send_admin(cfg, text)}）")
+        return
+    st = load_state()
+    done = st.setdefault("done", {})
+    day, month = s["at"][:10], s["month"]
+    lines, keys = [], []
+    for it in s["items"]:
+        if it["level"] == "stopped":
+            new = [f"budget-stop:{it['dataset']}:{stop}:{day}" for stop in it["stops"]]
+            new = [k for k in new if k not in done]
+            if new:
+                keys += new
+                lines.append("【已停】" + it["message"])
+        elif it["level"] == "warn":
+            k = f"budget-warn:{it['dataset']}:{month}"
+            if k not in done:
+                keys.append(k)
+                lines.append("【快到上限】" + it["message"])
+    if not lines:
+        print("预算正常，或已经提醒过：" + "；".join(f"{it['name']} {it['level']}" for it in s["items"]))
+        return
+    text = "\n".join(["MeDo 雷达预算提醒", *lines, "", "预算页：" + page])
+    if dry_run:
+        print(text)
+        return
+    via = send_admin(cfg, text)
+    for k in keys:
+        done[k] = {"at": now.isoformat(timespec="seconds"), "via": via}
+    save_state(st)
+    print(f"已提醒（{via}）：" + "；".join(keys))
+
+
 # ---------- 状态与入口 ----------
 def load_state():
     return json.loads(STATE.read_text()) if STATE.exists() else {}
@@ -423,15 +494,30 @@ def preview(cfg, day):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["run", "preview"])
+    ap.add_argument("cmd", choices=["run", "preview", "budget"])
     ap.add_argument("--day", help="北京时间的日期，默认今天")
     ap.add_argument("--force", action="store_true", help="已经写过的 KU 日报也重写一遍（不会重复推群）")
+    ap.add_argument("--dry-run", action="store_true", help="budget：只打印要发的消息，不发、不记状态")
+    ap.add_argument("--test", action="store_true", help="budget：发一条测试消息（带当前各数据集花费），检查如流通道")
     a = ap.parse_args()
     cfg = settings()
     now = dt.datetime.now(CST)
     day = dt.date.fromisoformat(a.day) if a.day else now.date()
     if a.cmd == "preview":
         preview(cfg, day)
+        return 0
+    if a.cmd == "budget":
+        try:
+            budget_check(cfg, now, a.dry_run, a.test)
+        except Exception as e:
+            st = load_state()
+            key = f"budget-error:{day.isoformat()}"
+            if not (a.dry_run or a.test) and key not in st.setdefault("done", {}):
+                notify_admin(cfg, f"MeDo 雷达预算提醒没跑成（{day.isoformat()}）：{str(e)[:600]}。超预算时可能收不到提醒，先看雷达页面顶部的横幅。")
+                st["done"][key] = {"at": now.isoformat(timespec="seconds")}
+                save_state(st)
+            print(f"出错：{e}", file=sys.stderr)
+            return 1
         return 0
     try:
         run(cfg, day, now, a.force)

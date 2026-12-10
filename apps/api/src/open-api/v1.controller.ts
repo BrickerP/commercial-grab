@@ -11,6 +11,7 @@ import { ApiProblem, ProblemFilter } from './problem';
 import { SQL_HIDDEN_COLUMNS, SQL_TABLES, SqlService } from './sql.service';
 import { V1Service, slugOr400 } from './v1.service';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
+import { PurseService } from '../sources/purse.service';
 
 const rows = (res: Response, n: number) => { res.locals.rows = n; };
 
@@ -22,7 +23,7 @@ const OPEN_DATASETS = DATASETS.filter((d) => d.open).map(({ id, name, descriptio
 @UseGuards(ApiAuthGuard)
 @UseFilters(ProblemFilter)
 export class V1Controller {
-  constructor(private readonly v1: V1Service, private readonly sql: SqlService, private readonly db: ClickHouseService) {}
+  constructor(private readonly v1: V1Service, private readonly sql: SqlService, private readonly db: ClickHouseService, private readonly purse: PurseService) {}
 
   @Get() @Scope('public')
   index() {
@@ -43,6 +44,12 @@ export class V1Controller {
   datasets() { return { data: OPEN_DATASETS }; }
   @Get('status')
   status() { return this.v1.status(); }
+  /** 各数据集的预算状态（花费、闸门、是否已停）。花费不对匿名开放：办公网也要带 Key。开发机上的如流预算提醒读它。 */
+  @Get('budget') @Dataset(null)
+  budget(@Req() req: V1Request) {
+    if (!req.apiClient) throw new ApiProblem(401, 'key_required', '预算状态要带 API Key');
+    return this.purse.status();
+  }
 
   @Get('items')
   async items(@Query() q: P.Q, @Res({ passthrough: true }) res: Response) {

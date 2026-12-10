@@ -3,6 +3,7 @@ import { Activity, Appearance, Database, FileText, Flame, Key, Lightbulb, ListCh
 import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { AdminMenu } from './components/AdminMenu';
+import { BudgetBanner } from './components/BudgetBanner';
 import { FeedbackDialog } from './components/FeedbackDialog';
 import { LogoMark } from './components/Logo';
 import { api } from './lib/api';
@@ -161,6 +162,7 @@ export default function App() {
       </header>
 
       <main id="main" className="min-w-0">
+        <BudgetBanner />
         <Outlet />
       </main>
 

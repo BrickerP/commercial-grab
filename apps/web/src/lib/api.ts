@@ -1,5 +1,6 @@
 // MeDo 雷达 前端数据层：所有请求走同源 /api，写接口带 cookie。类型与枚举来自 @medo-radar/shared。
-import type { CreatorWebView, UgcAdView, UgcItemView, UgcPickView } from '@medo-radar/shared';
+import type { BudgetStatus, CreatorWebView, UgcAdView, UgcItemView, UgcPickView } from '@medo-radar/shared';
+export type { BudgetStatus };
 import type { ApiKeyView, ApiScope, AuditReport, OppItemView, OppScenario, ReplyPolicy, Brief, Budget, Change, DatasetCard, DatasetId, OpenDatasetId, Feedback, FeedbackKind, Highlight, Mention, Product, Proposal, QualityDrift, Report, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Task, Topic, Track, WeeklyDoc, WeeklyMeta } from '@medo-radar/shared';
 export type { CreatorWebView, UgcAdView, UgcItemView, UgcPickView };
 export type { OppItemView, OppScenario, ReplyPolicy, Track, SourceHealth, SourceState, Brief, Budget, DatasetCard, DatasetId, OpenDatasetId, Change, Feedback, FeedbackKind, Highlight, Mention, Product, Proposal, Report, Source, SourceStat, StrategyVersion, Task, Topic, WeeklyDoc, WeeklyMeta };
@@ -46,6 +47,7 @@ export const api = {
   weeklyDoc: (docId: string) => call<WeeklyDoc>(`/api/weekly/${encodeURIComponent(docId)}`),
   reports: (report_type = '') => call<{ items: Report[] }>(`/api/reports?${qs({ report_type })}`),
   usage: () => call<UsageView>('/api/admin/usage'),
+  budgetStatus: () => call<BudgetStatus>('/api/admin/budget-status'),
   strategy: () => call<StrategyView>('/api/strategy'),
   proposals: (status = '') => call<{ items: Proposal[]; last_review: { at: string; assessment: string } | null; last_audit?: AuditReport | null; quality?: QualityDrift | null }>(`/api/admin/proposals?${qs({ status })}`),
   tasks: (p: { limit?: number; kind?: string } = {}) => call<{ items: Task[]; running: string[] }>(`/api/admin/tasks?${qs(p)}`),

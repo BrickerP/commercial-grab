@@ -47,3 +47,16 @@ export const DATASET_MONTHLY_BUDGET_KEY: Record<DatasetId, string> = {
   marketing_ugc: 'marketing_ugc_monthly_usd',
   opportunities: 'opportunities_monthly_usd',
 };
+
+/** 本月花到月上限的这个比例就提醒（黄色）；到了日预算、月上限或产品情报的竞品停采线算「已停」（红色）。 */
+export const BUDGET_WARN_RATIO = 0.8;
+export type BudgetLevel = 'ok' | 'warn' | 'stopped';
+/** 一个数据集的预算状态。stops 是已经触发的闸门：day 日预算、month 月上限、competitor 产品情报的竞品停采线。 */
+export interface BudgetDatasetStatus {
+  dataset: DatasetId; name: string; level: BudgetLevel; stops: ('day' | 'month' | 'competitor')[];
+  day_spend: number; day_cap: number; month_spend: number; month_cap: number; competitor_stop: number | null;
+  /** 一句话说明：花了多少、到了哪道闸门、停了什么、什么时候恢复。ok 时为空串 */
+  message: string;
+}
+/** 全部数据集的预算状态：页面横幅与开发机上的如流提醒都读它，口径一致。level 取最严重的一个。 */
+export interface BudgetStatus { at: string; month: string; level: BudgetLevel; warn_ratio: number; items: BudgetDatasetStatus[] }

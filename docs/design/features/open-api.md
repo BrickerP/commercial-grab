@@ -42,6 +42,7 @@ status: active
 | `GET /v1/overview` | 各信号类型总数、产品 × 信号、条数最多和涨得最快的话题 |
 | `GET /v1/reports`、`GET /v1/weekly`、`GET /v1/weekly/{doc_id}` | 日报、近 7 天简报、周报 |
 | `GET /v1/sources`、`GET /v1/status` | 信息源与健康；最近一次采集、待打标条数、采集资金是否偏低 |
+| `GET /v1/budget` | 各数据集的预算状态：今天与本月花费、日预算、月上限、竞品停采线，是否快到上限或已停。花费不对匿名开放，办公网也要带 Key |
 | `GET /v1/me`、`GET /v1/datasets` | 当前 Key 的身份与限额；数据集 |
 | `GET /v1/marketing/items` | 营销爆款列表（完整原文、营销标签、UGC 分），按平台、发现方式、主题短语、作者、能否做同款、关键词、近几天（最多 30 天）筛，按 UGC 分 / 互动量 / 增速 / 发布时间排；默认只给爆款，模型判为和营销无关的默认不给（`offtopic=include` 一起给、`only` 只给无关的）。按 UGC 分或增速排时每条带 `trend`（最近两次快照的互动量，与 `velocity` 同一口径）；每条带 `reposted_by`（转发过它的对标账号） |
 | `GET /v1/marketing/items/changes` | 营销标签的增量拉取（下一节） |

@@ -1,0 +1,8 @@
+[Unit]
+Description=MeDo 雷达预算提醒（快到月上限、闸门已停时单聊管理员）
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/code/medo/medo-radar/tools/radar-dist/radar_dist.py budget
+TimeoutStartSec=300

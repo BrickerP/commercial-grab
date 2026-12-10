@@ -6,6 +6,7 @@ import request from 'supertest';
 import { apiApp } from './helpers';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { StoreService } from '../src/mentions/store.service';
+import { StrategyService } from '../src/strategy/strategy.service';
 import { label, mention } from '../src/mentions/types';
 import { PROMPT_VERSION } from '../src/labeling/labeling.service';
 import { ApiKeysService, newSecret, sha256 } from '../src/open-api/keys.service';
@@ -344,6 +345,54 @@ test('every call is logged with key, route template and row count', async () => 
   const gc = list.find((k: { name: string }) => k.name === 'growth-console');
   expect(gc.requests_7d).toBeGreaterThan(5);
   expect(gc.last_used_at).not.toBe('');
+});
+
+test('budget: 要带 Key（办公网匿名也不行）；黄 / 红两档跟各数据集的闸门同口径', async () => {
+  expect((await request(srv()).get('/v1/budget')).status).toBe(401);
+  const anon = await request(srv()).get('/v1/budget').set('Host', OFFICE);
+  expect(anon.status).toBe(401);
+  expect(anon.body.code).toBe('key_required');
+  expect((await request(srv()).get('/api/admin/budget-status')).status).toBe(401);
+
+  const strategy = app.get(StrategyService), store = app.get(StoreService);
+  const own = (await strategy.ownProduct())?.name ?? '';
+  await strategy.set('budget', { ...(await strategy.budget()), glasser_daily_usd: 5, monthly_cap_usd: 150, competitor_stop_usd: 140, marketing_ugc_daily_usd: 5, marketing_ugc_monthly_usd: 150, opportunities_daily_usd: 5, opportunities_monthly_usd: 150 }, 'test');
+  const get = async () => (await request(srv()).get('/v1/budget').set('X-API-Key', readKey)).body;
+  const ok = await get();
+  expect(ok).toMatchObject({ level: 'ok', warn_ratio: 0.8 });
+  expect(ok.items.map((x: { dataset: string }) => x.dataset)).toEqual(['product_intel', 'marketing_ugc', 'opportunities']);
+  expect(ok.items.every((x: { level: string; message: string }) => x.level === 'ok' && x.message === '')).toBe(true);
+
+  const use = (dataset: 'product_intel' | 'marketing_ugc' | 'opportunities', provider: string, costUsd: number, runId: string, brand = '') =>
+    store.recordUsage({ provider, source: 'test', brand, records: 0, newRecords: 0, runId, costUsd, dataset });
+  // 营销：本月 125（含模型费）≥ 150 × 0.8 → 黄；今天也花了 125，日预算 5 → 红（日预算先停）
+  await use('marketing_ugc', 'llm', 125, 'b-m1');
+  let r = await get();
+  let m = r.items.find((x: { dataset: string }) => x.dataset === 'marketing_ugc');
+  expect(m).toMatchObject({ level: 'stopped', stops: ['day'] });
+  expect(m.message).toMatch(/营销今天已花 \$125\.00，到了日预算 \$5\.00/);
+  expect(r.level).toBe('stopped');
+  // 调高营销日预算后只剩黄
+  await strategy.set('budget', { ...(await strategy.budget()), marketing_ugc_daily_usd: 500 }, 'test');
+  m = (await get()).items.find((x: { dataset: string }) => x.dataset === 'marketing_ugc');
+  expect(m).toMatchObject({ level: 'warn', stops: [] });
+  expect(m.message).toMatch(/本月已花 \$125\.00，到了月上限 \$150\.00 的 83%/);
+
+  // 产品情报：模型费不算日预算（日预算只看 Glasser、不算自家产品），但算月上限与竞品停采线
+  await use('product_intel', 'llm', 141, 'b-p1');
+  await use('product_intel', 'glasser', 9, 'b-p2', own);
+  const pi = (await get()).items.find((x: { dataset: string }) => x.dataset === 'product_intel');
+  expect(pi).toMatchObject({ level: 'stopped', stops: ['month'], competitor_stop: 140 });
+  expect(pi.message).toMatch(/只留自家产品的采集，打标也停/);
+  await strategy.set('budget', { ...(await strategy.budget()), monthly_cap_usd: 1000 }, 'test');
+  const pi2 = (await get()).items.find((x: { dataset: string }) => x.dataset === 'product_intel');
+  expect(pi2).toMatchObject({ level: 'stopped', stops: ['competitor'] });
+  expect(pi2.message).toMatch(/竞品停采线 \$140\.00/);
+
+  // 管理员页面读同一份
+  const admin = await request(srv()).get('/api/admin/budget-status').set('Cookie', cookie);
+  expect(admin.status).toBe(200);
+  expect(admin.body.items).toHaveLength(3);
 });
 
 test('invalid keys are rate limited per IP before hitting the database', async () => {
