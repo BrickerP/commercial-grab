@@ -63,6 +63,8 @@ export type Lead = {
   status: string; invalid_reason: string; invalid_note: string; owner_email: string; claimed_at: string | null;
   merged_into: string; suppressed: boolean; locked_fields: string[]; judged_by: string; prompt_version: string;
   first_seen: string; last_signal_at: string; judged_at: string | null; updated_at: string;
+  /** 建联草稿引用的证据 id（EvidenceItem.id） */
+  draft_evidence_ids: string[];
 };
 export const EVIDENCE_KINDS = ['帖子', 'LinkedIn 资料', '社媒主页', '官网', '招聘', '采购', '公开合作', '服务商名录', '店铺与直播间'] as const;
 export const EVIDENCE_SIGNALS = ['画像匹配', '需求', '痛点', '采购意向', '招聘', '在用竞品'] as const;
@@ -73,6 +75,16 @@ export const INTENT_SIGNALS: readonly string[] = ['需求', '痛点', '采购意
 export type LeadEvidence = {
   lead_id: string; kind: string; signal: string; source_label: string; url: string; url_hash: string; mention_id: string;
   excerpt: string; language: string; observed_at: string | null; added_by: string; irrelevant: boolean; updated_at: string;
+  /** 页面标题：人工补充来源时抓到的标题；来自内容表的为空，标题读原文 */
+  title: string;
+};
+/**
+ * 共享证据库的一条：origin=mention 是内容表的原文（id = platform:external_id），
+ * origin=lead_evidence 是挂在档案上的证据（id = lead_id:url_hash，标注 target_type=evidence 时用它）。
+ */
+export type EvidenceItem = {
+  id: string; origin: 'mention' | 'lead_evidence'; url: string; title: string; excerpt: string; platform: string; source_label: string;
+  language: string; observed_at: string | null; lead_id: string; mention_id: string; irrelevant: boolean;
 };
 export type LeadEvent = { lead_id: string; action: string; from_status: string; to_status: string; invalid_reason: string; note: string; actor: string; at: string };
 

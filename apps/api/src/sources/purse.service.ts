@@ -16,7 +16,7 @@ export class BudgetStop extends Error {}
 export const CALL_RESERVE_USD = 0.005;
 
 /** 闸门提示里数据集的叫法 */
-const NAME: Record<DatasetId, string> = { product_intel: '产品情报', marketing_ugc: '营销', opportunities: '机会帖' };
+const NAME: Record<DatasetId, string> = { product_intel: '产品情报', marketing_ugc: '营销', opportunities: '机会帖', leads: '线索', product_suggestions: '产品建议' };
 
 @Injectable()
 export class PurseService {
