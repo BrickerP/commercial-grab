@@ -63,7 +63,8 @@ export type StrategyKey = (typeof STRATEGY_KEYS)[number];
 export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'weekly', 'review', 'audit', 'ugc_label', 'opp_judge', 'lead_judge', 'cards', 'suggest', 'capability_diff'] as const;
 export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'weekly_report', 'review', 'audit', 'source_state', 'seed_defaults', 'recluster', 'source_test', 'pipeline',
   'ugc_collect', 'ugc_snapshot', 'ugc_label', 'ugc_creators', 'ugc_picks', 'opp_collect', 'opp_judge',
-  'collect_community', 'lead_judge', 'lead_merge', 'cards', 'suggest', 'capability_diff', 'backup', 'backfill'] as const;
+  'collect_community', 'lead_judge', 'lead_merge', 'cards', 'suggest', 'capability_diff', 'backup', 'backfill',
+  'pipe_daily', 'pipe_community', 'pipe_morning', 'pipe_digest'] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
 /**
  * 任务属于哪个数据集：模型费用按它记到 usage.dataset。'' = 平台级任务（重算信源状态、补出厂名单、试抓），不调模型。
@@ -76,10 +77,12 @@ export const TASK_DATASET: Record<TaskKind, DatasetId | ''> = {
   ugc_collect: 'marketing_ugc', ugc_snapshot: 'marketing_ugc', ugc_label: 'marketing_ugc', ugc_creators: 'marketing_ugc', ugc_picks: 'marketing_ugc',
   opp_collect: 'opportunities', opp_judge: 'opportunities',
   collect_community: 'product_intel', lead_judge: 'leads', lead_merge: 'leads', cards: 'product_intel', suggest: 'product_suggestions', capability_diff: 'product_intel', backup: '', backfill: '',
+  // 整条定时流水线的外层任务：自己不调模型，费用记在里面各步上
+  pipe_daily: '', pipe_community: '', pipe_morning: '', pipe_digest: '',
 };
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
-  enrich: 'enrich_v5', cluster: 'cluster_v4', consolidate: 'consolidate_v3', merge_check: 'merge_check_v1', digest: 'digest_v6', weekly: 'weekly_v2', review: 'review_v9', audit: 'audit_v1',
+  enrich: 'enrich_v5', cluster: 'cluster_v4', consolidate: 'consolidate_v3', merge_check: 'merge_check_v1', digest: 'digest_v7', weekly: 'weekly_v3', review: 'review_v10', audit: 'audit_v2',
   ugc_label: 'ugc_label_v3', opp_judge: 'opp_judge_v2',
   lead_judge: 'lead_judge_v1', cards: 'cards_v1', suggest: 'suggest_v1', capability_diff: 'capability_diff_v1',
 };

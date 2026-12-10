@@ -3,8 +3,9 @@
 import { Injectable } from '@nestjs/common';
 import { TASK_DATASET, type Task, type TaskKind } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
-import { chDate, esc, newRunId } from '../common/util';
+import { chDate, chDateTime, esc, newRunId } from '../common/util';
 import { StoreService } from '../mentions/store.service';
+import { INTERRUPTED_ERROR, type TaskRun } from './schedule';
 import { TaskContext, newRunState, type RunState } from './task-context';
 
 export class TaskBusyError extends Error { constructor(kind: string) { super(`任务 ${kind} 正在运行`); } }
@@ -76,7 +77,7 @@ export class TasksService {
     if (!rows.length) return 0;
     const now = new Date();
     await this.db.insert('tasks', rows.map((t) => ({ run_id: t.run_id, kind: t.kind, status: 'failed', trigger: t.trigger, input: t.input, output: t.output,
-      error: '进程重启，任务被中断', cost_usd: t.cost_usd, tokens_in: t.tokens_in, tokens_out: t.tokens_out, started_at: t.started_at, finished_at: now, updated_at: now })));
+      error: INTERRUPTED_ERROR, cost_usd: t.cost_usd, tokens_in: t.tokens_in, tokens_out: t.tokens_out, started_at: t.started_at, finished_at: now, updated_at: now })));
     return rows.length;
   }
 
@@ -105,6 +106,13 @@ export class TasksService {
   async get(runId: string): Promise<Task | undefined> {
     const rows = await this.list(1000);
     return rows.find((t) => t.run_id === runId);
+  }
+  /** 这几类任务在 since 之后开始的记录（补跑判断用，只查当天，量很小）。 */
+  async runsSince(kinds: string[], since: Date): Promise<TaskRun[]> {
+    if (!kinds.length) return [];
+    const rows = await this.db.query<Row>(`SELECT run_id, argMax(kind, updated_at) AS kind, argMax(status, updated_at) AS status, argMax(error, updated_at) AS error, min(started_at) AS started
+      FROM ${this.d}.tasks WHERE started_at >= '${chDateTime(since)}' AND kind IN (${kinds.map((k) => `'${esc(k)}'`).join(', ')}) GROUP BY run_id`);
+    return rows.map((r) => ({ run_id: String(r.run_id), kind: String(r.kind), status: String(r.status), error: String(r.error ?? ''), started_at: new Date(`${String(r.started).replace(' ', 'T')}Z`) }));
   }
   /** 最近一次成功的某类任务，简报页 / 首页显示「数据更新于」。 */
   async lastDone(kind: string): Promise<Task | undefined> { return (await this.list(1, kind)).find((t) => t.status === 'done'); }

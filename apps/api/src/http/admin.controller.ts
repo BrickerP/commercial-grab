@@ -78,7 +78,7 @@ export class AdminController {
   @Get('tasks') @UseGuards(AdminSessionGuard)
   async tasksList(@Query() q: Record<string, string>) {
     const limit = Math.min(500, Math.max(1, Number(q.limit) || 60));
-    return { items: await this.tasks.list(limit, q.kind ?? ''), running: ['collect_hourly', 'collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'weekly_report', 'review'].filter((k) => this.tasks.isRunning(k)) };
+    return { items: await this.tasks.list(limit, q.kind ?? ''), running: ['pipe_daily', 'pipe_community', 'pipe_morning', 'pipe_digest', 'collect_daily', 'collect_community', 'collect_reddit', 'label', 'lead_judge', 'cluster', 'consolidate', 'cards', 'suggest', 'digest', 'weekly_report', 'review', 'backup'].filter((k) => this.tasks.isRunning(k)) };
   }
   @Get('tasks/:id') @UseGuards(AdminSessionGuard)
   async task(@Param('id') id: string) { const t = await this.tasks.get(id); if (!t) throw new NotFoundException('task not found'); return t; }

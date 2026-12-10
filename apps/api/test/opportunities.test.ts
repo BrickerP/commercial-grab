@@ -13,7 +13,6 @@ import { oppPrefilter, parseOppPosts, scrubContacts } from '../src/opportunities
 import { PurseService } from '../src/sources/purse.service';
 import { DEFAULT_BUDGET, OPP_SEED_BATCH, OPP_SOURCES, SEED_BATCHES } from '../src/strategy/defaults';
 import { StrategyService, proposalDataset, sourceKey, validateSource } from '../src/strategy/strategy.service';
-import { describeSchedules, type Schedule } from '../src/tasks/scheduler.service';
 import { TaskContext } from '../src/tasks/task-context';
 import { TasksService } from '../src/tasks/tasks.service';
 import { FakeGlasser, FakeLlm, anyapi, apiApp } from './helpers';
@@ -64,11 +63,6 @@ describe('纯规则与解析', () => {
     expect(scrubContacts('text me 0412-345678 or 5551234567')).toBe('text me [电话已隐去] or [电话已隐去]');
     expect(s).toContain('2024-2025');
     expect(s).toContain('$1,200');
-  });
-  test('日志里的时刻表由 schedules 生成，同名合并', () => {
-    const run = async () => undefined;
-    const list: Schedule[] = [{ name: 'hourly', hour: '*', minute: 7, run }, { name: 'opp', hour: 7, minute: 20, run }, { name: 'opp', hour: 14, minute: 20, run }];
-    expect(describeSchedules(list)).toBe('hourly 每小时 :07 / opp 07:20 14:20');
   });
 });
 

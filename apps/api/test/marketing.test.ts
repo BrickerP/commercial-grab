@@ -506,16 +506,8 @@ describe('采集、打标、对标账号与精选', () => {
     expect(Math.max(...perAuthor.values())).toBeLessThanOrEqual(2);
     expect(p.data[0].reason).toMatch(/互动/);
     await expect(query.picks('2026/12/01')).rejects.toThrow();
-    // 01:50 的补跑：当天（北京日期）出过了就不动，没出过才出
     expect(await curate.picksBuilt(now)).toBe(p.day);
     expect(await curate.picksBuilt(new Date(now.getTime() + 2 * 24 * H))).toBeNull();
-    const pipeline = mod.get(PipelineService);
-    expect(await pipeline.ugcPicks('test', true, now)).toEqual({ skipped: `${p.day} 的精选已生成` });
-    const tasks = mod.get(TasksService), realRunning = tasks.isRunning.bind(tasks);
-    try {
-      tasks.isRunning = (k: string) => k === 'ugc_label';   // 23:50 那一轮的打标拖过了 01:50
-      expect(await pipeline.ugcPicks('test', true, new Date(now.getTime() + 2 * 24 * H))).toEqual({ skipped: '23:50 那一轮还在跑' });
-    } finally { tasks.isRunning = realRunning; }
   });
 
   test('05:50 的对标账号进化先等采集与打标跑完：连续两次看到空闲才开始，最多等到上限', async () => {

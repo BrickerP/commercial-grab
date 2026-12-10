@@ -97,8 +97,7 @@ test('visitors never see money: strategy, brief, tasks and usage are gated', asy
   expect(adm.source_states['x_search-003']).toMatchObject({ cost_usd: 1.5, last_error: 'Glasser 401: token', quota: 12, note: '当日预算不够，按比例缩到 12 条' });
   expect(adm.day_spend).toEqual({ glasser: expect.any(Number) });
   expect(adm.budget.monthly_cap_usd).toBe(45); expect(adm.source_stats['reddit_subreddit-023'].cost).toBeCloseTo(0.15, 3);
-  expect((await request(srv()).get('/api/brief')).body.live.counts.cost_usd).toBe(0);
-  expect((await request(srv()).get('/api/brief')).body.unlabeled).toBe(0); expect((await request(srv()).get('/api/brief').set('Cookie', cookie)).body.unlabeled).toBe(1);
+  expect((await request(srv()).get('/api/brief')).status).toBe(401);   // 简报页要成员登录
   for (const path of ['/api/admin/usage', '/api/admin/tasks', '/api/admin/tasks/x', '/api/admin/proposals', '/api/admin/feedback']) expect((await request(srv()).get(path)).status).toBe(401);
   for (const path of ['/api/usage', '/api/tasks', '/api/proposals']) expect((await request(srv()).get(path)).status).not.toBe(200);
   const meta = (await request(srv()).get('/api/meta')).body;
@@ -108,7 +107,7 @@ test('visitors never see money: strategy, brief, tasks and usage are gated', asy
 test('strategy read, put, rollback, source stats', async () => {
   const s = (await request(srv()).get('/api/strategy').set('Cookie', cookie)).body;
   expect(s.products.map((p: any) => p.name)).toEqual(expect.arrayContaining(['medo', 'lovable', 'cursor']));
-  expect(s.prompts.map((p: any) => p.name)).toEqual(['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'weekly', 'review', 'audit', 'ugc_label', 'opp_judge']); expect(s.prompts[0].customized).toBe(false);
+  expect(s.prompts.map((p: any) => p.name)).toEqual(['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'weekly', 'review', 'audit', 'ugc_label', 'opp_judge', 'lead_judge', 'cards', 'suggest', 'capability_diff']); expect(s.prompts[0].customized).toBe(false);
   expect(s.versions.map((v: any) => v.version)).toEqual([1]);
   expect(s.source_stats['reddit_subreddit-023']).toMatchObject({ records: 100, new_records: 90, labeled: 1, relevant: 1, useful: 1 });
   expect((await request(srv()).put('/api/admin/strategy').send({ key: 'budget', value: {} })).status).toBe(401);
@@ -204,7 +203,7 @@ test('topics: cluster via task, list, detail, update, merge', async () => {
   expect((await request(srv()).get('/api/topics?kind=卡点')).body.items.map((t: any) => [t.topic_id, t.mention_count])).toEqual([['tmp3', 3]]);
 });
 
-test('首页总览（没有当期报告）：上一期报告的要点不拿来用，按简报页规则从实时数据摘；条数和简报页实时统计一致；信源按健康状态分别计数', async () => {
+test('首页总览（没有当期报告）：上一期报告的要点不拿来用；信源按健康状态分别计数', async () => {
   const pw = periodOf('weekly');
   const db = app.get(ClickHouseService);
   const old = { headline: '上一期的标题', highlights: [{ text: '上一期的要点', signal: '产品动作', url: 'https://old.example/x' }], counts: { total: 999, relevant: 1, useful: 1, cost_usd: 0, sources: 1 }, topics: [], events: [], learnables: [], medo: [] };
@@ -213,11 +212,9 @@ test('首页总览（没有当期报告）：上一期报告的要点不拿来�
   await db.insert('source_stats', [['healthy', ids[0]], ['degraded', ids[1]], ['degraded', ids[2]], ['failed', ids[3]]].map(([health, source_id]) => ({ source_id, health })));
   (app.get(SourceStateService) as unknown as { cache?: unknown }).cache = undefined;   // 状态有 30 秒进程内缓存
   const pi = (await request(srv()).get('/api/datasets')).body.items[0];
-  const live = (await request(srv()).get('/api/brief?type=weekly')).body;
-  expect(live.report.period_start).not.toBe(live.period.start);   // 简报接口照样返回它，简报页按期次判断后不用
   expect(pi.headline).toBe('');
   expect(JSON.stringify(pi.highlights)).not.toContain('上一期');
-  expect(pi.week).toMatchObject({ label: '近 7 天', start: live.period.start, end: live.period.end, total: live.live.counts.total, useful: live.live.counts.useful });
+  expect(pi.week).toMatchObject({ label: '近 7 天', start: pw.range.start.toISOString().slice(0, 10) });
   expect(pi.week.total).not.toBe(999);
   expect(pi.sources).toEqual({ total: ids.length, healthy: 1, degraded: 2, failed: 1, unknown: ids.length - 4 });
 });
@@ -237,51 +234,7 @@ test('总览的时间窗与简报一致：近 7 天截至今天 UTC 零点，今
   expect(day.total).toBeGreaterThanOrEqual(1);   // win-in 落在「今日」（昨天那一个 UTC 日）里
 });
 
-test('brief and digest', async () => {
-  const b0 = (await request(srv()).get('/api/brief')).body;
-  expect(b0.report).toBeNull(); expect(b0.live.counts).toMatchObject({ relevant: 2, useful: 2 });
-  expect(b0.live.topics.map((t: any) => t.title)).toEqual(['部署白屏']); // 上个用例把它一路合并进了 tmp3
-  expect(b0.live.medo).toHaveLength(1);
-  expect(b0.live.landscape).toEqual(expect.arrayContaining([expect.objectContaining({ product: 'lovable', cells: { 卡点: 1 } })]));
-  expect(b0.live.modules).toEqual({ 部署与域名: 1 }); expect(b0.live.counts.signals).toMatchObject({ 卡点: 1 });
-  expect(b0.live.topics[0].is_new).toBe(true);
-  expect(b0.live.topics[0]).toMatchObject({ count: 1, people: 1 }); // 不同作者数：简报据此区分个例与普遍
-  llm.handler = (system) => (system.includes('简报')
-    ? { headline: 'h', markdown: 'md', highlights: [{ text: '白屏是最集中的卡点', signal: '卡点', topic_id: 'tmp3' }, { text: '编的', signal: '产品动作', url: 'https://made.up/x' }] }
-    : { items: [] });
-  const run = await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'digest' })).body.run_id);
-  expect(run.status).toBe('done'); expect((run.output as any).markdown).toBe('md'); expect((run.output as any).brief.headline).toBe('h');
-  // 只有 1 个人在说的卡点进不了要点（今日至少 3 人）；引用了不存在链接的要点只留结论
-  expect((run.output as any).brief.highlights).toEqual([{ text: '编的', signal: '产品动作' }]);
-  const digestInput = JSON.parse(llm.calls[llm.calls.length - 1].user);
-  expect(digestInput.counts.cost_usd).toBeUndefined(); expect(digestInput.landscape).toBeUndefined();
-  expect(digestInput.topics[0].people).toBe(1); expect(digestInput.feedback_min_people).toBe(3);
-  await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'weekly_digest' })).body.run_id);
-  expect(JSON.parse(llm.calls[llm.calls.length - 1].user).feedback_min_people).toBe(5);   // 近 7 天的人数门槛更高
-  const b1 = (await request(srv()).get('/api/brief')).body;
-  expect(b1.report.summary_md).toBe('md'); expect(b1.report.period_start).toBe(b1.period.start); expect(JSON.parse(b1.report.stats).headline).toBe('h');
-  expect((await request(srv()).get('/api/reports?report_type=daily')).body.items[0].summary_md).toBe('md');
-  // 「各家在做什么」每个产品最多 2 条
-  const y = new Date(); y.setUTCDate(y.getUTCDate() - 1); y.setUTCHours(10, 0, 0, 0);
-  const store = app.get(StoreService);
-  await store.upsertMentions([1, 2, 3].map((i) => mention({ platform: 'x', external_id: `bolt${i}`, brand_hint: 'bolt', text: `bolt ships thing ${i}`, url: `https://x.com/b/status/${i}`, published_at: y })));
-  await store.upsertLabels([1, 2, 3].map((i) => label({ platform: 'x', external_id: `bolt${i}`, relevant: true, useful: true, brand: 'bolt', signal_type: '产品动作', topic: `Bolt 发布功能 ${i}`, impact: 5, summary_zh: `Bolt 发布功能 ${i}`, model: 'm', prompt_version: PROMPT_VERSION })));
-  const events = (await request(srv()).get('/api/brief')).body.live.events;
-  expect(events.filter((e: any) => e.product === 'bolt')).toHaveLength(2);
-  // 归因与热度门槛：官方来源直接进；个人帖没人看的不进，万粉且有互动的才进；推广帖一律不进
-  const role = (id: string, source_role: string, metrics: Record<string, number>, topic: string) => Promise.all([
-    store.upsertMentions([mention({ platform: 'x', external_id: id, text: `replit ${topic}`, url: `https://x.com/u/status/${id}`, metrics, published_at: y })]),
-    store.upsertLabels([label({ platform: 'x', external_id: id, relevant: true, useful: true, brand: 'replit', signal_type: '产品动作', topic, impact: 3, source_role, summary_zh: topic, model: 'm', prompt_version: PROMPT_VERSION })]),
-  ]);
-  await role('off1', 'official', {}, 'Replit 官方发布 A');
-  await role('usr1', 'user', { followers: 200, likes: 1 }, '有用户说 Replit 做了 B');
-  await role('usr2', 'user', { followers: 50_000, likes: 40 }, '大 V 说 Replit 做了 C');
-  await role('pro1', 'promo', { followers: 90_000, likes: 500 }, '第三方推广 D');
-  const titles = (await request(srv()).get('/api/brief')).body.live.events.filter((e: any) => e.product === 'replit').map((e: any) => e.title);
-  expect(titles.sort()).toEqual(['Replit 官方发布 A', '大 V 说 Replit 做了 C']);
-});
-
-test('首页总览（当期报告已生成）：「今日」「近 7 天」与简报页头部是同一个数；要点取当期报告；花费与待打标只给管理员', async () => {
+test('首页总览：营销卡与产品情报同一期；花费与待打标只给管理员', async () => {
   const visitor = (await request(srv()).get('/api/datasets')).body.items;
   expect(visitor.map((d: any) => d.id)).toEqual(['product_intel', 'marketing_ugc', 'opportunities']);
   // 营销卡：库里还没有营销内容，条数为 0、没有精选；时间窗与产品情报同一期；信源是营销的出厂源；花费与待打标访客看不到
@@ -291,13 +244,7 @@ test('首页总览（当期报告已生成）：「今日」「近 7 天」与�
   expect(mk.sources.total).toBe((await app.get(StrategyService).sources('marketing_ugc')).length);
   expect(visitor[0].useful_label).toBe('有用');
   const pi = visitor[0];
-  expect(pi).toMatchObject({ name: 'Agent 领域产品情报', unlabeled: null, month_spend_usd: null, headline: 'h' });   // 上一个用例生成了当期近 7 天简报
-  expect(pi.highlights).toEqual([{ text: '编的', signal: '产品动作' }]);
-  for (const [type, card] of [['weekly', pi.week], ['daily', pi.day]] as const) {
-    const b = (await request(srv()).get(`/api/brief?type=${type}`)).body;
-    const counts = JSON.parse(b.report.stats).counts;
-    expect(card).toMatchObject({ label: b.period.label, start: b.period.start, end: b.period.end, total: counts.total, useful: counts.useful });
-  }
+  expect(pi).toMatchObject({ name: 'Agent 领域产品情报', unlabeled: null, month_spend_usd: null });
   const admins = (await request(srv()).get('/api/datasets').set('Cookie', cookie)).body.items;
   const admin = admins[0];
   expect(admin.month_spend_usd).toBeGreaterThanOrEqual(0.15); expect(typeof admin.unlabeled).toBe('number');
@@ -520,20 +467,6 @@ test('login: wrong passwords lock the IP for 15 minutes, even the right password
   const locked = await request(srv()).post('/api/admin/login').send({ user: 'u', password: 'pw' });
   expect(locked.status).toBe(429); expect(locked.body.message).toContain('分钟后再试');
   expect((await request(srv()).get('/api/admin/me').set('Cookie', cookie)).status).toBe(200); // 已有会话不受影响
-});
-
-test('digest retries without thinking when the body is truncated, and never overwrites a good report with an empty one', async () => {
-  const before = (await request(srv()).get('/api/brief')).body.report.summary_md;
-  let n = 0;
-  llm.handler = (system) => (system.includes('简报') ? (++n === 1 ? { headline: '截断', highlights: [] } : { headline: 'h2', markdown: 'md2', highlights: [] }) : { items: [] });
-  const ok = await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'digest' })).body.run_id);
-  expect(ok.status).toBe('done'); expect(n).toBe(2);
-  expect((await request(srv()).get('/api/brief')).body.report.summary_md).toBe('md2');
-  llm.handler = (system) => (system.includes('简报') ? { headline: '截断', highlights: [] } : { items: [] });
-  const bad = await waitTask((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'digest' })).body.run_id);
-  expect(bad.status).toBe('failed');
-  expect((await request(srv()).get('/api/brief')).body.report.summary_md).toBe('md2');
-  expect(before).not.toBe('');
 });
 
 test('source stats surface sources that are failing right now', async () => {

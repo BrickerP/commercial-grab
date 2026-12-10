@@ -7,7 +7,7 @@ import { z } from 'zod';
 export const WEEKLY_KINDS = ['weekly', 'summary'] as const;
 export type WeeklyKind = (typeof WEEKLY_KINDS)[number];
 
-/** 周报列表里的一行。doc_id：周报 `w-<周三日期>`，汇总 `s-<截止日期>`；同一个 doc_id 每次修改多一个版本，列表只给最新版。 */
+/** 周报列表里的一行。doc_id：周报 `w-<周一日期>`（北京时间），旧的汇总 `s-<截止日期>`；同一个 doc_id 每次修改多一个版本，列表只给最新版。 */
 export type WeeklyMeta = {
   doc_id: string;
   kind: WeeklyKind;

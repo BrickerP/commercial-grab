@@ -10,7 +10,6 @@ import { DatasetOverviewService } from '../analytics/dataset-overview.service';
 import { DigestService } from '../digest/digest.service';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
-import { TasksService } from '../tasks/tasks.service';
 import { SourceStateService } from '../sources/source-state.service';
 import { TopicsService } from '../topics/topics.service';
 import { SessionService } from './session.service';
@@ -34,7 +33,7 @@ export class PublicController {
   private readonly perIp = new RateLimiter(5, 3600_000);
   private readonly global = new RateLimiter(300, 86400_000);
   constructor(private readonly analytics: AnalyticsService, private readonly strategy: StrategyService, private readonly store: StoreService, private readonly topics: TopicsService,
-    private readonly digest: DigestService, private readonly tasks: TasksService, private readonly session: SessionService, private readonly feedback: FeedbackService, private readonly sourceState: SourceStateService, private readonly glasser: GlasserService,
+    private readonly digest: DigestService, private readonly session: SessionService, private readonly feedback: FeedbackService, private readonly sourceState: SourceStateService, private readonly glasser: GlasserService,
     private readonly datasets: DatasetOverviewService) {}
   private isAdmin(req: Request): boolean { return Boolean(this.session.verify((req as Request & { cookies?: Record<string, string> }).cookies?.radar_session)); }
 
@@ -81,21 +80,6 @@ export class PublicController {
     return { items: await this.datasets.cards(this.isAdmin(req)) };
   }
 
-  /** 简报页：最新日报或近 7 天简报（结构化 + 正文）；没有报告时现算结构化部分。 */
-  @Get('brief')
-  async brief(@Req() req: Request, @Query('type') type?: string) {
-    const t: 'daily' | 'weekly' = type === 'weekly' ? 'weekly' : 'daily';
-    const latest = await this.digest.latest(t);
-    const live = await this.digest.brief(t);
-    const [h, d] = await Promise.all([this.tasks.lastDone('collect_hourly'), this.tasks.lastDone('collect_daily')]);
-    const lastCollect = [h, d].filter(Boolean).sort((a, b) => String(b!.finished_at).localeCompare(String(a!.finished_at)))[0];
-    const admin = this.isAdmin(req);
-    // 花费只给管理员：访客拿到的实时统计与报告里的 cost_usd 都置 0
-    const report = latest && !admin ? { ...latest, stats: stripCost(latest.stats) } : latest;
-    const liveBrief = admin ? live.brief : { ...live.brief, counts: { ...live.brief.counts, cost_usd: 0 } };
-    return { report: report ?? null, live: liveBrief, period: { start: live.period.range.start.toISOString().slice(0, 10), end: new Date(live.period.range.end.getTime() - 1).toISOString().slice(0, 10), label: live.period.label },
-      updated_at: lastCollect?.finished_at ?? null, unlabeled: admin ? await this.store.unlabeledCount(PROMPT_VERSION) : 0 };
-  }
   @Get('reports')
   async reports(@Req() req: Request, @Query() q: Record<string, string>) {
     const items = await this.digest.list(q.report_type ?? '', clampInt(q.limit, 30, 1, 100));
