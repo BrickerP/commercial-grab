@@ -361,12 +361,21 @@ export class LeadJudgeService {
       track, tracks: uniq([track, ...tracks].filter(Boolean)), platforms: uniq(out.platforms.map(canonPlatform)), markets: uniq(out.markets.map(iso2).filter(Boolean)),
       scene: out.scene, target_role: out.target_role, current_tools: uniq(out.current_tools), pain_points: uniq(out.pain_points),
       fit: out.fit, intent: out.intent, reachability: out.reachability, contact_permission: out.contact_permission,
-      business_contacts: sanitizeContacts(out.business_contacts),
+      // 保留代码侧补资料抓到的合规公开商务联系方式（官网邮箱/合作入口/企业公开账号），再合并模型提取的
+      business_contacts: sanitizeContacts([...prev.business_contacts, ...out.business_contacts]),
       reason: out.reason.replace(/\[(e\d+)\]/g, (m, id: string) => (byHash(id) ? `[${byHash(id)}]` : m)),
       judged_by: `${tier}:${model}`, prompt_version: this.promptVersion, lessons_version: ctx.lessonsVersion, judged_at: nowCh(),
       draft: '', draft_zh: '', draft_channel: '', draft_at: null, draft_evidence_ids: [],
     };
     next = keepLocked(prev, next, prev.locked_fields);
+    if (next.business_contacts.length && next.contact_permission === '仅观察' && !prev.locked_fields.includes('contact_permission')) {
+      next.contact_permission = '商务联系';
+    }
+    if (next.business_contacts.length && (next.reachability === '低' || next.reachability === '待定') && !prev.locked_fields.includes('reachability')) {
+      // 有公开商务邮箱或合作入口/LinkedIn 企业公开账号，可建联性至少为「高」
+      const hasDirect = next.business_contacts.some((c) => c.kind === '商务邮箱' || c.kind === '合作入口' || c.kind === '企业公开账号');
+      next.reachability = hasDirect ? '高' : '中';
+    }
     next = { ...next, ...applyFloor(next, [...w.evidence.values()]) };
     next.wizstar_support = computeSupport(next.platforms, next.markets, ctx.caps);
     next.policy_risk = computePolicyRisk(next.platforms, next.markets, ctx.policies);

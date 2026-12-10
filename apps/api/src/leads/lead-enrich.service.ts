@@ -1,12 +1,16 @@
 // 新档案当轮补资料服务（PRD「判定流水线与模型」第 4 步、「信源」「目标用户与线索」）：
 // 建档或新增证据后，在同一轮里自动补查：
-// 1) 官网直抓（免费，safe-fetch 抓首页和合作页，提炼公开商务邮箱与合作表单链接，拒绝免费个人邮箱和手机号）；
-// 2) LinkedIn 公司页（litescrape /linkedin/company，单价 $0.00015）；
-// 3) Shopee 店铺信息（everyinfra /shopee/shop_info，单价 $0.00056）；
-// 4) TikTok 账号直播状态（litescrape /tiktok/user-live，单价 $0.00015）；
-// 5) 即将进优先队列的 B 端公司基础信息（datalegion /company/enrich/base，单价 $0.01，仅在公司名/域名有效且未查过时查一次）。
-// 防循环约束：同一档案 7 天内只自动补一次（记在 lead_events.action='enrich' 或外部冷却映射）；
-// 每次付费调用都只走白名单端点并受单轮 cap 约束；绝不采集个人邮箱与手机号。
+// 1) 公司名反查官网与 LinkedIn 公司页（litescrape /google/search，单价 $0.00015）：B 端/高意向档案缺域名或 LinkedIn 主页时，
+//    先搜 `"公司名" <国家> official website OR linkedin`，优先精准抽 LinkedIn 公司页与官网域名，支持识别 knowledge_graph.website；
+// 2) LinkedIn 公司页（litescrape /linkedin/company，参数 company=<slug>，单价 $0.00015）：
+//    2026-12-10 实测直接返回官方 website、industry、company_size、employee_count、specialties、headquarters！
+//    拿到 website 后立即追加抓取官网；同时把 LinkedIn 企业公开账号记作合法的 business_contact（企业公开账号）；
+// 3) 官网直抓（免费，safe-fetch 抓首页 + 自动探测 /contact、/contact-us、/about、/partnership 等合作页）：
+//    提炼公开商务邮箱（过滤免费个人邮箱与手机号）与合作入口链接；
+// 4) Shopee 店铺信息（everyinfra /shopee/shop_info，参数 { shop, country }，单价 $0.00056）；
+// 5) TikTok 账号直播状态（litescrape /tiktok/user-live，参数 { handle }，单价 $0.00015）；
+// 6) 即将进优先队列的 B 端公司基础信息（datalegion /company/enrich/base，单价 $0.01）。
+// 防循环约束：同一档案 7 天内只自动补一次（记在 lead_events.action='enrich'）；绝不采集个人邮箱与手机号。
 import { Injectable } from '@nestjs/common';
 import type { BusinessContact, Lead, LeadEvent, LeadEvidence } from '@medo-radar/shared';
 import { monidEndpoint, monidInput } from '../collectors/monid';
@@ -14,10 +18,8 @@ import { runOk, type GlasserApi } from '../collectors/glasser';
 import { readCapped, safeFetch } from '../common/safe-fetch';
 import { normDomain, sanitizeContacts, urlHash } from './lead-rules';
 
-/** 同一档案自动补资料的冷却期（7 天，防「补资料 → 重判 → 再补资料」循环）。 */
 export const ENRICH_COOLDOWN_MS = 7 * 86400_000;
-/** 单轮最多补资料的档案数（硬帽，防止新库初次建档时把单轮拖垮）。 */
-export const ENRICH_DEFAULT_CAP = 30;
+export const ENRICH_DEFAULT_CAP = 40;
 
 export type EnrichStepKind = 'company_search' | 'website' | 'linkedin_company' | 'shopee_shop' | 'tiktok_live' | 'company_base';
 
@@ -29,9 +31,13 @@ export type EnrichTarget = {
   input?: Record<string, unknown>;
 };
 
-const extractLinkedInCompanySlug = (urls: readonly string[]): string => {
+const COUNTRY_NAME: Record<string, string> = {
+  ID: 'Indonesia', TH: 'Thailand', VN: 'Vietnam', MY: 'Malaysia', PH: 'Philippines', SG: 'Singapore', TW: 'Taiwan',
+};
+
+export const extractLinkedInCompanySlug = (urls: readonly string[]): string => {
   for (const u of urls) {
-    const m = /linkedin\.com\/company\/([^/?#]+)/i.exec(u);
+    const m = /linkedin\.com\/company\/([a-zA-Z0-9][a-zA-Z0-9-]{0,99})/i.exec(u);
     if (m?.[1]) return m[1];
   }
   return '';
@@ -39,18 +45,18 @@ const extractLinkedInCompanySlug = (urls: readonly string[]): string => {
 
 const extractTikTokHandle = (urls: readonly string[]): string => {
   for (const u of urls) {
-    const m = /tiktok\.com\/@([^/?#]+)/i.exec(u);
+    const m = /tiktok\.com\/@([A-Za-z0-9_.]{1,24})/i.exec(u);
     if (m?.[1]) return m[1];
   }
   return '';
 };
 
-const extractShopeeShop = (urls: readonly string[]): { url: string; username: string; region: string } | null => {
+const extractShopeeShop = (urls: readonly string[]): { url: string; shop: string; country: string } | null => {
   for (const u of urls) {
     const m = /shopee\.(co\.id|co\.th|vn|tw|com\.my|ph|sg)\/(?:shop\/)?([^/?#]+)/i.exec(u);
     if (m?.[1] && m?.[2] && !['product', 'search', 'mall', 'flash_sale'].includes(m[2].toLowerCase())) {
       const regionMap: Record<string, string> = { 'co.id': 'id', 'co.th': 'th', vn: 'vn', tw: 'tw', 'com.my': 'my', ph: 'ph', sg: 'sg' };
-      return { url: u, username: m[2], region: regionMap[m[1].toLowerCase()] ?? 'id' };
+      return { url: u, shop: m[2], country: regionMap[m[1].toLowerCase()] ?? 'id' };
     }
   }
   return null;
@@ -66,22 +72,28 @@ export function inEnrichCooldown(events: readonly Pick<LeadEvent, 'action' | 'at
   return false;
 }
 
-/** 根据档案已有域名、公开主页和已采集证据的 url_hash，规划本次需要补查的步骤（已查过的 URL 跳过）。 */
-export function planEnrichSteps(lead: Pick<Lead, 'kind' | 'user_type' | 'name' | 'country' | 'domain' | 'profile_urls' | 'queue' | 'fit' | 'intent' | 'suppressed' | 'merged_into'>, existingUrlHashes: ReadonlySet<string>): EnrichTarget[] {
+/** 根据档案已有公司名、域名、公开主页和已采集证据的 url_hash，规划本次需要补查的步骤（已查过的 URL 跳过）。 */
+export function planEnrichSteps(
+  lead: Pick<Lead, 'kind' | 'user_type' | 'name' | 'country' | 'domain' | 'profile_urls' | 'queue' | 'fit' | 'intent' | 'suppressed' | 'merged_into'>,
+  existingUrlHashes: ReadonlySet<string>,
+): EnrichTarget[] {
   if (lead.suppressed || lead.merged_into) return [];
   const steps: EnrichTarget[] = [];
   const domain = normDomain(lead.domain);
   const name = String(lead.name ?? '').trim();
+  const liSlug = extractLinkedInCompanySlug(lead.profile_urls);
 
-  // B 端/高意向线索缺域名且缺公开主页时，先用公司名走 Google 搜索反查官网与 LinkedIn 公司页（$0.00015/次）
-  if (!domain && !lead.profile_urls.length && name.length >= 2 && lead.kind !== 'person' && (lead.user_type === 'b2b' || lead.intent === '高')) {
-    const q = [name, lead.country, 'official website OR linkedin'].filter(Boolean).join(' ');
+  // 1) B 端或高意向公司档案缺官网域名或 LinkedIn 公司页时，先走 Google 反查（$0.00015/次）
+  if ((!domain || !liSlug) && name.length >= 2 && lead.kind !== 'person' && (lead.user_type === 'b2b' || lead.intent === '高')) {
+    const countryText = COUNTRY_NAME[String(lead.country ?? '').toUpperCase()] ?? lead.country ?? '';
+    const q = `"${name}" ${countryText} official website OR linkedin`.replace(/\s+/g, ' ').trim();
     const searchUrl = `https://google.enrich/${encodeURIComponent(name.toLowerCase())}`;
     if (!existingUrlHashes.has(urlHash(searchUrl))) {
       steps.push({ step: 'company_search', url: searchUrl, provider: 'litescrape', endpoint: '/google/search', input: { q } });
     }
   }
 
+  // 2) 官网直抓（免费）
   if (domain && lead.kind !== 'person') {
     const siteUrl = `https://${domain}`;
     if (!existingUrlHashes.has(urlHash(siteUrl))) {
@@ -89,28 +101,30 @@ export function planEnrichSteps(lead: Pick<Lead, 'kind' | 'user_type' | 'name' |
     }
   }
 
-  const liSlug = extractLinkedInCompanySlug(lead.profile_urls);
+  // 3) LinkedIn 公司页（litescrape /linkedin/company 严格要求参数 company=<slug>）
   if (liSlug) {
     const liUrl = `https://www.linkedin.com/company/${liSlug}`;
     if (!existingUrlHashes.has(urlHash(liUrl))) {
-      steps.push({ step: 'linkedin_company', url: liUrl, provider: 'litescrape', endpoint: '/linkedin/company', input: { url: liUrl } });
+      steps.push({ step: 'linkedin_company', url: liUrl, provider: 'litescrape', endpoint: '/linkedin/company', input: { company: liSlug } });
     }
   }
 
+  // 4) Shopee 店铺资料（everyinfra /shopee/shop_info 严格要求参数 shop + country）
   const shopee = extractShopeeShop(lead.profile_urls);
   if (shopee && !existingUrlHashes.has(urlHash(shopee.url))) {
-    steps.push({ step: 'shopee_shop', url: shopee.url, provider: 'everyinfra', endpoint: '/shopee/shop_info', input: { username: shopee.username, region: shopee.region } });
+    steps.push({ step: 'shopee_shop', url: shopee.url, provider: 'everyinfra', endpoint: '/shopee/shop_info', input: { shop: shopee.shop, country: shopee.country } });
   }
 
+  // 5) TikTok 直播状态（litescrape /tiktok/user-live 严格要求参数 handle）
   const tt = extractTikTokHandle(lead.profile_urls);
   if (tt) {
     const ttUrl = `https://www.tiktok.com/@${tt}/live`;
     if (!existingUrlHashes.has(urlHash(ttUrl))) {
-      steps.push({ step: 'tiktok_live', url: ttUrl, provider: 'litescrape', endpoint: '/tiktok/user-live', input: { unique_id: tt } });
+      steps.push({ step: 'tiktok_live', url: ttUrl, provider: 'litescrape', endpoint: '/tiktok/user-live', input: { handle: tt } });
     }
   }
 
-  // 公司基础信息（$0.01/次）：只对有域名且即将/已进入优先队列或高意向的 B 端公司查一次
+  // 6) 公司基础信息（datalegion /company/enrich/base，$0.01/次，支持 domain 或 name）
   if (domain && lead.user_type === 'b2b' && (lead.queue === 'priority' || lead.intent === '高')) {
     const baseUrl = `https://datalegion.enrich/${domain}`;
     if (!existingUrlHashes.has(urlHash(baseUrl))) {
@@ -121,8 +135,69 @@ export function planEnrichSteps(lead: Pick<Lead, 'kind' | 'user_type' | 'name' |
   return steps;
 }
 
-/** 从企业官网 HTML 里抽取页面标题、摘要片段和公开商务邮箱（经 sanitizeContacts 过滤个人邮箱与电话）。 */
-export function parseCompanyWebsiteHtml(html: string, siteUrl: string): { title: string; excerpt: string; contacts: BusinessContact[] } {
+/** 过滤明显不是公司官网的第三方目录/招聘站/聚合站/社媒域名。 */
+const SEARCH_SKIP_DOMAINS = /(google\.|gstatic\.|facebook\.com|instagram\.com|tiktok\.com|youtube\.com|linkedin\.com|jobstreet|indeed|glassdoor|glints|kalibrr|karir|jobsdb|vietnamworks|topcv|jobthai|jobsid|wikipedia|crunchbase|dnb\.com|zoominfo|opencorporates|rocketreach|seedtable|pitchbook|bloomberg|reuters|shopee\.|lazada\.|tokopedia\.|amazon\.|x\.com|twitter\.com|reddit\.com|medium\.com|tracxn|cbinsights|apollo\.io|signalhire|lusha|leadiq|kompass|yellowpages|yelp|trustpilot|g2\.com|capterra|glassdoor|indeed|scribd|slideshare|issuu|pinterest|quora)/i;
+
+/**
+ * 从 litescrape /google/search 返回里提取官网域名和 LinkedIn 公司页：
+ * 1) 优先读 knowledge_graph.website；
+ * 2) 遍历 organic_results：既识别 link 里的 linkedin.com/company/<slug>（含 ph./vn./th./id. 子域），
+ *    也识别 displayed_link 里的真实站点域名（因为 litescrape 偶尔把 link 包装成 google.com/goto?url=...）。
+ */
+export function extractDiscoveredCompanyLinks(output: unknown): { domain: string; websiteUrl: string; linkedinUrl: string; linkedinSlug: string; snippet: string } {
+  const o = (output && typeof output === 'object' ? output : {}) as Record<string, unknown>;
+  const data = (o.data && typeof o.data === 'object' ? o.data : o) as Record<string, unknown>;
+  let domain = '', websiteUrl = '', linkedinUrl = '', linkedinSlug = '';
+
+  const kg = data.knowledge_graph as Record<string, unknown> | undefined;
+  if (kg && typeof kg.website === 'string') {
+    const d = normDomain(kg.website);
+    if (d && !SEARCH_SKIP_DOMAINS.test(d)) {
+      domain = d;
+      websiteUrl = `https://${d}`;
+    }
+  }
+
+  const arr = (Array.isArray(data.organic_results) ? data.organic_results : Array.isArray(data.results) ? data.results : Array.isArray(data.items) ? data.items : []) as Record<string, unknown>[];
+  const snippets: string[] = [];
+  for (const r of arr.slice(0, 10)) {
+    const link = String(r.link ?? r.url ?? '').trim();
+    const disp = String(r.displayed_link ?? r.domain ?? '').trim();
+    const title = String(r.title ?? '').trim();
+    const snip = String(r.snippet ?? r.description ?? '').trim();
+    if (title || snip) snippets.push(`${title}: ${snip}`.slice(0, 200));
+
+    for (const c of [link, disp]) {
+      if (!c) continue;
+      const liM = /linkedin\.com\/company\/([a-zA-Z0-9][a-zA-Z0-9-]{0,99})/i.exec(c);
+      if (liM && !linkedinSlug) {
+        linkedinSlug = liM[1];
+        linkedinUrl = `https://www.linkedin.com/company/${liM[1]}`;
+        continue;
+      }
+      if (!domain) {
+        // 跳过纯文字 displayed_link（如 "330+ followers"）和 google.com/goto 重定向链接
+        if (/google\.com\/goto/i.test(c) || !/\.[a-z]{2,}/i.test(c)) continue;
+        const hostToken = c.replace(/^https?:\/\//i, '').split(/[\s/›>]/)[0];
+        const d = normDomain(hostToken);
+        if (d && !SEARCH_SKIP_DOMAINS.test(d)) {
+          domain = d;
+          websiteUrl = `https://${d}`;
+        }
+      }
+    }
+  }
+  return { domain, websiteUrl, linkedinUrl, linkedinSlug, snippet: snippets.slice(0, 3).join(' | ').slice(0, 600) };
+}
+
+/** 从企业官网 HTML 里抽取页面标题、摘要片段、公开商务邮箱、合作页面链接与官网附带的 LinkedIn 公司链接。 */
+export function parseCompanyWebsiteHtml(html: string, siteUrl: string): {
+  title: string;
+  excerpt: string;
+  contacts: BusinessContact[];
+  contactPageUrls: string[];
+  linkedinUrl: string;
+} {
   const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
   const title = (titleMatch?.[1] ?? '').replace(/\s+/g, ' ').trim().slice(0, 160);
   const stripped = html
@@ -134,85 +209,97 @@ export function parseCompanyWebsiteHtml(html: string, siteUrl: string): { title:
   const excerpt = stripped.slice(0, 600);
 
   const rawContacts: BusinessContact[] = [];
-  const emails = stripped.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) ?? [];
-  for (const em of [...new Set(emails)].slice(0, 5)) {
+  // 抓页面文本和 mailto: 链接中的邮箱（自动经 sanitizeContacts 过滤个人免费邮箱与无效格式）
+  const mailtos = [...html.matchAll(/mailto:([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/gi)].map((m) => m[1]);
+  const textEmails = stripped.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) ?? [];
+  for (const em of [...new Set([...mailtos, ...textEmails])].slice(0, 6)) {
+    // 跳过图片/静态资源后缀误匹配（如 logo@2x.png）
+    if (/\.(png|jpg|jpeg|svg|webp|gif|css|js)$/i.test(em)) continue;
     rawContacts.push({ kind: '商务邮箱', value: em, url: siteUrl });
   }
-  const contactLinks = html.match(/href=["']([^"']*(?:contact|partner|business|collab|inquiry|cooperation)[^"']*)["']/gi) ?? [];
-  for (const m of contactLinks.slice(0, 3)) {
+
+  const contactPageUrls: string[] = [];
+  const contactLinks = html.match(/href=["']([^"']*(?:contact|partner|business|collab|inquiry|cooperation|lien-he|hubungi|ติดต่อ)[^"']*)["']/gi) ?? [];
+  for (const m of contactLinks.slice(0, 4)) {
     const href = /href=["']([^"']+)["']/i.exec(m)?.[1];
-    if (!href) continue;
+    if (!href || href.startsWith('mailto:') || href.startsWith('tel:') || href.startsWith('#')) continue;
     try {
       const abs = new URL(href, siteUrl).toString();
-      if (/^https?:\/\//i.test(abs)) rawContacts.push({ kind: '合作入口', value: abs, url: abs });
+      if (/^https?:\/\//i.test(abs)) {
+        rawContacts.push({ kind: '合作入口', value: abs, url: abs });
+        if (!contactPageUrls.includes(abs)) contactPageUrls.push(abs);
+      }
     } catch { /* ignore invalid relative URL */ }
   }
-  return { title, excerpt, contacts: sanitizeContacts(rawContacts) };
+
+  const liM = /https?:\/\/(?:[a-z]+\.)?linkedin\.com\/company\/([a-zA-Z0-9][a-zA-Z0-9-]{0,99})/i.exec(html);
+  const linkedinUrl = liM ? `https://www.linkedin.com/company/${liM[1]}` : '';
+
+  return { title, excerpt, contacts: sanitizeContacts(rawContacts), contactPageUrls, linkedinUrl };
 }
 
-function summarizeMonidPayload(step: EnrichStepKind, output: unknown): string {
-  if (!output || typeof output !== 'object') return '';
+function summarizeMonidPayload(step: EnrichStepKind, output: unknown): { excerpt: string; discoveredWebsite: string } {
+  if (!output || typeof output !== 'object') return { excerpt: '', discoveredWebsite: '' };
   const o = output as Record<string, unknown>;
   const data = (o.data && typeof o.data === 'object' ? o.data : o) as Record<string, unknown>;
   if (step === 'linkedin_company') {
-    const parts = [data.name, data.industry, data.company_size ?? data.employee_count, data.headquarters ?? data.location, data.description ?? data.tagline]
-      .filter(Boolean).map((v) => String(v).trim());
-    return parts.join(' | ').slice(0, 700);
+    const website = typeof data.website === 'string' ? data.website.trim() : '';
+    const parts = [
+      data.name,
+      data.industry,
+      data.company_size ?? (data.employee_count ? `${data.employee_count} employees` : ''),
+      data.followers ? `${data.followers} followers` : '',
+      data.headquarters ?? data.location,
+      website ? `官网: ${website}` : '',
+      data.specialties ? `专长: ${data.specialties}` : '',
+      data.tagline ?? data.description,
+    ].filter(Boolean).map((v) => String(v).trim());
+    return { excerpt: parts.join(' | ').slice(0, 750), discoveredWebsite: website };
   }
   if (step === 'shopee_shop') {
-    const parts = [data.name ?? data.shop_name, data.country, data.item_count != null ? `商品数:${data.item_count}` : '', data.follower_count != null ? `粉丝:${data.follower_count}` : '', data.rating_star != null ? `评分:${data.rating_star}` : '']
-      .filter(Boolean).map((v) => String(v).trim());
-    return parts.join(' | ').slice(0, 700);
+    const parts = [
+      data.shop_name ?? data.name,
+      data.country,
+      data.is_official_shop ? '官方商城' : '',
+      data.item_count != null ? `商品数:${data.item_count}` : '',
+      data.follower_count != null ? `粉丝:${data.follower_count}` : '',
+      data.rating != null ? `评分:${data.rating}` : '',
+    ].filter(Boolean).map((v) => String(v).trim());
+    return { excerpt: parts.join(' | ').slice(0, 700), discoveredWebsite: '' };
   }
   if (step === 'tiktok_live') {
-    const live = data.is_live ?? data.live ?? (data.room_id ? true : undefined);
-    const parts = [live != null ? `直播状态:${live ? '直播中' : '未开播'}` : '', data.title, data.viewer_count != null ? `观看:${data.viewer_count}` : '']
-      .filter(Boolean).map((v) => String(v).trim());
-    return parts.join(' | ').slice(0, 700);
+    const room = (data.room && typeof data.room === 'object' ? data.room : data) as Record<string, unknown>;
+    const user = (data.user && typeof data.user === 'object' ? data.user : {}) as Record<string, unknown>;
+    const live = room.status != null ? Number(room.status) === 2 : Boolean(room.room_id ?? data.is_live ?? data.live);
+    const parts = [
+      user.nickname || user.uniqueId,
+      `直播状态:${live ? '直播中' : '未开播'}`,
+      room.title,
+    ].filter(Boolean).map((v) => String(v).trim());
+    return { excerpt: parts.join(' | ').slice(0, 700), discoveredWebsite: '' };
   }
   if (step === 'company_base') {
-    const parts = [data.name, data.industry, data.employees ?? data.employee_count, data.founded_year, data.country, data.description]
-      .filter(Boolean).map((v) => String(v).trim());
-    return parts.join(' | ').slice(0, 700);
+    const domains = Array.isArray(data.domains) ? data.domains.map(String) : [];
+    const primaryDomain = typeof data.domain === 'string' ? data.domain : domains[0] ?? '';
+    const parts = [
+      data.name,
+      data.industry,
+      data.company_size ?? data.employees ?? data.employee_count,
+      data.company_type,
+      data.founding_year ?? data.founded_year,
+      data.country,
+      primaryDomain ? `域名:${primaryDomain}` : '',
+      data.headline ?? data.description,
+    ].filter(Boolean).map((v) => String(v).trim());
+    return { excerpt: parts.join(' | ').slice(0, 700), discoveredWebsite: primaryDomain ? `https://${primaryDomain}` : '' };
   }
-  return JSON.stringify(data).slice(0, 500);
-}
-
-/** 从 Google 搜索返回里挑出公司官网域名和 LinkedIn 公司主页（自动跳过招聘聚合站与社媒非公司页）。 */
-const SEARCH_SKIP_DOMAINS = /(google\.|facebook\.com|instagram\.com|tiktok\.com|youtube\.com|linkedin\.com|jobstreet|indeed|glassdoor|glints|kalibrr|karir|jobsdb|wikipedia|crunchbase|dnb\.com|zoominfo|opencorporates|bloomberg|reuters|shopee\.|lazada\.|tokopedia\.|amazon\.|x\.com|twitter\.com|reddit\.com)/i;
-export function extractDiscoveredCompanyLinks(output: unknown): { domain: string; websiteUrl: string; linkedinUrl: string; snippet: string } {
-  const o = (output && typeof output === 'object' ? output : {}) as Record<string, unknown>;
-  const data = (o.data && typeof o.data === 'object' ? o.data : o) as Record<string, unknown>;
-  const arr = (Array.isArray(data.organic_results) ? data.organic_results : Array.isArray(data.results) ? data.results : Array.isArray(data.items) ? data.items : []) as Record<string, unknown>[];
-  let domain = '', websiteUrl = '', linkedinUrl = '';
-  const snippets: string[] = [];
-  for (const r of arr.slice(0, 8)) {
-    const link = String(r.link ?? r.url ?? '').trim();
-    const disp = String(r.displayed_link ?? r.domain ?? r.source ?? '').trim();
-    const title = String(r.title ?? '').trim();
-    const snip = String(r.snippet ?? r.description ?? '').trim();
-    if (title || snip) snippets.push(`${title}: ${snip}`.slice(0, 180));
-    const candidates = [link, disp].filter(Boolean);
-    for (const c of candidates) {
-      const liM = /https?:\/\/(?:[a-z]+\.)?linkedin\.com\/company\/([a-z0-9_.-]+)/i.exec(c);
-      if (liM && !linkedinUrl) { linkedinUrl = `https://www.linkedin.com/company/${liM[1]}`; continue; }
-      if (!domain) {
-        // displayed_link 形如 "https://example.co.id › contact" 或 "example.com"
-        const hostToken = c.replace(/^https?:\/\//i, '').split(/[\s/›>]/)[0];
-        const d = normDomain(hostToken);
-        if (d && !SEARCH_SKIP_DOMAINS.test(d)) {
-          domain = d;
-          websiteUrl = `https://${d}`;
-        }
-      }
-    }
-  }
-  return { domain, websiteUrl, linkedinUrl, snippet: snippets.slice(0, 3).join(' | ').slice(0, 600) };
+  return { excerpt: JSON.stringify(data).slice(0, 500), discoveredWebsite: '' };
 }
 
 const kindForStep = (s: EnrichStepKind): string => {
   if (s === 'website') return '官网';
   if (s === 'linkedin_company' || s === 'company_base') return 'LinkedIn 资料';
+  if (s === 'company_search') return '公开合作';
   return '店铺与直播间';
 };
 
@@ -231,8 +318,9 @@ export type EnrichLeadResult = {
 @Injectable()
 export class LeadEnrichService {
   /**
-   * 为单个档案执行一次补资料（由调用方把返回的 evidence_added / contacts_found 写库并追加 lead_events(action='enrich')）。
-   * 支持注入 fetchHtml 和 glasserApi，方便单测完全离线运行。
+   * 为单个档案执行一次串联补资料：
+   * company_search → 自动发现 LinkedIn 公司页与官网域名 → 查 LinkedIn 公司页（能再反推出官网 website）
+   * → 抓官网首页 + /contact 合作页抽取公开商务邮箱与合作入口 → 记账并返回全部新证据与发现字段。
    */
   async enrichLead(params: {
     lead: Lead;
@@ -261,25 +349,59 @@ export class LeadEnrichService {
     }
 
     const existingHashes = new Set(params.existingEvidence.map((e) => e.url_hash));
-    const steps = planEnrichSteps(params.lead, existingHashes);
-    const nowIso = now.toISOString().slice(0, 23).replace('T', ' ');
+    const scheduledKeys = new Set<string>();
+    const enqueue = (t: EnrichTarget) => {
+      const k = `${t.step}:${urlHash(t.url)}`;
+      if (scheduledKeys.has(k) || existingHashes.has(urlHash(t.url))) return;
+      scheduledKeys.add(k);
+      queue.push(t);
+    };
 
+    const queue: EnrichTarget[] = [];
+    for (const s of planEnrichSteps(params.lead, existingHashes)) enqueue(s);
+
+    const nowIso = now.toISOString().slice(0, 23).replace('T', ' ');
     const defaultFetchHtml = async (url: string): Promise<string> => {
-      const res = await safeFetch(url, { timeoutMs: 12_000 });
+      const res = await safeFetch(url, {
+        headers: { 'user-agent': 'Mozilla/5.0 (compatible; WizstarRadar/1.0)', accept: 'text/html,application/xhtml+xml' },
+        timeoutMs: 12_000,
+      });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return readCapped(res, 512_000);
     };
     const fetchHtml = params.fetchHtml ?? defaultFetchHtml;
 
-    const queue = [...steps];
     while (queue.length) {
       const st = queue.shift()!;
       out.steps_attempted.push(st.step);
+
       if (st.step === 'website') {
         try {
           const html = await fetchHtml(st.url);
           const parsed = parseCompanyWebsiteHtml(html, st.url);
           if (parsed.contacts.length) out.contacts_found.push(...parsed.contacts);
+          // 若首页没找到邮箱，再顺手抓最多 1 个合作/联系页面（如 /contact、/contact-us）抽公开商务邮箱
+          if (!parsed.contacts.some((c) => c.kind === '商务邮箱')) {
+            const subCandidates = parsed.contactPageUrls.length
+              ? parsed.contactPageUrls.slice(0, 1)
+              : [`${st.url.replace(/\/$/, '')}/contact`];
+            for (const subUrl of subCandidates) {
+              try {
+                const subHtml = await fetchHtml(subUrl);
+                const subParsed = parseCompanyWebsiteHtml(subHtml, subUrl);
+                if (subParsed.contacts.length) out.contacts_found.push(...subParsed.contacts);
+              } catch { /* 子页 404/超时忽略 */ }
+            }
+          }
+          // 即使没抽到邮箱，企业官网本身也是合法的公开官网入口
+          out.contacts_found.push({ kind: '企业官网', value: st.url, url: st.url });
+          if (parsed.linkedinUrl) {
+            out.discovered_profile_urls.push(parsed.linkedinUrl);
+            const slug = extractLinkedInCompanySlug([parsed.linkedinUrl]);
+            if (slug) {
+              enqueue({ step: 'linkedin_company', url: parsed.linkedinUrl, provider: 'litescrape', endpoint: '/linkedin/company', input: { company: slug } });
+            }
+          }
           if (parsed.excerpt) {
             out.evidence_added.push({
               lead_id: params.lead.lead_id,
@@ -295,7 +417,7 @@ export class LeadEnrichService {
               added_by: '',
               irrelevant: false,
               updated_at: nowIso,
-              title: parsed.title,
+              title: parsed.title || st.url,
             });
           }
         } catch (e) {
@@ -318,28 +440,26 @@ export class LeadEnrichService {
           out.errors.push(`${st.step}: ${r.status} ${r.http} ${r.error}`.trim().slice(0, 140));
           continue;
         }
+
         if (st.step === 'company_search') {
           const found = extractDiscoveredCompanyLinks(r.output);
           if (found.domain) {
-            out.discovered_domain = found.domain;
-            if (!existingHashes.has(urlHash(found.websiteUrl))) {
-              queue.push({ step: 'website', url: found.websiteUrl });
-            }
+            out.discovered_domain = out.discovered_domain || found.domain;
+            enqueue({ step: 'website', url: found.websiteUrl });
           }
-          if (found.linkedinUrl) {
+          if (found.linkedinUrl && found.linkedinSlug) {
             out.discovered_profile_urls.push(found.linkedinUrl);
-            if (!existingHashes.has(urlHash(found.linkedinUrl))) {
-              queue.push({ step: 'linkedin_company', url: found.linkedinUrl, provider: 'litescrape', endpoint: '/linkedin/company', input: { url: found.linkedinUrl } });
-            }
+            enqueue({ step: 'linkedin_company', url: found.linkedinUrl, provider: 'litescrape', endpoint: '/linkedin/company', input: { company: found.linkedinSlug } });
           }
           if (found.snippet) {
+            const evUrl = found.websiteUrl || found.linkedinUrl || st.url;
             out.evidence_added.push({
               lead_id: params.lead.lead_id,
               kind: '公开合作',
               signal: '画像匹配',
               source_label: '官方',
-              url: found.websiteUrl || found.linkedinUrl || st.url,
-              url_hash: urlHash(found.websiteUrl || found.linkedinUrl || st.url),
+              url: evUrl,
+              url_hash: urlHash(evUrl),
               mention_id: '',
               excerpt: found.snippet,
               language: params.lead.language || 'en',
@@ -352,7 +472,20 @@ export class LeadEnrichService {
           }
           continue;
         }
-        const excerpt = summarizeMonidPayload(st.step, r.output);
+
+        const { excerpt, discoveredWebsite } = summarizeMonidPayload(st.step, r.output);
+        // LinkedIn 公司页返回官方 website 时，自动回填域名并顺手抓官网拿商务邮箱！
+        if (discoveredWebsite) {
+          const d = normDomain(discoveredWebsite);
+          if (d) {
+            out.discovered_domain = out.discovered_domain || d;
+            enqueue({ step: 'website', url: `https://${d}` });
+          }
+        }
+        // LinkedIn 企业主页本身就是合规的公开企业建联入口（PRD「线索评分规则」：企业公开账号）
+        if (st.step === 'linkedin_company') {
+          out.contacts_found.push({ kind: '企业公开账号', value: st.url, url: st.url });
+        }
         if (!excerpt) continue;
         out.evidence_added.push({
           lead_id: params.lead.lead_id,
@@ -376,6 +509,7 @@ export class LeadEnrichService {
     }
 
     out.charge_usd = Math.round(out.charge_usd * 1e5) / 1e5;
+    out.discovered_profile_urls = [...new Set(out.discovered_profile_urls)];
     out.contacts_found = sanitizeContacts(out.contacts_found);
     return out;
   }
