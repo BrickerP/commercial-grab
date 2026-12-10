@@ -15,6 +15,9 @@ importers:
 
   apps/api:
     dependencies:
+      '@ai-sdk/anthropic':
+        specifier: ^4.0.119
+        version: 4.0.119(zod@4.6.5)
       '@ai-sdk/deepseek':
         specifier: ^3.0.47
         version: 3.0.47(zod@4.6.5)
@@ -117,7 +120,7 @@ importers:
         version: 1.11.13
       kubai-icons-react:
         specifier: latest
-        version: 0.21.1(react@19.3.0)
+        version: 0.23.1(react@19.3.0)
       marked:
         specifier: ^18.0.13
         version: 18.0.13
@@ -171,6 +174,12 @@ importers:
 
 packages:
 
+  '@ai-sdk/anthropic@4.0.119':
+    resolution: {integrity: sha512-OsaXgzMyWbIjmzmy0eKi/gtkjyfRx7HWCKkNYTPOGe8SBnSzvQm+xPGW5FrA4Un8zr0jn1sAWikJj57AXT4Itg==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      zod: ^3.25.76 || ^4.1.8
+
   '@ai-sdk/deepseek@3.0.47':
     resolution: {integrity: sha512-HOqj1glI6/LuNj3EiyDePDfgqX1reL1oDBK7EmO7o37QyGgL0HXYcd8J+UiEQJJloJalsBGUJ7eAgfDSu3xVMQ==}
     engines: {node: '>=22'}
@@ -189,8 +198,18 @@ packages:
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
+  '@ai-sdk/provider-utils@5.0.91':
+    resolution: {integrity: sha512-gNjTUeXwwvVjZuHLl8jYBmrimK8Z8ah7ZoLkZmvDlHXImUEvMfMKT3S2rQRG1jBPxXXRYFygmC5X1cNoeUnSTg==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      zod: ^3.25.76 || ^4.1.8
+
   '@ai-sdk/provider@4.0.17':
     resolution: {integrity: sha512-VYMBxIQdcHqbIf1j+YZlI9Ati6LZ4wJe0GGd4z4a5H/KxTggjeOiyaVYTnfF7LHZK5jMQ+rofmzz4QPqf++NUw==}
+    engines: {node: '>=22'}
+
+  '@ai-sdk/provider@4.0.40':
+    resolution: {integrity: sha512-NtOF+ZFG6L1LIADoPAWy3yKMJgUOMlnB26eF/Qo9G5rMT6QkorqjJ03jX+i0t0Qm8fpC6ZkL7cInn92r6cmngA==}
     engines: {node: '>=22'}
 
   '@babel/code-frame@7.29.7':
@@ -2020,6 +2039,7 @@ packages:
   glob@13.0.6:
     resolution: {integrity: sha512-Wjlyrolmm8uDpm/ogGyXZXb1Z+Ca2B8NbJwqBVg0axK9GbBeoS7yGV6vjXnYdGm6X53iehEuxxbyiKp8QmN4Vw==}
     engines: {node: 18 || 20 || >=22}
+    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
 
   gopd@1.2.0:
     resolution: {integrity: sha512-ZUKRh6/kUFoAiTAtTYPZJ3hw9wNxx+BIBOijnlG9PnrJsCcSjs1wyyD6vJpaYtgnzDrKYRSqf3OO6Rfa93xsRg==}
@@ -2315,13 +2335,13 @@ packages:
     engines: {node: '>=6'}
     hasBin: true
 
-  kubai-icons-react@0.21.1:
-    resolution: {integrity: sha512-GPTY2zAAczlDe+Y0eA9evnyHTTWgoU7if/il0lxH48Kp5jbpUT/dKuG44vVBPPPBE0vyi7lmJnrqHCrWOvARjg==}
+  kubai-icons-react@0.23.1:
+    resolution: {integrity: sha512-K8kMJY1rklD8d7MvGcxMyhM6BJqlznz8sToBguKvi+FgdnvrFt3X1pe9fbNxz1uQtfFYC/pQTNnRbOwGfy76hw==}
     peerDependencies:
       react: '>=18'
 
-  kubai-icons@0.21.1:
-    resolution: {integrity: sha512-9fMhA888RTsp64e0gZPADjKGCOnlK9yQRfUFi1zkMJrc9Puf7b+aCwtxdSPfhAWDPRxySo4HHRyBq8zC3s7BJg==}
+  kubai-icons@0.23.1:
+    resolution: {integrity: sha512-7JhrKeJYlMHzxYdiDt85WRHaR13OLt/l7U8kcq/huGtQn4xAHOVLD6BCzkVsoyRU/t1vwOjVVMD43BiprW6aUA==}
 
   leven@3.1.0:
     resolution: {integrity: sha512-qsda+H8jTaUaN/x5vzW2rzc+8Rw4TAQ/4KjB46IwK5VH+IlVeeeje/EoZRpiXvIqjFgK84QffqPztGI3VBLG1A==}
@@ -3301,6 +3321,12 @@ packages:
 
 snapshots:
 
+  '@ai-sdk/anthropic@4.0.119(zod@4.6.5)':
+    dependencies:
+      '@ai-sdk/provider': 4.0.40
+      '@ai-sdk/provider-utils': 5.0.91(zod@4.6.5)
+      zod: 4.6.5
+
   '@ai-sdk/deepseek@3.0.47(zod@4.6.5)':
     dependencies:
       '@ai-sdk/provider': 4.0.17
@@ -3323,7 +3349,19 @@ snapshots:
       undici: 7.29.1
       zod: 4.6.5
 
+  '@ai-sdk/provider-utils@5.0.91(zod@4.6.5)':
+    dependencies:
+      '@ai-sdk/provider': 4.0.40
+      '@standard-schema/spec': 1.1.0
+      '@workflow/serde': 4.1.0
+      eventsource-parser: 3.1.1
+      zod: 4.6.5
+
   '@ai-sdk/provider@4.0.17':
+    dependencies:
+      json-schema: 0.4.0
+
+  '@ai-sdk/provider@4.0.40':
     dependencies:
       json-schema: 0.4.0
 
@@ -5525,12 +5563,12 @@ snapshots:
 
   json5@2.2.3: {}
 
-  kubai-icons-react@0.21.1(react@19.3.0):
+  kubai-icons-react@0.23.1(react@19.3.0):
     dependencies:
-      kubai-icons: 0.21.1
+      kubai-icons: 0.23.1
       react: 19.3.0
 
-  kubai-icons@0.21.1: {}
+  kubai-icons@0.23.1: {}
 
   leven@3.1.0: {}
 
