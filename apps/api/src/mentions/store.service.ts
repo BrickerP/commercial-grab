@@ -77,8 +77,9 @@ export class StoreService {
   }
 
   async getState<T = unknown>(scope: string, key: string, fallback: T): Promise<T> {
+    // updated_at 只有秒级精度；同秒写入时由 ReplacingMergeTree 取最后写入的版本。
     const rows = await this.db.query<{ value: string }>(
-      `SELECT argMax(value, updated_at) AS value FROM ${this.d}.state WHERE scope = '${esc(scope)}' AND key = '${esc(key)}'`);
+      `SELECT value FROM ${this.d}.state FINAL WHERE scope = '${esc(scope)}' AND key = '${esc(key)}'`);
     return rows.length && rows[0].value ? (JSON.parse(rows[0].value) as T) : fallback;
   }
   async setState(scope: string, key: string, value: unknown): Promise<void> {
