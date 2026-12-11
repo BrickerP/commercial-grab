@@ -14,10 +14,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '24.4.1'
+          # Jest 调用 ESM 版 AI SDK 需要 Node 24.9+，与 Wizstar 运行版本对齐。
+          node-version: '26.5.0'
       - name: Lint, typecheck and build
         run: sh build.sh
         env:
@@ -34,7 +35,7 @@ jobs:
           cp -a output/web release/apps/web/dist
           git rev-parse HEAD > release/COMMIT
           tar -C release -czf wizstar-radar.tar.gz .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: wizstar-radar
           path: wizstar-radar.tar.gz
