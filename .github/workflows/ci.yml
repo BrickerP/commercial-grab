@@ -1,0 +1,41 @@
+name: Wizstar Radar CI
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.4.1'
+      - name: Lint, typecheck and build
+        run: sh build.sh
+        env:
+          NPM_REGISTRY: https://registry.npmjs.org
+      - name: Test with ClickHouse
+        run: |
+          pnpm ch:up
+          pnpm test
+      - name: Package runtime
+        run: |
+          mkdir -p release/apps/{api,web}
+          cp -a output/api/. release/apps/api/
+          cp -a output/{ddl,prompts} apps/api/evals release/apps/api/
+          cp -a output/web release/apps/web/dist
+          git rev-parse HEAD > release/COMMIT
+          tar -C release -czf wizstar-radar.tar.gz .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wizstar-radar
+          path: wizstar-radar.tar.gz
+          if-no-files-found: error

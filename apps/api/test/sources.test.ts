@@ -1,5 +1,6 @@
 import type { TestingModule } from '@nestjs/testing';
 import type { Row } from '../src/clickhouse/clickhouse.service';
+import { GlasserService } from '../src/collectors/glasser';
 import { assertPublicUrl, isPrivateAddress } from '../src/common/safe-fetch';
 import { FreeSourcesService, PAGE_NEW_PER_RUN, absUrl, isReleaseNoise, type Fetcher } from '../src/collectors/free-sources.service';
 import { XService } from '../src/collectors/x.service';
@@ -11,7 +12,7 @@ import { MUTE_MIN_LABELED, SourceStateService } from '../src/sources/source-stat
 import { StrategyService } from '../src/strategy/strategy.service';
 import { PipelineService } from '../src/tasks/pipeline.service';
 import { TasksService } from '../src/tasks/tasks.service';
-import { coreModule, seedFixtures } from './helpers';
+import { coreModule, FakeGlasser, seedFixtures } from './helpers';
 
 const DAY = 86400_000;
 const now = new Date('2026-10-12T08:00:00Z');   // 周一
@@ -252,6 +253,29 @@ describe('db-backed', () => {
     expect((third.sources as Record<string, any>)[src.id].new).toBe(PAGE_NEW_PER_RUN);
     const fourth = await free.runPages([src], f);
     expect((fourth.sources as Record<string, any>)[src.id].new).toBe(0);
+  });
+
+  test('Wizstar 官网经 Monid 采集，同一个源 ID 进变更证据；空页记失败且照实记费', async () => {
+    const free = mod.get(FreeSourcesService), glasser = mod.get(GlasserService);
+    const url = 'https://www.wizstar.com/pricing';
+    const src = { ...(await byName('lovable.dev/changelog')), id: 'wizstar-pricing-test', product: 'wizstar', params: { url, role: 'wizstar_official' } };
+    const direct = jest.fn(async () => { throw new Error('不应直连'); });
+    const api = new FakeGlasser(() => ({ html: '<main><h1>Wizstar Pricing</h1><p>Current plan details.</p></main>' }), 0.001);
+    const previous = glasser.override;
+    glasser.override = api;
+    try {
+      expect((await free.runPages([src], direct)).sources).toMatchObject({ [src.id]: { entries: 1, new: 0, baseline: true } });
+      expect(api.calls[0]).toMatchObject({ provider: 'mrscraper', endpoint: '/scrape/html', input: { body: { url, browserRendering: true, super: false } } });
+      api.handler = () => ({ html: '<main><h1>Wizstar Biz Plan</h1><p>New team plan.</p></main>' });
+      expect((await free.runPages([src], direct)).sources).toMatchObject({ [src.id]: { entries: 1, new: 1 } });
+      expect(await store.db.query<Row>(`SELECT platform, source_id FROM ${store.d}.mentions WHERE source_id = '${src.id}'`))
+        .toEqual([{ platform: 'changelog', source_id: src.id }]);
+      api.handler = () => ({ html: '<main></main>' });
+      expect((await free.runPages([src], direct)).sources).toMatchObject({ [src.id]: { error: 'Wizstar 官网未返回可用的公开条目' } });
+      expect(direct).not.toHaveBeenCalled();
+      expect(await store.db.query<Row>(`SELECT count() AS n FROM ${store.d}.usage WHERE provider = 'glasser' AND source_id = '${src.id}' AND cost_usd > 0`))
+        .toEqual([{ n: 3 }]);
+    } finally { glasser.override = previous; }
   });
 
   test('重算信源状态：成败来自任务记录，额度来自预算；采集计划据此跳过', async () => {

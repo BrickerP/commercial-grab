@@ -32,14 +32,26 @@ export const urlHash = (url: string): string => sha1(normalizeUrl(url)).slice(0,
 /** 平台自己的域名不能当公司官网：拿它当合并键会把同平台上的所有档案并成一个 */
 const PLATFORM_DOMAINS = ['linkedin.com', 'facebook.com', 'fb.com', 'instagram.com', 'tiktok.com', 'youtube.com', 'youtu.be', 'x.com', 'twitter.com', 'reddit.com',
   'shopee.', 'lazada.', 'tokopedia.com', 'medium.com', 'substack.com', 'github.com', 'linktr.ee', 'google.com', 'wa.me', 'whatsapp.com', 'line.me', 't.me'];
+const DIRECTORY_HOST = /(?:^|\.)(?:companieshouse\.[a-z0-9.-]+|dataforthai\.com|datavaultinsights\.com|ncbi\.nlm\.nih\.gov|hochiminhexport\.com)\.?$/i;
+const ASSET_PATH = /\.(?:css|js|mjs|png|jpe?g|svg|webp|gif|ico|woff2?)\/?$/i;
+const WORDPRESS_PATH = /(?:^|\/)wp-(?:content|json)(?:\/|$)/i;
+
+/** 目录站和静态资源既不是公司官网，也不是有效建联入口。 */
+export function parseBusinessUrl(raw: string, base?: string): URL | undefined {
+  try {
+    const url = new URL(raw, base);
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || DIRECTORY_HOST.test(url.hostname)) return;
+    const path = decodeURIComponent(url.pathname);
+    if (!ASSET_PATH.test(path) && !WORDPRESS_PATH.test(path)) return url;
+  } catch { /* 忽略无效链接。 */ }
+}
 
 /** 官网域名：小写、去协议和 www、去路径；平台域名和不像域名的返回空 */
 export function normDomain(raw: string): string {
   let s = String(raw ?? '').trim().toLowerCase();
   if (!s) return '';
   if (!/^[a-z]+:\/\//.test(s)) s = `https://${s}`;
-  let host: string;
-  try { host = new URL(s).hostname.replace(/^www\./, ''); } catch { return ''; }
+  const host = parseBusinessUrl(s)?.hostname.replace(/^www\./, '') ?? '';
   if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host)) return '';
   if (PLATFORM_DOMAINS.some((p) => (p.endsWith('.') ? host.startsWith(p) || host.includes(`.${p}`) : host === p || host.endsWith(`.${p}`)))) return '';
   return host;
@@ -164,21 +176,25 @@ export function planMerges(leads: Pick<Lead, 'lead_id' | 'kind' | 'domain' | 'pr
 const FREE_MAIL = /@(gmail|googlemail|yahoo|ymail|hotmail|outlook|live|msn|icloud|me|mac|aol|proton|protonmail|gmx|yandex|mail|qq|163|126|sina|sohu|foxmail|naver|hanmail|zoho)\.[a-z.]+$/i;
 const PHONE = /(\+?\d[\d\s().-]{6,}\d)/;
 /** 只收公开商务联系方式：要有出处链接；个人邮箱（免费邮箱）和任何电话号码一律不收 */
-export function sanitizeContacts(list: BusinessContact[]): BusinessContact[] {
+export function sanitizeContacts(list: BusinessContact[], limit = 10): BusinessContact[] {
   const seen = new Set<string>();
   const out: BusinessContact[] = [];
   for (const c of list) {
-    const value = String(c.value ?? '').trim(), url = String(c.url ?? '').trim(), kind = String(c.kind ?? '').trim();
-    if (!value || !/^https?:\/\//i.test(url)) continue;
+    const value = String(c?.value ?? '').trim(), url = String(c?.url ?? '').trim(), kind = String(c?.kind ?? '').trim();
+    if (!value || !/^https?:\/\//i.test(url) || !parseBusinessUrl(url)) continue;
     if (/电话|手机|phone|whatsapp|line|微信|wechat/i.test(kind)) continue;
-    if (value.includes('@') && (FREE_MAIL.test(value) || !/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(value))) continue;
-    if (!value.includes('@') && !/^https?:\/\//i.test(value) && PHONE.test(value)) continue;
+    if (/^https?:\/\//i.test(value)) {
+      if (!parseBusinessUrl(value)) continue;
+    } else if (value.includes('@')) {
+      if (FREE_MAIL.test(value) || !/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(value)
+        || DIRECTORY_HOST.test(value.slice(value.lastIndexOf('@') + 1))) continue;
+    } else if (PHONE.test(value)) continue;
     const key = value.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({ kind: kind.slice(0, 40), value: value.slice(0, 300), url: url.slice(0, 500) });
   }
-  return out.slice(0, 10);
+  return out.slice(0, limit);
 }
 
 /** 草稿渠道必须和 contact_permission 一致：公开回复只能公开回复；商务联系走商务邮件或企业公开账号 */

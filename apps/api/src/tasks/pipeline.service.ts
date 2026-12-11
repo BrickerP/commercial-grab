@@ -255,11 +255,19 @@ export class PipelineService {
       if (!['daily', 'community', 'morning', 'digest'].includes(name)) throw new Error(`未知任务 ${kind}`);
       return this.run(name, trigger, opts);
     }
+    const requestedSources = params.source_ids;
+    if (requestedSources !== undefined && (!Array.isArray(requestedSources) || !requestedSources.length
+      || !requestedSources.every((id) => typeof id === 'string' && id.trim()))) {
+      throw new Error('source_ids 必须是非空信源 ID 列表');
+    }
+    const sourceIds = new Set<string>(Array.isArray(requestedSources) ? requestedSources : []);
+    const pick = (all: Source[]) => sourceIds.size ? all.filter((s) => sourceIds.has(s.id))
+      : params.source_id ? all.filter((s) => s.id === params.source_id)
+      : params.type ? all.filter((s) => s.type === params.type) : all;
+    const force = Boolean(sourceIds.size || params.source_id || params.type || params.force);
     await this.syncLlmPrice();
     await this.seedOnce();   // 启动时没补成（库抖了一下）就在这里再试：打标要用上补齐后的名单；补过了只多读一次状态
     const run = <T>(fn: (runId: string) => Promise<T>) => this.tasks.run(kind, trigger, params, (s) => fn(s.runId), opts);
-    const pick = (all: Source[]) => params.source_id ? all.filter((s) => s.id === params.source_id) : params.type ? all.filter((s) => s.type === params.type) : all;
-    const force = Boolean(params.source_id || params.type || params.force);
     switch (kind) {
       case 'collect_daily': return run(async () => this.collectSources(pick((await this.roundSources()).daily), { force }));
       case 'collect_community': return run(async () => this.collectSources(pick((await this.roundSources()).community), { force, comments: Boolean(params.comments) }));
@@ -270,7 +278,15 @@ export class PipelineService {
       case 'label': return run(() => (params.missed ? this.labeling.relabelMissed(params.days ? Number(params.days) : undefined) : this.labeling.labelPending(params.max_batches ? Number(params.max_batches) : undefined)));   // missed：把近几天模型漏判的补判一遍
       case 'lead_judge': return run((runId) => this.leadJudge.run({ runId, days: params.days ? Number(params.days) : undefined, limit: params.limit ? Number(params.limit) : undefined }));
       case 'lead_merge': return run(() => this.leadJudge.mergeDuplicates());
-      case 'lead_enrich': return run(() => this.leadJudge.enrichPending(params.limit ? Number(params.limit) : undefined));
+      case 'lead_enrich': return run(async () => {
+        if (params.repair_contacts === true) {
+          if (!this.leadStore) throw new Error('线索存储服务不可用');
+          return this.leadStore.repairCompanyContacts();
+        }
+        const limit = params.limit ? Number(params.limit) : undefined;
+        if (params.drafts_only === true) return this.leadJudge.backfillMissingDrafts(limit);
+        return this.leadJudge.enrichPending(limit);
+      });
       case 'lessons_distill': return run(() => this.distillLessons(`manual:${by}`));
       case 'cluster': return run(() => this.topics.clusterPending('agent:cluster', params.max_batches ? Number(params.max_batches) : 40));
       case 'consolidate': return run(() => this.topics.consolidate(`agent:consolidate`, params.per_kind ? Math.min(400, Number(params.per_kind)) : 350));

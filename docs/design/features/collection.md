@@ -15,7 +15,7 @@ status: active
 | 类型 | 走哪里 | 费用 | 说明 |
 | --- | --- | --- | --- |
 | `feed` | 直连 | 免费 | RSS / Atom：官方博客、GitHub releases、Newsletter、媒体、播客与 YouTube 频道（只取标题与简介）、Google News 关键词订阅、Product Hunt AI 类目、GitHub Trending、Hacker News 首页高分 |
-| `changelog` | 直连 | 免费 | 名单内产品的官方更新页与博客（有订阅源的读订阅源，没有的解析页面）、GitHub releases。打标时算官方来源 |
+| `changelog` | 直连；Wizstar 官网经 Monid | 直连免费；Monid 按次 | 名单内产品的官方更新页、博客和 GitHub releases。Wizstar 公开官网与 sitemap 用 `mrscraper /scrape/html`，保留原信源 ID 与变更比对，计入产品情报预算。打标时算官方来源 |
 | `hn_query` | Algolia | 免费 | Hacker News 关键词搜索 |
 | `reddit_subreddit` / `reddit_keyword` | Monid | 按次 | 社区按最新排序抓帖子，关键词按精确短语搜近一周；只收 3 天内，每源每轮的新帖上限是源上的 `cap`（没设时用 `POSTS_NEW_PER_RUN`，`apps/api/src/collectors/reddit.service.ts`）。评论只抓近 3 天、已判有用（或还没打标但所在社区挂了产品）、发出 6 小时以上、至少 3 条评论的帖子，每天最多 `reddit_comment_posts_per_day` 个 |
 | `x_account` | Monid | 按次 | 官号时间线，从最新一页往回翻到上次抓到的那条；只收本人原创与自己的串推，置顶不算。自家产品的官号每小时抓 |
@@ -33,7 +33,7 @@ status: active
 - `input` 分 `body` 与 `queryParams`：AnyAPI 的参数直接当 body，ScrapeCreators 在 Monid 上是 GET 端点，参数放进 `input.queryParams`（值转成字符串）。
 - 输出大于约 1MB 时 `output` 为空，结果在 `responseFile` 的链接里，客户端按链接取回（`GlasserClient.withFile`）。链接来自服务商返回，按不可信处理：Key 只发给 Monid 自己的域名，且不跟重定向；其他链接（预签名的存储地址）只收 https、不带 Key、不跟重定向，域名解析到内网、回环或元数据地址的拒绝（复用 `safe-fetch.ts`）；响应体限 `FILE_MAX_BYTES`（30 MB），取不回按失败算。
 - 每次调用按返回的 `cost.value` 记账。余额缓存 5 分钟，低于 `glasser_low_balance_usd` 时策略中心预算页标红，`/v1/status` 的 `collection_funds_low` 为 true。
-- X 搜索、Meta 与 Google 广告只有 AnyAPI 一条线，没有备用：Monid 目录里没有对应的备用端点。Instagram 搜索用 `anyapi /instagram.reels_search`。
+- X 搜索经 `anyapi /twitter.search`，按 `apps/api/src/collectors/x.service.ts` 的单页 `max_cost_usd` 上限允许 AnyAPI 自动选路。Facebook 主页搜索的 `limit` 按端点最大值截断，Indeed 的 `country` 在发请求前统一为大写。
 - 预算与费用表里的服务商名仍是 `glasser`（`usage.provider`、`glasser_daily_usd`、`glasser_price_per_item`、`glasser_low_balance_usd`）：这些是已上线策略快照和历史费用行里的键，改名会让线上预算读不回来。页面上显示的「Glasser」指的就是这笔付费采集的钱。
 
 ## 出厂名单
@@ -44,6 +44,8 @@ status: active
 - 手动跑 `seed_defaults` 任务会对所有批次的源重补、产品全量重补，人删掉的源和产品都会回来，跑之前先确认。
 - 为什么抢在打标之前：见 `docs/reference/prompts-and-evals.md`「改提示词的规矩」。
 - 判断「是不是同一个源」按类型加规范化后的关键参数（去掉 `@`、`r/`、协议、`www.` 与末尾斜杠；订阅源与更新页按地址比、不分类型）。
+
+- 非直播线索每天从 Indeed 招聘和 Google 公共采购与合作搜索采集，覆盖互动客服与导购机台、短剧与数字人口播制作、电商商品广告三个方向。查询按各目标市场的语言分别配置，使用现有的招聘与公开需求证据判定流程。
 
 ## 健康状态
 

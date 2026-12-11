@@ -360,7 +360,7 @@ Wizstar 雷达是面向 B 端增长和产品迭代的线索与决策系统：从
 | 行业媒体与新品 | 行业媒体报道、Google News 关键词（每种采集语言分别订阅）、Product Hunt 新品、社区提及的名单外产品 | 每天 1 次 | 媒体报道 / 用户自述 | 现有 `feed`（Google News RSS），免费 |
 | AI 搜索答案 | 每条赛道、每种语言固定一组买家会问的问题（如「Shopee 印尼用什么 AI 直播工具」），看 AI 搜索推荐了谁、引用了哪些页面 | 每天 1 次 | 不单独打标签：答案本身不作为证据，只把答案引用的原文按原文性质入库打标 | `mrscraper /gpt/web-search`、`mrscraper /google/ai-mode`（各 0.001 美元） |
 | 平台 AI 直播政策 | 「平台 AI 直播政策」表里的各政策页 | 每天 1 次 | 官方 | 现有 `changelog`，免费；变化出政策变更建议 |
-| Wizstar 官方 | sitemap（发现新页面）；帮助中心、功能页、模型页、企业方案页、定价页、API 定价页、对比页 | 每天 1 次 | 官方 | 现有 `changelog`，免费；sitemap 解析是新代码；变化出能力变更建议 |
+| Wizstar 官方 | sitemap（发现新页面）；帮助中心、功能页、模型页、企业方案页、定价页、API 定价页、对比页 | 每天 1 次 | 官方 | `changelog` 经 Monid 获取公开页面，保持现有信源与能力变更提案链。见 `docs/design/features/collection.md`「信息源类型」 |
 | 外部提及 Wizstar | 关键词「Wizstar」「百度一镜」在以上社区、媒体、评价渠道的提及 | 随所在渠道 | 按原文 | 复用上面各类，关键词单列 |
 
 ### 目标用户与线索
@@ -376,7 +376,7 @@ Wizstar 雷达是面向 B 端增长和产品迭代的线索与决策系统：从
 | 店铺与直播间 | 线索在 Shopee 的店铺资料；线索 TikTok 账号的直播状态 | 新档案当轮查一次，之后每天刷新 | 画像匹配（确有店铺、确在直播） | `everyinfra /shopee/shop_info`（0.00056 美元）；`litescrape /tiktok/user-live`（0.00015 美元） |
 | 公司基础信息 | 规模、行业、成立年份 | 进优先队列前查一次 | 画像匹配 | `datalegion /company/enrich/base`（0.01 美元），只用公司接口 |
 | 服务商目录 | Clutch 上东南亚的视频制作、电商营销代理 | 每天 1 次 | 发现代理商 | `clutch /search_companies`（0.01 美元） |
-| 招聘、采购与公开合作 | 直播运营、主播、短视频制作招聘；项目合作、采购或供应商招募 | 每天 1 次 | 判断项目投入和建联意向 | `litescrape /linkedin/jobs`、`litescrape /indeed/search`（各 0.00015 美元）；JobStreet、Glints、Kalibrr 在 Monid 上没有专用端点，走 Google Jobs 聚合 `serpapi /google/jobs`（0.015 美元，按国家查）；采购和合作帖走下面的站内搜索 |
+| 招聘、采购与公开合作 | 直播运营与主播招聘；互动客服及导购机台、短剧与数字人口播、电商广告视频的招聘、公开采购与合作需求 | 每天 1 次 | 判断项目投入和建联意向 | `litescrape /linkedin/jobs`、`litescrape /indeed/search`（各 0.00015 美元）；JobStreet、Glints、Kalibrr 在 Monid 上没有专用端点，走 Google Jobs 聚合 `serpapi /google/jobs`（0.015 美元，按国家查）；采购和合作帖走下面的站内搜索 |
 | 东南亚卖家社区 | Reddit 卖家版块（如 r/TikTokshop、r/Shopee）；本地论坛（印尼 Kaskus、泰国 Pantip、越南 Voz） | 每天 4 轮 | 需求、痛点、线索证据 | Reddit 现有类型；本地论坛在 Monid 上没有专用端点，走 Google 站内搜索 `litescrape /google/search`（0.00015 美元，`site:` 限定域名） |
 
 - 付费采集走 Monid（`docs/design/features/collection.md`「Monid」）。每种源类型只允许调用上表列出的端点（代码里写死的白名单）；返回个人邮箱、手机号的端点（ContactOut、Apollo 的人员接口、反查联系方式类）禁止接入。

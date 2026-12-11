@@ -10,6 +10,7 @@ import { StoreService } from '../src/mentions/store.service';
 import { AnalyticsService } from '../src/analytics/analytics.service';
 import { rangeOf } from '../src/http/public.controller';
 import { TasksService } from '../src/tasks/tasks.service';
+import { PipelineService } from '../src/tasks/pipeline.service';
 import { SourceStateService } from '../src/sources/source-state.service';
 import { StrategyService, toDate } from '../src/strategy/strategy.service';
 import { periodOf } from '../src/digest/digest.service';
@@ -471,4 +472,24 @@ test('提示词里的产品清单带上档位与全部赛道', async () => {
   expect(lines).toContain('heygen：HeyGen / LiveAvatar（固定竞品；数字人视频、数字人实时互动）');
   expect(lines).toContain('hedra：Hedra（扩展监控；数字人视频、视频生成）');
   expect(lines).toContain('wizstar：Wizstar（Wizstar 自家；数字人直播、数字人实时互动、数字人视频、视频生成）');
+});
+
+test('手动重抓只跑指定的信源，空名单不会触发全量采集', async () => {
+  const daily = (await app.get(StrategyService).sources('product_intel')).filter((s) => s.schedule === 'daily');
+  const ids = daily.slice(0, 2).map((s) => s.id);
+  expect(ids).toHaveLength(2);
+  const collect = jest.spyOn(app.get(PipelineService), 'collectSources').mockResolvedValue({});
+  const trigger = (source_ids: string[]) => request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie)
+    .send({ kind: 'collect_daily', params: { source_ids } });
+  try {
+    expect((await trigger([])).status).toBe(400);
+    const selected = await trigger(ids);
+    expect(selected.status).toBe(200);
+    expect((await waitTask(selected.body.run_id)).status).toBe('done');
+    expect(collect).toHaveBeenCalledTimes(1);
+    expect(collect.mock.calls[0][0].map((s) => s.id)).toEqual(ids);
+    expect(collect.mock.calls[0][1]).toEqual({ force: true });
+  } finally {
+    collect.mockRestore();
+  }
 });

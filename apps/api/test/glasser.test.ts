@@ -3,7 +3,7 @@ import type { Row } from '../src/clickhouse/clickhouse.service';
 import { ChainError, FILE_MAX_BYTES, GlasserClient, GlasserError, GlasserService, runChain, unwrap } from '../src/collectors/glasser';
 import { readCapped } from '../src/common/safe-fetch';
 import { RedditService, postSteps } from '../src/collectors/reddit.service';
-import { XService, keepAccountPost, newer } from '../src/collectors/x.service';
+import { XService, keepAccountPost, newer, searchSteps } from '../src/collectors/x.service';
 import { LabelingService } from '../src/labeling/labeling.service';
 import { redditCommentsFrom, xPostsFromScrapeCreators, type XPost } from '../src/mentions/normalize';
 import { StoreService } from '../src/mentions/store.service';
@@ -30,6 +30,13 @@ describe('Glasser 客户端与服务商链', () => {
     const slow = new FakeGlasser((p) => { if (p === 'a') throw new GlasserError('Glasser 150 秒没返回结果', true); return { posts: [] }; });
     await expect(runChain(slow, [{ provider: 'a', endpoint: '/x', input: {} }, { provider: 'b', endpoint: '/y', input: {} }])).rejects.toBeInstanceOf(ChainError);
     expect(slow.calls.map((c) => c.provider)).toEqual(['a']);
+  });
+
+  test('X 关键词搜索显式给足 AnyAPI 的单页价格上限，继续传递同一路由的游标', () => {
+    expect(searchSteps('wizstar', 'next')).toEqual([{
+      provider: 'anyapi', endpoint: '/twitter.search',
+      input: { query: 'wizstar', queryType: 'Latest', max_cost_usd: 0.00046, cursor: 'next' },
+    }]);
   });
 
   test('请求带显式 UA 与幂等键；202 时轮询到结束；拒绝时报错且不算费用', async () => {
