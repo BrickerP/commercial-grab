@@ -1,25 +1,31 @@
 import { Injectable } from '@nestjs/common';
-import { DiscoveryPolicy, SEARCH_CHANNELS, type SearchChannel, type SearchPath, type SearchSpec } from '@medo-radar/shared';
+import { DiscoveryPolicy, SEARCH_CHANNELS, type SearchChannel, type SearchPath, SearchSpec } from '@medo-radar/shared';
 import { z } from 'zod';
 import { esc, sha1 } from '../common/util';
 import { EFFORT_MID, LlmService } from '../llm/llm.service';
+import { LeadStore } from '../leads/lead.store';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { bjDate } from '../tasks/schedule';
 import { advance, allowed, CONTRACTS, later, parsePath, pathKey, publicSnippet, type RouteResult } from './paths';
 import { DiscoveryRequests, type PageReceipt, SearchBlocked } from './requests.service';
 
+const allowedChannel = (k: SearchChannel, p: DiscoveryPolicy) => p.channels.includes(k) && !p.disabled.includes(k);
+
 type Seed = { ref: string; origin: string; path: string; work: string; venue: string; locale: string; gap: string };
 type Window = { day: string; version: number; end: string; task: string; policy: DiscoveryPolicy; paths: SearchPath[] };
 type Trial = { path: string; pages: string[]; hits: number; fresh: number; stage: string; error: string; cutoff: string };
-type Plan = { paths: SearchSpec[]; model: string; seq?: number; rejected: number; catalog: string[] };
-const Recommendations = z.object({ paths: z.array(z.unknown()).max(16) });
+type Plan = { paths: SearchSpec[]; model: string; seq?: number; rejected: number; catalog: string[]; task: string };
+const Recommendations = z.object({
+  paths: z.array(SearchSpec.nullable().catch(null)).max(16),
+  discover: z.array(z.string().trim().max(120)).max(3).default([]),
+});
 
 /** 只复盘客观的公开工作、检索缺口和取证结果。没有展示排序或用户操作的输入口。 */
 @Injectable()
 export class DiscoveryService {
   constructor(private readonly store: StoreService, private readonly strategy: StrategyService,
-    private readonly api: DiscoveryRequests, private readonly llm: LlmService) {}
+    private readonly api: DiscoveryRequests, private readonly llm: LlmService, private readonly leads: LeadStore) {}
 
   private async freeze(task: string, now: Date): Promise<Window> {
     const day = bjDate(now);
@@ -58,17 +64,31 @@ export class DiscoveryService {
   private async propose(kind: 'search_plan' | 'discovery_review', w: Window, seeds: Seed[], trials: Trial[]): Promise<Plan> {
     const saved = await this.store.getState<Plan | null>('discovery_' + kind, w.day, null);
     if (saved) return saved;
-    const query = kind === 'search_plan' ? 'search public industry forums communities and employer job postings' :
-      'find ecommerce video ads projects and recent public subreddit discussions';
-    const catalog = await this.api.catalog(query);
+    const previous = await this.store.getState<string[]>('discovery_catalog', w.day, []);
+    const query = kind === 'search_plan' ? 'search public community posts forums jobs projects and business events' :
+      'search public discussions product launches trade directories and partnership announcements';
+    const catalog = [...new Set([...previous, ...await this.api.catalog(query)])];
+    const capabilities = (await this.leads.capabilities()).filter((v) => v.status === '官方确认' && !v.conflict)
+      .map((v) => ({ name: publicSnippet(v.name, 90), statement: publicSnippet(v.statement, 200), limits: publicSnippet(v.limits, 100) }));
     const channels = SEARCH_CHANNELS.map((k) => ({ channel: k, directory: !!CONTRACTS[k].directory,
-      observed: catalog.includes(CONTRACTS[k].provider + CONTRACTS[k].endpoint) }));
+      observed: catalog.includes(CONTRACTS[k].provider + CONTRACTS[k].endpoint), permitted: allowedChannel(k, w.policy) }));
     const pinned = await this.strategy.snapshot(w.version);
     const result = await this.llm.object(Recommendations, pinned.prompts?.[kind] || this.strategy.promptDefault(kind), JSON.stringify({
-      date: w.day, channels, evidence: seeds.map(({ ref, work, locale, gap, venue }) => ({ ref, work, locale, gap, venue })),
-      outcomes: trials.map(({ path, hits, fresh, stage, error }) => ({ ref: path, hits, fresh, stage, error: !!error })),
+      date: w.day, capabilities, channels, evidence: seeds.map(({ ref, work, locale, gap, venue }) => ({ ref, work, locale, gap, venue })),
+      outcomes: trials.map(({ path, hits, fresh, stage, error }) => ({ ref: path, hits, fresh,
+        stage: ['ok','empty','undated','unavailable','unparsed'].includes(stage) ? stage : 'blocked', error: !!error })),
       coverage: w.paths.slice(-60).map(({ id, channel, language, market, status }) => ({ ref: id, channel, language, market, status })),
     }), { task: kind, tier: 'heavy', thinking: EFFORT_MID, maxOutputTokens: 6500 });
+    // 目录调用没有运行权限。新端点只能作为合同候选留在后台。
+    for (const idea of result.value.discover ?? []) {
+      if (!/^[\p{L}\p{M} -]{4,120}$/u.test(idea)) continue;
+      const options = await this.api.catalog(idea);
+      await this.store.setState('discovery_directory', w.day + ':' + sha1(idea), {
+        query: idea, version: w.version, options, task: w.task, seq: result.seq,
+      });
+      for (const entry of options) if (!catalog.includes(entry)) catalog.push(entry);
+    }
+    await this.store.setState('discovery_catalog', w.day, catalog);
     const unique = new Map<string, SearchSpec>();
     for (const raw of result.value.paths) {
       const spec = parsePath(raw);
@@ -84,12 +104,33 @@ export class DiscoveryService {
       if (unique.size === 8) break;
     }
     const data = { paths: [...unique.values()], model: result.usage.model, seq: result.seq,
-      rejected: result.value.paths.length - unique.size, catalog };
+      rejected: result.value.paths.length - unique.size, catalog, task: w.task };
     await this.store.setState('discovery_' + kind, w.day, data);
     return data;
   }
 
+  /** 首次开通时把初始提议作为独立策略提交。随后检索任务重新读取生效版本，不在冻结窗口内插入路径。 */
+  async prepare(task: string, now: Date) {
+    const day = bjDate(now);
+    if (await this.store.getState('discovery_window', day, false)) return;
+    const { strategy, version } = await this.strategy.pinned();
+    const policy = DiscoveryPolicy.parse(strategy.discovery ?? {});
+    if (strategy.paths?.length || !policy.channels.length || !policy.dailyCalls || !policy.exploratoryCalls) return;
+    const w = { day, version, policy, paths: [], task, end: now.toISOString() };
+    const plan = await this.propose('search_plan', w, await this.seeds([]), []);
+    const initial: SearchPath[] = [];
+    for (const spec of plan.paths) {
+      if (!allowed(spec, policy) || CONTRACTS[spec.channel].maxUsd > policy.dailyUsd) continue;
+      const candidate: SearchPath = { ...spec, id: pathKey(spec), status: 'candidate', next: day,
+        misses: 0, successes: 0, reason: '首次公开试抓' };
+      await this.store.setState('discovery_candidate', day + ':' + candidate.id, { task, version, candidate });
+      initial.push(candidate);
+    }
+    if (initial.length) await this.strategy.publishPaths(version, initial, day);
+  }
+
   async search(task: string, now = new Date()) {
+    await this.prepare(task, now);
     const w = await this.freeze(task, now);
     const plan = await this.propose('search_plan', w, await this.seeds([]), []);
     const due = w.paths.filter((p) => allowed(p, w.policy) && p.next <= w.day && p.last !== w.day);
@@ -98,7 +139,7 @@ export class DiscoveryService {
     for (const path of due) {
       const key = w.day + ':' + path.id;
       const existing = await this.store.getState<Trial | null>('discovery_trial', key, null);
-      if (existing && !existing.error) continue;
+      if (existing && !existing.error) { summary.attempted += Number(Boolean(existing.pages.length)); continue; }
       const attempt: Trial = { path: path.id, pages: [], hits: 0, fresh: 0, stage: '未执行', error: '', cutoff: w.end };
       const type = path.status === 'active' ? 'regular' : 'trial';
       let cursor = '';
@@ -114,7 +155,10 @@ export class DiscoveryService {
           if (!record.cursor || seen.has(record.cursor) || !record.received || record.outcome === 'unavailable') break;
           cursor = record.cursor; seen.add(cursor);
         } catch (err) {
-          if (err instanceof SearchBlocked) attempt.stage = err.message;
+          if (err instanceof SearchBlocked) {
+            attempt.stage = err.message;
+            if (err.message.includes('等待核账')) attempt.error = '等待核账';
+          }
           else attempt.error = '回执待核对或端点异常';
           break;
         }
@@ -124,7 +168,9 @@ export class DiscoveryService {
       await this.store.setState('discovery_trial', key, attempt);
       if (/当日探索/.test(attempt.stage)) break;
     }
-    await this.store.setState('discovery_searched', w.day, summary);
+    if (summary.incomplete) {
+      await this.store.setState('discovery_incomplete', task, { day: w.day, step: 'discovery_search', count: summary.incomplete });
+    } else await this.store.setState('discovery_searched', w.day, summary);
     return summary;
   }
 
@@ -137,7 +183,7 @@ export class DiscoveryService {
           AND JSONExtractString(value,'origin') IN (${keys.map((k) => `'${esc(k)}'`).join(',')})`);
       subjects = Number(rows[0]?.n ?? 0);
     }
-    const failed = !!t.error || t.stage === 'unavailable';
+    const failed = !!t.error || t.stage === 'unavailable' || t.stage === 'unparsed';
     const reason = failed ? '端点或执行失败' : !t.hits ? '空结果' : !t.fresh ? '无净新' : !subjects ? '待独立核实' : '有已核实业务主体';
     return { issued: t.pages.length, hits: t.hits, fresh: t.fresh, subjects, reason, failed };
   }
@@ -157,21 +203,22 @@ export class DiscoveryService {
       const previous = history.get(t.path);
       if (!previous) continue;
       const score = await this.outcome(t, pages);
-      const next = advance(previous, score, day, w.policy);
+      const probe = previous.status === 'paused' || previous.status === 'cooldown';
+      const next = advance(probe ? { ...previous, status: 'probe' } : previous, score, day, w.policy);
       if (!score.issued) continue;
       history.set(next.id, next);
       await this.store.setState('discovery_result', day + ':' + next.id, { task, version: w.version, path: next.id,
-        previous: previous.status, status: next.status, next: next.next, score, requests: t.pages });
+        previous: previous.status, probe, status: next.status, next: next.next, score, requests: t.pages });
     }
     const seeds = await this.seeds(receipts);
     const plan = await this.store.getState<Plan | null>('discovery_search_plan', day, null);
-    const reflection = await this.propose('discovery_review', w, seeds, trials);
+    const reflection = await this.propose('discovery_review', { ...w, task }, seeds, trials);
     const menu = [...(plan?.paths ?? []), ...reflection.paths];
     // 对新发现的版块保留完整任务语义，不把 client 等单个泛词当成新场景。
     for (const s of seeds) {
       const parent = history.get(s.path);
       if (!parent || !s.venue || !/^[a-z0-9_]{2,24}$/i.test(s.venue)) continue;
-      const channel = parent.channel === 'x_groups' ? 'x_community' : ['reddit','sft_reddit'].includes(parent.channel) ? 'subreddit' : null;
+      const channel = parent.channel === 'x_groups' ? 'x_community' : ['reddit','sft_reddit','forums','semantic','web','comments'].includes(parent.channel) ? 'subreddit' : null;
       if (!channel) continue;
       const { term, language, market, sort, days, exact, question, stop } = parent;
       const proposal = parsePath({ term, language, market, sort, days, exact, question, stop,

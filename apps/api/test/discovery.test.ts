@@ -108,11 +108,13 @@ test('三次独立业务日从公开信号生成下一版、实际请求且同�
     await cfg.set('discovery', { channels: ['reddit','subreddit'], dailyCalls: 8, dailyUsd: 0.1, exploratoryCalls: 5 }, 'admin');
     const day = (i: number) => new Date(now.getTime()+i*86400000);
     await svc.search('s1',day(0));
-    expect(mock.calls).toHaveLength(0);
+    expect(mock.calls).toHaveLength(1);
+    const firstVersion = await cfg.currentVersion();
+    expect(firstVersion).toBeGreaterThan(2);
     await svc.review('r1',day(0));
     expect((await cfg.get()).paths).toHaveLength(1);
     await svc.search('s2',day(1));
-    expect(mock.calls).toHaveLength(1);
+    expect(mock.calls).toHaveLength(2);
     await store.setState('discovery_fact','reddit:t3_ab12',{ venue: 'PublicStudio', source: pathKey(spec), operation: 'monthly client revisions' });
     await svc.review('r2',day(1));
     const first = (await cfg.get()).paths!;
@@ -124,7 +126,8 @@ test('三次独立业务日从公开信号生成下一版、实际请求且同�
     await svc.search('s3-retry',day(2));
     expect((await svc.review('r3-retry',day(2)))).toMatchObject({ replay: true });
     expect(mock.calls).toHaveLength(before);
-    expect((await svc.audit('2026-12-16')).requests).toHaveLength(2);
+    expect((await svc.audit('2026-12-16')).requests).toHaveLength(1);
+    expect(first.find((v) => v.channel === 'reddit')?.status).toBe('cooldown');
     expect((await db.query('SELECT count() AS n FROM ' + store.d + '.mentions FINAL'))[0].n).toEqual(1);
     expect((await db.query("SELECT count() AS n FROM " + store.d + ".state FINAL WHERE scope='source_hit'"))[0].n).toBeGreaterThan(1);
   } finally {

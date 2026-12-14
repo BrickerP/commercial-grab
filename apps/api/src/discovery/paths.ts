@@ -49,7 +49,8 @@ export function parsePath(input: unknown): SearchSpec | undefined {
   if (p.channel === 'thread' && !/^[a-z0-9]{3,16}$/.test(p.target)) return;
   if (p.channel === 'subreddit' && !/^[a-z0-9_]{2,24}$/i.test(p.target)) return;
   if (!['subreddit','comments','thread','x_community'].includes(p.channel) && p.target) return;
-  if (/[\r\n]|(?:^|\s)(?:filter|is|to|lang|inurl|url|intitle):/i.test(p.term)) return;
+  if (!/[\p{L}\p{N}]/u.test(p.term) || /[\r\n]|(?:^|\s)[a-z_]+:|(?:https?:|www\.)/i.test(p.term)) return;
+  if (p.term !== publicSnippet(p.term, 160)) return;
   return p;
 }
 export function allowed(p: SearchSpec, policy: DiscoveryPolicy): boolean {
@@ -119,7 +120,7 @@ export function parsePage(p: SearchSpec, output: unknown, run: string, source: s
   if (p.channel === 'linkedin_groups' && data.page < data.totalPages) result.cursor = String(Number(data.page) + 1);
   if (p.channel === 'forums' && data.serpapi_pagination?.next && list.length) result.cursor = String(Number(cursor || 0) + list.length);
   for (const [i, row] of list.entries()) {
-    if (!row || typeof row !== 'object' || row.nsfw || row.isNsfw || row.is_nsfw || row.possibly_sensitive) continue;
+    if (!row || typeof row !== 'object' || row.nsfw || row.isNsfw || row.is_nsfw || row.over_18 || row.possibly_sensitive) continue;
     if (CONTRACTS[p.channel].directory) {
       if (/^\d+$/.test(String(row.id)) && /^https:\/\/(?:www\.)?(?:x\.com\/i\/communities|linkedin\.com\/groups)\//i.test(row.url)) {
         result.hints.push({ channel: p.channel, name: publicSnippet(String(row.name ?? ''), 110), id: String(row.id), url: row.url.split('?')[0] });
@@ -128,19 +129,20 @@ export function parsePage(p: SearchSpec, output: unknown, run: string, source: s
     }
     let post: Mention | undefined;
     const date = parseWhen(row.createdUtc ?? row.created_utc ?? row.created_at_iso ?? row.postedAt ?? row.start_date ??
-      row.datePublished ?? row.published_at ?? row.created_at ?? row.posted_on ?? row.date, now);
+      row.datePublished ?? row.publishedUtc ?? row.published_at ?? row.created_at ?? row.posted_on ?? row.date ?? row.created, now);
     if (['reddit','subreddit','sft_reddit'].includes(p.channel)) {
       const t = redditPostsFrom({ posts: [{ ...row, selftext: row.selftext ?? row.body ?? row.text }] })[0];
       if (!t || t.locked || t.removed || t.archived) continue;
       post = fromRedditPost({ ...t, createdAt: date }, '', p.term, run, source);
     } else if (p.channel === 'comments' || p.channel === 'thread') {
-      const parent = String(row.post_id ?? row.postId ?? p.target).replace(/^t3_/, '');
+      const parent = String(row.post_id ?? row.postId ?? row.post?.id ?? p.target).replace(/^t3_/, '');
       const a = redditCommentsFrom({ comments: [row] }, parent)[0];
       if (!a || a.locked || a.archived || !/^[a-z0-9]+$/.test(parent)) continue;
       post = fromRedditComment(a, String(row.subreddit?.name ?? row.subreddit ?? ''), '', run, source);
       post.keyword = p.term;
     } else if (['x','x_community','sft_x'].includes(p.channel)) {
-      const x = xPostsFromAnyApi({ items: [row] })[0];
+      const handle = row.author?.username ?? row.author?.handle ?? (typeof row.author === 'string' ? row.author : '');
+      const x = xPostsFromAnyApi({ items: [row] }, /^[\w]{1,20}$/.test(handle) ? handle : '')[0];
       if (!x || x.isRetweet) continue;
       post = { ...fromXPost(x, '', p.term, 'mention', run), source_id: source, community: p.target };
     } else {
@@ -154,9 +156,18 @@ export function parsePage(p: SearchSpec, output: unknown, run: string, source: s
       if (post && p.channel === 'projects' && row.jobId) post.external_id = String(row.jobId);
     }
     if (!post || !/^https?:\/\//i.test(post.url)) continue;
+    // 搜索摘要需要主动回到首发页，不能单凭索引的发布日期和摘要交付。
+    if (post.platform === 'web' && p.channel !== 'projects') post.kind = '搜索摘要';
     post.text = redactText(post.text);
     post.title = redactText(post.title);
     post.published_at = date ?? new Date(0);
+    if (p.channel === 'forums' || p.channel === 'semantic' || p.channel === 'web') {
+      try {
+        const u = new URL(post.url);
+        const community = u.hostname.match(/^(?:www\.|old\.)?reddit\.com$/i) && u.pathname.match(/^\/r\/([a-z0-9_]{2,24})\//i);
+        if (community) post.community = community[1];
+      } catch { continue; }
+    }
     result.items.push({ post, rank: i + 1 });
   }
   return result;

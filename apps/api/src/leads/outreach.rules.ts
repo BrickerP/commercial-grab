@@ -161,6 +161,7 @@ export function validateOpportunity(p: Proposal, input: ReviewInput): Approved |
   const primary = input.materials[0];
   const route = input.routes.find((r) => r.ref === p.route);
   if (!['software', 'pain', 'partner'].includes(p.kind) || p.blocked.trim()) return '非当前可联系需求';
+  if (primary.kind === '搜索摘要') return '尚未核实首发原文';
   if (closed.test(articleText(primary)) || seller.test(articleText(primary))) return '需求已结束、受限或来自卖方';
   if (!hasBusinessTask(primary)) return '只有泛运营咨询或起步设想';
   if (!route || input.lead?.suppressed || input.lead?.status === '无效') return '缺少允许的联系入口';
@@ -176,7 +177,7 @@ export function validateOpportunity(p: Proposal, input: ReviewInput): Approved |
   for (const f of p.facts) {
     const m = input.materials.find((item) => item.ref === f.ref);
     if (!m || !publicUrl(m.url) || !f.fact.trim() || !includesQuote(m, f.quote)) return '引文与原文不符';
-    if (f.role === 'request' && !jobOnly(m) && !['官网', '商务联系页', '客户案例', 'LinkedIn 资料', '社媒主页', '资料', '广告', 'official', 'ad', '引用'].includes(m.kind)) request = true;
+    if (f.role === 'request' && m === primary && !jobOnly(m) && !['官网', '商务联系页', '客户案例', 'LinkedIn 资料', '社媒主页', '资料', '广告', 'official', 'ad', '引用'].includes(m.kind)) request = true;
     if (f.role !== 'identity' && !events.some((prev) => sameOrigin(prev, m))) events.push(m);
     facts.push({ fact: f.fact, quote: f.quote, url: m.url, publishedAt: m.publishedAt, fetchedAt: m.fetchedAt });
   }

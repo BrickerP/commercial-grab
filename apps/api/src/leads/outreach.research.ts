@@ -80,7 +80,7 @@ export class BuyerResearch {
     const seen = new Set([urlHash(primary.url)]);
     const verifiedAt = now.toISOString();
     const addMaterial = (m: Material) => {
-      if (!publicUrl(m.url) || seen.has(urlHash(m.url)) || result.materials.length >= 10) return;
+      if (m.kind === '搜索摘要' || !publicUrl(m.url) || seen.has(urlHash(m.url)) || result.materials.length >= 10) return;
       seen.add(urlHash(m.url));
       result.materials.push({ ...m, ref: `m${result.materials.length + 1}` });
     };
@@ -107,7 +107,10 @@ export class BuyerResearch {
           }
           if (link === 'project' && !/(?:submit a proposal|apply now|send proposal|bid on|enviar proposta|enviar propuesta|応募する|応募画面|提案する)/i.test(text)) throw new Error('无法确认仍可提案');
           if (link === 'reply' && !/(?:comments?|repl(?:y|ies)|评论|留言|bình luận|komentar|responder|返信)/iu.test(text)) throw new Error('未核实回复入口');
-          result.materials[0] = { ...primary, text: text.slice(0, 3600), fetchedAt: verifiedAt };
+          const date = parseWhen($('article time[datetime]').first().attr('datetime'), now);
+          result.materials[0] = { ...primary, kind: link === 'project' ? '采购' : '原帖',
+            title: compactText($('title').text()).slice(0, 350), text: text.slice(0, 3600), fetchedAt: verifiedAt,
+            publishedAt: date?.toISOString() ?? primary.publishedAt };
           addRoute(link, page.url, primary.url);
           result.checks.push('已核实原始需求页');
         } catch {

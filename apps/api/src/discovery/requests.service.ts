@@ -11,7 +11,7 @@ import { allowed, checkCatalog, CONTRACTS, DAY_MS, parsePage, pathKey, searchInp
 type Intent = { id: string; day: string; source: string; max: number; owner: string; type: 'trial' | 'regular' | 'inquiry' };
 export type PageReceipt = {
   id: string; path: string; run: string; rank: number; issued: boolean; version: number; day: string;
-  amount: number; status: 'zero' | 'charged'; outcome: 'ok' | 'empty' | 'unavailable' | 'undated';
+  amount: number; status: 'zero' | 'charged'; outcome: 'ok' | 'empty' | 'unavailable' | 'undated' | 'unparsed';
   received: number; admitted: number; added: number; missingDate: number; oldest: string; lower: string; upper: string;
   origins: string[]; hints: SourceHint[]; cursor: string; truncated: boolean;
 };
@@ -81,6 +81,8 @@ export class DiscoveryRequests {
     const owner = req.subject ? sha1(req.subject) : '';
     if (opened && !receipt) throw new SearchBlocked(`${id} 上次请求结果不明，等待核账`);
     if (!opened) {
+      const anomalies = await this.read<{ path: string }>('discovery_anomaly', day + ':');
+      if (anomalies.some((v) => v.path === path)) throw new SearchBlocked('端点实收超出合同，停止试抓');
       const contract = await api.inspect?.(c.provider, c.endpoint);
       if (!contract || !checkCatalog(contract, c, input)) throw new SearchBlocked('端点参数、价格或可用状态待审批');
       if (c.provider === 'sft') {
@@ -91,7 +93,7 @@ export class DiscoveryRequests {
         if (Number(recent[0]?.hour_count) >= 50 || Number(recent[0]?.n) >= 200) throw new SearchBlocked('SFT 共享额度待恢复');
       }
     }
-    const release = await this.purse.reserve('leads', c.maxUsd);
+    const release = receipt ? () => {} : await this.purse.reserve('leads', c.maxUsd);
     try {
       let run: GlasserRun;
       if (receipt) {
@@ -99,7 +101,7 @@ export class DiscoveryRequests {
         run = await api.receipt(receipt);
       } else {
         const current = (await this.strategy.pinned()).strategy.discovery!;
-        if (!allowed(spec, current)) throw new SearchBlocked('授权已经撤销');
+        if (!allowed(spec, current) || !current.dailyCalls || c.maxUsd > current.dailyUsd) throw new SearchBlocked('授权已经撤销');
         const intent = { id, owner, provider: c.provider, endpoint: c.endpoint, source: path, day, type: req.type, max: c.maxUsd,
           task: req.task, version, rank: page, cursorHash: sha1(cursor), at: new Date().toISOString() };
         await this.quota(current, intent);
@@ -108,6 +110,9 @@ export class DiscoveryRequests {
           idempotencyKey: id, onAccepted: (nr) => this.store.setState('discovery_run', id, nr),
         });
         if (run.id && !await this.store.getState('discovery_run', id, '')) await this.store.setState('discovery_run', id, run.id);
+      }
+      if (run.charge > c.maxUsd + 1e-9) {
+        await this.store.setState('discovery_anomaly', id, { day, path, run: run.id, expected: c.maxUsd, actual: run.charge });
       }
       if (run.provider !== c.provider || run.endpoint !== c.endpoint || (receipt && receipt !== run.id) ||
         !run.id || run.billing === 'pending' || !Number.isFinite(run.charge) || ['QUEUED','RUNNING'].includes(run.status)) {
@@ -124,7 +129,8 @@ export class DiscoveryRequests {
       const origins = items.map(({ post }) => mentionKey(post));
       const missingDate = parsed.items.length - dated.length;
       const oldest = dated.length ? new Date(Math.min(...dated.map((m) => m.post.published_at.getTime()))).toISOString() : '';
-      const outcome = !runOk(run) ? 'unavailable' : !parsed.raw ? 'empty' : !dated.length && missingDate ? 'undated' : 'ok';
+      const outcome = !runOk(run) ? 'unavailable' : !parsed.raw ? 'empty' :
+        !parsed.items.length && !parsed.hints.length ? 'unparsed' : !dated.length && missingDate ? 'undated' : 'ok';
       const out: PageReceipt = {
         id, path, run: run.id, rank: page, issued: true, version, day, amount: run.charge,
         status: run.charge === 0 ? 'zero' : 'charged', outcome, received: parsed.raw, admitted: items.length, added,

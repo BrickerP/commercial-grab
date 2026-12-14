@@ -143,7 +143,7 @@ export class OutreachService {
       const fingerprint = sha1(JSON.stringify([rules, m.title, m.text, hash, lead?.contact_permission,
         related.map((e) => [e.url_hash, e.excerpt]).sort()]));
       const fact = sha1(JSON.stringify([ctx.scan,m.origin,m.title,m.text,m.publishedAt,hash]));
-      pending.push({ primary: m, score, lead, subject, fingerprint, fact, attempt: '', venue: m.platform === 'reddit' ? row.community : '' });
+      pending.push({ primary: m, score, lead, subject, fingerprint, fact, attempt: '', venue: ['reddit','reddit_comment','web'].includes(m.platform) && /^[a-zA-Z0-9_]{2,24}$/.test(row.community) ? row.community : '' });
     }
     // 新佐证会触发重新调查，只有查询词和抓取时间变化则不重复计费。
     const todo = pending.filter((c) => {
@@ -199,6 +199,7 @@ export class OutreachService {
     }
     disposition = investigated.outcome === 'stop' ? 'stop' : 'wait';
     retryAt = disposition === 'stop' ? '' : investigated.retryAt || new Date(Date.now() + 3 * 86400000).toISOString();
+    if (materials[0].kind === '搜索摘要') return result('尚未核实首发原文', true);
     if (investigated.outcome !== 'decide') return result(investigated.reason || '待查', true);
     if (!routes.length) return result('没有核实到联系入口', true);
     if (jobOnly(m) && !materials.some((r) => !jobOnly(r) && !['商务联系页','LinkedIn 资料'].includes(r.kind))) {
@@ -209,14 +210,14 @@ export class OutreachService {
       ({ policy_id, market, platform, statement, risk, conflict, verified_at, source_url }));
     const input = {
       now: now.toISOString(), source: scan, investigation: actions.map(({ question,hypothesis,against,result }) => ({ question,hypothesis,against,result })),
-      acceptance: '只接受有实际交付背景、已开工或有明确选型条件的制作需求。至少一条 operation 或 constraint 原话。排除单纯起号、涨粉、求教程、泛经营和创意设想。平台限制本身不构成制作需求。who 用简短身份或企业名称，省略检索平台、发帖者字样和用户名。',
+      acceptance: '有具体业务事实、使用限制或选型依据即可验证。间接机会不要求求购原话。who 用简短身份或企业名称，省略用户名。',
       policies: policies.map(({ market, platform, statement, risk, conflict }) => ({ market, platform, statement, risk, conflict })),
       materials: materials.map((r) => ({ ref: r.ref, platform: r.platform, title: publicSnippet(r.title),
         text: publicSnippet(r.text, 3000), language: r.language, sameAuthor: Boolean(r.author && r.author === m.author),
         kind: r.kind, publishedAt: r.publishedAt })),
       routes: routes.map(({ ref, kind }) => ({ ref, kind })),
       capabilities: ctx.capabilities.map((cap) => ({ id: cap.capability_id, name: cap.name, statement: cap.statement.slice(0, 200), limits: cap.limits.slice(0, 100) })),
-      existing: previous().slice(-15).map((x) => ({ id: x.id, project: x.data.proposal.project, topic: x.data.proposal.topic, need: x.data.proposal.headline })),
+      existing: previous().slice(-15).map((x) => ({ id: x.id, topic: x.data.proposal.topic })),
     };
     const ask = (correction?: string) => this.llm.object(ReviewBatch, ctx.review, JSON.stringify({ ...input, correction }), {
       tier: 'heavy', task: 'buyer_review', thinking: EFFORT_MID, maxOutputTokens: 10000,
