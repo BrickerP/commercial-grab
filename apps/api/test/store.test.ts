@@ -7,7 +7,8 @@ import { TopicsService } from '../src/topics/topics.service';
 import { TasksService } from '../src/tasks/tasks.service';
 import { TaskContext } from '../src/tasks/task-context';
 import { StrategyService } from '../src/strategy/strategy.service';
-import { label, mention, mentionRow } from '../src/mentions/types';
+import { AnalyticsService } from '../src/analytics/analytics.service';
+import { label, labelRow, mention, mentionRow } from '../src/mentions/types';
 import { fromHn, fromRedditComment, fromRedditPost, fromXPost, redditCommentsFrom, redditPostsFrom, xPostsFromAnyApi } from '../src/mentions/normalize';
 
 let mod: TestingModule;
@@ -129,6 +130,19 @@ test('usage 的模型费用按每次调用记的费用汇总：不收费的服�
   expect(Number(row.c)).toBeCloseTo(0.012, 6);
   expect(Number(row.n)).toBe(2);
   expect(Number(row.ti)).toBe(200000);
+});
+
+test('同秒写入的新标签在待处理列表、漏判重判和分析视图中一致', async () => {
+  const key = { platform: 'reddit', external_id: 'same-second' };
+  await store.upsertMentions([mention({ ...key, text: 'recheck' })]);
+  const judged_at = new Date();
+  for (const [model, version] of [['rule/model-missing', 'old'], ['checked', 'current']]) {
+    await db.insert('labels', [{ ...labelRow(label({ ...key, model, prompt_version: version })), judged_at }]);
+  }
+  expect((await store.unlabeled(200, 'current')).some((r) => r.external_id === key.external_id)).toBe(false);
+  expect((await store.missedRecent(1)).some((r) => r.external_id === key.external_id)).toBe(false);
+  const view = mod.get(AnalyticsService).labeledViewSql();
+  expect(await db.query(`SELECT model,prompt_version FROM ${view} WHERE external_id='same-second'`)).toEqual([{ model: 'checked', prompt_version: 'current' }]);
 });
 
 test('待处理超过 14 天的提案自动驳回，新提案与已裁决的不动', async () => {

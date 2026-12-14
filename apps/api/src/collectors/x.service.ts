@@ -32,13 +32,13 @@ export const newer = (a: string, b: string | undefined) => !b || (/^\d+$/.test(a
 
 /**
  * 源自己的查询整体裹一层括号：不裹的话追加的过滤器只绑最后一个 OR 分支（`a OR b -is:retweet` ≡ `a OR (b AND 非转推)`）。
- * 竞品与领域的搜索不要回复（大多是互动和客服答疑）；自家产品要全量。
+ * 产品情报过滤一般互动。线索源保留回复中的第一方问题和工具替换请求。
  */
 export function xQuery(s: Source, own: boolean): string {
   const base = s.params.query ? s.params.query.trim() : `from:${s.params.handle} -is:retweet`;
   let q = `(${base})`;
   if (!base.includes('-is:retweet')) q += ' -is:retweet';
-  if (!own && s.type === 'x_search' && !base.includes('-is:reply')) q += ' -is:reply';
+  if (!own && s.dataset !== 'leads' && s.type === 'x_search' && !base.includes('-is:reply')) q += ' -is:reply';
   return q;
 }
 
@@ -141,7 +141,7 @@ export class XService {
       const want = Number(quota[s.id] || s.cap || X_PAGE);
       const back = backfillDays ? new Date(now.getTime() - backfillDays * 86400_000) : undefined;
       const pages = back ? BACKFILL_PAGES : isOwn ? OWN_MAX_PAGES : Math.min(MAX_PAGES, Math.max(1, Math.ceil(want / X_PAGE)));
-      const firstHours = s.type === 'x_search' ? FIRST_RUN_HOURS : 24 * (isBloggerSource(s) ? BLOGGER_FIRST_DAYS : ACCOUNT_FIRST_DAYS);
+      const firstHours = s.type === 'x_search' ? (s.dataset === 'leads' ? 7 * 24 : FIRST_RUN_HOURS) : 24 * (isBloggerSource(s) ? BLOGGER_FIRST_DAYS : ACCOUNT_FIRST_DAYS);
       const since = back ?? (cursor.newest_id ? undefined : new Date(now.getTime() - firstHours * 3600_000));
       const query = back && s.type === 'x_search' ? `${xQuery(s, isOwn)} since:${back.toISOString().slice(0, 10)}` : xQuery(s, isOwn);
       try {
@@ -149,7 +149,7 @@ export class XService {
         const handle = String(s.params.handle ?? '').replace(/^@/, '');
         let keep = got.posts;
         if (s.type === 'x_account') { const mine = await this.ownConversationIds(handle, keep); keep = keep.filter((p) => keepAccountPost(p, mine)); }
-        else keep = keep.filter((p) => !p.isRetweet && (isOwn || !p.isReply));
+        else keep = keep.filter((p) => !p.isRetweet && (isOwn || s.dataset === 'leads' || !p.isReply));
         const kind = s.type === 'x_account' && !isBloggerSource(s) ? 'official' : 'mention';
         const ms: Mention[] = keep.map((p) => ({ ...fromXPost(p, s.product, s.type === 'x_account' ? `@${handle}` : s.params.query, kind, run), source_id: s.id }));
         const [, nw] = await this.store.upsertMentions(ms);

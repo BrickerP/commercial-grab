@@ -13,6 +13,7 @@ import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { SourceStateService } from '../sources/source-state.service';
 import { LeadStore } from '../leads/lead.store';
+import { OutreachStore } from '../leads/outreach.store';
 import { checkLessonFloor } from '../lessons/lessons.rules';
 import { AnnotationReplayService, REVIEW_MIN_FIELD_SAMPLES, buildAnnotationDigest, type AnnotationDigest } from './annotation-replay.service';
 
@@ -34,11 +35,12 @@ export const PROPOSAL_EXPIRE_DAYS = 14;
 
 @Injectable()
 export class ReviewService {
-  constructor(private readonly analytics: AnalyticsService, private readonly strategy: StrategyService, private readonly llm: LlmService, private readonly store: StoreService, private readonly feedback: FeedbackService, private readonly sourceState: SourceStateService, @Optional() private readonly leadStore?: LeadStore, @Optional() private readonly replaySvc?: AnnotationReplayService) {}
+  constructor(private readonly analytics: AnalyticsService, private readonly strategy: StrategyService, private readonly llm: LlmService, private readonly store: StoreService, private readonly feedback: FeedbackService, private readonly sourceState: SourceStateService, private readonly outreach: OutreachStore, @Optional() private readonly leadStore?: LeadStore, @Optional() private readonly replaySvc?: AnnotationReplayService) {}
 
   async input(days = 7): Promise<Record<string, unknown>> {
     const s = await this.strategy.get();
-    // 复盘只管产品情报：它的统计、判据与提示词都是按产品情报的「有用」写的；其他数据集有自己的复盘
+    // 产品相关率和真实跟进结果分别统计。对尚未获得回复的渠道保留样本量。
+    const outreach = await this.outreach.performance();
     const own = s.sources.filter((x) => x.dataset === 'product_intel');
     const stats = await this.analytics.sourceStats(days);
     const known = new Set<string>();
@@ -70,7 +72,7 @@ export class ReviewService {
       ? buildAnnotationDigest(await this.leadStore.recentAnnotations(Math.max(days, 30), 5000))
       : null;
     const activeLessons = (await this.strategy.lessons()).filter((l) => l.status === 'active');
-    return { window_days: days, budget_used_pct: monthlyCap > 0 ? Math.round((100 * spend) / monthlyCap) : null, products: s.products.map((p) => ({ name: p.name, label: p.label, aliases: p.aliases, enabled: p.enabled, is_own: p.is_own, tier: p.tier, track: p.track, tracks: p.tracks })), budget: s.budget, month_spend_usd: spend,
+    return { window_days: days, outreach, budget_used_pct: monthlyCap > 0 ? Math.round((100 * spend) / monthlyCap) : null, products: s.products.map((p) => ({ name: p.name, label: p.label, aliases: p.aliases, enabled: p.enabled, is_own: p.is_own, tier: p.tier, track: p.track, tracks: p.tracks })), budget: s.budget, month_spend_usd: spend,
       sources, clause_stats: clauses, pipeline_errors: (await this.analytics.pipelineErrors(days)).filter((e) => e.failing_now), emerging_products: emerging.products, emerging_communities: emerging.communities, recent_proposals: proposals, invalid_last_round: (lastRun?.rejected ?? []).slice(0, 5), visitor_feedback: visitor,
       annotation_digest: annotationDigest, active_lessons: activeLessons.map((l) => ({ lesson_id: l.lesson_id, prompt: l.prompt, scope: l.scope, body: l.body, used_count: l.used_count, annotator_count: l.annotator_count })) };
   }

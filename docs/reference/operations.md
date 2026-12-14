@@ -10,6 +10,15 @@ status: active
 
 线上是 EKS `eks-sandbox-md-001` 命名空间 `metabase` 的 Deployment `medo-radar`。下面要先批准的操作见根 `CLAUDE.md`「硬边界」。凭据一律用脚本读进内存，不打印。
 
+## Wizstar 本机联系人工作台
+
+本节适用于 GitHub `BrickerP/commercial-grab` 的 Wizstar 实例。运行包由 GitHub Actions 生成，使用本机 ClickHouse。下方 EKS 运维命令属于 MeDo，勿用于 Wizstar。
+
+- 管理员在「内部工作台 → 任务与费用」运行 `outreach`。指定范围用 `POST /api/admin/tasks/run` 提交 `{"kind":"outreach","params":{"days":30,"limit":100}}`。`days` 最大 30 天，`limit` 单次最多 500 个预筛候选。该任务只调查已入库的原文，不会发送消息。需要单条重判时在 `params` 中传入 `origin`（`platform:external_id`），只对命中的原文重新付费核验，仍执行联系许可和时效校验。
+- 在任务明细核对 `inspected`、`screened`、`researched`、`qualified`、`errors`、`remaining`。最后一项指仍待处理的预筛候选。每轮等任务结束再续跑，失败的原文留给下轮，成功项目按原文和证据指纹去重。`qualified` 是该批核验通过次数，首页还会合并重复、执行屏蔽和时效规则。
+- 登录后从 `GET /api/outreach` 取项目 ID。`GET /api/outreach/:id/proof` 返回原话和出处。管理员核查用 `GET /api/outreach/:id/trace` 对照 `runId`、`scanSeq`、`reviewSeq` 与 `llm_calls` 的 `run_id`、`seq`。只在内部查看记录，避免在日志或外部渠道输出原文、账号或凭据。
+- 发布后核对登录首页、手机窄屏、复制原文、过期拦截和跟进回读。人工操作测试只使用隔离项目，线上检查保持只读。
+
 ## 发版
 
 master 合入后 iPipe 流水线 `aws-ecr`（空间 `baidu/miaoda/medo-radar`）自动跑四步：

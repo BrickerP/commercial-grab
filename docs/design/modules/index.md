@@ -12,14 +12,14 @@ status: active
 | --- | --- | --- |
 | `apps/api` | NestJS 后端：采集、打标、归并、简报、复盘、调度、网页 API、对外 API、命令行 | `docs/design/modules/apps-api.md` |
 | `apps/web` | 网页（React 19 + Vite + Tailwind v4） | 下面一段 |
-| `packages/shared` | 前后端共用的枚举、类型、zod schema 与纯规则函数 | 下面一段 |
+| `packages/shared` | 前后端共用的枚举、类型、zod schema 与纯规则函数，联系人和跟进契约在 `packages/shared/src/outreach.ts` | 下面一段 |
 | `tools/radar-dist` | 开发机上的日报与周报分发脚本 | `tools/README.md` |
 | `deploy` | Kubernetes 清单、Secret 模板、部署脚本 | `docs/reference/operations.md`「发版」 |
 | `scripts` | 本地 ClickHouse 起停（`scripts/ch-local.sh`）与文档检查（`scripts/check-docs.mjs`） | 下面一段 |
 
 ## apps/web
 
-- 入口 `apps/web/src/main.tsx` 定义路由（首页 `/` 是每日简报 `apps/web/src/pages/DailyBrief.tsx`，其余为产品情报、线索与建联、共享证据库、配置与维护），`apps/web/src/App.tsx` 是外框（侧栏五页 `NAV`、手机底栏、主题、账号菜单）。每个页面一个文件，在 `apps/web/src/pages/`；页面与它回答的问题见 `docs/design/features/web-console.md`「页面」。
+- 路由在 `apps/web/src/main.tsx`，首页 `/` 是 `apps/web/src/pages/ContactDesk.tsx`。`apps/web/src/App.tsx` 的首页只放品牌和账号操作，内部导航含简报、产品情报、档案核查、共享证据库、配置与维护。交互和权限见 `docs/design/features/web-console.md`。
 - 开放新数据集时网页相关要动四处：`NAV` 里的入口、后端 `apps/api/src/analytics/dataset-overview.service.ts` 的构建函数，以及 `apps/api/src/http/public.controller.ts` 里 `/api/mentions` 的数据集校验（现在只认产品情报）。其中构建函数按 `OpenDatasetId` 做键，漏了编译不过。
 - 后端调用集中在 `apps/web/src/lib/api.ts`（类型来自 `packages/shared`），登录状态在 `apps/web/src/lib/auth.ts`，周报导出在 `apps/web/src/lib/weekly-export.ts`。
 - 开发服务器与代理配置在 `apps/web/vite.config.ts`；构建产物由 API 进程托管。

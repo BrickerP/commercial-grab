@@ -4,5 +4,10 @@ import { LeadStore } from './lead.store';
 import { LeadsController } from './leads.controller';
 import { LeadsService } from './leads.service';
 
-export const LEADS_PROVIDERS = [LeadStore, LeadEnrichService, LeadJudgeService, LeadsService];
-export const LEADS_CONTROLLERS = [LeadsController];
+import { OutreachController } from './outreach.controller';
+import { BuyerResearch } from './outreach.research';
+import { OutreachService } from './outreach.service';
+import { OutreachStore } from './outreach.store';
+
+export const LEADS_PROVIDERS = [BuyerResearch, OutreachStore, OutreachService, LeadStore, LeadEnrichService, LeadJudgeService, LeadsService];
+export const LEADS_CONTROLLERS = [LeadsController, OutreachController];

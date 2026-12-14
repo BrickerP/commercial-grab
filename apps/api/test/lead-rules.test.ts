@@ -12,7 +12,9 @@ const ev = (signal: string, kind = '帖子', irrelevant = false) => ({ signal, k
 describe('评分底线', () => {
   const high = { user_type: 'b2b', fit: '高', intent: '高', reachability: '高', locked_fields: [] as string[] } as const;
   it('意向判高必须有意向证据，否则降为中、进待培育池', () => {
-    expect(applyFloor(high, [ev('招聘')])).toMatchObject({ intent: '高', queue: 'priority' });
+    expect(applyFloor(high, [ev('招聘')])).toMatchObject({ intent: '中', queue: 'nurture' });
+    expect(applyFloor(high, [ev('采购意向', '招聘')]).queue).toBe('nurture');
+    expect(applyFloor(high, [ev('招聘'), ev('需求')]).queue).toBe('priority');
     expect(applyFloor(high, [ev('画像匹配')])).toMatchObject({ intent: '中', queue: 'nurture' });
     expect(applyFloor(high, [])).toMatchObject({ intent: '中', queue: 'nurture' });
   });

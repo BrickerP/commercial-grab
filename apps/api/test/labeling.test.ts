@@ -107,7 +107,7 @@ test('出厂竞品名单：Wizstar 是唯一的自家产品，固定竞品 15 �
 
 test('出厂信息源（Wizstar）：id 唯一且合规、过校验，页面与订阅源都是公网 https 地址，同一个地址 / 账号 / 端点入参不重复登记', () => {
   expect(DEFAULT_SOURCES.length).toBeGreaterThanOrEqual(WIZSTAR_SOURCES.length);
-  expect(SEED_BATCHES.map((b) => b.id)).toEqual(['2026-12-wizstar', '2026-12-wizstar-b2b-demand']);
+  expect(SEED_BATCHES.map((b) => b.id)).toEqual(['2026-12-wizstar', '2026-12-wizstar-b2b-demand', '2026-12-wizstar-buyers']);
   expect(new Set(WIZSTAR_SOURCES.map((s) => s.id)).size).toBe(WIZSTAR_SOURCES.length);
   expect(new Set(WIZSTAR_SOURCES.map(sourceKey)).size).toBe(WIZSTAR_SOURCES.length);
   for (const s of WIZSTAR_SOURCES) {
@@ -132,7 +132,8 @@ test('非直播 B 端招聘与采购源按本地市场成对上线，已有策�
       const pair = sources.filter((s) => s.language === language);
       expect(pair.map((s) => s.params.kind)).toEqual(['招聘', '采购']);
       expect(JSON.parse(pair[0].params.input)).toMatchObject({ country, q: expect.any(String) });
-      expect(JSON.parse(pair[1].params.input)).toMatchObject({ gl: country.toLowerCase(), hl: language, q: expect.any(String) });
+      expect(pair[1].params).toMatchObject({ provider: 'anyapi', endpoint: '/google.search' });
+      expect(JSON.parse(pair[1].params.input)).toMatchObject({ gl: country.toLowerCase(), hl: language.slice(0, 2), query: expect.any(String), timeframe: '7d' });
     }
   }
 });
@@ -157,11 +158,11 @@ test('出厂信源覆盖 PRD「信源」两张表：线索与产品情报分开�
   expect(of((s) => s.params.role === 'wizstar_official').every((s) => s.type === 'changelog' && s.product === 'wizstar' && s.params.url.startsWith('https://www.wizstar.com/'))).toBe(true);
   expect(of((s) => s.params.role === 'wizstar_official').some((s) => s.params.url.endsWith('/sitemap.xml'))).toBe(true);
   // 目标用户与线索
-  for (const [p, e] of [['scrapecreators', '/linkedin/search-posts'], ['anyapi', '/facebook.group_posts'], ['litescrape', '/facebook/search-pages'], ['litescrape', '/linkedin/jobs'], ['litescrape', '/indeed/search'],
-    ['serpapi', '/google/jobs'], ['litescrape', '/google/search'], ['clutch', '/search_companies']])
+  for (const [p, e] of [['scrapecreators', '/linkedin/search-posts'], ['anyapi', '/facebook.group_posts'], ['litescrape', '/facebook/search-pages'], ['crawl4ai', '/linkedin/jobs'], ['litescrape', '/indeed/search'],
+    ['serpapi', '/google/jobs'], ['anyapi', '/google.search'], ['clutch', '/search_companies']])
     expect([p, e, ep(p, e).length > 0 && ep(p, e).every((s) => s.dataset === 'leads')]).toEqual([p, e, true]);
   expect(new Set(ep('scrapecreators', '/linkedin/search-posts').map((s) => s.language)).size).toBeGreaterThanOrEqual(5);
-  expect(ep('litescrape', '/google/search').some((s) => s.params.input.includes('site:kaskus.co.id')) && ep('litescrape', '/google/search').some((s) => s.params.input.includes('site:pantip.com'))).toBe(true);
+  expect(ep('anyapi', '/google.search').some((s) => s.params.input.includes('site:kaskus.co.id')) && ep('anyapi', '/google.search').some((s) => s.params.input.includes('site:pantip.com'))).toBe(true);
   expect(of((s) => s.dataset === 'leads' && s.type === 'reddit_subreddit').map((s) => s.params.subreddit)).toEqual(expect.arrayContaining(['TikTokshop', 'Shopee']));
   expect(of((s) => s.dataset === 'leads' && s.type === 'changelog').some((s) => s.params.url.includes('partner.tiktokshop.com'))).toBe(true);
   // 返回个人联系方式的端点、按线索查的端点不配固定源
@@ -220,6 +221,7 @@ test('xQuery adds retweet / reply filters', () => {
   const s = { id: 's', type: 'x_search', name: '', enabled: true, dataset: 'product_intel', params: { query: '(bolt.new OR @boltdotnew)' }, product: 'bolt', cap: 60, schedule: 'daily', note: '', added_by: '', added_at: '' } as const;
   expect(xQuery(s, false)).toBe('((bolt.new OR @boltdotnew)) -is:retweet -is:reply');
   expect(xQuery(s, true)).toBe('((bolt.new OR @boltdotnew)) -is:retweet');
+  expect(xQuery({ ...s, dataset: 'leads' }, false)).toBe('((bolt.new OR @boltdotnew)) -is:retweet');
   // 源查询整体裹括号：不裹的话追加的过滤器只绑最后一个 OR 分支
   expect(xQuery({ ...s, params: { query: 'a OR b' } }, false)).toBe('(a OR b) -is:retweet -is:reply');
   // 官号不过滤 reply：官方公告常是线程，第二条起都算 reply，取回来之后再按 keepAccountPost 筛

@@ -63,7 +63,11 @@ beforeAll(async () => {
   const login = await request(srv()).post('/api/admin/login').send({ user: 'admin@example.com', password: 'pw' });
   cookie = login.headers['set-cookie'][0].split(';')[0];
 });
-afterAll(async () => { await app.get(ClickHouseService).command(`DROP DATABASE IF EXISTS ${DB}`); await app.close(); });
+afterAll(async () => {
+  await app.get(RequestLogService).flush();
+  await app.get(ClickHouseService).command(`DROP DATABASE IF EXISTS ${DB}`);
+  await app.close();
+});
 
 test('key format and hashing', () => {
   const k = newSecret();

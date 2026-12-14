@@ -4,6 +4,7 @@ import { KeyRound, LogOut, User } from 'kubai-icons-react/line';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import { ME_KEY, useAuth } from '../lib/auth';
+import { Link, useLocation } from 'react-router-dom';
 import { Modal } from './ui';
 
 function PasswordDialog({ onClose }: { onClose: () => void }) {
@@ -33,6 +34,7 @@ function PasswordDialog({ onClose }: { onClose: () => void }) {
 /** 成员入口：显示邮箱与角色，菜单里改密码、退出。compact 用在手机顶栏（只有图标，菜单向下展开）。 */
 export function AccountMenu({ compact = false }: { compact?: boolean }) {
   const { user, role } = useAuth();
+  const { pathname } = useLocation();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [pwd, setPwd] = useState(false);
@@ -63,6 +65,9 @@ export function AccountMenu({ compact = false }: { compact?: boolean }) {
             <div className="text-xs text-fg-tertiary">{roleName}</div>
           </div>
           <div className="my-1 h-px bg-border-l1" />
+          {role !== 'sales' && pathname === '/' && (
+            <Link role="menuitem" to={role === 'admin' ? '/config' : '/intel'} className={item} onClick={() => setOpen(false)}>内部工作台</Link>
+          )}
           <button role="menuitem" type="button" className={item} onClick={() => { setOpen(false); setPwd(true); }}><KeyRound size={16} />改密码</button>
           <button role="menuitem" type="button" className={item} onClick={logout}><LogOut size={16} />退出登录</button>
         </div>

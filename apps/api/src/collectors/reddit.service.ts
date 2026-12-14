@@ -5,7 +5,7 @@ import { Injectable } from '@nestjs/common';
 import { DATASET_DAILY_BUDGET_KEY, DATASET_MONTHLY_BUDGET_KEY, type Source } from '@medo-radar/shared';
 import { esc, newRunId } from '../common/util';
 import { AnalyticsService } from '../analytics/analytics.service';
-import { fromRedditComment, fromRedditPost, redditCommentsFrom, redditPostsFrom } from '../mentions/normalize';
+import { REDDIT_CLOSED, fromRedditComment, fromRedditPost, redditCommentsFrom, redditPostsFrom } from '../mentions/normalize';
 import { StoreService } from '../mentions/store.service';
 import type { Mention } from '../mentions/types';
 import { isUnlimited } from '../sources/source-rules';
@@ -77,6 +77,12 @@ export class RedditService {
       try {
         const r = await runChain(api, postSteps(s, searchTimeframe(backfillDays)));
         const posts = redditPostsFrom(r.step.provider === 'anyapi' ? unwrap(r.run.output) : ((r.run.output ?? {}) as Record<string, any>));
+        // 原文按 ID 只入库一次。重见原帖时也要保留后来锁帖、归档和删除的信息。
+        const closed = posts.filter((p) => p.locked || p.archived || p.removed);
+        if (closed.length) await this.store.db.insert('state', closed.map((p) => ({
+          scope: REDDIT_CLOSED, key: p.id, value: JSON.stringify({ run, source: s.id, locked: p.locked, archived: p.archived, removed: p.removed }),
+          updated_at: now,
+        })));
         const cutoff = now.getTime() - (backfillDays ?? POST_MAX_AGE_DAYS) * 86400_000;
         const recent = posts.filter((p) => !p.createdAt || p.createdAt.getTime() >= cutoff).map((p) => fromRedditPost(p, s.product, keyword, run, s.id));
         const have = await this.store.existingKeys('reddit', recent.map((m) => m.external_id));

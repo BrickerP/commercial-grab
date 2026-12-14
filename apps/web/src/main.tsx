@@ -8,7 +8,7 @@ import '@fontsource-variable/inter';
 import './index.css';
 import { ApiError } from './lib/api';
 import { ME_KEY } from './lib/auth';
-import { DailyBrief } from './pages/DailyBrief';
+import { ContactDesk } from './pages/ContactDesk';
 
 // 发版后旧标签页加载不到上一版的分块：自动刷新一次拿新版本（用 sessionStorage 防止死循环）
 window.addEventListener('vite:preloadError', (e) => {
@@ -36,16 +36,17 @@ const qc: QueryClient = new QueryClient({
 });
 const router = createBrowserRouter([
   { path: '/', element: <App />, errorElement: <RouteError />, children: [
-    { index: true, element: <DailyBrief /> },
+    { index: true, element: <ContactDesk /> },
     { path: 'intel', lazy: () => import('./pages/Intel').then((m) => ({ Component: m.Intel })) },
     { path: 'intel/:tab', lazy: () => import('./pages/Intel').then((m) => ({ Component: m.Intel })) },
-    { path: 'leads', lazy: () => import('./pages/Leads').then((m) => ({ Component: m.Leads })) },
+    { path: 'leads', element: <Navigate to="/" replace /> },
+    { path: 'profiles', lazy: () => import('./pages/Leads').then((m) => ({ Component: m.Leads })) },
     { path: 'evidence', lazy: () => import('./pages/Evidence').then((m) => ({ Component: m.Evidence })) },
     { path: 'config', lazy: () => import('./pages/Config').then((m) => ({ Component: m.Config })) },
     { path: 'config/:tab', lazy: () => import('./pages/Config').then((m) => ({ Component: m.Config })) },
     { path: 'config/:tab/:sub', lazy: () => import('./pages/Config').then((m) => ({ Component: m.Config })) },
     // 旧入口：保留成子页或跳到新页面，不出现在侧栏
-    { path: 'brief', element: <Navigate to="/" replace /> },
+    { path: 'brief', lazy: () => import('./pages/DailyBrief').then((m) => ({ Component: m.DailyBrief })) },
     { path: 'weekly', lazy: () => import('./pages/Weekly').then((m) => ({ Component: m.Weekly })) },
     { path: 'weekly/:docId', lazy: () => import('./pages/Weekly').then((m) => ({ Component: m.Weekly })) },
     { path: 'topics', lazy: () => import('./pages/Topics').then((m) => ({ Component: () => <m.Topics /> })) },
