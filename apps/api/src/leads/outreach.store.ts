@@ -9,6 +9,7 @@ import { isSuppressed, normName, suppressSetOf, urlHash } from './lead-rules';
 import { unavailableSql, type Approved, type Material, type Scan } from './outreach.rules';
 
 export type ActionStep = {
+  site?: { domain: string; target: string; reused: boolean; content?: string; fetchedAt?: string; verified?: boolean; routes?: string[] };
   action: string; question: string; result: string; refs: string[]; request?: string; model: string; seq?: number;
 };
 export type Investigation = {

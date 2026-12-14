@@ -34,7 +34,10 @@ type Dossier = InvestigationSources & {
   support?: { ref: string; url: string; quote: string; at: string; origin: string };
   outcome: 'decide' | 'wait' | 'stop'; reason: string; retryAt: string; temporary: boolean;
 };
-export type CaseContext = { runId: string; version: number; action: string; policy: DiscoveryPolicy; capabilities: Capability[] };
+export type CaseContext = {
+  runId: string; version: number; action: string; policy: DiscoveryPolicy; capabilities: Capability[];
+  pageReads: Map<string, ReturnType<BuyerResearch['inspect']>>;
+};
 const retry = (days = 3) => new Date(Date.now() + days * 86400000).toISOString();
 export function businessName(primary: Material, scan: Scan) {
   const org = publicSnippet(scan.organization, 120);
@@ -103,11 +106,23 @@ export class BuyerInquiry {
         d.outcome = 'stop'; d.reason = '主体已限制联系'; return d.reason;
       }
       step.request = t.request || 'site:' + urlHash(t.url);
-      const page = await this.research.inspect(t.url, d.company, d.domain, now);
+      const key = [normName(d.company), d.domain, normalizeUrl(t.url)].join('|');
+      const earlier = ctx.pageReads.get(key);
+      step.site = { domain: normDomain(t.url), target: urlHash(t.url), reused: Boolean(earlier) };
+      const response = earlier ?? this.research.inspect(t.url, d.company, d.domain, new Date());
+      if (!earlier) ctx.pageReads.set(key, response);
+      const page = await response.catch((error) => {
+        ctx.pageReads.delete(key);
+        throw error;
+      });
+      step.site.content = page.material.independentKey;
+      step.site.fetchedAt = page.material.fetchedAt;
+      step.site.verified = page.verified;
+      step.site.routes = page.routes.map((r) => r.kind);
       if (page.noPitch && page.verified) {
         d.routes.length = 0; d.outcome = 'stop'; d.reason = '页面明确拒绝推介'; return d.reason;
       }
-      const m = page.material;
+      const m = { ...page.material };
       m.run = t.request || ctx.runId; m.sourceId = c.primary.sourceId;
       if (normalizeUrl(m.url) === normalizeUrl(c.primary.url)) {
         d.materials[0] = { ...m, ref: 'm1', origin: c.primary.origin, sourceId: c.primary.sourceId,

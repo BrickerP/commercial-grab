@@ -84,6 +84,21 @@ export function interleaveOrigins<T extends { followup: boolean; group?: string 
   return result;
 }
 
+/** 保留最多三批在途。先完成的读取任务可以继续，不等待其他主体缓慢的最终复核。 */
+export async function readBatches<T>(rows: T[], run: (batch: T[]) => Promise<void>, stopped: () => boolean) {
+  let next = 0;
+  const take = async () => {
+    while (next < rows.length && !stopped()) {
+      const start = next;
+      next += BATCH;
+      await run(rows.slice(start, next));
+    }
+  };
+  const jobs = await Promise.allSettled([take(),take(),take()]);
+  for (const task of jobs) if (task.status === 'rejected') throw task.reason;
+  return rows.slice(next);
+}
+
 @Injectable()
 export class OutreachService {
   private readonly log = new Logger('outreach');
@@ -361,7 +376,7 @@ export class OutreachService {
       this.strategy.pinned(), this.store.all(), this.leads.capabilities(), this.leads.policies(),
     ]);
     const prompt = (k: string) => pinned.strategy.prompts?.[k]?.trim() || this.strategy.promptDefault(k);
-    const ctx: Context = { day: bjDate(new Date()), scan: prompt('buyer_scan'), review: prompt('buyer_review'), action: prompt('buyer_action'),
+    const ctx: Context = { pageReads: new Map(), day: bjDate(new Date()), scan: prompt('buyer_scan'), review: prompt('buyer_review'), action: prompt('buyer_action'),
       policy: pinned.strategy.discovery!, version: pinned.version, investigations: 0, runId, existing, policies, profiles: new Map(), evidence: new Map(), materials: new Map(),
       capabilities: caps.filter((c) => c.status === '官方确认' && !c.conflict) };
     if (!ctx.capabilities.length) throw new Error('没有可用的官方能力基线');
@@ -460,11 +475,8 @@ export class OutreachService {
         }
       }
     };
-    // 只让少量批次在途。实际模型并发仍由全局快档和重活档限流器控制。
-    for (let start = 0; start < selected.length && failures.length < 3; start += 3 * BATCH) {
-      const group = [0, 1, 2].map((i) => selected.slice(start + i * BATCH, start + (i + 1) * BATCH));
-      await Promise.all(group.filter((b) => b.length).map(processBatch));
-    }
+    const unstarted = await readBatches(selected, processBatch, () => failures.length >= 3);
+    unfinished.push(...unstarted.map((c) => c.primary.origin));
     stats.remaining -= stats.screened;
     if (unfinished.length) await this.journal.setState('discovery_incomplete', runId, { ids: unfinished, step: 'outreach' });
     if (stats.errors && !stats.screened) throw new Error(`本次需求核验未完成（${stats.errors} 条），保留原有游标${failures.length ? '：' + failures[0] : ''}`);

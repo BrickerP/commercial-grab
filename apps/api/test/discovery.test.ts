@@ -435,7 +435,7 @@ test('对已知评论核对正文摘要和父帖状态，撤下锁帖，缺楼�
   const { sha1 } = await import('../src/common/util');
   const primary = { origin: 'reddit_comment:abcd', url: 'https://www.reddit.com/r/work/comments/abc0/brief/abcd/',
     platform: 'reddit_comment', author: 'fixture', title: '', text: 'Our versions' } as Material;
-  const ctx = { version: 1, action: '', runId: 'task', capabilities: [], day: '2026-12-14',
+  const ctx = { version: 1, action: '', runId: 'task', capabilities: [], pageReads: new Map(), day: '2026-12-14',
     policy: DiscoveryPolicy.parse({ channels: ['thread'] }) };
   let locked = false;
   const threads = { page: async () => ({ run: 'comments-receipt', comments: {
@@ -508,4 +508,26 @@ test('同一主体的重复原文不占满调查队列，其他客户先各得�
   const result = interleaveOrigins(rows);
   expect(result.map((x) => x.group)).toEqual(['a','b','c','a','c','a','a']);
   expect(new Set(result.map((x) => x.i)).size).toBe(rows.length);
+});
+
+test('慢调查不会阻断其他批次，失败退避仍保留尚未启动的键', async () => {
+  const { readBatches } = await import('../src/leads/outreach.service');
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const started: number[] = [];
+  let inflight = 0, peak = 0, stop = false;
+  const ids = Array.from({ length: 65 },(_,i) => i);
+  const ready = readBatches(ids,async (batch) => {
+    inflight++; peak = Math.max(inflight,peak);
+    started.push(batch[0]);
+    if (batch[0] === 0) await gate;
+    if (batch[0] === 30) stop = true;
+    inflight--;
+  },() => stop);
+  await Promise.resolve();
+  expect(started).toContain(30);
+  release();
+  expect(await ready).toEqual(ids.slice(40));
+  expect(started).toEqual([0,10,20,30]);
+  expect(peak).toBeLessThanOrEqual(3);
 });
