@@ -343,7 +343,7 @@ export class PipelineService {
     }
   }
   /** 模型单价与全局按档并发上限跟预算页走，每轮开始同步一次。 */
-  private async syncLlmPrice(): Promise<void> {
+  async syncLlmPrice(): Promise<void> {
     const b = await this.strategy.budget();
     if (typeof this.llm.syncBudget === 'function') this.llm.syncBudget(b);
     else this.llm.prices = pricesFromBudget(b);

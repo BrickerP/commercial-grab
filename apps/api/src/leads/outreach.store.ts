@@ -254,6 +254,11 @@ export class OutreachStore {
     return active;
   }
 
+  /** 验收按当前可联系集合封存，排序或界面翻页不影响结果。 */
+  async eligible(): Promise<StoredOpportunity[]> {
+    return (await this.visible()).filter((r) => !unavailable(r));
+  }
+
   async inbox(member: MemberCtx): Promise<ContactInbox> {
     const frozen = await this.visible();
     const items = displayOrder(frozen);

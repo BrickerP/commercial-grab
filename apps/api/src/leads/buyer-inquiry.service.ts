@@ -13,7 +13,7 @@ import { blankLead } from './lead-judge.service';
 import { isSuppressed, normDomain, normName, normalizeUrl, suppressSetOf, urlHash } from './lead-rules';
 import { LeadStore } from './lead.store';
 import { BuyerResearch, type InvestigationSources } from './outreach.research';
-import { articleText, jobOnly, publicUrl, subjectKey, type ContactCandidate, type Material, type Scan } from './outreach.rules';
+import { articleText, includesQuote, jobOnly, sameOrigin, publicUrl, subjectKey, type ContactCandidate, type Material, type Scan } from './outreach.rules';
 import type { ActionStep } from './outreach.store';
 
 const Action = z.object({
@@ -22,12 +22,14 @@ const Action = z.object({
   question: z.string().max(240).default(''), reason: z.string().min(1).max(260),
   hypothesis: z.string().max(260).default(''), against: z.string().max(260).default(''),
   retryDays: z.number().int().min(1).max(30).default(3),
+  supportingRef: z.string().max(12).default(''), supportingQuote: z.string().max(500).default(''),
 }).strict();
 type Directive = z.infer<typeof Action>;
 type Target = { ref: string; url: string; label: string; request: string };
 type RecordStep = ActionStep & { hypothesis: string; against: string; reason: string; task: string };
 type Dossier = InvestigationSources & {
   actions: RecordStep[]; pages: Target[]; domain: string; company: string;
+  support?: { ref: string; url: string; quote: string; at: string; origin: string };
   outcome: 'decide' | 'wait' | 'stop'; reason: string; retryAt: string; temporary: boolean;
 };
 export type CaseContext = { runId: string; version: number; action: string; policy: DiscoveryPolicy; capabilities: Capability[] };
@@ -185,6 +187,14 @@ export class BuyerInquiry {
       if (!plan.available || seen.has(signature) || i === policy.maxActions && !['decide','wait','stop'].includes(a.action)) {
         d.reason = '动作不可执行、重复或超出本次深度'; step.result = d.reason;
       } else if (a.action === 'decide' || a.action === 'wait' || a.action === 'stop') {
+        const support = d.materials.find((v) => v.ref === a.supportingRef);
+        const primary = d.materials[0];
+        if (a.action !== 'stop' && primary.publishedAt && primary.kind !== '搜索摘要' && d.domain &&
+          support?.platform === 'company' && d.domain === normDomain(support.url) && !sameOrigin(primary, support) &&
+          !jobOnly(support) && !['商务联系页','目录','资料'].includes(support.kind) &&
+          includesQuote(support, a.supportingQuote) && !includesQuote(primary, a.supportingQuote) && includesQuote(primary, scan.request)) {
+          d.support = { ref: support.ref, quote: a.supportingQuote, url: support.url, at: support.fetchedAt, origin: support.origin };
+        }
         d.outcome = a.action; d.reason = a.reason; d.retryAt = a.action === 'wait' ? retry(a.retryDays) : '';
         step.result = a.reason;
       } else {

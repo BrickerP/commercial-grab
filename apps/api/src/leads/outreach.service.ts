@@ -37,7 +37,7 @@ type Context = CaseContext & {
   profiles: Map<string, Lead>; policies: PlatformPolicy[]; evidence: Map<string, LeadEvidence[]>;
   materials: Map<string, Material[]>; existing: StoredOpportunity[]; capabilities: Capability[];
 };
-type ScanResult = { id: string; outcome: string; accepted: Set<string>; checked: boolean; retryAt: string; disposition: string; subject: string; confirmed: boolean };
+type ScanResult = { cross: boolean; corroborated: boolean; entity: string; id: string; outcome: string; accepted: Set<string>; checked: boolean; retryAt: string; disposition: string; subject: string; confirmed: boolean };
 const append = <T>(map: Map<string, T[]>, key: string, value: T) => {
   const items = map.get(key) ?? [];
   items.push(value);
@@ -173,13 +173,16 @@ export class OutreachService {
   private async review(c: Candidate, scan: Scan, scanModel: string, scanSeq: number | undefined, ctx: Context, scanRunId: string): Promise<ScanResult> {
     const m = c.primary;
     const acceptedIds = new Set<string>();
-    let disposition = 'stop', retryAt = '', confirmed = false;
+    let disposition = 'stop', retryAt = '', confirmed = false, corroborated = false;
+    const name = normName(businessName(m, scan));
+    const cross = Boolean(name || c.lead?.kind === 'company' || ['service','watch','partner'].includes(scan.kind));
     const result = (outcome: string, checked = false): ScanResult => ({ id: m.origin, outcome, checked, accepted: acceptedIds,
       disposition: acceptedIds.size ? 'qualified' : disposition, retryAt: acceptedIds.size ? '' : retryAt,
-      subject: c.subject, confirmed: confirmed || acceptedIds.size > 0 });
+      subject: c.subject, confirmed: confirmed || acceptedIds.size > 0, cross, corroborated,
+      entity: c.lead?.domain ? 'web:' + c.lead.domain : name ? 'org:' + sha1(name) : c.subject });
     if (scan.kind === 'exclude') return result(scan.kind);
     if (c.lead?.suppressed || c.lead?.status === '无效') return result('不允许联系');
-    const org = normName(businessName(m, scan));
+    const org = name;
     if (!c.lead && org.length >= 3) {
       c.lead = ctx.profiles.get(org);
       c.subject = subjectKey(m, c.lead);
@@ -204,6 +207,12 @@ export class OutreachService {
     }
     disposition = investigated.outcome === 'stop' ? 'stop' : 'wait';
     retryAt = disposition === 'stop' ? '' : investigated.retryAt || new Date(Date.now() + 3 * 86400000).toISOString();
+    if (investigated.support && !c.lead?.suppressed && investigated.outcome !== 'stop') {
+      corroborated = true;
+      await this.journal.setState('discovery_corroboration', c.attempt, {
+        origin: m.origin, entity: investigated.domain, anchor: scan.request, support: investigated.support, task: ctx.runId,
+      });
+    }
     if (materials[0].kind === '搜索摘要') return result('尚未核实首发原文', true);
     if (investigated.outcome !== 'decide') return result(investigated.reason || '待查', true);
     if (!routes.length) return result('没有核实到联系入口', true);
@@ -256,6 +265,7 @@ export class OutreachService {
         accepted.route.verifiedAt = check.at;
       }
       const p = accepted.proposal;
+      if (!p.direct && confirmed) corroborated = true;
       const id = opportunityId(c.subject, accepted, m, previous(), review.value.opportunities.filter((o) => o.topic === p.topic).length === 1);
       if (acceptedIds.has(id)) continue;
       const trace = {
@@ -372,13 +382,15 @@ export class OutreachService {
             if (!already) return this.review(candidate, item, extracted.model, extracted.seq, ctx, extracted.task);
             await this.journal.setState(SCOPE, already.origin, already);
             return { id: already.origin, outcome: already.result, checked: false, replayed: true, confirmed: already.confirmed,
+              cross: false, corroborated: false, entity: already.subject,
               subject: already.subject, disposition: already.status, retryAt: already.retryAt, accepted: new Set<string>() };
           });
           locks.set(subject, decision.then(() => undefined, () => undefined));
           const reviewed = await decision;
           if ('replayed' in reviewed || reviewed.outcome === '留待本轮后续调查') return reviewed;
           // 迟到材料、网络中断或暂缓不能充当销售撤回操作。原文失效由独立的原帖核对处理。
-          const record = { day: ctx.day, checked: reviewed.checked, fingerprint: candidate.fingerprint, runId, sourceId: candidate.primary.sourceId, attempt: candidate.attempt,
+          const record = { day: ctx.day, checked: reviewed.checked, cross: reviewed.cross, corroborated: reviewed.corroborated,
+            entity: reviewed.entity, fingerprint: candidate.fingerprint, runId, sourceId: candidate.primary.sourceId, attempt: candidate.attempt,
             kind: item.kind, reason: item.reason, result: reviewed.outcome, model: extracted.model, seq: extracted.seq,
             fact: candidate.fact, scanRunId: extracted.task, origin: reviewed.id, subject: reviewed.subject,
             confirmed: reviewed.confirmed, status: reviewed.disposition, retryAt: reviewed.retryAt, version: ctx.version,

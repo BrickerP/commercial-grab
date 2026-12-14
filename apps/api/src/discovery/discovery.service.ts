@@ -3,6 +3,7 @@ import { DiscoveryPolicy, SEARCH_CHANNELS, type SearchChannel, type SearchPath, 
 import { z } from 'zod';
 import { esc, sha1 } from '../common/util';
 import { EFFORT_MID, LlmService } from '../llm/llm.service';
+import { crossSource, type Decision, type Trial } from './evaluation';
 import { LeadStore } from '../leads/lead.store';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
@@ -14,7 +15,6 @@ const allowedChannel = (k: SearchChannel, p: DiscoveryPolicy) => p.channels.incl
 
 type Seed = { ref: string; origin: string; path: string; work: string; venue: string; locale: string; gap: string };
 type Window = { day: string; version: number; end: string; task: string; policy: DiscoveryPolicy; paths: SearchPath[] };
-type Trial = { path: string; pages: string[]; hits: number; fresh: number; stage: string; error: string; cutoff: string };
 type Plan = { paths: SearchSpec[]; model: string; seq?: number; rejected: number; catalog: string[]; task: string };
 const Recommendations = z.object({
   paths: z.array(SearchSpec.nullable().catch(null)).max(16),
@@ -261,16 +261,27 @@ export class DiscoveryService {
     if (JSON.stringify(current.strategy.paths ?? []) !== JSON.stringify([...nextScope.values()])) {
       version = await this.strategy.publishPaths(current.version, [...nextScope.values()], day);
     }
-    const summary = { day, version, frozen: w.version, added, candidates: menu.length, task, tried: trials.length,
+    const decisions = await this.decisions(day);
+    const summary = { day, version, crossSource: crossSource(decisions),
+      investigations: decisions.filter((d) => d.checked).length, qualified: new Set(decisions.flatMap((d) => d.opportunities)).size, frozen: w.version, added, candidates: menu.length, task, tried: trials.length,
       requests: receipts.length, amount: receipts.reduce((sum, r) => sum + r.amount, 0), model: reflection.model };
     await this.store.setState('discovery_complete', day, summary);
     return summary;
+  }
+
+  private async decisions(day: string) {
+    const data = await this.store.db.query<{ value: string }>(`SELECT value FROM ${this.store.d}.state FINAL
+      WHERE scope='discovery_decision' AND JSONExtractString(value,'day')='${esc(day)}' ORDER BY key`);
+    return data.map((r) => JSON.parse(r.value) as Decision);
   }
 
   async audit(day: string) {
     if (!/^\d{4}-\d\d-\d\d$/.test(day)) throw new Error('日期格式不正确');
     const prefix = day + ':';
     return { complete: await this.store.getState('discovery_complete', day, null),
+      crossSource: crossSource(await this.decisions(day)),
+      discovered: await this.api.read('discovery_directory', prefix),
+      reused: await this.api.read('discovery_reuse', prefix),
       paths: await this.api.read('discovery_result', prefix), attempts: await this.api.read('discovery_trial', prefix),
       proposals: await this.api.read('discovery_candidate', prefix), requests: await this.api.read('discovery_page', prefix),
       intents: await this.api.read('discovery_intent', prefix) };

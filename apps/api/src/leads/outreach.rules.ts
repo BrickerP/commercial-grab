@@ -150,7 +150,7 @@ export function includesQuote(m: Material, text: string): boolean {
   return text.trim().length >= 6 && normalProof(articleText(m)).includes(normalProof(text));
 }
 
-function sameOrigin(a: Material, b: Material): boolean {
+export function sameOrigin(a: Material, b: Material): boolean {
   if (normalizeUrl(a.url) === normalizeUrl(b.url) || a.independentKey === b.independentKey) return true;
   const left = normName(a.title), right = normName(b.title);
   return Boolean(left && left.length >= 12 && left === right) || normalProof(a.text) === normalProof(b.text);

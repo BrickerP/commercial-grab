@@ -46,7 +46,7 @@ export class RedditHistory {
       const key = sha1(JSON.stringify([id, pos.upper, pos.page, pos.cursor]));
       const completed = await this.store.getState<Position | null>('history_page', key, null);
       if (completed) { pos = completed; continue; }
-      const opened = await this.store.getState<{ at: string } | null>('history_intent', key, null);
+      const opened = await this.store.getState<{ at: string; task: string } | null>('history_intent', key, null);
       const got = await this.store.getState('history_run', key, '');
       if (opened && (!got || !api.receipt)) { pos.stop = 'unreconciled'; break; }
       const release = got ? () => {} : await this.purse.reserve(source.dataset, LIMIT).catch(() => null);
@@ -81,7 +81,7 @@ export class RedditHistory {
         });
         const [, added] = await this.store.upsertMentions(valid.map((q) => q.post), false);
         await this.store.recordUsage({ provider: 'glasser', source: 'reddit_posts', brand: source.product, dataset: source.dataset,
-          sourceId: source.id, runId: `history:${run.id}`, occurredAt: opened ? new Date(opened.at) : now, records: posts.length, newRecords: added, costUsd: run.charge });
+          sourceId: source.id, runId: `${opened?.task ?? task}:${source.id}:${run.id}`, occurredAt: opened ? new Date(opened.at) : now, records: posts.length, newRecords: added, costUsd: run.charge });
         cost += run.charge; thisRun++;
         const next = String(data.nextCursor ?? data.after ?? '');
         const digest = sha1(posts.map((v) => v.id).sort().join('|'));

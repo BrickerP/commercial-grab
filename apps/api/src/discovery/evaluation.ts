@@ -1,0 +1,107 @@
+import { createHash } from 'node:crypto';
+import type { StoredOpportunity } from '../leads/outreach.store';
+import { normName } from '../leads/lead-rules';
+import type { PageReceipt } from './requests.service';
+import type { SearchPath } from '@medo-radar/shared';
+
+export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+export type Baseline = Record<'keys' | 'actors' | 'hosts' | 'texts' | 'names' | 'subjects' | 'communities', string[]>;
+export type Decision = { subject: string; entity: string; origin: string; sourceId: string; checked: boolean; cross: boolean;
+  corroborated: boolean; status: string; opportunities: string[] };
+export type Trial = { path: string; pages: string[]; hits: number; fresh: number; stage: string; error: string; cutoff: string };
+
+export function crossSource(decisions: Decision[]) {
+  const required = new Set<string>(), supported = new Set<string>();
+  for (const d of decisions) {
+    if (!d.checked || !d.cross || !d.entity) continue;
+    required.add(d.entity);
+    if (d.corroborated) supported.add(d.entity);
+  }
+  return { supported: supported.size, required: required.size, ratio: required.size ? supported.size / required.size : null };
+}
+
+/** 历史排除集合仅供封存后的验收，禁止传给模型、检索或资格判断。 */
+export function knownBefore(b: Baseline) {
+  const get = (xs: string[]) => new Set(xs);
+  const hosts = get(b.hosts), actors = get(b.actors), keys = get(b.keys), texts = get(b.texts);
+  const names = get(b.names), subjects = get(b.subjects);
+  const has = (set: Set<string>, s: string) => Boolean(s && set.has(digest(s)));
+  return (row: StoredOpportunity) => {
+    const m = row.data.trace.original;
+    const host = row.subject.startsWith('web:') ? row.subject.slice(4) : '';
+    const id = row.origin.split(':').slice(1).join(':').replace(/^t3_/, '');
+    const shortUrl = m.url.split('?')[0].replace(/\/+$/, '').toLowerCase();
+    const body = (m.title + ' ' + m.text).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '').slice(0,450);
+    const company = row.data.trace.scan.organization;
+    return has(subjects,row.subject) || has(keys,id) || has(keys,row.origin) || has(keys,shortUrl) ||
+      has(keys,shortUrl.match(/\/comments\/([\w-]+)/)?.[1] ?? '') ||
+      has(actors,m.author) || has(actors,m.author.toLowerCase()) || has(hosts,host) ||
+      has(names, normName(company)) || has(names, normName(row.data.proposal.who)) || body.length >= 65 && has(texts,body);
+  };
+}
+
+export type RouteProof = { day: string; path: string; parent: string; trigger: string; request: string; run: string;
+  channel: string; received: number; fresh: number; status: string };
+export function pathProof(paths: SearchPath[], trials: Trial[], pages: PageReceipt[], facts: Map<string, { source: string; anchor: string; venue: string }>) {
+  const byPath = new Map(paths.map((p) => [p.id,p]));
+  const byId = new Map(pages.map((r) => [r.id,r]));
+  const evidence = new Map<string, string>();
+  for (const [origin, f] of facts) if (f.anchor && f.venue) evidence.set(f.source + '|' + f.venue.toLowerCase(),origin);
+  const proof: RouteProof[] = [];
+  for (const t of trials) {
+    const p = byPath.get(t.path);
+    if (!p?.parent) continue;
+    const parent = facts.get(p.parent)?.source ?? p.parent;
+    const origin = facts.has(p.parent) ? p.parent : evidence.get(parent + '|' + p.target.toLowerCase());
+    for (const k of t.pages) {
+      const request = byId.get(k);
+      if (!request?.run || request.path !== p.id || !['ok','empty','undated'].includes(request.outcome)) continue;
+      const cause = pages.find((r) => r.path === parent && r.day < request.day && r.run &&
+        (origin && r.origins.includes(origin) || p.target && r.hints.some((h) => h.id.toLowerCase() === p.target.toLowerCase())));
+      if (!cause) continue;
+      proof.push({ day: request.day, path: p.id, parent, trigger: cause.id, request: k, run: request.run,
+        channel: p.channel, received: request.received, fresh: request.added, status: request.outcome });
+    }
+  }
+  return proof;
+}
+
+/** 每个主体最多一票。随机种子在试验启动前生成，后来的展示顺序无权改变抽样。 */
+export function evaluate(
+  cohort: StoredOpportunity[], historical: Baseline, seed: string, proof: RouteProof[], decisions: Decision[],
+  hits: { origin: string; source: string }[], complete: boolean,
+) {
+  const known = knownBefore(historical);
+  const subjects = new Map<string, StoredOpportunity[]>();
+  const prior = new Set<string>();
+  for (const row of cohort) {
+    if (known(row)) prior.add(row.subject);
+    const rows = subjects.get(row.subject) ?? [];
+    rows.push(row);
+    subjects.set(row.subject, rows);
+  }
+  const fresh = [...subjects.entries()].filter(([who]) => !prior.has(who));
+  const via = new Set(proof.map((p) => p.path));
+  const all = new Map<string, Set<string>>();
+  for (const hit of hits) {
+    const set = all.get(hit.origin) ?? new Set<string>();
+    set.add(hit.source); all.set(hit.origin,set);
+  }
+  const independent = fresh.filter(([,rows]) => rows.every((r) => {
+    const sources = all.get(r.origin);
+    return sources?.size && via.has(r.sourceId) && [...sources].every((k) => via.has(k));
+  }));
+  const order = (id: string) => digest(seed + '|' + id);
+  const sample = fresh.map(([key,rows]) => ({
+    key: order(key), row: [...rows].sort((a,b) => order(a.id).localeCompare(order(b.id)))[0],
+  })).sort((a,b) => a.key.localeCompare(b.key)).slice(0,20);
+  return {
+    eligible: cohort.length, uniqueSubjects: subjects.size, priorSubjects: prior.size,
+    freshSubjects: fresh.length, freshCompanies: fresh.filter(([id]) => id.startsWith('web:')).length,
+    indirect: fresh.flatMap(([,rows]) => rows).filter((r) => !r.data.proposal.direct).length,
+    indirectSubjects: fresh.filter(([,rows]) => rows.some((r) => !r.data.proposal.direct)).length,
+    uniqueToLearnedScope: independent.length, crossSource: crossSource(decisions),
+    sample: complete ? sample.map(({ row }) => ({ id: row.id, revision: row.revision })) : [],
+    willingness: null,
+  };
+}

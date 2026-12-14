@@ -286,3 +286,30 @@ test('回滚策略不会重新授权已禁用的路径，补证遇到人工更�
     await mod.close();
   }
 });
+
+test('核对独立主体和新路径贡献，历史命中和多来源重复不能计入独有增量', async () => {
+  const { digest, evaluate, pathProof, crossSource } = await import('../src/discovery/evaluation');
+  const row = (id: string, subject: string, origin: string, sourceId: string) => ({ id, subject, origin, sourceId, revision: id,
+    data: { proposal: { who: 'Business', direct: false }, trace: { scan: { organization: '' },
+      original: { title: 'Workflow', text: 'Current operating detail', url: 'https://jobs.example.org/' + id, author: '' } } },
+  }) as unknown as StoredOpportunity;
+  const rows = [row('a','web:one.org','jobs:100','child'),row('b','web:one.org','jobs:101','child'),
+    row('c','web:two.org','jobs:102','child'),row('d','web:known.org','jobs:103','child')];
+  const base = { keys: [], subjects: [], texts: [], hosts: [digest('known.org')], actors: [], names: [], communities: [] };
+  const hits = rows.map((r) => ({ origin: r.origin, source: r.sourceId }));
+  hits.push({ origin: 'jobs:102', source: 'original' });
+  const paths = [{ ...spec, target: 'Workshop', id: 'child', parent: 'parent' } as SearchPath];
+  const requests = [{ id: 'r1', day: '2026-12-10', path: 'parent', run: 'receipt1', origins: ['reddit:t3_abc'], hints: [] },
+    { id: 'r2', day: '2026-12-11', path: 'child', run: 'receipt2', outcome: 'ok', received: 5, added: 4 }];
+  const facts = new Map([['reddit:t3_abc',{ source: 'parent', venue: 'Workshop', anchor: 'quote-hash' }]]);
+  const proof = pathProof(paths,[{ path: 'child', pages: ['r2'], hits: 5, fresh: 4, stage: 'ok', error: '', cutoff: '' }],
+    requests as Parameters<typeof pathProof>[2], facts);
+  expect(proof).toHaveLength(1);
+  expect(proof[0]).toMatchObject({ trigger: 'r1', request: 'r2', run: 'receipt2' });
+  expect(crossSource([]).ratio).toBeNull();
+  const result = evaluate(rows, base, 'fixed', proof, [], hits, true);
+  expect(result).toMatchObject({ eligible: 4, uniqueSubjects: 3, priorSubjects: 1, freshSubjects: 2, indirect: 3, uniqueToLearnedScope: 1, willingness: null });
+  expect(result.sample).toHaveLength(2);
+  expect(evaluate([...rows].reverse(),base,'fixed',proof,[],hits,true).sample).toEqual(result.sample);
+  expect(evaluate(rows,base,'fixed',proof,[],hits,false).sample).toEqual([]);
+});

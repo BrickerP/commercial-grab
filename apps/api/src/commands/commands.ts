@@ -1,5 +1,6 @@
 // 命令行：本地开发与排障用。线上由进程内定时任务驱动，同一套 PipelineService。
 import { Command, CommandRunner, Option } from 'nest-commander';
+import { ObserveCommand } from './observe.command';
 import { DATASET_IDS, type DatasetId } from '@medo-radar/shared';
 import type { LlmEffort } from '../llm/llm.service';
 import { BackfillService } from '../collectors/backfill.service';
@@ -63,4 +64,4 @@ export class BackfillCommand extends CommandRunner {
   }
 }
 
-export const COMMANDS = [DdlCommand, RunCommand, TopicsRefreshCommand, EvalCommand, BackfillCommand];
+export const COMMANDS = [ObserveCommand, DdlCommand, RunCommand, TopicsRefreshCommand, EvalCommand, BackfillCommand];
