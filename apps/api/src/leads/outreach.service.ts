@@ -385,7 +385,7 @@ export class OutreachService {
       this.strategy.pinned(), this.store.all(), this.leads.capabilities(), this.leads.policies(),
     ]);
     const prompt = (k: string) => pinned.strategy.prompts?.[k]?.trim() || this.strategy.promptDefault(k);
-    const ctx: Context = { pageReads: new Map(), day: businessDay, scan: prompt('buyer_scan'), review: prompt('buyer_review'), action: prompt('buyer_action'),
+    const ctx: Context = { pageReads: new Map(), sites: new Map(), day: businessDay, scan: prompt('buyer_scan'), review: prompt('buyer_review'), action: prompt('buyer_action'),
       policy: pinned.strategy.discovery!, version: pinned.version, investigations: new Set(), runId, existing, policies, profiles: new Map(), evidence: new Map(), materials: new Map(),
       capabilities: caps.filter((c) => c.status === '官方确认' && !c.conflict) };
     if (!ctx.capabilities.length) throw new Error('没有可用的官方能力基线');

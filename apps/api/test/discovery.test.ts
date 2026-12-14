@@ -446,7 +446,7 @@ test('对已知评论核对正文摘要和父帖状态，撤下锁帖，缺楼�
   const { sha1 } = await import('../src/common/util');
   const primary = { origin: 'reddit_comment:abcd', url: 'https://www.reddit.com/r/work/comments/abc0/brief/abcd/',
     platform: 'reddit_comment', author: 'fixture', title: '', text: 'Our versions' } as Material;
-  const ctx = { version: 1, action: '', runId: 'task', capabilities: [], pageReads: new Map(), day: '2026-12-14',
+  const ctx = { version: 1, action: '', runId: 'task', capabilities: [], pageReads: new Map(), sites: new Map(), day: '2026-12-14',
     policy: DiscoveryPolicy.parse({ channels: ['thread'] }) };
   let locked = false;
   const threads = { page: async () => ({ run: 'comments-receipt', comments: {
@@ -715,7 +715,7 @@ test('无公司名的网页摘要先读原文，再凭可核组织及职责发�
     const req = mod.get(DiscoveryRequests);
     const calls = jest.spyOn(req,'page').mockRejectedValue(new Error('offline'));
     const dossier = await mod.get(BuyerInquiry).investigate({ primary:original, subject:'post:one', score:1 },scan,[],[],
-      { policy, version, action:'instruction', runId:'run', capabilities:[], pageReads:new Map() },'isolated-source');
+      { policy, version, action:'instruction', runId:'run', capabilities:[], pageReads:new Map(), sites:new Map() },'isolated-source');
     expect(dossier.materials[0]).toMatchObject({kind:'首发资料',publishedAt:'2026-12-10T00:00:00.000Z'});
     expect(dossier.company).toBe(operator);
     expect(calls.mock.calls[0][0].spec.term).toBe(operator + ' official website');
@@ -764,5 +764,24 @@ test('模型容量已耗尽时停止提取更多原文，保存整批未完成�
   } finally {
     await db.command('DROP DATABASE IF EXISTS radar_test_capacity_hold');
     await mod.close();
+  }
+});
+
+test('网站拒绝访问时本轮停止，单页失效、主体不符和超时分列，下一轮仍可重新核对', async () => {
+  const { trackSiteFailure } = await import('../src/leads/outreach.research');
+  const sites = new Map();
+  const host = 'public.example.org';
+  expect(trackSiteFailure(sites,host,new Error('HTTP 404'))).toContain('此页');
+  expect(trackSiteFailure(sites,host,new Error('页面没有主体证据'))).toContain('主体');
+  expect(sites.has(host)).toBe(false);
+  expect(trackSiteFailure(sites,host,new Error('fetch failed'))).toContain('连接失败');
+  expect(sites.get(host).blocked).toBe(false);
+  expect(trackSiteFailure(sites,host,new Error('HTTP 503'))).toContain('连续不可达');
+  expect(sites.get(host).blocked).toBe(true);
+  for(const hint of ['HTTP 403','HTTP 429','页面拒绝访问','登录后访问']){
+    const fresh = new Map();
+    expect(fresh.has(host)).toBe(false);
+    expect(trackSiteFailure(fresh,host,new Error(hint))).toContain('限制访问');
+    expect(fresh.get(host).blocked).toBe(true);
   }
 });

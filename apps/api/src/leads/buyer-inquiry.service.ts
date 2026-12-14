@@ -12,7 +12,7 @@ import { extractDiscoveredCompanyLinks, isBusinessSection } from './lead-enrich.
 import { blankLead } from './lead-judge.service';
 import { isSuppressed, normDomain, normName, normalizeUrl, suppressSetOf, urlHash } from './lead-rules';
 import { LeadStore } from './lead.store';
-import { BuyerResearch, canReadOriginal, type InvestigationSources, type PostCheck } from './outreach.research';
+import { BuyerResearch, canReadOriginal, trackSiteFailure, type SiteState, type InvestigationSources, type PostCheck } from './outreach.research';
 import { articleText, includesQuote, jobOnly, sameOrigin, publicUrl, subjectKey, type ContactCandidate, type Material, type Scan } from './outreach.rules';
 import type { ActionStep } from './outreach.store';
 
@@ -40,6 +40,7 @@ type Dossier = InvestigationSources & {
 export type CaseContext = {
   runId: string; version: number; action: string; policy: DiscoveryPolicy; capabilities: Capability[];
   pageReads: Map<string, ReturnType<BuyerResearch['inspect']>>;
+  sites: Map<string,SiteState>;
 };
 const retry = (days = 3) => new Date(Date.now() + days * 86400000).toISOString();
 /** 只承认页面直接标注的组织或带法定组织标识的名称。不能按作者姓名称呼企业。 */
@@ -84,7 +85,11 @@ export class BuyerInquiry {
 
   private async propose(d: Dossier, scan: Scan, ctx: CaseContext, primary: Material, left: number) {
     const options = ['decide','wait','stop'];
-    const offered = d.pages.filter((p) => !d.actions.some((a) => a.target === p.ref)).map(({ ref, label, url }) => ({
+    const offered = d.pages.filter((p) => {
+      const domain = normDomain(p.url);
+      if (ctx.sites.get(domain)?.blocked || d.actions.some((a) => a.target === p.ref)) return false;
+      return d.actions.filter((a) => a.site?.domain === domain && a.result === '该页未能证实主体').length < 2;
+    }).map(({ ref, label, url }) => ({
       ref, label, firstParty: Boolean(d.domain && normDomain(url) === d.domain),
       contact: isBusinessSection(new URL(url).pathname + ' ' + label),
     }));
@@ -94,7 +99,7 @@ export class BuyerInquiry {
     const searchChannels = ctx.policy.channels.filter((ch) => ['web','semantic'].includes(ch) && !ctx.policy.disabled.includes(ch));
     const usable = ctx.capabilities.map((v) => ({ name: publicSnippet(v.name, 80),
       scope: publicSnippet(v.statement, 140), limits: publicSnippet(v.limits, 100) }));
-    if (left > 0 && searchChannels.length && !d.actions.some((s) => s.action === 'source') && canReadOriginal(d.materials[0])) {
+    if (left > 0 && searchChannels.length && !ctx.sites.get(normDomain(primary.url))?.blocked && !d.actions.some((s) => s.action === 'source') && canReadOriginal(d.materials[0])) {
       options.push('source');
     }
     if (!d.company && left > 0 && searchChannels.length && d.materials[0].kind === '首发资料') options.push('identify');
@@ -114,7 +119,11 @@ export class BuyerInquiry {
     };
     const response = await this.llm.object(Action, ctx.action, JSON.stringify(publicData),
       { task: 'buyer_action', tier: 'heavy', thinking: EFFORT_MID, maxOutputTokens: 3600, timeoutMs: Math.min(120000, ctx.policy.maxSeconds * 1000) });
-    return { directive: response.value, model: response.usage.model, seq: response.seq, available: options.includes(response.value.action) };
+    const directive = response.value;
+    const chosen = offered.slice(0,25).find((p) => p.ref === directive.ref);
+    const permittedRef = directive.action === 'contact' ? chosen?.contact === true :
+      directive.action !== 'visit' || Boolean(chosen);
+    return { directive, model: response.usage.model, seq: response.seq, available: options.includes(directive.action) && permittedRef };
   }
 
   private async act(c: ContactCandidate, d: Dossier, a: Directive, ctx: CaseContext, now: Date, step: RecordStep) {
@@ -122,7 +131,7 @@ export class BuyerInquiry {
     if (a.action === 'source') {
       const original = c.primary;
       const domain = normDomain(original.url);
-      if (!canReadOriginal(original) || latest.disabled.includes(domain) ||
+      if (!canReadOriginal(original) || latest.disabled.includes(domain) || ctx.sites.get(domain)?.blocked ||
         !ctx.policy.channels.some((ch) => ['web','semantic'].includes(ch) && latest.channels.includes(ch) && !latest.disabled.includes(ch))) {
         return '读取原始业务页面未获准';
       }
@@ -144,7 +153,7 @@ export class BuyerInquiry {
       const t = d.pages.find((p) => p.ref === a.ref);
       step.target = a.ref;
       if (!t || (a.action === 'contact' && !isBusinessSection(new URL(t.url).pathname + ' ' + t.label))) return '没有可核对的页面编号';
-      if (latest.disabled.includes(normDomain(t.url))) return '该站点已停用';
+      if (latest.disabled.includes(normDomain(t.url)) || ctx.sites.get(normDomain(t.url))?.blocked) return '该站点本轮不允许再访问';
       if (!await this.permitted(c, normDomain(t.url), t.url, d.company)) {
         d.outcome = 'stop'; d.reason = '主体已限制联系'; return d.reason;
       }
@@ -278,9 +287,13 @@ export class BuyerInquiry {
         if (++reads > policy.perCompany || !await this.permitted(c, d.domain, c.primary.url, d.company)) {
           d.reason = '本次取证额度不足或主体受限'; step.result = d.reason;
         } else {
-          try { step.result = await this.act(c, d, a, ctx, now, step); }
+          try {
+            step.result = await this.act(c, d, a, ctx, now, step);
+            if (step.site?.content && !ctx.sites.get(step.site.domain)?.blocked) ctx.sites.delete(step.site.domain);
+          }
           catch (err) {
-            step.result = err instanceof SearchBlocked ? err.message : '暂未取得可核实的证据';
+            step.result = err instanceof SearchBlocked ? err.message : step.site ?
+              trackSiteFailure(ctx.sites, step.site.domain, err) : '暂未取得可核实的证据';
             d.temporary = true;
           }
         }

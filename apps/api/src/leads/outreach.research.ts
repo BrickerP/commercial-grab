@@ -16,6 +16,28 @@ import {
 const BUSINESS_INBOX = /^(?:info|contact|hello|business|biz|bizdev|businessdevelopment|partnerships?|partners?|inquir(?:ies|y)|sales|marketing|media|commercial|office|team|cooperation|collab|contato|ventas|comercial|lienhe|kinhdoanh)@/i;
 const SITE_SECTION = /(?:integration|developers?|releases?|services?|about|news|products?|case[-_ ]?stud|customer.stor|portfolio|careers?|serviços|servicios|estudos.de.caso|บริการ|ผลงาน|layanan|ソリューション|제작|서비스|our-work|partnerships?|clients?|success.stor|projects?|solutions?|casos-de|事例|導入実績|採用|顧客|案例|招聘)/iu;
 
+export type SiteState = { blocked: boolean; failures: number };
+
+/** 只记录稳定的诊断类型，不保存响应、签名链接或第三方异常正文。 */
+export function trackSiteFailure(sites: Map<string, SiteState>, domain: string, error: unknown) {
+  const msg = error instanceof Error ? error.message : '';
+  const code = Number(/^HTTP (\d{3})/.exec(msg)?.[1] ?? 0);
+  const denial = [401,403,407,429,451].includes(code) || /地址指向内网|页面拒绝访问|登录后访问/.test(msg);
+  const unavailable = code >= 500 || /timeout|timed out|fetch failed|ECONN|ENOTFOUND/i.test(msg) ||
+    error instanceof Error && ['TimeoutError','AbortError'].includes(error.name);
+  if (denial || unavailable) {
+    const failures = 1 + (sites.get(domain)?.failures ?? 0);
+    sites.set(domain,{ failures, blocked: denial || failures >= 2 });
+    if (denial) return '站点限制访问，本轮停止请求该站点';
+    if (failures >= 2) return '站点连续不可达，本轮停止请求该站点';
+    return '连接失败或服务暂时不可用';
+  }
+  if (msg.includes('没有主体证据')) return '该页未能证实主体';
+  if (msg.includes('跳转') || msg.includes('首发地址')) return '跳转后地址或主体不一致';
+  if (code === 404 || code === 410) return '此页已失效，可检查其他公开页面';
+  return '未取得足够的公开正文';
+}
+
 /** 受控读取公开 HTML；验证实际落地站点，限定体积和时限。 */
 async function readPage(url: string) {
   const response = await safeFetch(url, { timeoutMs: 9000, headers: { accept: 'text/html,application/xhtml+xml' } });
@@ -78,7 +100,8 @@ export class BuyerResearch {
     const title = redactText(compactText($('title').first().text())).slice(0,300);
     $('nav,header,footer,form,aside,script,style,template,noscript,svg,.comments,.author-bio,[itemprop="comment"]').remove();
     const text = redactText(compactText($('article').first().text() || $('main').first().text() || $('body').text())).slice(0,4000);
-    if (text.length < 90 || /log in to continue|only members can|sign in to (?:view|read)|^access denied|just a moment|captcha|请先登录|会員限定/i.test(title + ' ' + text.slice(0,600))) throw new Error('首发原文不足或受限');
+    if (/log in to continue|only members can|sign in to (?:view|read)|^access denied|just a moment|captcha|请先登录|会員限定/i.test(title + ' ' + text.slice(0,600))) throw new Error('登录后访问');
+    if (text.length < 90) throw new Error('首发原文不足');
     return {
       material: { ...m, url, title, text, kind: '首发资料', publishedAt: published?.toISOString() ?? null,
         fetchedAt: now.toISOString(), independentKey: sha1(text.toLowerCase()) },
@@ -231,7 +254,9 @@ export class BuyerResearch {
       $('article time[datetime]').first().attr('datetime'), now);
     $('script,style,noscript,svg').remove();
     const full = compactText($('body').text());
-    if (full.length < 25 || /^(?:access denied|just a moment|403|forbidden|request blocked)/i.test(parsed.title)) throw new Error('页面不可用');
+    if (/^(?:access denied|just a moment|403|forbidden|request blocked|attention required|sign in to continue)/i.test(parsed.title) ||
+      /verify you are human|checking your browser|log in to continue|only members can/i.test(full.slice(0,800))) throw new Error('页面拒绝访问');
+    if (full.length < 25) throw new Error('页面不可用');
     const company = normName(name);
     const textMatch = normName(parsed.title + ' ' + full.slice(0, 4500)).includes(company);
     const domainMatch = normName(domain.split('.')[0]).length >= 3 &&
