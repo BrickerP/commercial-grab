@@ -221,7 +221,7 @@ export class DiscoveryService {
     return { issued: t.pages.filter((id) => pages.get(id)?.path === t.path).length, hits: t.hits, fresh: t.fresh, subjects, reason, failed };
   }
 
-  async review(task: string, now = new Date()) {
+  async review(task: string, now = new Date(), recovery = '') {
     const day = bjDate(now);
     const done = await this.store.getState<{ version: number } | null>('discovery_complete', day, null);
     if (done) return { ...done, day, replay: true };
@@ -319,7 +319,7 @@ export class DiscoveryService {
     }
     const paired = comparisons(w.paths, receipts, decisions);
     await this.store.setState('discovery_comparisons', day, paired);
-    const summary = { day, version, paired: paired.length, crossSource: crossSource(decisions),
+    const summary = { day, version, recovery, paired: paired.length, crossSource: crossSource(decisions),
       investigations: decisions.filter((d) => d.checked).length, qualified: new Set(decisions.flatMap((d) => d.opportunities)).size, frozen: w.version, added, candidates: menu.length, task, tried: trials.length,
       requests: receipts.length, amount: receipts.reduce((sum, r) => sum + r.amount, 0), model: reflection.model };
     await this.store.setState('discovery_complete', day, summary);

@@ -164,10 +164,12 @@ test('无档案的招聘按模型下一步查证，独立生产证据和商务�
   const { StrategyService } = await import('../src/strategy/strategy.service');
   const org = 'Fixture Orchard', hiring = 'We need an editor for social campaigns.';
   const workflow = 'Our producers re-record training modules for every new client.';
+  let interruption = true;
   const model = new FakeLlm((_sys, user) => {
     const input = JSON.parse(user);
     if (Array.isArray(input)) return { items: input.map((r) => ({ id: r.id, kind: 'watch', organization: org, request: hiring, reason: '核实制作流程' })) };
     if (input.options) {
+      if (input.history.length === 1 && interruption) { interruption = false; throw new Error('simulated timeout'); }
       const action = ['identify','visit','contact','decide'][input.history.length];
       return { action, ref: action === 'visit' ? 'p1' : action === 'contact' ? 'p2' : '', reason: '确认入口与版本工作' };
     }
@@ -202,7 +204,8 @@ test('无档案的招聘按模型下一步查证，独立生产证据和商务�
       source_run: 'source-run', url: 'https://example.org/jobs/job1', author: org, text: hiring, title: 'Editor', kind: '招聘',
       published_at: new Date(Date.now() - 86400000) })]);
     const stats = await mod.get(OutreachService).run('isolated-inquiry');
-    expect(stats).toMatchObject({ qualified: 1, researched: 1 });
+    expect(stats).toMatchObject({ qualified: 1, researched: 1, resumed: 1, incomplete: 0 });
+    expect(api.calls).toHaveLength(1);
     expect(api.calls).toHaveLength(1);
     const output = await mod.get(OutreachStore).all();
     expect(output[0].data.proposal.direct).toBe(false);
@@ -530,4 +533,55 @@ test('慢调查不会阻断其他批次，失败退避仍保留尚未启动的�
   expect(await ready).toEqual(ids.slice(40));
   expect(started).toEqual([0,10,20,30]);
   expect(peak).toBeLessThanOrEqual(3);
+});
+
+test('跨日的单条调用失败只补该项，已完成决定按原业务日复盘一次，未完成键可恢复', async () => {
+  const { coreModule, FakeGlasser, FakeLlm } = await import('./helpers');
+  const { StoreService } = await import('../src/mentions/store.service');
+  const { mention } = await import('../src/mentions/types');
+  const { GlasserService } = await import('../src/collectors/glasser');
+  const { ClickHouseService } = await import('../src/clickhouse/clickhouse.service');
+  const { PipelineService } = await import('../src/tasks/pipeline.service');
+  const { IntelJobsService } = await import('../src/intel/intel-jobs.service');
+  const brief = 'How should we revise our product demonstrations?';
+  let outage = true;
+  const model = new FakeLlm((_s, raw) => {
+    const v = JSON.parse(raw);
+    if (Array.isArray(v)) return { items: v.map((q) => ({ id: q.id, kind: q.text === brief ? 'pain' : 'exclude',
+      request: q.text, reason: '逐项查证' })) };
+    if (v.options) {
+      if (outage) throw new Error('simulated timeouts');
+      return { action: 'wait', reason: '缺少可验证的渠道' };
+    }
+    return { paths: [] };
+  });
+  const mod = await coreModule('radar_test_partial_daily',model);
+  const db = mod.get(ClickHouseService);
+  try {
+    mod.get(GlasserService).override = new FakeGlasser(() => ({}));
+    await mod.get(IntelJobsService).seedBaseline();
+    const journal = mod.get(StoreService);
+    await journal.upsertMentions([brief,'An unrelated public statement about the weather.'].map((text,i) =>
+      mention({ platform: 'jobs', external_id: 'job'+i, source_id: 'first', source_run: 'provider', text, kind: '招聘',
+        url: 'https://example.org/jobs/'+i, published_at: new Date(Date.now()-86400000) })));
+    const pipeline = mod.get(PipelineService);
+    const cutoff = new Date('2026-12-13T15:59:00Z');
+    const first = await pipeline.discover('observation',cutoff);
+    expect(first.incomplete).toEqual(['outreach']);
+    expect(first.outreach).toMatchObject({ screened: 1, resumed: 1, incomplete: 1 });
+    const report = await journal.getState<{ recovery: string } | null>('discovery_complete','2026-12-13',null);
+    expect(report?.recovery).toBeTruthy();
+    expect(await journal.getState('discovery_incomplete',report!.recovery,null)).toMatchObject({ids:['jobs:job0']});
+    expect(await journal.getState('buyer_decision_v2','jobs:job1',null)).toMatchObject({ day:'2026-12-13',status:'stop' });
+    outage = false;
+    const second = await pipeline.discover('observation',cutoff,true);
+    expect(second.incomplete).toEqual([]);
+    expect(second.outreach).toMatchObject({ screened: 1, resumed: 0 });
+    expect(model.calls.filter((c) => c.opts.task === 'buyer_scan')).toHaveLength(1);
+    expect(model.calls.filter((c) => c.opts.task === 'discovery_review')).toHaveLength(1);
+    expect(await journal.getState('buyer_decision_v2','jobs:job0',null)).toMatchObject({status:'wait'});
+  } finally {
+    await db.command('DROP DATABASE IF EXISTS radar_test_partial_daily');
+    await mod.close();
+  }
 });

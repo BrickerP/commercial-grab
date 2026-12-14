@@ -33,7 +33,7 @@ type SourceRow = Row & {
   published_at: string; fetched_at: string; source_run: string;
 };
 type Context = CaseContext & {
-  investigations: number; day: string;
+  investigations: Set<string>; day: string;
   scan: string; review: string; version: number; runId: string;
   profiles: Map<string, Lead>; policies: PlatformPolicy[]; evidence: Map<string, LeadEvidence[]>;
   materials: Map<string, Material[]>; existing: StoredOpportunity[]; capabilities: Capability[];
@@ -242,8 +242,8 @@ export class OutreachService {
       operation: publicSnippet(scan.operation || scan.request), gap: publicSnippet(scan.gap), source: m.sourceId,
       locale: m.language, venue: c.venue, anchor: sha1(scan.request), version: ctx.version,
     });
-    if (ctx.investigations >= ctx.policy.maxInvestigations) return result('留待本轮后续调查');
-    ctx.investigations++;
+    if (!ctx.investigations.has(c.attempt) && ctx.investigations.size >= ctx.policy.maxInvestigations) return result('留待本轮后续调查');
+    ctx.investigations.add(c.attempt);
     const related = (ctx.materials.get(c.subject) ?? []).filter((r) => r.origin !== m.origin);
     const evidence = c.lead ? ctx.evidence.get(c.lead.lead_id) ?? [] : [];
     const now = new Date();
@@ -369,15 +369,15 @@ export class OutreachService {
     return stats;
   }
 
-  async run(runId: string, params: Record<string, unknown> = {}) {
+  async run(runId: string, params: Record<string, unknown> = {}, businessDay = bjDate(new Date())) {
     const days = Math.max(1, Math.min(ACTIVE_DAYS, Math.trunc(Number(params.days) || ACTIVE_DAYS)));
     const limit = Math.max(1, Math.min(500, Math.trunc(Number(params.limit) || 100)));
     const [pinned, existing, caps, policies] = await Promise.all([
       this.strategy.pinned(), this.store.all(), this.leads.capabilities(), this.leads.policies(),
     ]);
     const prompt = (k: string) => pinned.strategy.prompts?.[k]?.trim() || this.strategy.promptDefault(k);
-    const ctx: Context = { pageReads: new Map(), day: bjDate(new Date()), scan: prompt('buyer_scan'), review: prompt('buyer_review'), action: prompt('buyer_action'),
-      policy: pinned.strategy.discovery!, version: pinned.version, investigations: 0, runId, existing, policies, profiles: new Map(), evidence: new Map(), materials: new Map(),
+    const ctx: Context = { pageReads: new Map(), day: businessDay, scan: prompt('buyer_scan'), review: prompt('buyer_review'), action: prompt('buyer_action'),
+      policy: pinned.strategy.discovery!, version: pinned.version, investigations: new Set(), runId, existing, policies, profiles: new Map(), evidence: new Map(), materials: new Map(),
       capabilities: caps.filter((c) => c.status === '官方确认' && !c.conflict) };
     if (!ctx.capabilities.length) throw new Error('没有可用的官方能力基线');
     if (params.origin !== undefined && (typeof params.origin !== 'string' || !/^[a-z0-9_]+:.{1,200}$/i.test(params.origin))) {
@@ -391,7 +391,8 @@ export class OutreachService {
     const failures: string[] = [];
     const unfinished: string[] = [];
     const locks = new Map<string, Promise<void>>();
-    const processBatch = async (batch: Candidate[]) => {
+    const interrupted: Candidate[] = [];
+    const processBatch = async (batch: Candidate[], recovery = false) => {
       const byOrigin = new Map<string, Extracted>();
       const todo: Candidate[] = [];
       for (const c of batch) {
@@ -461,8 +462,14 @@ export class OutreachService {
         }));
         for (const item of completed) {
           if (item.status === 'rejected') {
+            const c = slice[completed.indexOf(item)];
+            // 已抽取且没有落判的单项可从动作断点恢复一次。批内坏编号已经单独补过，不再整批重发。
+            if (!recovery && byOrigin.has(c.primary.origin)) {
+              interrupted.push(c);
+              continue;
+            }
             stats.errors++;
-            unfinished.push(slice[completed.indexOf(item)].primary.origin);
+            unfinished.push(c.primary.origin);
             this.log.warn(`需求核验未完成，保留待判 ${(item.reason as Error).name}`);
             continue;
           }
@@ -477,9 +484,13 @@ export class OutreachService {
     };
     const unstarted = await readBatches(selected, processBatch, () => failures.length >= 3);
     unfinished.push(...unstarted.map((c) => c.primary.origin));
+    if (interrupted.length) {
+      await this.journal.setState('discovery_resumed', runId, { day: businessDay, ids: interrupted.map((c) => c.primary.origin) });
+      await readBatches(interrupted, (items) => processBatch(items, true), () => false);
+    }
     stats.remaining -= stats.screened;
-    if (unfinished.length) await this.journal.setState('discovery_incomplete', runId, { ids: unfinished, step: 'outreach' });
+    if (unfinished.length) await this.journal.setState('discovery_incomplete', runId, { day: businessDay, ids: unfinished, step: 'outreach' });
     if (stats.errors && !stats.screened) throw new Error(`本次需求核验未完成（${stats.errors} 条），保留原有游标${failures.length ? '：' + failures[0] : ''}`);
-    return { ...stats, incomplete: unfinished.length, recovery: unfinished.length ? runId : '' };
+    return { ...stats, resumed: interrupted.length, incomplete: unfinished.length, recovery: unfinished.length ? runId : '' };
   }
 }

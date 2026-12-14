@@ -111,10 +111,13 @@ export class PipelineService {
     if (pending && !await this.store.getState('discovery_searched', day, false)) {
       out.search = await this.step('discovery_search', trigger, { day }, (id) => this.discovery.search(id, cutoff));
     }
-    out.outreach = await this.step('outreach', trigger, { day }, (runId) => this.outreach.run(runId));
+    const judged = await this.step('outreach', trigger, { day }, (runId) => this.outreach.run(runId, {}, day));
+    out.outreach = judged;
     const incomplete = (s: unknown) => isErr(s) || Number((s as { incomplete?: number } | undefined)?.incomplete) > 0;
-    if (pending && !incomplete(out.search) && !incomplete(out.outreach)) {
-      out.discovery = await this.step('discovery_review', trigger, { day }, (id) => this.discovery.review(id, cutoff));
+    if (pending && !incomplete(out.search) && !('error' in judged)) {
+      // 复盘只读已落库的决策。未完成键仍然显式上报，并由后续社区轮续查。
+      const recovery = judged.recovery;
+      out.discovery = await this.step('discovery_review', trigger, { day, recovery }, (id) => this.discovery.review(id, cutoff, recovery));
     }
     out.incomplete = ['search','outreach','discovery'].filter((k) => incomplete(out[k]));
     return out;

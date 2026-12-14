@@ -75,13 +75,15 @@ export class ObserveCommand extends CommandRunner {
       if (!done && needsRunV2(spec, now, await this.tasks.runsSince([spec.kind], bjDayStart(now)))) {
         const result = await this.tasks.run(spec.kind, 'observation', { day, version }, async () => {
           const run = await this.pipeline.discover('observation', now);
-          if (Array.isArray(run.incomplete) && run.incomplete.length) throw new Error('未完成 ' + run.incomplete.join(','));
-          const report = await this.store.getState('discovery_complete', day, null);
+          const report = await this.store.getState<{ recovery?: string } | null>('discovery_complete', day, null);
+          if (Array.isArray(run.incomplete) && run.incomplete.some((k) => k !== 'outreach' || !report?.recovery)) {
+            throw new Error('未完成 ' + run.incomplete.join(','));
+          }
           if (!report) throw new Error('未封存当日商机复盘');
           return report;
         }).catch((err: Error) => { console.warn('当轮保留断点', err.name); return null; });
         if (result) {
-          await this.store.setState('observation_day', day, { run: result.run_id, day, version });
+          await this.store.setState('observation_day', day, { run: result.run_id, day, version, recovery: result.output.recovery ?? '' });
           console.log(JSON.stringify({ day, output: result.output }));
         }
       }
@@ -105,11 +107,13 @@ export class ObserveCommand extends CommandRunner {
     const proof = pathProof(paths,trials,pages,new Map(facts.map((r) => [r.key,JSON.parse(r.value)])));
     const cohort = await this.outreach.eligible();
     const frozen = digest(JSON.stringify({ paths, decisions, trials, hits, ids: cohort.map((r) => r.id).sort() }));
-    const total = (await this.api.read('observation_day','')).length;
+    const daily = await this.api.read<{ recovery?: string }>('observation_day','');
+    const total = daily.length;
+    const partialDays = daily.filter((d) => d.recovery).length;
     const boots = (await this.api.read('observation_boot','')).length;
     const probes = (await this.api.read<{ probe: boolean; status: string }>('discovery_result','')).filter((r) => r.probe && ['active','trial'].includes(r.status)).length;
     // 头尾日不完整，正式抽样至少包含中间七个完整自然日。结果只供用户盲评，不自判意愿。
-    const complete = total === days && days >= 9 && boots >= 2 && probes > 0 && proof.length > 0;
+    const complete = !partialDays && total === days && days >= 9 && boots >= 2 && probes > 0 && proof.length > 0;
     const metrics = evaluate(cohort,baseline,seal.seed,proof,decisions,hits,complete);
     const order = [1,0,-1].map((w) => displayOrder(cohort,{ production:w, recurring:w, pressure:w, integration:w }).map((r) => r.id));
     if (order.some((o) => [...o].sort().join() !== cohort.map((r) => r.id).sort().join()) ||
@@ -118,9 +122,9 @@ export class ObserveCommand extends CommandRunner {
     const missingUsage = await this.store.db.query<{ n: number }>(`SELECT count() AS n FROM ${this.store.d}.llm_calls
       WHERE position(warnings, 'usage_not_reported') > 0`);
     const unknownModelCalls = Number(missingUsage[0]?.n ?? 0);
-    const result = { ended: new Date().toISOString(), version, total, boots, probes, complete, metrics, financial, unknownModelCalls, proof,
+    const result = { ended: new Date().toISOString(), version, total, partialDays, boots, probes, complete, metrics, financial, unknownModelCalls, proof,
       eligibleHash: frozen, rankingHashes: order.map((r) => digest(JSON.stringify(r))) };
     await this.store.setState('observation','closed',result);
-    console.log(JSON.stringify({ total, boots, probes, complete, ...metrics, financial, unknownModelCalls, proofCount: proof.length }));
+    console.log(JSON.stringify({ total, partialDays, boots, probes, complete, ...metrics, financial, unknownModelCalls, proofCount: proof.length }));
   }
 }
