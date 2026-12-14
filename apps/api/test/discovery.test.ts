@@ -318,3 +318,39 @@ test('核对独立主体和新路径贡献，历史命中和多来源重复不�
   expect(evaluate([...rows].reverse(),base,'fixed',proof,[],hits,true).sample).toEqual(result.sample);
   expect(evaluate(rows,base,'fixed',proof,[],hits,false).sample).toEqual([]);
 });
+
+test('免费索引缺发布时间时核对原帖，进程恢复只回读原回执', async () => {
+  const { coreModule, FakeGlasser, FakeLlm } = await import('./helpers');
+  const { StrategyService } = await import('../src/strategy/strategy.service');
+  const { BuyerResearch } = await import('../src/leads/outreach.research');
+  const { GlasserService } = await import('../src/collectors/glasser');
+  const { ClickHouseService } = await import('../src/clickhouse/clickhouse.service');
+  const mod = await coreModule('radar_test_public_receipt', new FakeLlm(() => ({})));
+  const db = mod.get(ClickHouseService);
+  try {
+    const cfg = mod.get(StrategyService);
+    await cfg.set('budget',{ ...await cfg.budget(), leads_daily_usd: -1, leads_monthly_usd: -1 },'admin');
+    const reply = { data: { id: 'abc', createdUtc: 1797200000, isLocked: false, isArchived: false,
+      title: 'Regular production', body: 'How do we handle new versions?' } };
+    const api = new FakeGlasser(() => reply);
+    let reads = 0;
+    mod.get(GlasserService).override = Object.assign(api, { receipt: async (id: string) => {
+      reads++;
+      return { provider: 'anyapi', endpoint: '/reddit.post', id, status: 'COMPLETED', http: 200, charge: 0.0005,
+        error: '', output: reply };
+    } });
+    const m = { ref: 'm1', origin: 'reddit:t3_abc', sourceId: 'public-search', platform: 'reddit',
+      url: 'https://www.reddit.com/r/studio/comments/abc/', title: 'Regular production', text: '', publishedAt: null } as Material;
+    const research = mod.get(BuyerResearch);
+    const first = await research.checkPost(m,'2026-12-14');
+    const next = await research.checkPost(m,'2026-12-14');
+    expect(first.post?.publishedAt).toEqual(new Date(1797200000000).toISOString());
+    expect(next).toEqual(first);
+    expect(api.calls).toHaveLength(1);
+    expect(reads).toBe(1);
+    expect((await db.query("SELECT count() AS n FROM radar_test_public_receipt.usage FINAL WHERE provider='glasser'"))[0].n).toBe(1);
+  } finally {
+    await db.command('DROP DATABASE IF EXISTS radar_test_public_receipt');
+    await mod.close();
+  }
+});

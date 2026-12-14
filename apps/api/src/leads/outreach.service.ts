@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PROMPT_FILES, type Capability, type Lead, type LeadEvidence, type PlatformPolicy } from '@medo-radar/shared';
+import { adLanding } from '../ads/normalize';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { parseDate, sha1 } from '../common/util';
 import { EFFORT_MID, LlmService } from '../llm/llm.service';
@@ -108,7 +109,7 @@ export class OutreachService {
     for (const ad of ads) {
       // 广告只能佐证业务活动，只有落地页与已知官网同域才会被取用。
       const domain = normDomain(ad.domain) || normDomain(ad.landing_url);
-      if (!domain || !publicUrl(ad.landing_url)) continue;
+      if (!domain || !adLanding(ad.landing_url) || domain !== normDomain(ad.landing_url) || !publicUrl(ad.landing_url)) continue;
       append(ctx.materials, 'web:' + domain, {
         ref: '', origin: `ad:${ad.network}:${ad.ad_id}`, platform: ad.network, kind: '广告', author: ad.advertiser,
         url: ad.landing_url, sourceId: ad.source_id, query: domain, run: '', title: ad.title, text: ad.text,
@@ -201,6 +202,15 @@ export class OutreachService {
     const now = new Date();
     const investigated = await this.inquiry.investigate(c, scan, related, evidence, ctx, c.attempt);
     const { materials, routes, checks, actions } = investigated;
+    // 免费索引常常不带时间。只对仍有核实价值的原帖回读详情，日期不从抓取时间猜。
+    const detail = !m.publishedAt && needsPostCheck(m) && investigated.outcome !== 'stop' &&
+      routes.some((r) => r.kind === 'reply') ? await this.research.checkPost(m, ctx.day) : undefined;
+    if (detail?.post) {
+      materials[0] = detail.post;
+      checks.push('原始平台已核对发布时间与正文');
+    } else if (detail) {
+      disposition = 'stop'; return result('原帖已失效', true);
+    }
     if (investigated.domain && investigated.outcome !== 'stop' && materials[0].kind !== '搜索摘要') {
       confirmed = await this.inquiry.attach(c, investigated, ctx.runId);
       if (confirmed && c.lead) ctx.profiles.set(normName(c.lead.name), c.lead);
@@ -257,7 +267,7 @@ export class OutreachService {
     }
     const reasons = new Set<string>();
     const check = needsPostCheck(m) && verdicts.some((v) => typeof v !== 'string' && v.route.kind === 'reply')
-      ? await this.research.checkPost(m) : undefined;
+      ? detail ?? await this.research.checkPost(m, ctx.day) : undefined;
     for (const accepted of verdicts) {
       if (typeof accepted === 'string') { reasons.add(accepted); continue; }
       if (check && accepted.route.kind === 'reply') {
@@ -297,7 +307,7 @@ export class OutreachService {
         || !needsPostCheck(m) || Date.parse(item.data.expiresAt) <= Date.now()
         || Date.parse(item.data.trace.postCheck?.at ?? '') > Date.now() - 86400_000) continue;
       try {
-        const check = await this.research.checkPost(m);
+        const check = await this.research.checkPost(m, ctx.day);
         const reason = postMatches(item.data, check) ? '' : '原帖已失效或引文已变更';
         await this.store.recordCheck(item.id, item.origin, ctx.runId, reason, postReceipt(check));
         stats.checked++;

@@ -55,10 +55,11 @@ export class BuyerInquiry {
     d.pages.push({ ref: 'p' + (d.pages.length + 1), url: u.href, label: publicSnippet(label, 100), request });
   }
 
-  private async permitted(c: ContactCandidate, domain: string, url: string) {
+  private async permitted(c: ContactCandidate, domain: string, url: string, company: string) {
     const all = await this.leads.leads();
     if (isSuppressed({ domain, urls: [url,c.primary.url] }, suppressSetOf(all))) return false;
-    if (all.some((l) => (c.lead?.lead_id === l.lead_id || domain && l.domain === domain) &&
+    if (all.some((l) => (c.lead?.lead_id === l.lead_id || domain && l.domain === domain ||
+        company && l.kind === 'company' && normName(l.name) === normName(company)) &&
       (l.status === '无效' || l.suppressed || l.locked_fields.includes('contact_permission') && l.contact_permission === '仅观察'))) return false;
     return true;
   }
@@ -94,7 +95,7 @@ export class BuyerInquiry {
       const t = d.pages.find((p) => p.ref === a.ref);
       if (!t || (a.action === 'contact' && !contactTag.test(t.label + ' ' + t.url))) return '没有可核对的页面编号';
       if (latest.disabled.includes(normDomain(t.url))) return '该站点已停用';
-      if (!await this.permitted(c, normDomain(t.url), t.url)) {
+      if (!await this.permitted(c, normDomain(t.url), t.url, d.company)) {
         d.outcome = 'stop'; d.reason = '主体已限制联系'; return d.reason;
       }
       step.request = t.request || 'site:' + urlHash(t.url);
@@ -199,7 +200,7 @@ export class BuyerInquiry {
         step.result = a.reason;
       } else {
         seen.add(signature);
-        if (++reads > policy.perCompany || !await this.permitted(c, d.domain, c.primary.url)) {
+        if (++reads > policy.perCompany || !await this.permitted(c, d.domain, c.primary.url, d.company)) {
           d.reason = '本次取证额度不足或主体受限'; step.result = d.reason;
         } else {
           try { step.result = await this.act(c, d, a, ctx, now, step); }

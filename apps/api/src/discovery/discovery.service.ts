@@ -135,7 +135,7 @@ export class DiscoveryService {
     const plan = await this.propose('search_plan', w, await this.seeds([]), []);
     const due = w.paths.filter((p) => allowed(p, w.policy) && p.next <= w.day && p.last !== w.day);
     due.sort((a, b) => a.next.localeCompare(b.next) || sha1(w.day + a.id).localeCompare(sha1(w.day + b.id)));
-    const summary = { day: w.day, version: w.version, proposals: plan.paths.length, attempted: 0, incomplete: 0, received: 0, added: 0 };
+    const summary = { day: w.day, version: w.version, proposals: plan.paths.length, attempted: 0, shared: 0, incomplete: 0, received: 0, added: 0 };
     for (const path of due) {
       const key = w.day + ':' + path.id;
       const existing = await this.store.getState<Trial | null>('discovery_trial', key, null);
@@ -149,8 +149,9 @@ export class DiscoveryService {
           const record = await this.api.page({ spec: path, version: w.version, end: new Date(w.end),
             day: w.day, page, cursor, type, task });
           attempt.pages.push(record.id);
-          attempt.hits += record.received; attempt.fresh += record.added;
-          attempt.stage = record.outcome;
+          attempt.hits += record.received;
+          if (record.path === path.id) attempt.fresh += record.added;
+          attempt.stage = record.path === path.id ? record.outcome : 'shared';
           if (record.issued) { summary.received += record.received; summary.added += record.added; }
           if (!record.cursor || seen.has(record.cursor) || !record.received || record.outcome === 'unavailable') break;
           cursor = record.cursor; seen.add(cursor);
@@ -164,6 +165,7 @@ export class DiscoveryService {
         }
       }
       summary.attempted += Number(Boolean(attempt.pages.length));
+      summary.shared += Number(attempt.stage === 'shared');
       if (attempt.error) summary.incomplete++;
       await this.store.setState('discovery_trial', key, attempt);
       if (/当日探索/.test(attempt.stage)) break;

@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { LeadEvidence } from '@medo-radar/shared';
 import { load } from 'cheerio';
-import { GlasserService, runOk, unwrap } from '../collectors/glasser';
+import { GlasserService, runOk, unwrap, type GlasserRun } from '../collectors/glasser';
 import { parseWhen, redactText } from '../collectors/monid';
 import { StoreService } from '../mentions/store.service';
 import { PurseService } from '../sources/purse.service';
@@ -45,21 +45,42 @@ export class BuyerResearch {
   constructor(private readonly glasser: GlasserService, private readonly purse: PurseService, private readonly store: StoreService) {}
   fetchPage = readPage;
 
-  /** 只对已通过业务审核的原帖做详情查询。评论还在不能证明原文还在。 */
-  async checkPost(m: Material): Promise<PostCheck> {
+  /** 详情用于查证缺失日期和核对待交付原帖。恢复时只读同一回执。 */
+  async checkPost(m: Material, window?: string): Promise<PostCheck> {
     if (!needsPostCheck(m) || directLink(m) !== 'reply') throw new Error('不能核验这个渠道');
     const reddit = m.platform === 'reddit';
     const endpoint = reddit ? '/reddit.post' : '/twitter.tweet';
     const ceiling = reddit ? 0.0012 : 0.00049;
-    const release = await this.purse.reserve('leads', ceiling);
+    const key = window ? window + ':' + sha1(m.origin + '|' + normalizeUrl(m.url)) : '';
+    const opened = key ? await this.store.getState<{ at: string } | null>('post_intent', key, null) : null;
+    const receipt = key ? await this.store.getState('post_run', key, '') : '';
+    if (opened && !receipt) throw new Error('原帖核验等待回执');
+    const release = receipt ? () => {} : await this.purse.reserve('leads', ceiling);
+    const at = opened?.at ?? new Date().toISOString();
     try {
-      const r = await this.glasser.client().run('anyapi', endpoint, { url: m.url, max_cost_usd: ceiling });
+      const client = this.glasser.client();
+      let r: GlasserRun;
+      if (receipt) {
+        if (!client.receipt) throw new Error('无法回读原帖凭据');
+        r = await client.receipt(receipt);
+      } else {
+        if (key) await this.store.setState('post_intent', key, { at, source: m.sourceId, endpoint, ceiling });
+        r = await client.run('anyapi', endpoint, { url: m.url, max_cost_usd: ceiling }, key ? {
+          idempotencyKey: key, onAccepted: (id) => this.store.setState('post_run', key, id),
+        } : undefined);
+        if (key && r.id && !await this.store.getState('post_run', key, '')) await this.store.setState('post_run', key, r.id);
+      }
+      if (!r.id || receipt && r.id !== receipt || r.provider !== 'anyapi' || r.endpoint !== endpoint ||
+        r.billing === 'pending' || !Number.isFinite(r.charge) || !['COMPLETED','FAILED'].includes(r.status)) throw new Error('原帖核验费用待核对');
       const result = unwrap(r.output);
       const raw = result.post ?? result.tweet ?? result;
       const id = String(raw.id ?? '').replace(/^t3_/, '');
       const same = id && id === m.origin.replace(/^(?:reddit:(?:t3_)?|x:)/, '');
-      await this.store.recordUsage({ provider: 'glasser', source: 'monid:anyapi' + endpoint, brand: '',
-        records: Number(Boolean(same)), newRecords: 0, runId: 'post:' + r.id, sourceId: m.sourceId, dataset: 'leads', costUsd: r.charge });
+      if (!key || !await this.store.getState('post_accounted', key, false)) {
+        await this.store.recordUsage({ provider: 'glasser', occurredAt: new Date(at), source: 'monid:anyapi' + endpoint, brand: '',
+          records: Number(Boolean(same)), newRecords: 0, runId: 'post:' + r.id, sourceId: m.sourceId, dataset: 'leads', costUsd: r.charge });
+        if (key) await this.store.setState('post_accounted', key, { run: r.id, amount: r.charge });
+      }
       if (!runOk(r) || (!same && result.reason !== 'not_found')) throw new Error('暂时无法核对原帖');
       const title = compactText(String(raw.title ?? ''));
       const text = compactText(String(raw.body ?? raw.selftext ?? raw.text ?? ''));
@@ -68,9 +89,9 @@ export class BuyerResearch {
         || raw.isLocked || raw.isArchived || raw.locked || raw.archived || raw.repliesDisabled;
       if (reddit && !gone && (typeof (raw.isLocked ?? raw.locked) !== 'boolean'
         || typeof (raw.isArchived ?? raw.archived) !== 'boolean')) throw new Error('原帖未返回回复状态');
-      const at = new Date().toISOString();
+      const publishedAt = parseWhen(raw.createdUtc ?? raw.created_at ?? raw.created_utc, new Date(at))?.toISOString() ?? m.publishedAt;
       return { at, run: r.id, endpoint, bodyHash: sha1(title + ' ' + text),
-        post: gone ? null : { ...m, title, text, fetchedAt: at } };
+        post: gone ? null : { ...m, title: redactText(title), text: redactText(text), publishedAt, fetchedAt: at } };
     } finally { release(); }
   }
 
