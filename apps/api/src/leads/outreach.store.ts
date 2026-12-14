@@ -12,6 +12,7 @@ export type ActionStep = {
   action: string; question: string; result: string; refs: string[]; request?: string; model: string; seq?: number;
 };
 export type Investigation = {
+  attempt?: string;
   actions?: ActionStep[];
   input: Material[];
   original: Material;
@@ -186,7 +187,7 @@ export class OutreachStore {
     await this.write(async () => {
       const prior = replay(await this.rows(id))[0];
       if (prior && prior.origin === primary.origin && prior.data.trace.promptHash === data.trace.promptHash
-        && prior.data.trace.runId === data.trace.runId) return;
+        && (prior.data.trace.runId === data.trace.runId || data.trace.attempt && prior.data.trace.attempt === data.trace.attempt)) return;
       await this.db.insert('outreach_events', [{
         opportunity_id: id, revision: newRunId('review'), at: this.stamp(), action: 'review', actor: 'system',
         lead_id: leadId, source_id: primary.sourceId, subject, origin: primary.origin, snapshot: JSON.stringify(data),

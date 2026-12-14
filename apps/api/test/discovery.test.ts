@@ -244,3 +244,45 @@ test('边界必须由可识别、按时间排序的帖子证明', async () => {
   expect(boundary([],1000,0)).toBe(false);
   expect(boundary([3000, 900],1000,0)).toBe(true);
 });
+
+test('独立行业讨论区可派生限定站点的语义搜索，不能把摘要当首发证据', () => {
+  const index = parsePage({ ...spec, channel: 'forums' }, { organic_results: [
+    { title: 'Production training', link: 'https://community.example.org/t/training/22', snippet: 'Version changes require new training assets.' },
+  ] }, 'forum-receipt', 'forum', '', now);
+  expect(index.items[0].post.kind).toBe('搜索摘要');
+  expect(index.hints[0].id).toBe('community.example.org');
+  const child = parsePath({ ...spec, channel: 'semantic', target: index.hints[0].id });
+  expect(searchInput(child!, now)).toMatchObject({ site: 'community.example.org', query: spec.term });
+  expect(parsePath({ ...spec, channel: 'semantic', target: 'intranet.local' })).toBeUndefined();
+  expect(parsePath({ ...spec, channel: 'comments', target: 'other.domain' })).toBeUndefined();
+});
+
+test('回滚策略不会重新授权已禁用的路径，补证遇到人工更改必须停止', async () => {
+  const { coreModule, FakeLlm } = await import('./helpers');
+  const { StrategyService } = await import('../src/strategy/strategy.service');
+  const { LeadStore } = await import('../src/leads/lead.store');
+  const { blankLead } = await import('../src/leads/lead-judge.service');
+  const { ClickHouseService } = await import('../src/clickhouse/clickhouse.service');
+  const mod = await coreModule('radar_test_discovery_revocation', new FakeLlm(() => ({})));
+  const db = mod.get(ClickHouseService);
+  try {
+    const cfg = mod.get(StrategyService);
+    const first = await cfg.set('discovery', { channels: ['reddit','web'], dailyCalls: 4, dailyUsd: 0.1, exploratoryCalls: 3 }, 'admin');
+    await cfg.set('discovery', { channels: ['reddit'], disabled: [pathKey(spec)], dailyCalls: 1, dailyUsd: 0.01 }, 'admin');
+    await cfg.rollback(first, 'admin');
+    expect((await cfg.pinned()).strategy.discovery).toMatchObject({ dailyCalls: 1, dailyUsd: 0.01, channels: ['reddit'], disabled: [pathKey(spec)] });
+    const store = mod.get(LeadStore);
+    await store.saveLeads([{ ...blankLead('org','2026-12-10 01:00:00'), kind: 'company', name: 'Studio' }]);
+    const company = (await store.lead('org'))!;
+    const contacts = [{ kind: '商务邮箱' as const, value: 'business@studio.example.org', url: 'https://studio.example.org/contact' }];
+    const ok = await store.verifyBusiness(company, 'studio.example.org', contacts);
+    expect(ok).toMatchObject({ domain: 'studio.example.org', contact_permission: '商务联系' });
+    await store.saveLeads([{ ...ok!, contact_permission: '仅观察', locked_fields: ['contact_permission'] }]);
+    expect(await store.verifyBusiness(company,'studio.example.org',contacts)).toBeUndefined();
+    expect(await store.verifyBusiness((await store.lead('org'))!, 'studio.example.org',contacts)).toBeUndefined();
+    expect((await store.lead('org'))?.contact_permission).toBe('仅观察');
+  } finally {
+    await db.command('DROP DATABASE IF EXISTS radar_test_discovery_revocation');
+    await mod.close();
+  }
+});

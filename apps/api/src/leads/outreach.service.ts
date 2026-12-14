@@ -8,6 +8,7 @@ import { isSuppressed, normDomain, normName, suppressSetOf, urlHash } from './le
 import { LeadStore } from './lead.store';
 import { StoreService } from '../mentions/store.service';
 import { publicSnippet } from '../discovery/paths';
+import { bjDate } from '../tasks/schedule';
 import { BuyerInquiry, businessName, type CaseContext } from './buyer-inquiry.service';
 import { BuyerResearch, needsPostCheck, postMatches, postReceipt } from './outreach.research';
 import {
@@ -31,7 +32,7 @@ type SourceRow = Row & {
   published_at: string; fetched_at: string; source_run: string;
 };
 type Context = CaseContext & {
-  investigations: number;
+  investigations: number; day: string;
   scan: string; review: string; version: number; runId: string;
   profiles: Map<string, Lead>; policies: PlatformPolicy[]; evidence: Map<string, LeadEvidence[]>;
   materials: Map<string, Material[]>; existing: StoredOpportunity[]; capabilities: Capability[];
@@ -72,7 +73,7 @@ export class OutreachService {
     private readonly journal: StoreService,
   ) {}
 
-  /** 原文进入商业筛查和产品打标两条独立路径，招聘、广告只提供佐证。 */
+  /** 原文和经营事件进入统一调查，是否值得交付由核实结果决定。 */
   private async candidates(days: number, ctx: Context, origin = '') {
     const d = this.db.database;
     const [rows, evidence, prior, accounts, ads] = await Promise.all([
@@ -127,7 +128,10 @@ export class OutreachService {
       append(ctx.evidence, lead.lead_id, e);
     }
     const pending: Candidate[] = [];
-    const rules = sha1(ctx.scan + ctx.review + ctx.action + JSON.stringify(ctx.capabilities.map((v) => [v.capability_id, v.statement,v.limits])));
+    const rules = sha1(ctx.scan + ctx.review + ctx.action + JSON.stringify([
+      ctx.capabilities.map((v) => [v.capability_id, v.statement,v.limits]).sort(),
+      ctx.policies.map((p) => [p.policy_id,p.statement,p.conflict,p.risk]).sort(),
+    ]));
     for (const row of rows) {
       if (!publicUrl(row.url)) continue;
       const m = sourceMaterial(row);
@@ -140,8 +144,9 @@ export class OutreachService {
       const score = discoveryPriority(m);
       if (!score) continue;
       const related = lead ? ctx.evidence.get(lead.lead_id) ?? [] : [];
-      const fingerprint = sha1(JSON.stringify([rules, m.title, m.text, hash, lead?.contact_permission,
-        related.map((e) => [e.url_hash, e.excerpt]).sort()]));
+      const fingerprint = sha1(JSON.stringify([rules, m.title, m.text, m.publishedAt, hash,
+        lead?.locked_fields.map((k) => [k, lead[k as keyof Lead]]).sort() ?? [],
+        related.filter((e) => e.mention_id !== m.origin && (e.added_by || e.mention_id)).map((e) => [e.url_hash, e.excerpt]).sort()]));
       const fact = sha1(JSON.stringify([ctx.scan,m.origin,m.title,m.text,m.publishedAt,hash]));
       pending.push({ primary: m, score, lead, subject, fingerprint, fact, attempt: '', venue: ['reddit','reddit_comment','web'].includes(m.platform) && /^[a-zA-Z0-9_]{2,24}$/.test(row.community) ? row.community : '' });
     }
@@ -152,12 +157,12 @@ export class OutreachService {
       c.fingerprint = sha1(c.fingerprint + other.join('|'));
       const prior = fingerprints.get(c.primary.origin);
       const due = !!prior?.due && Date.parse(prior.due) <= Date.now();
-      c.attempt = sha1(c.primary.origin + c.fingerprint + (origin ? ctx.runId : due ? prior!.due : ''));
+      c.attempt = sha1(c.primary.origin + c.fingerprint + (due ? prior!.due : ''));
       return origin ? c.primary.origin === origin : prior?.fingerprint !== c.fingerprint || !!due;
     });
     todo.sort((a, b) => b.score - a.score || b.primary.fetchedAt.localeCompare(a.primary.fetchedAt));
     // 每五项保留一次轮转阅读，避免长尾原文在持续有新资料时永远等不到调查。
-    const day = new Date().toISOString().slice(0, 10);
+    const day = ctx.day;
     const randomRows = [...todo].sort((a,b) => sha1(day+a.fact).localeCompare(sha1(day+b.fact)));
     const positions = new Map(randomRows.map((v,i) => [v, i]));
     const order = new Map(todo.map((v,i) => [v, Math.min(i + Math.floor(i / 4), positions.get(v)! * 5 + 4)]));
@@ -193,7 +198,7 @@ export class OutreachService {
     const now = new Date();
     const investigated = await this.inquiry.investigate(c, scan, related, evidence, ctx, c.attempt);
     const { materials, routes, checks, actions } = investigated;
-    if (investigated.domain && !investigated.temporary && investigated.outcome !== 'stop') {
+    if (investigated.domain && investigated.outcome !== 'stop' && materials[0].kind !== '搜索摘要') {
       confirmed = await this.inquiry.attach(c, investigated, ctx.runId);
       if (confirmed && c.lead) ctx.profiles.set(normName(c.lead.name), c.lead);
     }
@@ -219,9 +224,17 @@ export class OutreachService {
       capabilities: ctx.capabilities.map((cap) => ({ id: cap.capability_id, name: cap.name, statement: cap.statement.slice(0, 200), limits: cap.limits.slice(0, 100) })),
       existing: previous().slice(-15).map((x) => ({ id: x.id, topic: x.data.proposal.topic })),
     };
-    const ask = (correction?: string) => this.llm.object(ReviewBatch, ctx.review, JSON.stringify({ ...input, correction }), {
-      tier: 'heavy', task: 'buyer_review', thinking: EFFORT_MID, maxOutputTokens: 10000,
-    });
+    const ask = async (correction?: string) => {
+      const key = c.attempt + (correction ? ':repair' : ':first');
+      const prior = await this.journal.getState<{ value: ReturnType<typeof ReviewBatch.parse>; usage: { model: string }; seq?: number; task: string } | null>('discovery_review_call', key, null);
+      if (prior) return prior;
+      const response = await this.llm.object(ReviewBatch, ctx.review, JSON.stringify({ ...input, correction }), {
+        tier: 'heavy', task: 'buyer_review', thinking: EFFORT_MID, maxOutputTokens: 10000,
+      });
+      const log = { value: response.value, usage: { model: response.usage.model }, seq: response.seq, task: ctx.runId };
+      await this.journal.setState('discovery_review_call', key, log);
+      return log;
+    };
     const basis = { ...investigated, now, lead: c.lead, subject: c.subject, capabilities: ctx.capabilities };
     let review = await ask();
     let verdicts = review.value.opportunities.map((p) => validateOpportunity(p, basis));
@@ -246,7 +259,7 @@ export class OutreachService {
       const id = opportunityId(c.subject, accepted, m, previous(), review.value.opportunities.filter((o) => o.topic === p.topic).length === 1);
       if (acceptedIds.has(id)) continue;
       const trace = {
-        input: materials, actions, original: m, postCheck: check ? postReceipt(check) : undefined, policies, scan, decision: review.value.decision, checks, runId: ctx.runId, version: ctx.version,
+        input: materials, actions, original: m, postCheck: check ? postReceipt(check) : undefined, policies, scan, decision: review.value.decision, checks, runId: review.task, attempt: c.attempt, version: ctx.version,
         model: review.usage.model, prompt: PROMPT_FILES.buyer_review, promptHash: sha1(ctx.review).slice(0, 8),
         scanRunId, scanModel, scanHash: sha1(ctx.scan).slice(0, 8), capabilityIds: p.capabilityIds, scanSeq, reviewSeq: review.seq,
         capabilities: ctx.capabilities.filter((cap) => p.capabilityIds.includes(cap.capability_id)).map((cap) => ({
@@ -295,7 +308,7 @@ export class OutreachService {
       this.strategy.pinned(), this.store.all(), this.leads.capabilities(), this.leads.policies(),
     ]);
     const prompt = (k: string) => pinned.strategy.prompts?.[k]?.trim() || this.strategy.promptDefault(k);
-    const ctx: Context = { scan: prompt('buyer_scan'), review: prompt('buyer_review'), action: prompt('buyer_action'),
+    const ctx: Context = { day: bjDate(new Date()), scan: prompt('buyer_scan'), review: prompt('buyer_review'), action: prompt('buyer_action'),
       policy: pinned.strategy.discovery!, version: pinned.version, investigations: 0, runId, existing, policies, profiles: new Map(), evidence: new Map(), materials: new Map(),
       capabilities: caps.filter((c) => c.status === '官方确认' && !c.conflict) };
     if (!ctx.capabilities.length) throw new Error('没有可用的官方能力基线');
@@ -353,19 +366,27 @@ export class OutreachService {
           const item = extracted.scan;
           // 同一主体的相邻帖子要看见上一份调查，避免两个并行复核各建一条。
           const subject = normName(businessName(candidate.primary, item)) || candidate.subject;
-          const decision = (locks.get(subject) ?? Promise.resolve()).then(() =>
-            this.review(candidate, item, extracted.model, extracted.seq, ctx, extracted.task));
+          const decision = (locks.get(subject) ?? Promise.resolve()).then(async () => {
+            const already = await this.journal.getState<{ origin: string; result: string; confirmed: boolean; subject: string;
+              status: string; retryAt: string; opportunities: string[] } | null>('discovery_decision', candidate.attempt, null);
+            if (!already) return this.review(candidate, item, extracted.model, extracted.seq, ctx, extracted.task);
+            await this.journal.setState(SCOPE, already.origin, already);
+            return { id: already.origin, outcome: already.result, checked: false, replayed: true, confirmed: already.confirmed,
+              subject: already.subject, disposition: already.status, retryAt: already.retryAt, accepted: new Set<string>() };
+          });
           locks.set(subject, decision.then(() => undefined, () => undefined));
           const reviewed = await decision;
-          if (reviewed.outcome === '留待本轮后续调查') return reviewed;
+          if ('replayed' in reviewed || reviewed.outcome === '留待本轮后续调查') return reviewed;
           // 迟到材料、网络中断或暂缓不能充当销售撤回操作。原文失效由独立的原帖核对处理。
-          const record = { fingerprint: candidate.fingerprint, runId, sourceId: candidate.primary.sourceId, attempt: candidate.attempt,
+          const record = { day: ctx.day, checked: reviewed.checked, fingerprint: candidate.fingerprint, runId, sourceId: candidate.primary.sourceId, attempt: candidate.attempt,
             kind: item.kind, reason: item.reason, result: reviewed.outcome, model: extracted.model, seq: extracted.seq,
             fact: candidate.fact, scanRunId: extracted.task, origin: reviewed.id, subject: reviewed.subject,
             confirmed: reviewed.confirmed, status: reviewed.disposition, retryAt: reviewed.retryAt, version: ctx.version,
             opportunities: [...reviewed.accepted] };
           await this.journal.setState('discovery_decision', candidate.attempt, record);
           await this.journal.setState(SCOPE, reviewed.id, record);
+          // 每次动作另有不可变记录，结案后不再保留临时全文副本。
+          if (reviewed.checked) await this.journal.setState('discovery_progress', candidate.attempt, null);
           return reviewed;
         }));
         for (const item of completed) {

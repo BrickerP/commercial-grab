@@ -46,16 +46,16 @@ export class RedditHistory {
       const key = sha1(JSON.stringify([id, pos.upper, pos.page, pos.cursor]));
       const completed = await this.store.getState<Position | null>('history_page', key, null);
       if (completed) { pos = completed; continue; }
-      const opened = await this.store.getState('history_intent', key, false);
+      const opened = await this.store.getState<{ at: string } | null>('history_intent', key, null);
       const got = await this.store.getState('history_run', key, '');
       if (opened && (!got || !api.receipt)) { pos.stop = 'unreconciled'; break; }
-      const release = await this.purse.reserve(source.dataset, LIMIT).catch(() => null);
+      const release = got ? () => {} : await this.purse.reserve(source.dataset, LIMIT).catch(() => null);
       if (!release) { pos.stop = 'budget'; break; }
       try {
         let run: GlasserRun;
         if (got) run = await api.receipt!(got);
         else {
-          await this.store.setState('history_intent', key, { source: source.id, task, position: pos.page, upper: pos.upper });
+          await this.store.setState('history_intent', key, { source: source.id, task, position: pos.page, upper: pos.upper, at: now.toISOString() });
           run = await api.run('anyapi', endpoint, { ...startInput, ...(pos.cursor ? { cursor: pos.cursor } : {}), max_cost_usd: LIMIT },
             { idempotencyKey: key, onAccepted: (nr) => this.store.setState('history_run', key, nr) });
           if (run.id) await this.store.setState('history_run', key, run.id);
@@ -81,7 +81,7 @@ export class RedditHistory {
         });
         const [, added] = await this.store.upsertMentions(valid.map((q) => q.post), false);
         await this.store.recordUsage({ provider: 'glasser', source: 'reddit_posts', brand: source.product, dataset: source.dataset,
-          sourceId: source.id, runId: `${task}:${source.id}:${run.id}`, records: posts.length, newRecords: added, costUsd: run.charge });
+          sourceId: source.id, runId: `history:${run.id}`, occurredAt: opened ? new Date(opened.at) : now, records: posts.length, newRecords: added, costUsd: run.charge });
         cost += run.charge; thisRun++;
         const next = String(data.nextCursor ?? data.after ?? '');
         const digest = sha1(posts.map((v) => v.id).sort().join('|'));

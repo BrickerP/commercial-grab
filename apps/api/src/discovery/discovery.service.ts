@@ -56,7 +56,7 @@ export class DiscoveryService {
     }
     for (const page of receipts) {
       for (const h of page.hints.slice(0, 4)) add({ origin: h.channel + ':' + h.id, path: page.path, work: h.name,
-        venue: h.channel === 'x_groups' ? h.id : '', locale: '', gap: '目录条目，待核对实际公开业务' });
+        venue: h.channel === 'x_groups' || h.channel === 'forums' ? h.id : '', locale: '', gap: '目录条目，待核对实际公开业务' });
     }
     return list.slice(0, 48);
   }
@@ -120,7 +120,7 @@ export class DiscoveryService {
     const plan = await this.propose('search_plan', w, await this.seeds([]), []);
     const initial: SearchPath[] = [];
     for (const spec of plan.paths) {
-      if (!allowed(spec, policy) || CONTRACTS[spec.channel].maxUsd > policy.dailyUsd) continue;
+      if (!allowed(spec, policy) || policy.dailyUsd !== -1 && CONTRACTS[spec.channel].maxUsd > policy.dailyUsd) continue;
       const candidate: SearchPath = { ...spec, id: pathKey(spec), status: 'candidate', next: day,
         misses: 0, successes: 0, reason: '首次公开试抓' };
       await this.store.setState('discovery_candidate', day + ':' + candidate.id, { task, version, candidate });
@@ -175,7 +175,10 @@ export class DiscoveryService {
   }
 
   private async outcome(t: Trial, pages: Map<string, PageReceipt>): Promise<RouteResult> {
-    const keys = t.pages.flatMap((p) => pages.get(p)?.origins ?? []);
+    const keys = t.pages.flatMap((p) => {
+      const receipt = pages.get(p);
+      return receipt?.path === t.path ? receipt.freshOrigins : [];
+    });
     let subjects = 0;
     if (keys.length) {
       const rows = await this.store.db.query<{ n: number }>(`SELECT uniqExact(JSONExtractString(value,'subject')) AS n
@@ -184,8 +187,8 @@ export class DiscoveryService {
       subjects = Number(rows[0]?.n ?? 0);
     }
     const failed = !!t.error || t.stage === 'unavailable' || t.stage === 'unparsed';
-    const reason = failed ? '端点或执行失败' : !t.hits ? '空结果' : !t.fresh ? '无净新' : !subjects ? '待独立核实' : '有已核实业务主体';
-    return { issued: t.pages.length, hits: t.hits, fresh: t.fresh, subjects, reason, failed };
+    const reason = failed ? (t.stage === 'unparsed' ? '解析失败或内容受限' : '端点或执行失败') : !t.hits ? '空结果' : !t.fresh ? '无净新' : !subjects ? '待独立核实' : '有已核实业务主体';
+    return { issued: t.pages.filter((id) => pages.get(id)?.path === t.path).length, hits: t.hits, fresh: t.fresh, subjects, reason, failed };
   }
 
   async review(task: string, now = new Date()) {
@@ -217,8 +220,8 @@ export class DiscoveryService {
     // 对新发现的版块保留完整任务语义，不把 client 等单个泛词当成新场景。
     for (const s of seeds) {
       const parent = history.get(s.path);
-      if (!parent || !s.venue || !/^[a-z0-9_]{2,24}$/i.test(s.venue)) continue;
-      const channel = parent.channel === 'x_groups' ? 'x_community' : ['reddit','sft_reddit','forums','semantic','web','comments'].includes(parent.channel) ? 'subreddit' : null;
+      if (!parent || !s.venue) continue;
+      const channel = parent.channel === 'forums' && s.venue.includes('.') ? 'semantic' : parent.channel === 'x_groups' ? 'x_community' : ['reddit','sft_reddit','forums','semantic','web','comments'].includes(parent.channel) ? 'subreddit' : null;
       if (!channel) continue;
       const { term, language, market, sort, days, exact, question, stop } = parent;
       const proposal = parsePath({ term, language, market, sort, days, exact, question, stop,
@@ -242,7 +245,7 @@ export class DiscoveryService {
       const policy = current.strategy.discovery!;
       if (!policy.channels.includes(spec.channel)) { asks.add(spec.channel); continue; }
       if (!allowed(spec, policy) || !policy.dailyCalls || !policy.exploratoryCalls ||
-        CONTRACTS[spec.channel].maxUsd > policy.dailyUsd) continue;
+        policy.dailyUsd !== -1 && CONTRACTS[spec.channel].maxUsd > policy.dailyUsd) continue;
       nextScope.set(id, candidate); added++;
     }
     if (asks.size) {

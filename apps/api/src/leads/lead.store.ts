@@ -103,6 +103,25 @@ export class LeadStore {
     return out.map((x) => x.lead);
   }
 
+  /** 只补已交叉验证且未被锁定的商务字段。并发更新时留待下轮重新核对。 */
+  async verifyBusiness(lead: Lead, domain: string, contacts: BusinessContact[]): Promise<Lead | undefined> {
+    if (!domain || normDomain(domain) !== domain || lead.kind !== 'company' || lead.suppressed ||
+      lead.merged_into || lead.status === '无效' || lead.domain && lead.domain !== domain ||
+      lead.locked_fields.some((f) => ['domain','contact_permission','business_contacts','name'].includes(f))) return;
+    const clean = sanitizeContacts([...lead.business_contacts, ...contacts], Infinity);
+    if (!clean.length) return;
+    const table = `${this.d}.leads`;
+    this.last = Math.max(this.stamp().getTime(), parseDate(lead.updated_at).getTime() + 1);
+    const at = new Date(this.last).toISOString().slice(0, 23).replace('T', ' ');
+    await this.db.command(`INSERT INTO ${table} SELECT * REPLACE (
+      '${esc(domain)}' AS domain, '商务联系' AS contact_permission,
+      '${esc(JSON.stringify(clean))}' AS business_contacts, toDateTime64('${at}',3,'UTC') AS updated_at
+    ) FROM (SELECT * FROM ${table} FINAL WHERE lead_id='${esc(lead.lead_id)}'
+      AND updated_at=toDateTime64('${esc(lead.updated_at)}',3,'UTC') AND merged_into='' AND suppressed=0)`);
+    const fresh = await this.lead(lead.lead_id);
+    return fresh && fresh.updated_at === at && !fresh.merged_into && !fresh.suppressed && fresh.status !== '无效' ? fresh : undefined;
+  }
+
   /** 草稿补跑期间档案有更新时跳过，避免覆盖合并或人工改判。 */
   async saveDraftForVersion(lead: Lead, draft: Pick<Lead, 'draft' | 'draft_zh' | 'draft_channel' | 'draft_at' | 'draft_evidence_ids'>): Promise<boolean> {
     const table = `${this.d}.leads`;

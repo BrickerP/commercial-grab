@@ -103,7 +103,7 @@ test('保留平台给出的锁帖、归档与移除状态', () => {
 
 test('只把服务商明确返回的空搜帖视为零结果，其他 404 仍报错', async () => {
   const response = (message: string) => (async () => Response.json({
-    runId: 'r', status: 'COMPLETED', providerResponse: { httpStatus: 404, error: { message } },
+    runId: 'r', status: 'COMPLETED', cost: { value: 0 }, providerResponse: { httpStatus: 404, error: { message } },
   }, { status: 404 })) as typeof fetch;
   const client = new GlasserClient('fixture', response('No posts found'));
   const empty = await client.run('scrapecreators', '/linkedin/search-posts', {});
@@ -116,12 +116,16 @@ test('只把服务商明确返回的空搜帖视为零结果，其他 404 仍报
 test('只对明确未扣费的上游 502 检索故障重试一次', async () => {
   for (const [charge, expected] of [[0, 2], [0.01, 1], [null, 1]] as const) {
     let calls = 0;
-    const client = new GlasserClient('fixture', async () => {
-      calls++;
+    let reads = 0;
+    const client = new GlasserClient('fixture', async (_url, options) => {
+      if (options?.method === 'POST') calls++; else reads++;
       return Response.json({ runId: 'err', status: 'COMPLETED', providerResponse: { httpStatus: 502, error: { code: 'provider_failure' } },
         ...(charge === null ? {} : { cost: { value: charge } }) });
     });
-    expect(runOk(await client.run('anyapi', '/twitter.search', { query: 'video' }))).toBe(false);
+    const response = client.run('anyapi', '/twitter.search', { query: 'video' });
+    if (charge === null) await expect(response).rejects.toThrow('费用待核对');
+    else expect(runOk(await response)).toBe(false);
+    expect(reads).toBe(charge === null ? 1 : 0);
     expect(calls).toEqual(expected);
   }
 });

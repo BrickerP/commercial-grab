@@ -27,15 +27,15 @@ export class StoreService {
   }
 
   /** 一条原文可由多条路径命中。只保存引用与排名，不能用原文的第一出处替代归因。 */
-  async recordHits(items: { post: Mention; rank: number }[], request?: string): Promise<void> {
+  async recordHits(items: { post: Mention; rank: number; reason?: string }[], request?: string): Promise<void> {
     const at = new Date();
-    const hits = items.filter(({ post }) => post.source_id && post.source_run).map(({ post, rank }) => {
+    const hits = items.filter(({ post }) => post.source_id && post.source_run).map(({ post, rank, reason }) => {
       const origin = mentionKey(post);
       const source = post.source_id;
       const run = post.source_run;
       const key = sha1(JSON.stringify([request ?? run, source, rank, origin]));
       return { scope: 'source_hit', key, updated_at: at, value: JSON.stringify({
-        origin, source, run, rank, request: request ?? run, at: at.toISOString(),
+        origin, source, run, rank, reason, request: request ?? run, at: at.toISOString(),
         published: post.published_at.getTime() > 0 ? post.published_at.toISOString() : null,
       }) };
     });
@@ -68,9 +68,9 @@ export class StoreService {
    * usage 表排序键是 (dt, provider, source, brand, run_id)，同一轮里多个源要各自带唯一 runId（`${run}:${source_id}`），否则 ReplacingMergeTree 合并后只剩一行、费用静默偏小。
    * dataset 不在排序键里，所以 runId 还必须跨数据集唯一（源 id 全局唯一，采集用 `${run}:${source_id}` 即满足）。
    */
-  async recordUsage(u: { provider: string; source: string; brand: string; records: number; newRecords: number; runId: string; costUsd: number; dataset: DatasetId | ''; sourceId?: string; tokens?: [number, number] }): Promise<void> {
+  async recordUsage(u: { provider: string; source: string; brand: string; records: number; newRecords: number; runId: string; costUsd: number; dataset: DatasetId | ''; sourceId?: string; tokens?: [number, number]; occurredAt?: Date }): Promise<void> {
     const tokens = u.tokens ?? [0, 0];
-    await this.db.insert('usage', [{ dt: chDate(new Date()), provider: u.provider, source: u.source, brand: u.brand, records: u.records, new_records: u.newRecords, cost_usd: Math.round(u.costUsd * 1e8) / 1e8,
+    await this.db.insert('usage', [{ dt: chDate(u.occurredAt ?? new Date()), provider: u.provider, source: u.source, brand: u.brand, records: u.records, new_records: u.newRecords, cost_usd: Math.round(u.costUsd * 1e8) / 1e8,
       run_id: u.runId, source_id: u.sourceId ?? '', tokens_in: tokens[0], tokens_out: tokens[1], dataset: u.dataset }]);
     if (u.provider !== 'llm') this.ctx.addCost(u.costUsd);
   }

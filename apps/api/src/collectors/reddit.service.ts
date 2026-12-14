@@ -79,7 +79,7 @@ export class RedditService {
         if (backfillDays) {
           const history = await this.history.read(s, api, now, backfillDays, run, postSteps(s, searchTimeframe(backfillDays))[0].input);
           res.sources[s.id] = { ...history, got: history.hits, new: history.added, via: 'anyapi' };
-          res.cost += history.cost;
+          res.cost = (res.cost ?? 0) + history.cost;
           if (history.gap) res.incomplete = (res.incomplete ?? 0) + 1;
           continue;
         }
@@ -93,10 +93,17 @@ export class RedditService {
         })));
         const cutoff = now.getTime() - POST_MAX_AGE_DAYS * 86400_000;
         const all = posts.map((p) => fromRedditPost(p, s.product, keyword, run, s.id));
-        await this.store.recordHits(all.map((post, i) => ({ post, rank: i + 1 })), r.run.id);
+
         const recent = all.filter((m, i) => posts[i].createdAt && m.published_at.getTime() >= cutoff && m.published_at <= now);
         const have = await this.store.existingKeys('reddit', recent.map((m) => m.external_id));
         const fresh = recent.filter((m) => !have.has(m.external_id)).sort((a, b) => b.published_at.getTime() - a.published_at.getTime()).slice(0, s.cap || POSTS_NEW_PER_RUN);
+        await this.store.recordHits(all.map((post, i) => ({
+          post: posts[i].createdAt ? post : { ...post, published_at: new Date(0) }, rank: i + 1,
+          reason: !recent.includes(post) ? 'outside_or_undated' : have.has(post.external_id) ? 'known' : fresh.includes(post) ? 'included' : 'cap',
+        })), r.run.id);
+        await this.store.setState('source_page', run + ':' + s.id + ':0', {
+          source: s.id, run: r.run.id, via: r.step.provider, records: all.length, amount: r.charge, kept: fresh.length,
+        });
         const [, nw] = await this.store.upsertMentions(fresh, false);
         await this.store.recordUsage({ provider: 'glasser', source: 'reddit_posts', brand: s.product, records: posts.length, newRecords: nw, runId: `${run}:${s.id}`, costUsd: r.charge, sourceId: s.id, dataset: s.dataset });
         if (!isOwn) g.daySpent += r.charge;

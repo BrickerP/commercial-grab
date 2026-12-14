@@ -282,7 +282,20 @@ export class StrategyService {
   }
   async rollback(version: number, by: string, reason = ''): Promise<number> {
     const s = await this.snapshot(version);
-    return this.writeAll(by, async () => ({ next: { ...s, budget: knownBudget(s.budget), prompts: s.prompts ?? {}, lessons: Array.isArray(s.lessons) ? s.lessons : [] }, keys: STRATEGY_KEYS, reason: reason || `回滚到第 ${version} 版` }));
+    return this.writeAll(by, async () => {
+      const current = await this.get();
+      // 恢复旧策略不能一并恢复已撤销权限。新路径仍保留在历史版本和候选记录中。
+      const enabled = DiscoveryPolicy.parse(current.discovery ?? {});
+      const prior = DiscoveryPolicy.parse(s.discovery ?? {});
+      const discovery = DiscoveryPolicy.parse({ ...prior, channels: prior.channels.filter((k) => enabled.channels.includes(k)),
+        disabled: [...new Set([...enabled.disabled, ...prior.disabled])],
+        dailyCalls: Math.min(prior.dailyCalls, enabled.dailyCalls),
+        exploratoryCalls: Math.min(prior.exploratoryCalls, enabled.exploratoryCalls),
+        dailyUsd: prior.dailyUsd === -1 ? enabled.dailyUsd : enabled.dailyUsd === -1 ? prior.dailyUsd : Math.min(prior.dailyUsd, enabled.dailyUsd),
+      });
+      return { next: { ...s, discovery, budget: knownBudget(s.budget), prompts: s.prompts ?? {}, lessons: Array.isArray(s.lessons) ? s.lessons : [] },
+        keys: STRATEGY_KEYS, reason: reason || `回滚到第 ${version} 版` };
+    });
   }
 
   /**

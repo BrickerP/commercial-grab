@@ -1,12 +1,14 @@
 import { Injectable } from '@nestjs/common';
-import { type DiscoveryPolicy, type Lead, type LeadEvidence, type SearchChannel } from '@medo-radar/shared';
+import { type BusinessContact, type Capability, type DiscoveryPolicy, type Lead, type LeadEvidence, type SearchChannel } from '@medo-radar/shared';
 import { z } from 'zod';
 import { chDateTime, sha1 } from '../common/util';
 import { DiscoveryRequests, SearchBlocked } from '../discovery/requests.service';
 import { parsePath, publicSnippet } from '../discovery/paths';
 import { EFFORT_MID, LlmService } from '../llm/llm.service';
+import { StrategyService } from '../strategy/strategy.service';
 import { StoreService } from '../mentions/store.service';
 import { bjDate } from '../tasks/schedule';
+import { extractDiscoveredCompanyLinks } from './lead-enrich.service';
 import { blankLead } from './lead-judge.service';
 import { isSuppressed, normDomain, normName, normalizeUrl, suppressSetOf, urlHash } from './lead-rules';
 import { LeadStore } from './lead.store';
@@ -28,7 +30,7 @@ type Dossier = InvestigationSources & {
   actions: RecordStep[]; pages: Target[]; domain: string; company: string;
   outcome: 'decide' | 'wait' | 'stop'; reason: string; retryAt: string; temporary: boolean;
 };
-export type CaseContext = { runId: string; version: number; action: string; policy: DiscoveryPolicy };
+export type CaseContext = { runId: string; version: number; action: string; policy: DiscoveryPolicy; capabilities: Capability[] };
 const retry = (days = 3) => new Date(Date.now() + days * 86400000).toISOString();
 const contactTag = /contact|inquir|partner|business|提案|協業|商务|合作|聯絡|lien-he|hubungi|contato|contacto/iu;
 export function businessName(primary: Material, scan: Scan) {
@@ -41,7 +43,7 @@ export function businessName(primary: Material, scan: Scan) {
 @Injectable()
 export class BuyerInquiry {
   constructor(private readonly research: BuyerResearch, private readonly search: DiscoveryRequests, private readonly llm: LlmService,
-    private readonly store: StoreService, private readonly leads: LeadStore) {}
+    private readonly store: StoreService, private readonly leads: LeadStore, private readonly strategy: StrategyService) {}
 
   private target(d: Dossier, url: string, label: string, request = '') {
     const u = publicUrl(url);
@@ -61,19 +63,21 @@ export class BuyerInquiry {
 
   private async propose(d: Dossier, scan: Scan, ctx: CaseContext, primary: Material, left: number) {
     const options = ['decide','wait','stop'];
-    if (d.company) {
+    const usable = ctx.capabilities.map((v) => ({ name: publicSnippet(v.name, 80),
+      scope: publicSnippet(v.statement, 140), limits: publicSnippet(v.limits, 100) }));
+    if (d.company && left > 0) {
       if (ctx.policy.channels.includes('web') || ctx.policy.channels.includes('semantic')) options.push('identify','search');
       if (d.pages.length) options.push('visit','contact');
     }
-    if (['reddit','reddit_comment'].includes(primary.platform) && ctx.policy.channels.includes('thread')) options.push('thread');
+    if (left > 0 && ['reddit','reddit_comment'].includes(primary.platform) && ctx.policy.channels.includes('thread')) options.push('thread');
     const publicData = {
-      options, left, company: d.company, source: scan.kind, operation: publicSnippet(scan.operation),
+      options, left, capabilities: usable, company: publicSnippet(d.company, 120), source: scan.kind, operation: publicSnippet(scan.operation),
       constraints: publicSnippet(scan.constraint), current: publicSnippet(scan.current), gap: publicSnippet(scan.gap),
       facts: d.materials.map((m) => ({ ref: m.ref, title: publicSnippet(m.title), text: publicSnippet(m.text, 1250),
         kind: m.kind, published: m.publishedAt, self: Boolean(primary.author && primary.author === m.author) })),
       pages: d.pages.map(({ ref, label }) => ({ ref, label })),
       channels: d.routes.map((r) => r.kind),
-      history: d.actions.map((s) => ({ action: s.action, result: s.result, refs: s.refs })),
+      history: d.actions.map((s) => ({ action: s.action, question: publicSnippet(s.question, 150), result: publicSnippet(s.result), refs: s.refs })),
     };
     const response = await this.llm.object(Action, ctx.action, JSON.stringify(publicData),
       { task: 'buyer_action', tier: 'heavy', thinking: EFFORT_MID, maxOutputTokens: 3600, timeoutMs: Math.min(120000, ctx.policy.maxSeconds * 1000) });
@@ -81,12 +85,17 @@ export class BuyerInquiry {
   }
 
   private async act(c: ContactCandidate, d: Dossier, a: Directive, ctx: CaseContext, now: Date, step: RecordStep) {
+    const latest = (await this.strategy.pinned()).strategy.discovery!;
     if (a.action === 'visit' || a.action === 'contact') {
+      if (!['web','semantic'].some((ch) => ctx.policy.channels.includes(ch as SearchChannel) &&
+        latest.channels.includes(ch as SearchChannel) && !latest.disabled.includes(ch))) return '网页访问未获准';
       const t = d.pages.find((p) => p.ref === a.ref);
       if (!t || (a.action === 'contact' && !contactTag.test(t.label + ' ' + t.url))) return '没有可核对的页面编号';
+      if (latest.disabled.includes(normDomain(t.url))) return '该站点已停用';
       if (!await this.permitted(c, normDomain(t.url), t.url)) {
         d.outcome = 'stop'; d.reason = '主体已限制联系'; return d.reason;
       }
+      step.request = t.request || 'site:' + urlHash(t.url);
       const page = await this.research.inspect(t.url, d.company, d.domain, now);
       if (page.noPitch && page.verified) {
         d.routes.length = 0; d.outcome = 'stop'; d.reason = '页面明确拒绝推介'; return d.reason;
@@ -137,7 +146,7 @@ export class BuyerInquiry {
     }
     const key = normName(d.company);
     for (const m of found) {
-      const domain = normDomain(m.url);
+      const { domain } = extractDiscoveredCompanyLinks({ results: [{ link: m.url, snippet: m.text, title: m.title }] });
       if (!domain || !key || !normName(m.title + ' ' + m.text + ' ' + domain.split('.')[0]).includes(key)) continue;
       this.target(d, 'https://' + domain + '/', m.title + ' 企业首页', result.id);
       this.target(d, m.url, m.title + ' ' + m.text.slice(0, 45), result.id);
@@ -147,31 +156,32 @@ export class BuyerInquiry {
 
   async investigate(c: ContactCandidate, scan: Scan, related: Material[], evidence: LeadEvidence[], ctx: CaseContext, key: string): Promise<Dossier> {
     const now = new Date();
-    const d: Dossier = { ...await this.research.investigate(c, related, evidence, now),
+    const checkpoint = await this.store.getState<{ dossier: Dossier; signatures: string[]; reads: number } | null>('discovery_progress', key, null);
+    const d: Dossier = checkpoint?.dossier ?? { ...await this.research.investigate(c, related, evidence, now),
       company: c.lead?.kind === 'company' ? c.lead.name : businessName(c.primary, scan), domain: c.lead?.domain ?? '',
       actions: [], pages: [], reason: '', outcome: 'wait', retryAt: retry(), temporary: false };
-    if (d.company) {
+    if (d.reason) return d;
+    if (d.company && !checkpoint) {
       const domain = d.domain || c.primary.companyDomain || '';
       if (domain) this.target(d, 'https://' + domain + '/', '企业首页');
       if (c.primary.platform === 'web') this.target(d, c.primary.url, '初始页面 ' + c.primary.title);
       for (const info of c.lead?.business_contacts ?? []) this.target(d, info.url, '合作入口 ' + info.kind);
     }
-    const seen = new Set<string>();
+    const seen = new Set<string>(checkpoint?.signatures);
     const policy = ctx.policy;
-    let reads = 0;
-    for (let i = 0; i <= policy.maxActions; i++) {
+    let reads = checkpoint?.reads ?? 0;
+    for (let i = d.actions.length; i <= policy.maxActions; i++) {
       if (Date.now() - now.getTime() >= policy.maxSeconds * 1000) { d.reason = '超过调查时限'; break; }
-      const hold = await this.store.getState<Dossier | null>('discovery_progress', key + ':' + i, null);
-      if (hold) {
-        Object.assign(d, hold);
-        if (hold.reason) break;
-        continue;
-      }
-      const plan = await this.propose(d, scan, ctx, c.primary, policy.maxActions - i);
+      const available = Math.max(0, Math.min(policy.maxActions - i, policy.perCompany - reads));
+      const stepKey = key + ':' + i;
+      const proposed = await this.store.getState<Awaited<ReturnType<BuyerInquiry['propose']>> | null>('discovery_action_plan', stepKey, null);
+      const plan = proposed ?? await this.propose(d, scan, ctx, c.primary, available);
+      if (!proposed) await this.store.setState('discovery_action_plan', stepKey, plan);
       const a = plan.directive;
       const step: RecordStep = { action: a.action, question: a.question, reason: a.reason, result: '', hypothesis: a.hypothesis,
         against: a.against, refs: [], task: ctx.runId, model: plan.model, seq: plan.seq };
-      const signature = [a.action, a.ref, a.query.trim().toLowerCase()].join('|');
+      const signature = a.action === 'contact' || a.action === 'visit' ? 'visit:' + a.ref :
+        [a.action, a.action === 'search' ? a.query.trim().toLowerCase() : ''].join('|');
       if (!plan.available || seen.has(signature) || i === policy.maxActions && !['decide','wait','stop'].includes(a.action)) {
         d.reason = '动作不可执行、重复或超出本次深度'; step.result = d.reason;
       } else if (a.action === 'decide' || a.action === 'wait' || a.action === 'stop') {
@@ -191,7 +201,8 @@ export class BuyerInquiry {
       }
       d.actions.push(step);
       d.checks.push(step.result);
-      await this.store.setState('discovery_progress', key + ':' + i, d);
+      await this.store.setState('discovery_action', stepKey, step);
+      await this.store.setState('discovery_progress', key, { dossier: d, signatures: [...seen], reads });
       if (d.reason) break;
     }
     return d;
@@ -203,24 +214,32 @@ export class BuyerInquiry {
     const all = await this.leads.leads();
     if (isSuppressed({ domain: d.domain, urls: d.materials.map((m) => m.url) }, suppressSetOf(all))) return false;
     const matches = all.filter((l) => !l.merged_into && l.kind === 'company' && l.domain === d.domain);
-    if (matches.length > 1 || (c.lead && !matches.some((v) => v.lead_id === c.lead?.lead_id))) return false;
+    if (matches.length > 1 || c.lead && matches.some((v) => v.lead_id !== c.lead?.lead_id)) return false;
     const stamp = chDateTime(new Date());
-    let lead: Lead = matches[0];
+    const contacts: BusinessContact[] = d.routes.filter((r) => r.kind === 'email' || r.kind === 'form')
+      .map((r) => ({ kind: r.kind === 'email' ? '商务邮箱' : '合作表单', value: r.url.replace(/^mailto:/,''), url: r.source }));
+    let lead: Lead | undefined = matches[0] ?? (c.lead && all.find((v) => v.lead_id === c.lead!.lead_id));
+    if (c.lead && !lead) return false;
+    if (lead && (!lead.domain || lead.contact_permission !== '商务联系')) {
+      if (normName(lead.name) !== normName(d.company) || lead.contact_permission === '公开回复') return false;
+      lead = await this.leads.verifyBusiness(lead, d.domain, contacts);
+      if (!lead) return false;
+    }
     if (!lead) {
       const id = 'ld_' + sha1(d.domain).slice(0, 24);
       if (all.some((l) => l.lead_id === id || l.kind === 'company' && normName(l.name) === normName(d.company))) return false;
       lead = { ...blankLead(id, stamp), name: d.company, domain: d.domain, kind: 'company', user_type: 'b2b',
-        contact_permission: '商务联系', language: c.primary.language, business_contacts: d.routes.filter((r) => r.kind === 'email' || r.kind === 'form')
-          .map((r) => ({ kind: r.kind === 'email' ? '商务邮箱' : '合作表单', value: r.url.replace(/^mailto:/,''), url: r.source })) };
+        contact_permission: '商务联系', language: c.primary.language, business_contacts: contacts };
       await this.leads.saveLeads([lead]);
       await this.leads.addEvents([{ lead_id: id, action: 'created', from_status: '', to_status: lead.status, invalid_reason: '',
         note: '公开企业身份和合作渠道核验', actor: task }]);
     }
-    if (lead.suppressed || lead.status === '无效' || lead.contact_permission !== '商务联系') return false;
+    if (lead.merged_into || lead.suppressed || lead.status === '无效' || lead.contact_permission !== '商务联系') return false;
     const existing = new Set((await this.leads.evidence([lead.lead_id])).map((m) => m.url_hash));
     const fresh = d.materials.filter((m) => m.ref === 'm1' || m.platform === 'company').filter((m) => !existing.has(urlHash(m.url)));
     if (fresh.length) {
-      await this.leads.saveEvidence(fresh.map((m) => ({ lead_id: lead.lead_id, kind: m.kind, signal: jobOnly(m) ? '招聘' : '画像匹配',
+      const leadId = lead.lead_id;
+      await this.leads.saveEvidence(fresh.map((m) => ({ lead_id: leadId, kind: m.kind, signal: jobOnly(m) ? '招聘' : '画像匹配',
         source_label: m.platform === 'company' ? '官方' : m.kind === '广告' ? '官方广告' : '用户自述',
         url: m.url, url_hash: urlHash(m.url), mention_id: m.ref === 'm1' ? m.origin : '', excerpt: m.ref === 'm1' ? '' : m.text,
         language: m.language, observed_at: m.publishedAt ? chDateTime(new Date(m.publishedAt)) : null, title: m.title,

@@ -8,12 +8,12 @@ import { PurseService } from '../sources/purse.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { allowed, checkCatalog, CONTRACTS, DAY_MS, parsePage, pathKey, searchInput, type SourceHint } from './paths';
 
-type Intent = { id: string; day: string; source: string; max: number; owner: string; type: 'trial' | 'regular' | 'inquiry' };
+type Intent = { at: string; id: string; day: string; source: string; max: number; owner: string; type: 'trial' | 'regular' | 'inquiry' };
 export type PageReceipt = {
   id: string; path: string; run: string; rank: number; issued: boolean; version: number; day: string;
   amount: number; status: 'zero' | 'charged'; outcome: 'ok' | 'empty' | 'unavailable' | 'undated' | 'unparsed';
   received: number; admitted: number; added: number; missingDate: number; oldest: string; lower: string; upper: string;
-  origins: string[]; hints: SourceHint[]; cursor: string; truncated: boolean;
+  origins: string[]; freshOrigins: string[]; hints: SourceHint[]; cursor: string; truncated: boolean;
 };
 export class SearchBlocked extends Error {}
 type RequestInfo = {
@@ -53,7 +53,7 @@ export class DiscoveryRequests {
     const receipts = await this.read<PageReceipt>('discovery_page', prefix);
     const known = new Map(receipts.map((r) => [r.id, r.amount]));
     const spent = costs.reduce((sum, r) => sum + (known.get(r.id) ?? r.max), 0);
-    if (spent + intent.max > p.dailyUsd + 1e-9) throw new SearchBlocked('当日探索费用不足');
+    if (p.dailyUsd !== -1 && spent + intent.max > p.dailyUsd + 1e-9) throw new SearchBlocked('当日探索费用不足');
   }
 
   page(request: RequestInfo): Promise<PageReceipt> {
@@ -74,11 +74,18 @@ export class DiscoveryRequests {
     const input = searchInput(spec, end, cursor);
     const id = day + ':' + sha1(JSON.stringify([c.provider, c.endpoint, input]));
     const finished = await this.store.getState<PageReceipt | null>('discovery_page', id, null);
-    if (finished) return { ...finished, issued: false };
+    if (finished) {
+      if (finished.path !== path) {
+        // 多种语法可能落到同一实际请求。一次付费，其他命中只记辅助贡献。
+        await this.store.setState('discovery_reuse', day + ':' + path + ':' + page, { path, request: id, sharedWith: finished.path, version });
+      }
+      return { ...finished, issued: false };
+    }
     const api = this.glasser.client();
     const opened = await this.store.getState<Intent | null>('discovery_intent', id, null);
     const receipt = await this.store.getState<string>('discovery_run', id, '');
     const owner = req.subject ? sha1(req.subject) : '';
+    const at = opened?.at ?? new Date().toISOString();
     if (opened && !receipt) throw new SearchBlocked(`${id} 上次请求结果不明，等待核账`);
     if (!opened) {
       const anomalies = await this.read<{ path: string }>('discovery_anomaly', day + ':');
@@ -101,9 +108,9 @@ export class DiscoveryRequests {
         run = await api.receipt(receipt);
       } else {
         const current = (await this.strategy.pinned()).strategy.discovery!;
-        if (!allowed(spec, current) || !current.dailyCalls || c.maxUsd > current.dailyUsd) throw new SearchBlocked('授权已经撤销');
+        if (!allowed(spec, current) || !current.dailyCalls || current.dailyUsd !== -1 && c.maxUsd > current.dailyUsd) throw new SearchBlocked('授权已经撤销');
         const intent = { id, owner, provider: c.provider, endpoint: c.endpoint, source: path, day, type: req.type, max: c.maxUsd,
-          task: req.task, version, rank: page, cursorHash: sha1(cursor), at: new Date().toISOString() };
+          task: req.task, version, rank: page, cursorHash: sha1(cursor), at };
         await this.quota(current, intent);
         await this.store.setState('discovery_intent', id, intent);
         run = await api.run(c.provider, c.endpoint, c.query && c.provider !== 'scrapecreators' ? { queryParams: input } : input, {
@@ -124,9 +131,21 @@ export class DiscoveryRequests {
       const accepted = parsed.items.filter(({ post }) => !post.published_at.getTime() ||
         (post.published_at.getTime() >= since && post.published_at < end));
       const items = accepted.slice(0, 50);
-      await this.store.recordHits(parsed.items, id);
-      const [, added] = await this.store.upsertMentions(items.map((m) => m.post), false);
-      const origins = items.map(({ post }) => mentionKey(post));
+      const origins = [...new Set(items.map(({ post }) => mentionKey(post)))];
+      const first = await this.store.getState<string[] | null>('discovery_fresh', id, null);
+      const freshOrigins = first ?? [];
+      if (!first) {
+        for (const platform of new Set(items.map(({ post }) => post.platform))) {
+          const group = items.filter(({ post }) => post.platform === platform);
+          const exists = await this.store.existingKeys(platform, group.map(({ post }) => post.external_id));
+          for (const { post } of group) if (!exists.has(post.external_id) && !freshOrigins.includes(mentionKey(post))) freshOrigins.push(mentionKey(post));
+        }
+        await this.store.setState('discovery_fresh', id, freshOrigins);
+      }
+      await this.store.recordHits(parsed.items.map((hit) => ({ ...hit, reason: !accepted.includes(hit) ? 'outside' :
+        !items.includes(hit) ? 'cap' : freshOrigins.includes(mentionKey(hit.post)) ? 'included' : 'known' })), id);
+      await this.store.upsertMentions(items.map((m) => m.post), false);
+      const added = freshOrigins.length;
       const missingDate = parsed.items.length - dated.length;
       const oldest = dated.length ? new Date(Math.min(...dated.map((m) => m.post.published_at.getTime()))).toISOString() : '';
       const outcome = !runOk(run) ? 'unavailable' : !parsed.raw ? 'empty' :
@@ -134,11 +153,11 @@ export class DiscoveryRequests {
       const out: PageReceipt = {
         id, path, run: run.id, rank: page, issued: true, version, day, amount: run.charge,
         status: run.charge === 0 ? 'zero' : 'charged', outcome, received: parsed.raw, admitted: items.length, added,
-        missingDate, oldest, lower: new Date(since).toISOString(), upper: end.toISOString(), origins,
+        missingDate, oldest, lower: new Date(since).toISOString(), upper: end.toISOString(), origins, freshOrigins,
         hints: parsed.hints.slice(0, 30), cursor: parsed.cursor, truncated: items.length < accepted.length || !!parsed.cursor,
       };
       await this.store.recordUsage({ provider: 'glasser', dataset: 'leads', source: 'monid:' + c.provider + c.endpoint,
-        sourceId: path, costUsd: run.charge, runId: 'discovery:' + run.id, brand: '', records: parsed.raw, newRecords: added });
+        sourceId: path, costUsd: run.charge, occurredAt: new Date(at), runId: 'discovery:' + run.id, brand: '', records: parsed.raw, newRecords: added });
       await this.store.setState('discovery_page', id, out);
       return out;
     } finally { release(); }

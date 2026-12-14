@@ -38,7 +38,7 @@ export class MonidCollectService {
   }
 
   /** 抓一个源：翻页直到够数、没有下一页、一页没有新条目或翻到上限。返回规整后的记录（已按 limit 截断）、总费用与调用次数。 */
-  async pull(api: GlasserApi, s: Source, limit: number, maxPages: number, windowDays?: number): Promise<{ items: Mention[]; fetched: number; charge: number; calls: number; error?: string }> {
+  async pull(api: GlasserApi, s: Source, limit: number, maxPages: number, windowDays?: number, task?: string): Promise<{ items: Mention[]; fetched: number; charge: number; calls: number; error?: string }> {
     const e = monidEndpoint(String(s.params.provider ?? '').toLowerCase(), String(s.params.endpoint ?? ''))!;
     const base = monidParams(s.params);
     const run = newRunId('mon');
@@ -66,10 +66,19 @@ export class MonidCollectService {
       const recs = monidRecords(out.output, e);
       fetched += recs.length;
       let added = 0;
-      for (const r of recs) {
+      const hits: { post: Mention; rank: number }[] = [];
+      for (const [index, r] of recs.entries()) {
         const m = monidMention(r, ctx);
+        if (m) hits.push({ post: m, rank: index + 1 });
         if (!m || seen.has(m.external_id)) continue;
         seen.add(m.external_id); items.push(m); added++;
+      }
+      if (task) {
+        await this.store.recordHits(hits, out.id);
+        await this.store.setState('source_page', task + ':' + s.id + ':' + i, {
+          source: s.id, run: out.id, rank: i + 1, via: e.provider, endpoint: e.endpoint, records: recs.length,
+          amount: out.charge, kept: Math.min(limit, items.length), truncated: items.length > limit,
+        });
       }
       if (items.length >= limit || !added) break;
       const startPage = e.cursor ? base[e.cursor] : undefined;
@@ -102,8 +111,8 @@ export class MonidCollectService {
         limit = Math.min(limit, left);
       }
       try {
-        const got = await this.pull(api, s, limit, backfill ? MONID_BACKFILL_PAGES : MONID_PAGES, opts.backfillDays);
-        const [, nw] = await this.store.upsertMentions(got.items);
+        const got = await this.pull(api, s, limit, backfill ? MONID_BACKFILL_PAGES : MONID_PAGES, opts.backfillDays, run);
+        const [, nw] = await this.store.upsertMentions(got.items, false);
         await this.store.recordUsage({ provider: 'glasser', source: usageSource(e), brand: s.product, records: got.items.length, newRecords: nw, runId: `${run}:${s.id}`, costUsd: got.charge, sourceId: s.id, dataset: s.dataset });
         res.sources[s.id] = { got: got.fetched, kept: got.items.length, new: nw, calls: got.calls, cost: Math.round(got.charge * 1e5) / 1e5, ...(got.error ? { partial: got.error } : {}) };
       } catch (err) {

@@ -48,7 +48,10 @@ export function parsePath(input: unknown): SearchSpec | undefined {
   if (p.channel === 'x_community' && !/^\d{5,25}$/.test(p.target)) return;
   if (p.channel === 'thread' && !/^[a-z0-9]{3,16}$/.test(p.target)) return;
   if (p.channel === 'subreddit' && !/^[a-z0-9_]{2,24}$/i.test(p.target)) return;
-  if (!['subreddit','comments','thread','x_community'].includes(p.channel) && p.target) return;
+  if (p.channel === 'comments' && p.target && !/^[a-z0-9_]{2,24}$/i.test(p.target)) return;
+  if (p.channel === 'semantic' && p.target && (!/^(?:[a-z0-9][a-z0-9-]{0,62}\.)+[a-z]{2,26}$/i.test(p.target) ||
+    /(?:^|\.)(?:localhost|local|internal|invalid|test)$/i.test(p.target))) return;
+  if (!['subreddit','comments','thread','x_community','semantic'].includes(p.channel) && p.target) return;
   if (!/[\p{L}\p{N}]/u.test(p.term) || /[\r\n]|(?:^|\s)[a-z_]+:|(?:https?:|www\.)/i.test(p.term)) return;
   if (p.term !== publicSnippet(p.term, 160)) return;
   return p;
@@ -98,7 +101,7 @@ export function searchInput(p: SearchSpec, end: Date, cursor = ''): Record<strin
     case 'projects': return { query: t, route: 'everyinfra', limit: 10, sort: p.sort === 'new' ? 'newest' : 'relevance', ...cap };
     case 'forums': return { q, gl: p.market.toLowerCase(), hl: p.language, start_date: min.replaceAll('-',''),
       end_date: max.replaceAll('-',''), start: Number(cursor || 0) };
-    case 'semantic': return { query: t, max_results: 20, published_after: from.toISOString(), published_before: end.toISOString() };
+    case 'semantic': return { query: t, ...(p.target ? { site: p.target } : {}), max_results: 20, published_after: from.toISOString(), published_before: end.toISOString() };
     case 'web': return { query: q, gl: p.market.toLowerCase(), hl: p.language, timeframe: p.days === 1 ? '1d' : p.days === 7 ? '7d' : 'all',
       limit: 10, requireDirectLinks: true, ...next, ...cap };
     case 'ads': return { query: t, country: p.market, limit: 25, active_status: 'active', shown_from: min,
@@ -166,6 +169,10 @@ export function parsePage(p: SearchSpec, output: unknown, run: string, source: s
         const u = new URL(post.url);
         const community = u.hostname.match(/^(?:www\.|old\.)?reddit\.com$/i) && u.pathname.match(/^\/r\/([a-z0-9_]{2,24})\//i);
         if (community) post.community = community[1];
+        else if (p.channel === 'forums' && !p.target && !result.hints.some((h) => h.id === u.hostname) &&
+          u.protocol === 'https:' && /^[a-z0-9.-]+\.[a-z]{2,26}$/i.test(u.hostname)) {
+          result.hints.push({ channel: 'forums', id: u.hostname, name: publicSnippet(post.title, 120), url: u.origin });
+        }
       } catch { continue; }
     }
     result.items.push({ post, rank: i + 1 });

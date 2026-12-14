@@ -10,7 +10,7 @@ export const SearchTerm = z.string().trim().min(2).max(160)
   .refine((s) => !/@|:\/\/|[\u0000-\u001f]|\b(?:site|from|subreddit|author|since|until):|\d{9}/i.test(s), '查询不能带账号、地址或执行参数');
 export const SearchSpec = z.object({
   channel: z.enum(SEARCH_CHANNELS), term: SearchTerm,
-  target: z.string().regex(/^[A-Za-z0-9_]{0,40}$/).default(''),
+  target: z.string().regex(/^[A-Za-z0-9_.-]{0,160}$/).default(''),
   language: z.string().regex(/^[a-z]{2,3}(-[a-zA-Z]{2,4})?$/),
   market: z.string().regex(/^[A-Z]{2}$/), sort: z.enum(['new', 'relevance']),
   days: z.union([z.literal(1), z.literal(7), z.literal(30)]),
@@ -23,7 +23,7 @@ export const DiscoveryPolicy = z.object({
   channels: z.array(z.enum(SEARCH_CHANNELS)).max(SEARCH_CHANNELS.length).default([]),
   disabled: z.array(z.string().min(1).max(100)).max(10000).default([]),
   dailyCalls: z.number().int().min(0).max(500).default(0),
-  dailyUsd: z.number().finite().min(0).max(100).default(0),
+  dailyUsd: z.union([z.literal(-1), z.number().finite().min(0).max(100)]).default(0),
   perCompany: z.number().int().min(0).max(8).default(3),
   maxActions: z.number().int().min(1).max(8).default(4),
   maxSeconds: z.number().int().min(10).max(900).default(180),

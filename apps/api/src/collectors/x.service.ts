@@ -64,7 +64,7 @@ export function searchSteps(query: string, cursor?: string): Step[] {
   return [{ provider: 'anyapi', endpoint: '/twitter.search', input: { query, queryType: 'Latest', max_cost_usd: X_SEARCH_MAX_COST_USD, ...(cursor ? { cursor } : {}) } }];
 }
 
-type Page = { posts: XPost[]; next?: string; charge: number; via: string };
+type Page = { receipt: string; posts: XPost[]; next?: string; charge: number; via: string };
 
 @Injectable()
 export class XService {
@@ -73,16 +73,16 @@ export class XService {
   private async page(api: GlasserApi, s: Source, query: string, cursor?: string): Promise<Page> {
     const handle = String(s.params.handle ?? '').replace(/^@/, '');
     const r = await runChain(api, s.type === 'x_account' ? accountSteps(handle, cursor) : searchSteps(query, cursor));
-    if (r.step.provider === 'scrapecreators') return { posts: xPostsFromScrapeCreators((r.run.output ?? {}) as Record<string, any>, handle), charge: r.charge, via: r.step.provider };
+    if (r.step.provider === 'scrapecreators') return { receipt: r.run.id, posts: xPostsFromScrapeCreators((r.run.output ?? {}) as Record<string, any>, handle), charge: r.charge, via: r.step.provider };
     const data = unwrap(r.run.output);
-    return { posts: xPostsFromAnyApi(data, handle), next: data.nextCursor ? String(data.nextCursor) : undefined, charge: r.charge, via: r.step.provider };
+    return { receipt: r.run.id, posts: xPostsFromAnyApi(data, handle), next: data.nextCursor ? String(data.nextCursor) : undefined, charge: r.charge, via: r.step.provider };
   }
 
   /**
    * 从最新一页往回翻：翻到不比游标新（或早于首跑回看起点）的帖子、没有下一页、或页数用完就停。置顶帖不参与判断（它常常是很久以前的）。
    * 返回 [新帖子, 实际拿回的条数, 总费用, 用到的服务商]。部分页失败时，已经拿到的照常返回，费用一并带上。
    */
-  async pull(api: GlasserApi, s: Source, query: string, maxPages: number, cursorId: string | undefined, since: Date | undefined): Promise<{ posts: XPost[]; fetched: number; charge: number; via: string[]; error?: string }> {
+  async pull(api: GlasserApi, s: Source, query: string, maxPages: number, cursorId: string | undefined, since: Date | undefined, task?: string): Promise<{ posts: XPost[]; fetched: number; charge: number; via: string[]; error?: string }> {
     const posts: XPost[] = [];
     let charge = 0, fetched = 0, cursor: string | undefined;
     const via = new Set<string>();
@@ -94,6 +94,15 @@ export class XService {
         return { posts, fetched, charge, via: [...via], error: (e as Error).message.slice(0, 200) };
       }
       charge += pg.charge; fetched += pg.posts.length; via.add(pg.via);
+      if (task) {
+        const input = pg.posts.map((p, rank) => ({
+          post: { ...fromXPost(p, s.product, query, 'mention', task), source_id: s.id, published_at: p.createdAt ?? new Date(0) },
+          rank: rank + 1,
+        }));
+        await this.store.recordHits(input, pg.receipt);
+        await this.store.setState('source_page', task + ':' + s.id + ':' + i, { source: s.id, run: pg.receipt, rank: i + 1,
+          via: pg.via, records: input.length, amount: pg.charge, next: !!pg.next });
+      }
       let reachedOld = false;
       for (const p of pg.posts) {
         const fresh = newer(p.id, cursorId) && (!since || !p.createdAt || p.createdAt >= since);
@@ -145,14 +154,14 @@ export class XService {
       const since = back ?? (cursor.newest_id ? undefined : new Date(now.getTime() - firstHours * 3600_000));
       const query = back && s.type === 'x_search' ? `${xQuery(s, isOwn)} since:${back.toISOString().slice(0, 10)}` : xQuery(s, isOwn);
       try {
-        const got = await this.pull(api, s, query, pages, back ? undefined : cursor.newest_id, since);
+        const got = await this.pull(api, s, query, pages, back ? undefined : cursor.newest_id, since, run);
         const handle = String(s.params.handle ?? '').replace(/^@/, '');
         let keep = got.posts;
         if (s.type === 'x_account') { const mine = await this.ownConversationIds(handle, keep); keep = keep.filter((p) => keepAccountPost(p, mine)); }
         else keep = keep.filter((p) => !p.isRetweet && (isOwn || s.dataset === 'leads' || !p.isReply));
         const kind = s.type === 'x_account' && !isBloggerSource(s) ? 'official' : 'mention';
         const ms: Mention[] = keep.map((p) => ({ ...fromXPost(p, s.product, s.type === 'x_account' ? `@${handle}` : s.params.query, kind, run), source_id: s.id }));
-        const [, nw] = await this.store.upsertMentions(ms);
+        const [, nw] = await this.store.upsertMentions(ms, false);
         await this.store.recordUsage({ provider: 'glasser', source: s.type, brand: s.product, records: got.fetched, newRecords: nw, runId: `${run}:${s.id}`, costUsd: got.charge, sourceId: s.id, dataset: s.dataset });
         if (!isOwn) daySpent += got.charge;
         // 游标只往前：已经过滤掉的转推、回复也算看过了。中途有页失败时不动游标：已拿到的这页和旧游标之间可能还有没翻到的帖子，下一轮重翻（按 id 去重，不会重复入库）
