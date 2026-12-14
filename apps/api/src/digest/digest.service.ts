@@ -207,8 +207,8 @@ export class DigestService {
     const mentions = await this.db.query<Row>(`SELECT m.platform AS platform, m.external_id AS external_id, m.title AS title, m.text AS text, m.url AS url, m.author AS author, m.community AS community, toString(m.published_at) AS published_at,
         l.summary AS summary, l.sig AS sig, l.sentiment AS sentiment, l.role AS role
       FROM ${this.d}.mentions AS m FINAL
-      INNER JOIN (SELECT platform, external_id, argMax(brand, judged_at) AS brand, argMax(signal_type, judged_at) AS sig, argMax(summary_zh, judged_at) AS summary, argMax(sentiment, judged_at) AS sentiment,
-          argMax(source_role, judged_at) AS role FROM ${this.d}.labels GROUP BY platform, external_id) AS l ON m.platform = l.platform AND m.external_id = l.external_id
+      INNER JOIN (SELECT platform, external_id, brand, signal_type AS sig, summary_zh AS summary, sentiment,
+          source_role AS role FROM ${this.d}.labels FINAL) AS l ON m.platform = l.platform AND m.external_id = l.external_id
       WHERE m.published_at >= '${chDateTime(new Date(w.start.getTime() - 86400_000))}' AND m.published_at < '${end}'
         AND (lower(l.brand) = '${esc(own)}' OR l.sig = '提及 Wizstar') AND l.role NOT IN ('official', '官方') AND m.url != ''
       ORDER BY m.published_at DESC LIMIT ${SECTION_CAP * 2}`);

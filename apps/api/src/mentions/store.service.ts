@@ -93,13 +93,14 @@ export class StoreService {
   }
 
   /**
+   * judged_at 精确到秒，重判与旧标签可能同秒写入。用 FINAL 取引擎最终版本，避免并列时 argMax 读到旧值。
    * 待打标的提及：还没有任何标签的；以及标签是旧提示词版本、且发布在近 RELABEL_DAYS 天内的（这就是「重洗」）。
    * 重洗只洗近几天：简报与话题的窗口是 7 天，再早的内容重判一遍只花钱、不改变任何页面上看得到的东西（全量约 2 万条）。
    */
   private pendingSql(promptVersion?: string): string {
     const relabel = promptVersion ? ` OR (l.pv != '${esc(promptVersion)}' AND m.published_at >= now() - INTERVAL ${RELABEL_DAYS} DAY)` : '';
     return `FROM ${this.d}.mentions AS m
-      LEFT JOIN (SELECT platform, external_id, argMax(prompt_version, judged_at) AS pv FROM ${this.d}.labels GROUP BY platform, external_id) AS l
+      LEFT JOIN (SELECT platform, external_id, prompt_version AS pv FROM ${this.d}.labels FINAL) AS l
         ON l.platform = m.platform AND l.external_id = m.external_id
       WHERE l.pv = ''${relabel}`;
   }
@@ -122,7 +123,7 @@ export class StoreService {
     return this.db.query(`
       SELECT m.platform AS platform, m.title AS title, m.url AS url
       FROM ${this.d}.mentions AS m
-      INNER JOIN (SELECT DISTINCT platform, external_id FROM ${this.d}.labels WHERE prompt_version = '${esc(promptVersion)}' AND NOT startsWith(model, 'rule/') AND platform IN (${ps})) AS l
+      INNER JOIN (SELECT platform, external_id FROM ${this.d}.labels FINAL WHERE prompt_version = '${esc(promptVersion)}' AND NOT startsWith(model, 'rule/') AND platform IN (${ps})) AS l
         ON l.platform = m.platform AND l.external_id = m.external_id
       WHERE m.platform IN (${ps}) AND m.fetched_at >= now() - INTERVAL ${Math.trunc(days)} DAY
       LIMIT 20000`);
@@ -134,7 +135,7 @@ export class StoreService {
              m.author AS author, m.title AS title, m.text AS text, m.url AS url, m.lang AS lang, m.community AS community,
              m.metrics AS metrics, m.published_at AS published_at
       FROM ${this.d}.mentions AS m
-      INNER JOIN (SELECT platform, external_id, argMax(model, judged_at) AS model FROM ${this.d}.labels GROUP BY platform, external_id) AS l
+      INNER JOIN (SELECT platform, external_id, model FROM ${this.d}.labels FINAL) AS l
         ON l.platform = m.platform AND l.external_id = m.external_id
       WHERE l.model = 'rule/model-missing' AND m.published_at >= now() - INTERVAL ${Math.trunc(days)} DAY
       ORDER BY m.published_at DESC

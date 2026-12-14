@@ -31,13 +31,10 @@ export class AnalyticsService {
             l.summary_zh,
             coalesce(nullIf(o_topic, ''), l.topic) AS topic,
             l.quote, l.quote_zh, l.has_comparison, coalesce(nullIf(o_role, ''), l.source_role) AS source_role, l.judged_last AS judged_at, l.prompt_version, l.model, coalesce(nullIf(o_track, ''), l.track) AS track
-     FROM (SELECT platform, external_id, argMax(relevant, judged_at) AS relevant, argMax(useful, judged_at) AS useful, argMax(why_useful, judged_at) AS why_useful,
-                  argMax(brand, judged_at) AS brand, argMax(products, judged_at) AS products,
-                  argMax(sentiment, judged_at) AS sentiment, argMax(signal_type, judged_at) AS signal_type,
-                  argMax(impact, judged_at) AS impact, argMax(module, judged_at) AS module,
-                  argMax(summary_zh, judged_at) AS summary_zh, argMax(topic, judged_at) AS topic, argMax(quote, judged_at) AS quote, argMax(quote_zh, judged_at) AS quote_zh,
-                  argMax(has_comparison, judged_at) AS has_comparison, argMax(source_role, judged_at) AS source_role, max(judged_at) AS judged_last, argMax(prompt_version, judged_at) AS prompt_version, argMax(model, judged_at) AS model, argMax(track, judged_at) AS track
-           FROM ${d}.labels GROUP BY platform, external_id) AS l
+     FROM (SELECT platform, external_id, relevant, useful, why_useful, brand, products, sentiment, signal_type,
+                  impact, module, summary_zh, topic, quote, quote_zh, has_comparison, source_role,
+                  judged_at AS judged_last, prompt_version, model, track
+           FROM ${d}.labels FINAL) AS l
      LEFT JOIN (SELECT platform, external_id,
                        argMaxIf(value, updated_at, field = 'relevant') AS o_relevant,
                        argMaxIf(value, updated_at, field = 'useful') AS o_useful,
@@ -48,7 +45,7 @@ export class AnalyticsService {
                        argMaxIf(value, updated_at, field = 'topic') AS o_topic,
                        argMaxIf(value, updated_at, field = 'source_role') AS o_role,
                        argMaxIf(value, updated_at, field = 'track') AS o_track
-                FROM ${d}.label_overrides GROUP BY platform, external_id) AS o
+                FROM ${d}.label_overrides FINAL GROUP BY platform, external_id) AS o
        ON o.platform = l.platform AND o.external_id = l.external_id)`;
   }
   /** 每条提及最新的话题归属。 */

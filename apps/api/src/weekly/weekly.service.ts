@@ -139,7 +139,7 @@ export class WeeklyService {
       WHERE l.merged_into = '' AND l.suppressed = 0 AND l.user_type = 'b2b' AND l.queue = 'priority' AND ${w('l.first_seen')} ORDER BY l.last_signal_at DESC LIMIT 10`);
     const mentionsOf = async (r: { start: Date; end: Date }) => {
       const own = ((await this.strategy.ownProduct())?.name ?? 'wizstar').toLowerCase();
-      return num((await this.db.queryOne<Row>(`SELECT count() AS n FROM (SELECT platform, external_id, argMax(brand, judged_at) AS brand, argMax(signal_type, judged_at) AS sig FROM ${this.d}.labels GROUP BY platform, external_id) AS l
+      return num((await this.db.queryOne<Row>(`SELECT count() AS n FROM (SELECT platform, external_id, brand, signal_type AS sig FROM ${this.d}.labels FINAL) AS l
         INNER JOIN (SELECT platform, external_id FROM ${this.d}.mentions FINAL WHERE ${w('published_at', r)}) AS m ON l.platform = m.platform AND l.external_id = m.external_id
         WHERE lower(l.brand) = '${esc(own)}' OR l.sig = '提及 Wizstar'`))?.n);
     };
