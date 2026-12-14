@@ -221,7 +221,9 @@ export class LlmService implements LlmApi {
                 lastErr = new Error(`输出不合 schema: ${parsed.error.issues.slice(0, 3).map((x) => `${x.path.join('.')}: ${x.message}`).join('; ')}`);
               } catch (e2) { lastErr = e2; }
             }
-            rec('error', (e as { usage?: TokenUsage }).usage, undefined, `${kind}: ${String((lastErr as Error)?.message ?? lastErr).slice(0, 300)}`);
+            const status = (e as { statusCode?: number })?.statusCode;
+            const reason = Number.isInteger(status) ? 'HTTP ' + status + ' ' : '';
+            rec('error', (e as { usage?: TokenUsage }).usage, undefined, `${kind}: ${reason}${String((lastErr as Error)?.message ?? lastErr).slice(0, 280)}`);
             if (kind === 'auth') throw (lastErr instanceof Error ? lastErr : new Error(String(lastErr)));
 
             // 若有下一级且当前级明确 429 / 5xx（如 Neon 限流或无可用账号），立刻切下一级，不干等 30 秒
