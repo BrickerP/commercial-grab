@@ -84,3 +84,51 @@ test('备份轮转只匹配每日归档，不匹配切换前永久恢复点', ()
   const old = '2026-10-30-' + 'a'.repeat(32) + '.zip';
   expect(expiredBackups([old, 'wizstar-before-20260101.zip'], now)).toEqual([old]);
 });
+
+
+test('三次独立业务日从公开信号生成下一版、实际请求且同日重启不重扣', async () => {
+  const { coreModule, FakeGlasser, FakeLlm } = await import('./helpers');
+  const { DiscoveryService } = await import('../src/discovery/discovery.service');
+  const { GlasserService } = await import('../src/collectors/glasser');
+  const { StoreService } = await import('../src/mentions/store.service');
+  const { StrategyService } = await import('../src/strategy/strategy.service');
+  const { ClickHouseService } = await import('../src/clickhouse/clickhouse.service');
+  const fake = new FakeLlm(() => ({ paths: [spec] }));
+  const mod = await coreModule('radar_test_discovery_cycle', fake);
+  const db = mod.get(ClickHouseService);
+  try {
+    const svc = mod.get(DiscoveryService), cfg = mod.get(StrategyService), store = mod.get(StoreService);
+    const mock = new FakeGlasser(() => ({ data: { posts: [{ id: 'ab12', subreddit: 'PublicStudio', title: 'Editing for our clients',
+      selftext: 'Can a small team revise every version before the monthly delivery?', createdUtc: Math.floor(now.getTime()/1000) }] } }), 0.0003);
+    mod.get(GlasserService).override = Object.assign(mock, {
+      discover: async () => [],
+      inspect: async (provider: string, endpoint: string) => ({ provider, endpoint, price: { type: 'PER_UNIT_MATRIX', amount: { value: 0.0003, currency: 'USD' } },
+        input: { body: { properties: { subreddit: {}, query: {}, timeframe: {}, sort: {}, max_cost_usd: {} } } } }),
+    });
+    await cfg.set('discovery', { channels: ['reddit','subreddit'], dailyCalls: 8, dailyUsd: 0.1, exploratoryCalls: 5 }, 'admin');
+    const day = (i: number) => new Date(now.getTime()+i*86400000);
+    await svc.search('s1',day(0));
+    expect(mock.calls).toHaveLength(0);
+    await svc.review('r1',day(0));
+    expect((await cfg.get()).paths).toHaveLength(1);
+    await svc.search('s2',day(1));
+    expect(mock.calls).toHaveLength(1);
+    await store.setState('discovery_fact','reddit:t3_ab12',{ venue: 'PublicStudio', source: pathKey(spec), operation: 'monthly client revisions' });
+    await svc.review('r2',day(1));
+    const first = (await cfg.get()).paths!;
+    expect(first.find((v) => v.channel === 'subreddit')).toMatchObject({ target: 'PublicStudio', parent: pathKey(spec) });
+    await svc.search('s3',day(2));
+    const before = mock.calls.length;
+    expect(mock.calls.some((v) => v.endpoint === '/reddit.subreddit_search' && v.input.subreddit === 'PublicStudio')).toBe(true);
+    await svc.review('r3',day(2));
+    await svc.search('s3-retry',day(2));
+    expect((await svc.review('r3-retry',day(2)))).toMatchObject({ replay: true });
+    expect(mock.calls).toHaveLength(before);
+    expect((await svc.audit('2026-12-16')).requests).toHaveLength(2);
+    expect((await db.query('SELECT count() AS n FROM ' + store.d + '.mentions FINAL'))[0].n).toEqual(1);
+    expect((await db.query("SELECT count() AS n FROM " + store.d + ".state FINAL WHERE scope='source_hit'"))[0].n).toBeGreaterThan(1);
+  } finally {
+    await db.command('DROP DATABASE IF EXISTS radar_test_discovery_cycle');
+    await mod.close();
+  }
+});

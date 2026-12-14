@@ -16,6 +16,7 @@ import { XService } from '../collectors/x.service';
 import { DigestService } from '../digest/digest.service';
 import { IntelJobsService } from '../intel/intel-jobs.service';
 import { LabelingService } from '../labeling/labeling.service';
+import { DiscoveryService } from '../discovery/discovery.service';
 import { LeadJudgeService } from '../leads/lead-judge.service';
 import { LlmService, pricesFromBudget } from '../llm/llm.service';
 import { StoreService } from '../mentions/store.service';
@@ -32,7 +33,7 @@ import { LessonsService } from '../lessons/lessons.service';
 import { applyLessonOps, type Lesson } from '../lessons/lessons.rules';
 import { LeadStore } from '../leads/lead.store';
 import { OutreachService } from '../leads/outreach.service';
-import { bjAt, lastSlot, pipelineSpec, type PipelineName } from './schedule';
+import { bjAt, bjDate, lastSlot, pipelineSpec, type PipelineName } from './schedule';
 import { PendingFollowupTracker } from './schedule-v2';
 import { TaskBusyError, TasksService } from './tasks.service';
 
@@ -53,7 +54,7 @@ export class PipelineService {
   constructor(private readonly tasks: TasksService, private readonly strategy: StrategyService, private readonly x: XService, private readonly free: FreeSourcesService, private readonly reddit: RedditService,
     private readonly labeling: LabelingService, private readonly topics: TopicsService, private readonly digest: DigestService, private readonly review: ReviewService, private readonly llm: LlmService, private readonly store: StoreService, private readonly sourceState: SourceStateService, private readonly weekly: WeeklyService,
     private readonly leadJudge: LeadJudgeService, private readonly intel: IntelJobsService, private readonly backup: BackupService,
-    private readonly ads: AdsService, private readonly monid: MonidCollectService, private readonly backfillSvc: BackfillService, private readonly outreach: OutreachService, @Optional() private readonly lessonsSvc?: LessonsService, @Optional() private readonly leadStore?: LeadStore) {}
+    private readonly ads: AdsService, private readonly monid: MonidCollectService, private readonly backfillSvc: BackfillService, private readonly outreach: OutreachService, private readonly discovery: DiscoveryService, @Optional() private readonly lessonsSvc?: LessonsService, @Optional() private readonly leadStore?: LeadStore) {}
 
   /** 等待间隔，测试里替换成不等。 */
   sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -107,13 +108,16 @@ export class PipelineService {
    */
   run(name: PipelineName, trigger: string, opts: { detached?: boolean } = {}): Promise<RunOut> {
     switch (name) {
-      // 调度 v2：每轮采集完直接把整条链跑完（打标 → 线索判定/补资料/复核/草稿 → 归并 → 卡片 → 产品建议 → 变更建议 → 信源状态）
+      // 每轮只有一个商机决定。每日结果落库后再单独复盘，不重跑产品打标。
       case 'daily': return this.pipe(name, trigger, async (out) => {
+        const cutoff = new Date();
         out.collect = await this.step('collect_daily', trigger, {}, async () => this.collectSources((await this.roundSources()).daily));
+        out.search = await this.step('discovery_search', trigger, { day: bjDate(cutoff) }, (id) => this.discovery.search(id, cutoff));
         out.outreach = await this.step('outreach', trigger, {}, (runId) => this.outreach.run(runId));
+        if (!isErr(out.search) && !isErr(out.outreach)) {
+          out.discovery = await this.step('discovery_review', trigger, { day: bjDate(cutoff) }, (id) => this.discovery.review(id, cutoff));
+        }
         out.label = await this.step('label', trigger, {}, () => this.labeling.labelPending());
-        out.leads = await this.step('lead_judge', trigger, {}, (runId) => this.leadJudge.run({ runId }));
-        out.enrich_old = await this.step('lead_enrich', trigger, {}, () => this.leadJudge.enrichPending(15));
         out.cluster = await this.step('cluster', trigger, {}, () => this.topics.clusterPending());
         out.consolidate = await this.step('consolidate', trigger, {}, () => this.topics.consolidate());
         out.cards = await this.step('cards', trigger, {}, (runId) => this.intel.cards({ runId }));
@@ -125,8 +129,15 @@ export class PipelineService {
         const comments = lastSlot(pipelineSpec('community'), new Date())?.getTime() === bjAt(new Date(), 7).getTime();
         out.collect = await this.step('collect_community', trigger, { comments }, async () => this.collectSources((await this.roundSources()).community, { comments }));
         out.outreach = await this.step('outreach', trigger, {}, (runId) => this.outreach.run(runId));
+        const day = bjDate(new Date());
+        if (!isErr(out.outreach) && !this.tasks.isRunning('pipe_daily') &&
+          await this.store.getState('discovery_window', day, false) && !await this.store.getState('discovery_complete', day, false)) {
+          if (!await this.store.getState('discovery_searched', day, false)) {
+            out.search = await this.step('discovery_search', trigger, { day }, (id) => this.discovery.search(id));
+          }
+          if (!isErr(out.search)) out.discovery = await this.step('discovery_review', trigger, { day }, (id) => this.discovery.review(id));
+        }
         out.label = await this.step('label', trigger, {}, () => this.labeling.labelPending());
-        out.leads = await this.step('lead_judge', trigger, {}, (runId) => this.leadJudge.run({ runId }));
         out.cluster = await this.step('cluster', trigger, {}, () => this.topics.clusterPending());
         out.cards = await this.step('cards', trigger, {}, (runId) => this.intel.cards({ runId }));
         out.suggest = await this.step('suggest', trigger, {}, (runId) => this.intel.suggest({ runId }));
@@ -280,7 +291,8 @@ export class PipelineService {
       });
       case 'label': return run(() => (params.missed ? this.labeling.relabelMissed(params.days ? Number(params.days) : undefined) : this.labeling.labelPending(params.max_batches ? Number(params.max_batches) : undefined)));   // missed：把近几天模型漏判的补判一遍
       case 'outreach': return run((runId) => this.outreach.run(runId, params));
-      case 'lead_judge': return run((runId) => this.leadJudge.run({ runId, days: params.days ? Number(params.days) : undefined, limit: params.limit ? Number(params.limit) : undefined }));
+      case 'discovery_search': return run((id) => this.discovery.search(id));
+      case 'discovery_review': return run((id) => this.discovery.review(id));
       case 'lead_merge': return run(() => this.leadJudge.mergeDuplicates());
       case 'lead_enrich': return run(async () => {
         if (params.repair_contacts === true) {
@@ -289,7 +301,7 @@ export class PipelineService {
         }
         const limit = params.limit ? Number(params.limit) : undefined;
         if (params.drafts_only === true) return this.leadJudge.backfillMissingDrafts(limit);
-        return this.leadJudge.enrichPending(limit);
+        throw new Error('请明确选择档案联系方式清理或历史缺失草稿修复。商机调查统一使用 outreach');
       });
       case 'lessons_distill': return run(() => this.distillLessons(`manual:${by}`));
       case 'cluster': return run(() => this.topics.clusterPending('agent:cluster', params.max_batches ? Number(params.max_batches) : 40));
@@ -306,7 +318,7 @@ export class PipelineService {
         const days = Math.min(90, Math.max(1, Number(params.days) || 30));
         const collect = await this.backfillSvc.backfill(runId, days, { dataset: params.dataset as never, source: params.source ? String(params.source) : undefined });
         return { days, collect, outreach: await this.step('outreach', trigger, { days }, (id) => this.outreach.run(id, { days })),
-          label: await this.labeling.labelPending(), leads: await this.leadJudge.run({ runId, days }) };
+          label: await this.labeling.labelPending() };
       });
       case 'recluster': return run(async () => {
         // 换了打标提示词之后用：等标签重洗完再跑。放掉归属 → 反复归并直到没有待归并的 → 去重

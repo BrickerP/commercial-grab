@@ -64,8 +64,8 @@ export type SourceType = (typeof SOURCE_TYPES)[number];
  */
 export const BLOGGER_ID_PREFIX = 'x_blogger-';
 export const isBloggerSource = (s: { id?: string; params?: Record<string, string> }): boolean => String(s.id ?? '').startsWith(BLOGGER_ID_PREFIX) || s.params?.kind === 'blogger';
-export * from './discovery.js';
-import type { DiscoveryPolicy, SearchPath } from './discovery.js';
+export * from './discovery';
+import type { DiscoveryPolicy, SearchPath } from './discovery';
 export const STRATEGY_KEYS = ['products', 'sources', 'budget', 'prompts', 'lessons', 'discovery'] as const;
 export type StrategyKey = (typeof STRATEGY_KEYS)[number];
 export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'weekly', 'review', 'audit', 'lead_judge', 'cards', 'suggest', 'capability_diff', 'lessons', 'buyer_scan', 'buyer_review', 'search_plan', 'buyer_action', 'discovery_review'] as const;

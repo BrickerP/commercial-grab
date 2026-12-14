@@ -53,7 +53,8 @@ export function parsePath(input: unknown): SearchSpec | undefined {
   return p;
 }
 export function allowed(p: SearchSpec, policy: DiscoveryPolicy): boolean {
-  return !!parsePath(p) && policy.channels.includes(p.channel) && !policy.disabled.includes(pathKey(p))
+  const raw = SearchSpec.strip().safeParse(p);
+  return raw.success && !!parsePath(raw.data) && policy.channels.includes(p.channel) && !policy.disabled.includes(pathKey(p))
     && !policy.disabled.includes(p.channel) && (!p.target || !policy.disabled.some((s) => s.toLowerCase() === p.target.toLowerCase()));
 }
 export function checkCatalog(entry: CatalogEntry, c: Contract, args: Record<string, unknown>): boolean {

@@ -135,7 +135,7 @@ export const SIGNAL_COLOR: Record<string, string> = {
 };
 export const TASK_LABEL: Record<string, string> = {
   collect_daily: '每日采集', collect_community: '社区采集', collect_hourly: '每小时采集', collect_reddit: 'Reddit 采集', label: 'AI 打标', cluster: '归并话题', consolidate: '话题去重',
-  outreach: '核验联系需求', lead_judge: '线索判定', lead_merge: '线索合并去重', cards: '生成卡片', suggest: '生成产品建议', capability_diff: '能力基线对照',
+  outreach: '核验联系需求', discovery_search: '执行商机检索', discovery_review: '复盘检索范围', lead_judge: '历史档案判定', lead_merge: '线索合并去重', cards: '生成卡片', suggest: '生成产品建议', capability_diff: '能力基线对照',
   digest: '生成日报', weekly_digest: '生成近 7 天简报', weekly_report: '生成周报', review: '策略复盘', audit: '热点质检', source_state: '重算信源状态与额度', seed_defaults: '补齐出厂名单', recluster: '重新清洗话题', source_test: '试抓', pipeline: '打标 + 归并',
   backup: '备份', backfill: '补跑',
 };

@@ -8,7 +8,7 @@ import { PurseService } from '../sources/purse.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { allowed, checkCatalog, CONTRACTS, DAY_MS, parsePage, pathKey, searchInput, type SourceHint } from './paths';
 
-type Intent = { day: string; source: string; max: number; owner: string; type: 'trial' | 'regular' | 'inquiry' };
+type Intent = { id: string; day: string; source: string; max: number; owner: string; type: 'trial' | 'regular' | 'inquiry' };
 export type PageReceipt = {
   id: string; path: string; run: string; rank: number; issued: boolean; version: number; day: string;
   amount: number; status: 'zero' | 'charged'; outcome: 'ok' | 'empty' | 'unavailable' | 'undated';
@@ -52,7 +52,7 @@ export class DiscoveryRequests {
     // 未知费用按上界预留。已知费用按最终回执，不按初次响应猜零。
     const receipts = await this.read<PageReceipt>('discovery_page', prefix);
     const known = new Map(receipts.map((r) => [r.id, r.amount]));
-    const spent = costs.reduce((sum, r) => sum + (known.get((r as Intent & {id: string}).id) ?? r.max), 0);
+    const spent = costs.reduce((sum, r) => sum + (known.get(r.id) ?? r.max), 0);
     if (spent + intent.max > p.dailyUsd + 1e-9) throw new SearchBlocked('当日探索费用不足');
   }
 
