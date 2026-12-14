@@ -1,4 +1,4 @@
-import { CONTACT_LABEL, STAGE_LABEL, type ContactInbox, type ContactOpportunity, type OutreachStage } from '@medo-radar/shared';
+import { CONTACT_LABEL, STAGE_LABEL, type ContactInbox, type ContactOpportunity, type ContactProof, type OutreachStage } from '@medo-radar/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowUpRight, Check, Copy } from 'kubai-icons-react/line';
 import { useEffect, useRef, useState } from 'react';
@@ -14,32 +14,43 @@ const actionLabel = (current: OutreachStage, next: OutreachStage) => {
   if (next === 'new') return current === 'skipped' ? '恢复推荐' : '撤销联系';
   if (current === 'won' || current === 'skipped') return '恢复到「' + STAGE_LABEL[next] + '」';
   if (next === 'skipped') return current === 'new' ? '跳过' : '结束跟进';
-  if (next === 'contacted' && current !== 'new' || current === 'demo' && next === 'replied') return '退回「' + STAGE_LABEL[next] + '」';
+  if ((next === 'contacted' && current !== 'new') || (current === 'demo' && next === 'replied')) return '退回「' + STAGE_LABEL[next] + '」';
   return STAGE_LABEL[next];
 };
 
 function Evidence({ item, close }: { item: ContactOpportunity; close: () => void }) {
   const query = useQuery({ queryKey: ['outreach-proof', item.id, item.revision], queryFn: () => api.proof(item.id) });
   const data = query.data;
+  const groups = new Map<string, ContactProof[]>();
+  for (const fact of data?.evidence ?? []) groups.set(fact.url, [...(groups.get(fact.url) ?? []), fact]);
+  const sharedRoute = item.route && ['reply', 'project'].includes(item.route.kind) && groups.has(item.route.source);
   return (
     <Drawer title="联系依据" onClose={close}>
       <div className="contact-proof">
         <p className="font-semibold">{item.who}</p>
         {query.isLoading && <Loading />}
         {query.error && <ErrorBox error={query.error} />}
-        {data?.evidence.map((e, index) => (
-          <section key={index}>
-            <h3>{e.fact}</h3>
-            <blockquote dir="auto">{e.quote}</blockquote>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-fg-secondary">
-              <span>{e.publishedAt ? day(e.publishedAt) + ' 发布' : day(e.fetchedAt) + ' 收录'}</span>
-              <a href={e.url} target="_blank" rel="noreferrer" className="desk-link">
-                查看原文 · {new URL(e.url).hostname.replace(/^www\./, '')} <ArrowUpRight size={14} />
-              </a>
-            </div>
-          </section>
-        ))}
-        {data && item.route && <section>
+        {[...groups].map(([url, facts]) => {
+          const source = facts[0];
+          return (
+            <section key={url}>
+              {facts.map((e, index) => (
+                <div className="desk-fact" key={index}>
+                  <h3>{e.fact}</h3>
+                  <blockquote dir="auto">{e.quote}</blockquote>
+                </div>
+              ))}
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-fg-secondary">
+                <span>{source.publishedAt ? day(source.publishedAt) + ' 发布' : day(source.fetchedAt) + ' 收录'}</span>
+                {sharedRoute && item.route?.source === url && data && <span>{day(data.verifiedAt)} 核对入口</span>}
+                <a href={url} target="_blank" rel="noreferrer" className="desk-link">
+                  查看原文 · {new URL(url).hostname.replace(/^www\./, '')} <ArrowUpRight size={14} />
+                </a>
+              </div>
+            </section>
+          );
+        })}
+        {data && item.route && !sharedRoute && <section>
           <h3>联系入口</h3>
           <a className="desk-link break-all" href={item.route.source} target="_blank" rel="noreferrer">
             {item.route.kind === 'email' ? item.route.url.slice(7) : CONTACT_LABEL[item.route.kind]} <ArrowUpRight size={14} />
@@ -106,12 +117,13 @@ function Opportunity({ item, move, pending, proof }: {
   return (
     <article className={finished ? 'contact-row archived' : 'contact-row'}>
       <header className="desk-person">
-        <span className="desk-avatar" aria-hidden="true">{Array.from(item.who.trim())[0]?.toUpperCase()}</span>
         <div className="min-w-0">
           <h2>{item.who}</h2>
           <div className="desk-meta">
             {item.region && <span>{item.region}</span>}
-            {item.postedAt && <time dateTime={item.postedAt}>{day(item.postedAt)}</time>}
+            <time dateTime={item.postedAt ?? item.collectedAt}>
+              {item.postedAt ? day(item.postedAt) : day(item.collectedAt) + ' 收录'}
+            </time>
             {!isNew && <span>{STAGE_LABEL[item.stage]}</span>}
           </div>
         </div>
@@ -138,7 +150,7 @@ function Opportunity({ item, move, pending, proof }: {
             {item.next.map((next) => <option key={next} value={next}>{actionLabel(item.stage, next)}</option>)}
           </select>)}
         {!item.mine && <span className="text-sm text-fg-secondary">团队成员正在跟进</span>}
-        {!link && <span className="ml-auto text-sm text-fg-secondary">需求已过期</span>}
+        {!link && <span className="ml-auto text-sm text-fg-secondary">联系入口已失效</span>}
         {!finished && item.mine && link && <a className="desk-contact" href={link.url} target={link.kind === 'email' ? undefined : '_blank'}
           rel="noreferrer" onClick={(event) => {
             if (Date.parse(item.expiresAt) <= Date.now()) { event.preventDefault(); window.location.reload(); }

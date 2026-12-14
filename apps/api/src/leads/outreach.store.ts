@@ -5,7 +5,7 @@ import { esc, newRunId, parseDate, sha1 } from '../common/util';
 import type { MemberCtx } from '../http/roles';
 import { LeadStore } from './lead.store';
 import { isSuppressed, normName, suppressSetOf, urlHash } from './lead-rules';
-import type { Approved, Material, Scan } from './outreach.rules';
+import { unavailableSql, type Approved, type Material, type Scan } from './outreach.rules';
 
 export type Investigation = {
   input: Material[];
@@ -29,12 +29,12 @@ export type Investigation = {
 };
 export type Recommendation = Approved & { trace: Investigation };
 type EventRow = Row & {
-  opportunity_id: string; revision: string; at: string; action: 'review' | OutreachStage;
+  opportunity_id: string; revision: string; at: string; action: 'review' | 'withdraw' | OutreachStage;
   actor: string; lead_id: string; source_id: string; subject: string; origin: string; snapshot: string;
 };
 export type StoredOpportunity = {
   id: string; subject: string; leadId: string; sourceId: string; origin: string;
-  data: Recommendation; stage: OutreachStage; owner: string; revision: string; updatedAt: string;
+  data: Recommendation; withdrawn?: boolean; stage: OutreachStage; owner: string; revision: string; updatedAt: string;
   history: ContactExplanation['history'];
 };
 type Outcomes = { shown: number; contacted: number; replied: number; demos: number; won: number; skipped: number };
@@ -52,6 +52,11 @@ function replay(rows: EventRow[]): StoredOpportunity[] {
         id: r.opportunity_id, subject: r.subject, leadId: r.lead_id, sourceId: r.source_id, origin: r.origin,
         data, stage: old?.stage ?? 'new', owner: old?.owner ?? '', revision: r.revision, updatedAt: at, history: old?.history ?? [],
       });
+    } else if (r.action === 'withdraw') {
+      if (old) {
+        old.withdrawn = true;
+        old.revision = r.revision;
+      }
     } else if (old) {
       old.stage = r.action;
       old.owner = r.action === 'new' ? '' : old.owner || r.actor;
@@ -79,10 +84,14 @@ function progress(item: StoredOpportunity) {
   return stages;
 }
 
+function unavailable(item: StoredOpportunity) {
+  return Boolean(item.withdrawn) || Date.parse(item.data.expiresAt) <= Date.now();
+}
+
 function nextStages(item: StoredOpportunity) {
   const previous = progress(item).at(-2);
   const next = [...forward[item.stage]];
-  if (previous && (previous !== 'new' || Date.parse(item.data.expiresAt) > Date.now())) next.push(previous);
+  if (previous && (previous !== 'new' || !unavailable(item))) next.push(previous);
   return next;
 }
 
@@ -163,12 +172,38 @@ export class OutreachStore {
     });
   }
 
+  /** 撤回只作用于当前版本的原文，不能撤回其他来源刚刚补强过的项目。 */
+  async withdraw(id: string, origin: string, runId: string, reason: string) {
+    await this.write(async () => {
+      const prior = replay(await this.rows(id))[0];
+      if (!prior || prior.origin !== origin || prior.withdrawn) return;
+      await this.db.insert('outreach_events', [{
+        opportunity_id: id, revision: newRunId('withdraw'), at: this.stamp(), action: 'withdraw', actor: 'system',
+        lead_id: prior.leadId, source_id: prior.sourceId, subject: prior.subject, origin, snapshot: JSON.stringify({ runId, reason }),
+      }]);
+    });
+  }
+
   private async visible(id?: string) {
     const [history, leads] = await Promise.all([this.rows(id), this.leads.leads()]);
     const suppressed = suppressSetOf(leads);
     const byId = new Map(leads.map((l) => [l.lead_id, l]));
-    const blocked = new Set((await this.db.query<{ url_hash: string }>(
-      `SELECT DISTINCT url_hash FROM ${this.db.database}.lead_evidence FINAL WHERE irrelevant=1`)).map((e) => e.url_hash));
+    const [links, closed, capabilities] = await Promise.all([
+      this.db.query<{ lead_id: string; url_hash: string; irrelevant: number }>(
+        `SELECT lead_id,url_hash,irrelevant FROM ${this.db.database}.lead_evidence FINAL`),
+      this.db.query<{ origin: string }>(`SELECT concat(platform,':',external_id) AS origin FROM ${this.db.database}.mentions FINAL
+        WHERE origin IN (SELECT origin FROM ${this.table} WHERE action='review') AND (${unavailableSql(this.db.database)})`),
+      this.leads.capabilities(),
+    ]);
+    const closedPosts = new Set(closed.map((m) => m.origin));
+    const confirmed = new Set(capabilities.filter((c) => !c.conflict && c.status === '官方确认').map((c) => c.capability_id));
+    const blocked = new Set<string>();
+    for (const e of links) {
+      const linked = byId.get(e.lead_id);
+      if (Number(e.irrelevant) || linked?.suppressed || linked?.status === '无效' || linked?.contact_permission === '仅观察') {
+        blocked.add(e.url_hash);
+      }
+    }
     const active: StoredOpportunity[] = [];
     for (const item of replay(history)) {
       let lead: Lead | undefined = byId.get(item.leadId);
@@ -180,10 +215,15 @@ export class OutreachStore {
       if (item.leadId && (!lead || lead.merged_into)) continue;
       const { route, evidence } = item.data;
       if (lead?.suppressed || lead?.status === '无效' || lead?.contact_permission === '仅观察') continue;
+      if (lead?.contact_permission === '公开回复' && !['reply', 'project'].includes(route.kind)) continue;
       if (lead?.locked_fields.includes('intent') && lead.intent === '低') continue;
       const urls = [route.source, ...evidence.map((f) => f.url)];
       if (isSuppressed({ domain: lead?.domain, urls }, suppressed) || urls.some((url) => blocked.has(urlHash(url)))) continue;
-      if (item.stage === 'new' && Date.parse(item.data.expiresAt) <= Date.now()) continue;
+      if (closedPosts.has(item.origin) || item.data.proposal.capabilityIds.some((key) => !confirmed.has(key))) {
+        // 跟进过的保留可审计历史，撤下已不可使用的开场白和联系入口。
+        item.withdrawn = true;
+      }
+      if (item.stage === 'new' && unavailable(item)) continue;
       active.push(item);
     }
     return active;
@@ -196,12 +236,12 @@ export class OutreachStore {
       || b.data.expiresAt.localeCompare(a.data.expiresAt) || a.id.localeCompare(b.id));
     return { items: items.map((row): ContactOpportunity => {
       const p = row.data.proposal;
-      const expired = Date.parse(row.data.expiresAt) <= Date.now();
+      const expired = unavailable(row);
       return {
         id: row.id, revision: row.revision, stage: row.stage, next: nextStages(row), mine: !row.owner || row.owner === member.email || member.role === 'admin',
         who: p.who, region: p.region, headline: p.headline, context: p.context, angle: p.angle,
         opening: expired ? '' : p.opening, openingZh: expired ? '' : p.openingZh, route: expired ? null : row.data.route,
-        postedAt: row.data.trace.input[0].publishedAt, expiresAt: row.data.expiresAt, updatedAt: row.updatedAt,
+        postedAt: row.data.trace.input[0].publishedAt, collectedAt: row.data.trace.input[0].fetchedAt, expiresAt: row.data.expiresAt, updatedAt: row.updatedAt,
       };
     }) };
   }
@@ -218,7 +258,7 @@ export class OutreachStore {
       if (!item) throw new NotFoundException('这条需求已撤回或不存在');
       if (item.owner && item.owner !== member.email && member.role !== 'admin') throw new ForbiddenException('其他成员已在跟进');
       if (item.stage === stage) return { stage, revision: item.revision, next: nextStages(item) };
-      if (stage === 'new' && Date.parse(item.data.expiresAt) <= Date.now()) throw new ConflictException('这条需求已过期');
+      if (stage === 'new' && unavailable(item)) throw new ConflictException('这条需求已撤回或过期');
       if (revision !== item.revision || !nextStages(item).includes(stage)) throw new ConflictException('进度已变更，请刷新后重试');
       const next = newRunId('contact');
       await this.db.insert('outreach_events', [{

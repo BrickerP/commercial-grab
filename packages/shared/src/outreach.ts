@@ -41,6 +41,7 @@ export type ContactOpportunity = {
   openingZh: string;
   route: ContactRoute | null;
   postedAt: string | null;
+  collectedAt: string;
   expiresAt: string;
   stage: OutreachStage;
   updatedAt: string;

@@ -1,6 +1,6 @@
 // 新档案当轮补资料服务（PRD「判定流水线与模型」第 4 步、「信源」「目标用户与线索」）：
 // 建档或新增证据后，在同一轮里自动补查：
-// 1) 公司名反查官网与 LinkedIn 公司页（litescrape /google/search，单价 $0.00015）：B 端/高意向档案缺域名或 LinkedIn 主页时，
+// 1) 公司名反查官网与 LinkedIn 公司页（AnyAPI /google.search，最高 $0.00049）：B 端/高意向档案缺域名或 LinkedIn 主页时，
 //    先搜 `"公司名" <国家> official website OR linkedin`，优先精准抽 LinkedIn 公司页与官网域名，支持识别 knowledge_graph.website；
 // 2) LinkedIn 公司页（litescrape /linkedin/company，参数 company=<slug>，单价 $0.00015）：
 //    2026-12-10 实测直接返回官方 website、industry、company_size、employee_count、specialties、headquarters！
@@ -86,13 +86,13 @@ export function planEnrichSteps(
   const name = String(lead.name ?? '').trim();
   const liSlug = extractLinkedInCompanySlug(lead.profile_urls);
 
-  // 1) B 端或高意向公司档案缺官网域名或 LinkedIn 公司页时，先走 Google 反查（$0.00015/次）
+  // 1) B 端或高意向公司档案缺官网域名或 LinkedIn 公司页时，先走 Google 反查（最高 $0.00049/次）
   if ((!domain || !liSlug) && name.length >= 2 && lead.kind !== 'person' && (lead.user_type === 'b2b' || lead.intent === '高')) {
     const countryText = COUNTRY_NAME[String(lead.country ?? '').toUpperCase()] ?? lead.country ?? '';
     const q = `"${name}" ${countryText} linkedin OR official website -maukerja -jobstreet -indeed -glints -ricebowl -518 -104`.replace(/\s+/g, ' ').trim();
     const searchUrl = `https://google.enrich/${encodeURIComponent(name.toLowerCase())}`;
     if (!existingUrlHashes.has(urlHash(searchUrl))) {
-      steps.push({ step: 'company_search', url: searchUrl, provider: 'litescrape', endpoint: '/google/search', input: { q } });
+      steps.push({ step: 'company_search', url: searchUrl, provider: 'anyapi', endpoint: '/google.search', input: { query: q } });
     }
   }
 
@@ -142,10 +142,10 @@ export function planEnrichSteps(
 const SEARCH_SKIP_DOMAINS = /(google\.|gstatic\.|facebook\.com|instagram\.com|tiktok\.com|youtube\.com|linkedin\.com|jobstreet|indeed|glassdoor|glints|kalibrr|karir|jobsdb|vietnamworks|topcv|jobthai|jobsid|518\.com\.tw|104\.com\.tw|1111\.com\.tw|yes123\.com|yourator\.co|cakeresume|cake\.me|seek\.com|careerbuilder|monster\.com|bosszhipin|liepin|zhipin|archify\.com|wikipedia|crunchbase|dnb\.com|zoominfo|opencorporates|rocketreach|seedtable|pitchbook|bloomberg|reuters|shopee\.|lazada\.|tokopedia\.|amazon\.|x\.com|twitter\.com|reddit\.com|medium\.com|tracxn|cbinsights|apollo\.io|signalhire|lusha|leadiq|kompass|yellowpages|yelp|trustpilot|g2\.com|capterra|scribd|slideshare|issuu|pinterest|quora|ctos|mysme|ssm\.com\.my|dbd\.go\.th|masothue\.com|hosocongty\.vn|tratencongty\.com|findcompany\.com\.tw|twincn\.com|opentax\.com|maukerja\.my|ricebowl\.my|fastjobs|hiredly\.com|myfuturejobs|jobstore\.com|wobbjobs|workabroad|kalibrr|loker\.id|karir\.com|dealls\.com|pintarnya\.com|cakap\.com|joblum|grabjobs|jooble|talent\.com|simplyhired|ziprecruiter|foundit|naukri|bayt|trovit|mitula|neuvoo|adzuna|whatjobs|jora\.com|bestjobs|jobsrepublic|topdev\.vn|itviec\.com|careerviet|careerbuilder|timviec|vieclam|joboko|jobsgo|thailandjobs|jobbkk|jobsug|workventure|companieshouse\.ph|companieshouse\.gov|sec\.gov\.ph|companylisting|emis\.com|bizfile|dataforthai\.com|datavaultinsights\.com|ncbi\.nlm\.nih\.gov|hochiminhexport\.com|yellowpages\.vn|trangvangvietnam\.com|yp\.com\.my|crediblenepal|thecompaniesapi|kompass\.com|dnb\.com|importyeti|panjiva|volza|zauba|trademo|exportgenius|signalhire)/i;
 
 /**
- * 从 litescrape /google/search 返回里提取官网域名和 LinkedIn 公司页：
+ * 从 AnyAPI /google.search 的 results 和官网公开信息里提取官网域名和 LinkedIn 公司页：
  * 1) 优先读 knowledge_graph.website；
  * 2) 遍历 organic_results：既识别 link 里的 linkedin.com/company/<slug>（含 ph./vn./th./id. 子域），
- *    也识别 displayed_link 里的真实站点域名（因为 litescrape 偶尔把 link 包装成 google.com/goto?url=...）。
+ *    也识别 displayed_link 里的真实站点域名（部分结果把 link 包装成 google.com/goto?url=...）。
  */
 export function extractDiscoveredCompanyLinks(output: unknown): { domain: string; websiteUrl: string; linkedinUrl: string; linkedinSlug: string; snippet: string } {
   const o = (output && typeof output === 'object' ? output : {}) as Record<string, unknown>;

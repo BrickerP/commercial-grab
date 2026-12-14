@@ -157,11 +157,11 @@ test('出厂信源覆盖 PRD「信源」两张表：线索与产品情报分开�
   expect(of((s) => s.params.role === 'wizstar_official').every((s) => s.type === 'changelog' && s.product === 'wizstar' && s.params.url.startsWith('https://www.wizstar.com/'))).toBe(true);
   expect(of((s) => s.params.role === 'wizstar_official').some((s) => s.params.url.endsWith('/sitemap.xml'))).toBe(true);
   // 目标用户与线索
-  for (const [p, e] of [['scrapecreators', '/linkedin/search-posts'], ['anyapi', '/facebook.group_posts'], ['litescrape', '/facebook/search-pages'], ['litescrape', '/linkedin/jobs'], ['litescrape', '/indeed/search'],
-    ['serpapi', '/google/jobs'], ['litescrape', '/google/search'], ['clutch', '/search_companies']])
+  for (const [p, e] of [['scrapecreators', '/linkedin/search-posts'], ['anyapi', '/facebook.group_posts'], ['litescrape', '/facebook/search-pages'], ['crawl4ai', '/linkedin/jobs'], ['litescrape', '/indeed/search'],
+    ['serpapi', '/google/jobs'], ['anyapi', '/google.search'], ['clutch', '/search_companies']])
     expect([p, e, ep(p, e).length > 0 && ep(p, e).every((s) => s.dataset === 'leads')]).toEqual([p, e, true]);
   expect(new Set(ep('scrapecreators', '/linkedin/search-posts').map((s) => s.language)).size).toBeGreaterThanOrEqual(5);
-  expect(ep('litescrape', '/google/search').some((s) => s.params.input.includes('site:kaskus.co.id')) && ep('litescrape', '/google/search').some((s) => s.params.input.includes('site:pantip.com'))).toBe(true);
+  expect(ep('anyapi', '/google.search').some((s) => s.params.input.includes('site:kaskus.co.id')) && ep('anyapi', '/google.search').some((s) => s.params.input.includes('site:pantip.com'))).toBe(true);
   expect(of((s) => s.dataset === 'leads' && s.type === 'reddit_subreddit').map((s) => s.params.subreddit)).toEqual(expect.arrayContaining(['TikTokshop', 'Shopee']));
   expect(of((s) => s.dataset === 'leads' && s.type === 'changelog').some((s) => s.params.url.includes('partner.tiktokshop.com'))).toBe(true);
   // 返回个人联系方式的端点、按线索查的端点不配固定源
@@ -220,6 +220,7 @@ test('xQuery adds retweet / reply filters', () => {
   const s = { id: 's', type: 'x_search', name: '', enabled: true, dataset: 'product_intel', params: { query: '(bolt.new OR @boltdotnew)' }, product: 'bolt', cap: 60, schedule: 'daily', note: '', added_by: '', added_at: '' } as const;
   expect(xQuery(s, false)).toBe('((bolt.new OR @boltdotnew)) -is:retweet -is:reply');
   expect(xQuery(s, true)).toBe('((bolt.new OR @boltdotnew)) -is:retweet');
+  expect(xQuery({ ...s, dataset: 'leads' }, false)).toBe('((bolt.new OR @boltdotnew)) -is:retweet');
   // 源查询整体裹括号：不裹的话追加的过滤器只绑最后一个 OR 分支
   expect(xQuery({ ...s, params: { query: 'a OR b' } }, false)).toBe('(a OR b) -is:retweet -is:reply');
   // 官号不过滤 reply：官方公告常是线程，第二条起都算 reply，取回来之后再按 keepAccountPost 筛

@@ -10,10 +10,11 @@ import { BuyerResearch } from '../src/leads/outreach.research';
 import { OutreachService } from '../src/leads/outreach.service';
 import { OutreachStore } from '../src/leads/outreach.store';
 import { directLink, discoveryPriority, publicUrl, validateOpportunity, type Material, type Proposal, type ReviewInput } from '../src/leads/outreach.rules';
+import { REDDIT_CLOSED, fromRedditPost, redditPostsFrom } from '../src/mentions/normalize';
 import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
 import { PipelineService } from '../src/tasks/pipeline.service';
-import { GlasserClient } from '../src/collectors/glasser';
+import { GlasserClient, runOk } from '../src/collectors/glasser';
 
 const post = 'We have 90 videos but no product video on our listing. Any suggestions for making a demo?';
 const url = 'https://www.reddit.com/r/TikTokshop/comments/abc/need_help/';
@@ -75,12 +76,24 @@ test('企业调查验证邮箱和表单，排除目录、个人邮箱及无表�
   expect(output.materials.some((m) => m.url === 'https://acme.co/case-studies')).toBe(true);
 });
 
+test('保留平台给出的锁帖、归档与移除状态', () => {
+  const posts = redditPostsFrom({ posts: [
+    { id: '123', subreddit: 'shop', selftext: post, locked: true },
+    { id: '124', subreddit: 'shop', selftext: post, archived: true },
+    { id: '125', subreddit: 'shop', selftext: '[removed]' },
+  ] });
+  const rows = posts.map((p) => JSON.parse(fromRedditPost(p, '', 'shop').raw));
+  expect(rows).toMatchObject([{ locked: true }, { archived: true }, { is_removed: true }]);
+});
+
 test('只把服务商明确返回的空搜帖视为零结果，其他 404 仍报错', async () => {
   const response = (message: string) => (async () => Response.json({
     runId: 'r', status: 'COMPLETED', providerResponse: { httpStatus: 404, error: { message } },
   }, { status: 404 })) as typeof fetch;
   const client = new GlasserClient('fixture', response('No posts found'));
-  expect(await client.run('scrapecreators', '/linkedin/search-posts', {})).toMatchObject({ output: { posts: [] } });
+  const empty = await client.run('scrapecreators', '/linkedin/search-posts', {});
+  expect(empty).toMatchObject({ http: 404, empty: true, output: { posts: [] } });
+  expect(runOk(empty)).toBe(true);
   await expect(client.run('litescrape', '/linkedin/company', {})).rejects.toThrow('404');
   await expect(new GlasserClient('fixture', response('resource missing')).run('scrapecreators', '/linkedin/search-posts', {})).rejects.toThrow('404');
 });
@@ -93,6 +106,7 @@ describe('联系人从原文到人工跟进', () => {
   const llm = new FakeLlm((_system, user) => {
     const data = JSON.parse(user);
     if (Array.isArray(data)) return { items: data.map((r: { id: string }) => ({ id: r.id, kind: 'pain', request: post, reason: '求助' })) };
+    if (!data.correction) return { decision: '需要核对工作量', opportunities: [{ ...proposal, context: '制作过 999 条视频' }] };
     return { decision: '核实两项需求', opportunities: [proposal, { ...proposal, project: '短片剪辑', topic: 'ads', headline: '咨询现有素材剪辑' }] };
   });
   beforeAll(async () => {
@@ -117,6 +131,8 @@ describe('联系人从原文到人工跟进', () => {
     await http().get('/api/outreach').expect(401);
     const out = await app.get(PipelineService).runOne('outreach', 'test', { days: 30 });
     expect(out.output).toMatchObject({ screened: 1, qualified: 2 });
+    expect(llm.calls.filter((c) => c.opts.task === 'buyer_review')).toHaveLength(2);
+    expect(llm.calls.at(-1)?.user).toContain('使用了证据之外的数字');
     expect((await app.get(OutreachService).run('again')).screened).toBe(0);
     const cards: ContactOpportunity[] = (await http().get('/api/outreach').set('Cookie', sales).expect(200)).body.items;
     expect(cards).toHaveLength(2);
@@ -149,6 +165,17 @@ describe('联系人从原文到人工跟进', () => {
     await set('new', paused.revision).expect(409);
     await set('demo', paused.revision).expect(200);
     expect(await app.get(OutreachStore).performance()).toMatchObject([{ demos: 1, won: 0, skipped: 0 }]);
+    const outreach = app.get(OutreachStore);
+    await outreach.withdraw(second.id, 'reddit:other', 'new-evidence', '另一条原文');
+    expect((await outreach.inbox({ email: 'seller@example.com', role: 'sales' })).items).toHaveLength(2);
+    await outreach.withdraw(second.id, 'reddit:abc', 'new-evidence', '需求已撤回');
+    await http().get(`/api/outreach/${second.id}/proof`).set('Cookie', sales).expect(404);
+    const events = await outreach.trace(second.id);
+    expect(events.at(-1)).toMatchObject({ action: 'withdraw', snapshot: { reason: '需求已撤回' } });
+    await app.get(StoreService).setState(REDDIT_CLOSED, 'abc', { locked: true });
+    const closed = (await http().get('/api/outreach').set('Cookie', sales)).body.items;
+    expect(closed).toHaveLength(1);
+    expect(closed[0]).toMatchObject({ id: card.id, stage: 'demo', route: null, opening: '' });
     await app.get(LeadStore).saveEvidence([{ lead_id: 'hidden', kind: '帖子', url, url_hash: urlHash(url), mention_id: '', signal: '', source_label: '', excerpt: '', language: '', observed_at: null, added_by: '', irrelevant: true, updated_at: now.toISOString(), title: '' }]);
     expect((await http().get('/api/outreach').set('Cookie', sales)).body.items).toHaveLength(0);
   });

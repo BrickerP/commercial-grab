@@ -37,16 +37,16 @@ export class BuyerResearch {
   /** 仅补已获商务联系许可的企业，搜索摘要不能成为联系依据。 */
   private async discover(candidate: ContactCandidate, checks: string[]) {
     const lead = candidate.lead;
-    const spec = monidEndpoint('litescrape', '/google/search');
+    const spec = monidEndpoint('anyapi', '/google.search');
     if (!spec || !lead || normName(lead.name).length < 4) return '';
     const q = `"${lead.name.replace(/"/g, '').slice(0, 120)}" ${lead.country} official website`;
     try {
       const api = this.glasser.client();
       const release = await this.purse.reserve('leads', spec.price);
       try {
-        const hit = await api.run(spec.provider, spec.endpoint, monidInput(spec, { q }));
+        const hit = await api.run(spec.provider, spec.endpoint, monidInput(spec, { query: q }));
         const found = runOk(hit) ? extractDiscoveredCompanyLinks(hit.output).domain : '';
-        await this.store.recordUsage({ provider: 'glasser', source: 'monid:litescrape/google/search', brand: '', records: Number(Boolean(found)),
+        await this.store.recordUsage({ provider: 'glasser', source: 'monid:anyapi/google.search', brand: '', records: Number(Boolean(found)),
           newRecords: 0, runId: 'buyer:' + hit.id, costUsd: hit.charge, sourceId: candidate.primary.sourceId, dataset: 'leads' });
         checks.push(`企业检索 ${q}（${hit.id}）${found || '无可核实域名'}`);
         return found;

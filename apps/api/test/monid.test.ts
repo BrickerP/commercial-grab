@@ -76,8 +76,18 @@ describe('Monid 端点：入参、翻页与规整', () => {
   test('下一页游标：返回体里的 next_page_token / cursor；页码类按页加一', () => {
     expect(monidNext(monidEndpoint('litescrape', '/youtube/search')!, youtube, undefined)).toBe('tok2');
     expect(monidNext(monidEndpoint('scrapecreators', '/linkedin/search-posts')!, linkedinPosts(1), undefined)).toBeUndefined();
-    expect(monidNext(monidEndpoint('litescrape', '/linkedin/jobs')!, { jobs: [] }, undefined)).toBe(2);
-    expect(monidNext(monidEndpoint('litescrape', '/linkedin/jobs')!, { jobs: [] }, 2)).toBe(3);
+    expect(monidNext(monidEndpoint('anyapi', '/google.search')!, {}, undefined)).toBe(2);
+    expect(monidNext(monidEndpoint('anyapi', '/google.search')!, {}, 2)).toBe(3);
+  });
+
+  test('只收公开网页与招聘正文，保留查询成本上限和真实时间窗', () => {
+    const jobs = monidEndpoint('crawl4ai', '/linkedin/jobs')!;
+    const search = monidEndpoint('anyapi', '/google.search')!;
+    expect(monidInput(jobs, { query: 'video editor' }, { windowDays: 10, limit: 12 })).toEqual({ query: 'video editor', posted: 'month', limit: 12 });
+    expect(monidInput(search, { query: 'video' }, { windowDays: 7 })).toEqual({ query: 'video', timeframe: '7d', limit: 10, max_cost_usd: 0.00049 });
+    const row = { title: 'Video Editor', job_id: 'abc', company: 'Shop', posted_on: '2026-12-14', url: 'https://example.org/jobs/abc' };
+    expect(monidRecords({ rows: [row], data: { meta: { warnings: ['hint'] }, recipe: 'jobs' } })).toEqual([row]);
+    expect(monidRecords({ data: { results: [row], relatedSearches: [{ title: 'other' }] } })).toEqual([row]);
   });
 
   test('找结果数组：LinkedIn 帖子在 posts，YouTube 视频与短视频合并；AnyAPI 包在 output.data 里', () => {

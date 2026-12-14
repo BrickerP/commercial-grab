@@ -62,6 +62,7 @@ export function fromXPost(p: XPost, brand: string, keyword: string, kind = 'ment
 }
 
 // ---------- Glasser：Reddit ----------
+export const REDDIT_CLOSED = 'reddit_closed';
 export type RedditPost = { locked?: boolean; archived?: boolean; removed?: boolean; id: string; title: string; text: string; author: string; subreddit: string; url: string; link: string; createdAt: Date | null; score: number; comments: number };
 export type RedditComment = { locked?: boolean; archived?: boolean; id: string; postId: string; text: string; author: string; url: string; createdAt: Date | null; score: number };
 const bare = (id: unknown) => String(id ?? '').replace(/^t[13]_/, '');
@@ -77,7 +78,8 @@ export function redditPostsFrom(data: Raw): RedditPost[] {
     const isSelf = /reddit\.com\/r\/[^/]+\/comments\//.test(url);
     return { id, title: String(r.title ?? ''), text: String(r.selftext ?? ''), author: String(r.author ?? ''), subreddit: sub,
       url: isSelf ? url : permalinkUrl(r.permalink, sub, id), link: isSelf ? '' : url,
-      locked: r.locked === true, archived: r.archived === true, removed: Boolean(r.removed_by_category || r.removedByCategory || r.is_removed),
+      locked: r.locked === true, archived: r.archived === true, removed: Boolean(r.removed_by_category || r.removedByCategory || r.is_removed === true
+        || ['[deleted]', '[removed]'].includes(r.selftext) || r.author === '[deleted]'),
       createdAt: fromUnix(r.createdUtc ?? r.created_utc ?? r.created), score: toInt(r.score ?? r.ups), comments: toInt(r.numComments ?? r.num_comments) };
   }).filter((p) => /^[a-z0-9]+$/.test(p.id));
 }

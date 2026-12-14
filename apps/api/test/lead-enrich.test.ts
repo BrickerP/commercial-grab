@@ -131,7 +131,7 @@ describe('lead-enrich', () => {
     const api: GlasserApi = {
       async run(provider, endpoint, input) {
         seenInputs.push({ provider, endpoint, input });
-        if (endpoint === '/google/search') {
+        if (endpoint === '/google.search') {
           return {
             id: 'r1', provider, endpoint, status: 'COMPLETED', http: 200, error: '', charge: 0.00015,
             output: {
@@ -166,6 +166,8 @@ describe('lead-enrich', () => {
       now: new Date('2026-12-10T10:00:00Z'),
     });
     expect(res.steps_attempted).toEqual(['company_search', 'linkedin_company', 'website']);
+    expect(seenInputs[0]).toMatchObject({ provider: 'anyapi', endpoint: '/google.search',
+      input: { query: expect.stringContaining('ORRO HOME'), limit: 10, max_cost_usd: 0.00049 } });
     expect(seenInputs[1].input).toEqual({ queryParams: { company: 'orro-home-philippines' } });
     expect(res.discovered_domain).toBe('orrohome.ph');
     expect(res.discovered_profile_urls).toEqual(['https://www.linkedin.com/company/orro-home-philippines']);

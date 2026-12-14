@@ -8,7 +8,7 @@ import { isSuppressed, normDomain, normName, suppressSetOf, urlHash } from './le
 import { LeadStore } from './lead.store';
 import { BuyerResearch } from './outreach.research';
 import {
-  ACTIVE_DAYS, ReviewBatch, ScanBatch, articleText, compactText, discoveryPriority, includesQuote, jobOnly,
+  ACTIVE_DAYS, unavailableSql, ReviewBatch, ScanBatch, articleText, compactText, discoveryPriority, includesQuote, jobOnly,
   normalProof, publicUrl, subjectKey, validateOpportunity,
   type ContactCandidate, type Material, type Scan,
 } from './outreach.rules';
@@ -31,7 +31,7 @@ type Context = {
   profiles: Map<string, Lead>; policies: PlatformPolicy[]; evidence: Map<string, LeadEvidence[]>;
   materials: Map<string, Material[]>; existing: StoredOpportunity[]; capabilities: Capability[];
 };
-type ScanResult = { id: string; outcome: string; added: number; checked: boolean };
+type ScanResult = { id: string; outcome: string; accepted: Set<string>; checked: boolean };
 const append = <T>(map: Map<string, T[]>, key: string, value: T) => {
   const items = map.get(key) ?? [];
   items.push(value);
@@ -66,14 +66,13 @@ export class OutreachService {
   ) {}
 
   /** 原文进入商业筛查和产品打标两条独立路径，招聘、广告只提供佐证。 */
-  private async candidates(days: number, ctx: Context) {
+  private async candidates(days: number, ctx: Context, origin = '') {
     const d = this.db.database;
     const [rows, evidence, prior, accounts, ads] = await Promise.all([
       this.db.query<SourceRow>(`SELECT platform,external_id,source_id,source_run,keyword,community,kind,title,
         substringUTF8(text,1,3000) AS text,url,author,lang,published_at,fetched_at
         FROM ${d}.mentions FINAL WHERE fetched_at >= now() - INTERVAL ${days} DAY AND url!=''
-          AND NOT match(lowerUTF8(substringUTF8(raw,1,6000)), '"(locked|archived|is_removed|comments_disabled|isRetweet|reposted)" *: *true')
-          AND author NOT IN ('[deleted]', '[removed]') AND text NOT IN ('[deleted]', '[removed]') ORDER BY fetched_at DESC,external_id`),
+          AND NOT (${unavailableSql(d)}) ORDER BY fetched_at DESC,external_id`),
       this.leads.evidenceRows('1', 100000),
       this.db.query<{ key: string; fingerprint: string }>(`SELECT key,JSONExtractString(value,'fingerprint') AS fingerprint
         FROM ${d}.state FINAL WHERE scope='${SCOPE}' AND updated_at>=now()-INTERVAL ${ACTIVE_DAYS + 1} DAY`),
@@ -141,7 +140,7 @@ export class OutreachService {
       const other = (ctx.materials.get(c.subject) ?? []).filter((m) => m.origin !== c.primary.origin)
         .slice(0, 4).map((m) => m.independentKey).sort();
       c.fingerprint = sha1(c.fingerprint + other.join('|'));
-      return fingerprints.get(c.primary.origin) !== c.fingerprint;
+      return origin ? c.primary.origin === origin : fingerprints.get(c.primary.origin) !== c.fingerprint;
     });
     todo.sort((a, b) => b.score - a.score || b.primary.fetchedAt.localeCompare(a.primary.fetchedAt));
     return { pending: todo, inspected: rows.length };
@@ -149,7 +148,8 @@ export class OutreachService {
 
   private async review(c: Candidate, scan: Scan, scanModel: string, scanSeq: number | undefined, ctx: Context): Promise<ScanResult> {
     const m = c.primary;
-    const result = (outcome: string, checked = false, added = 0) => ({ id: m.origin, outcome, checked, added });
+    const acceptedIds = new Set<string>();
+    const result = (outcome: string, checked = false) => ({ id: m.origin, outcome, checked, accepted: acceptedIds });
     if (scan.kind === 'exclude' || scan.kind === 'service') return result(scan.kind);
     if (!includesQuote(m, scan.request)) return result('没有可核实原话');
     const org = normName(scan.organization);
@@ -180,17 +180,26 @@ export class OutreachService {
       capabilities: ctx.capabilities.map((cap) => ({ id: cap.capability_id, name: cap.name, statement: cap.statement.slice(0, 200), limits: cap.limits.slice(0, 100) })),
       existing: previous().slice(-15).map((x) => ({ id: x.id, project: x.data.proposal.project, topic: x.data.proposal.topic, need: x.data.proposal.headline })),
     };
-    const review = await this.llm.object(ReviewBatch, ctx.review, JSON.stringify(input), {
+    const ask = (correction?: string) => this.llm.object(ReviewBatch, ctx.review, JSON.stringify({ ...input, correction }), {
       tier: 'heavy', task: 'buyer_review', thinking: EFFORT_MID, maxOutputTokens: 10000,
     });
-    let added = 0;
+    const basis = { ...investigated, now, lead: c.lead, subject: c.subject, capabilities: ctx.capabilities };
+    let review = await ask();
+    let verdicts = review.value.opportunities.map((p) => validateOpportunity(p, basis));
+    // 只有逐字引用、数字或开场白格式出错时修正一次，不重试业务否决。
+    const fixable = ['引文与原文不符', '使用了证据之外的数字', '开场白过长或没有说明身份', '时间或需求触发点缺少原话'];
+    if (verdicts.length && verdicts.every((v) => typeof v === 'string' && fixable.includes(v))) {
+      const reason = [...new Set(verdicts)].join('、');
+      checks.push(`首轮复核未通过（调用 ${review.seq ?? '-'}）：${reason}`);
+      review = await ask(`上轮校验发现${reason}。仍按原始证据独立判断。引文逐字连续，所有阿拉伯数字必须原样出现在引文里，不把 one 或 no 写成数字，不增写预算、数量或天数。开场白明确来自 Wizstar。没有合格需求仍返回空数组。`);
+      verdicts = review.value.opportunities.map((p) => validateOpportunity(p, basis));
+    }
     const reasons = new Set<string>();
-    const stored = new Set<string>();
-    for (const p of review.value.opportunities) {
-      const accepted = validateOpportunity(p, { ...investigated, now, lead: c.lead, subject: c.subject, capabilities: ctx.capabilities });
+    for (const accepted of verdicts) {
       if (typeof accepted === 'string') { reasons.add(accepted); continue; }
+      const p = accepted.proposal;
       const id = opportunityId(c.subject, accepted, m, previous(), review.value.opportunities.filter((o) => o.topic === p.topic).length === 1);
-      if (stored.has(id)) continue;
+      if (acceptedIds.has(id)) continue;
       const trace = {
         input: materials, original: m, policies, scan, decision: review.value.decision, checks, runId: ctx.runId, version: ctx.version,
         model: review.usage.model, prompt: PROMPT_FILES.buyer_review, promptHash: sha1(ctx.review).slice(0, 8),
@@ -203,13 +212,12 @@ export class OutreachService {
       const data = { ...accepted, trace };
       await this.store.save(id, c.subject, c.lead?.lead_id ?? '', data);
       const prior = previous().find((v) => v.id === id);
-      if (prior) prior.data = data;
+      if (prior) Object.assign(prior, { data, origin: m.origin, subject: c.subject, withdrawn: false });
       else ctx.existing.push({ id, subject: c.subject, data, leadId: c.lead?.lead_id ?? '', sourceId: m.sourceId,
         origin: m.origin, stage: 'new', owner: '', revision: '', updatedAt: now.toISOString(), history: [] });
-      stored.add(id);
-      added++;
+      acceptedIds.add(id);
     }
-    return result(added ? '已核实' : [...reasons].join('、') || review.value.decision || '保留观察', true, added);
+    return result(acceptedIds.size ? '已核实' : [...reasons].join('、') || review.value.decision || '保留观察', true);
   }
 
   async run(runId: string, params: Record<string, unknown> = {}) {
@@ -222,7 +230,10 @@ export class OutreachService {
     const ctx: Context = { scan, review, version, runId, existing, policies, profiles: new Map(), evidence: new Map(), materials: new Map(),
       capabilities: caps.filter((c) => c.status === '官方确认' && !c.conflict) };
     if (!ctx.capabilities.length) throw new Error('没有可用的官方能力基线');
-    const { pending, inspected } = await this.candidates(days, ctx);
+    if (params.origin !== undefined && (typeof params.origin !== 'string' || !/^[a-z0-9_]+:.{1,200}$/i.test(params.origin))) {
+      throw new Error('单条复核需填写完整的 platform:external_id');
+    }
+    const { pending, inspected } = await this.candidates(days, ctx, params.origin);
     const stats = { inspected, pending: pending.length, screened: 0, researched: 0, qualified: 0, errors: 0,
       reasons: {} as Record<string, number>, remaining: pending.length };
     const selected = pending.slice(0, limit);
@@ -255,10 +266,16 @@ export class OutreachService {
             this.review(candidate, item, screening.usage.model, screening.seq, ctx));
           locks.set(subject, decision.then(() => undefined, () => undefined));
           const reviewed = await decision;
+          for (const prior of ctx.existing) {
+            if (prior.origin === reviewed.id && !prior.withdrawn && !reviewed.accepted.has(prior.id)) {
+              await this.store.withdraw(prior.id, reviewed.id, runId, reviewed.outcome);
+              prior.withdrawn = true;
+            }
+          }
           await this.db.insert('state', [{
             scope: SCOPE, key: reviewed.id, updated_at: new Date(),
             value: JSON.stringify({ fingerprint: candidate.fingerprint, runId, sourceId: candidate.primary.sourceId,
-              kind: item.kind, result: reviewed.outcome, model: screening.usage.model, seq: screening.seq }),
+              kind: item.kind, request: item.request, reason: item.reason, result: reviewed.outcome, model: screening.usage.model, seq: screening.seq }),
           }]);
           return reviewed;
         }));
@@ -271,7 +288,7 @@ export class OutreachService {
           const r = item.value;
           stats.screened++;
           stats.researched += Number(r.checked);
-          stats.qualified += r.added;
+          stats.qualified += r.accepted.size;
           stats.reasons[r.outcome] = (stats.reasons[r.outcome] ?? 0) + 1;
         }
       }

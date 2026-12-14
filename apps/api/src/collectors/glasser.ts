@@ -25,6 +25,8 @@ export type GlasserRun = {
   output: unknown;
   /** 服务商的 HTTP 状态码；Run 没走到服务商时为 0 */
   http: number;
+  /** 已由端点明确说明没有匹配内容，保留上游原始状态码。 */
+  empty?: boolean;
   /** 本次实收（美元） */
   charge: number;
   error: string;
@@ -51,9 +53,12 @@ function toRun(d: Record<string, any>): GlasserRun {
   const http = Number(pr.httpStatus ?? 0) || 0;
   const failure = d.failure ? JSON.stringify(d.failure).slice(0, 200) : '';
   const providerError = pr.error ? JSON.stringify(pr.error).slice(0, 200) : '';
+  const empty = d.provider === 'scrapecreators' && d.endpoint === '/linkedin/search-posts'
+    && d.status === 'COMPLETED' && http === 404
+    && /^no posts found[.!]?$/i.test(String(pr.error?.message ?? pr.message ?? '').trim());
   return {
     id: String(d.runId ?? ''), provider: String(d.provider ?? ''), endpoint: String(d.endpoint ?? ''), status: String(d.status ?? ''),
-    output: d.output ?? null, http, charge: Number(d.cost?.value ?? 0) || 0, error: failure || providerError,
+    output: empty ? { posts: [] } : d.output ?? null, empty, http, charge: Number(d.cost?.value ?? 0) || 0, error: empty ? '' : failure || providerError,
     responseFile: String(d.responseFile?.url ?? '') || undefined,
   };
 }
@@ -82,16 +87,15 @@ export class GlasserClient implements GlasserApi {
     }
     let d: Record<string, any> = {};
     try { d = JSON.parse(text); } catch { /* 下面按状态码报错 */ }
-    // 搜帖无匹配也以 404 返回。只认该端点明确给出的空结果，保留真实的资源错误。
-    if (r.status === 404 && provider === 'scrapecreators' && endpoint === '/linkedin/search-posts'
-      && d.status === 'COMPLETED' && d.providerResponse?.httpStatus === 404
-      && /^no posts found[.!]?$/i.test(String(d.providerResponse.error?.message ?? d.providerResponse.message ?? '').trim())) {
-      return { ...toRun(d), output: { posts: [] }, error: '', http: 200 };
-    }
-    if (r.status === 200) return this.withFile(toRun(d));
+    const parsed = toRun({ ...d, provider, endpoint });
+    if (r.status === 404 && parsed.empty) return parsed;
+    if (r.status === 200) return this.withFile(parsed);
     if (r.status === 202) return this.withFile(await this.poll(String(d.runId ?? '')));
     // 拒绝（余额不足、Key 没有这个端点的权限、参数不合法）不产生 Run、不扣钱
-    throw new GlasserError(`Monid ${r.status}: ${String(d.message ?? d.error ?? text).slice(0, 200)}`);
+    const detail = d.providerResponse?.error;
+    const message = detail?.error_code ?? detail?.code ?? detail?.message ?? d.message ?? d.error;
+    // 不将包含租户、请求参数和账号标识的整个响应体写入任务。
+    throw new GlasserError(`Monid ${r.status}: ${typeof message === 'string' ? message.slice(0, 150) : r.statusText}`);
   }
   /**
    * Monid 大响应走 responseFile，MrScraper 渲染页也会直接返回短期下载链接。
@@ -142,7 +146,7 @@ export class GlasserClient implements GlasserApi {
   }
 }
 
-export const runOk = (r: GlasserRun) => r.status === 'COMPLETED' && r.http >= 200 && r.http < 300 && r.output !== null;
+export const runOk = (r: GlasserRun) => r.status === 'COMPLETED' && (r.empty === true || (r.http >= 200 && r.http < 300)) && r.output !== null;
 
 /** 一次调用的候选：同一件事按顺序换服务商。 */
 export type Step = { provider: string; endpoint: string; input: Record<string, unknown> };

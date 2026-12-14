@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { isIP } from 'node:net';
 import { isPrivateAddress } from '../common/safe-fetch';
 import { sha1 } from '../common/util';
+import { REDDIT_CLOSED } from '../mentions/normalize';
 import { normalizeForPrefilter } from '../labeling/prefilter-v2';
 import { normalizeUrl, normName, parseBusinessUrl } from './lead-rules';
 
@@ -52,6 +53,11 @@ export type Approved = {
 
 const DAY = 86400_000;
 export const ACTIVE_DAYS = 30;
+/** 只从采集方明确提供的状态识别不可回复、下架或转发。 */
+export const unavailableSql = (db: string) => `author IN ('[deleted]', '[removed]') OR text IN ('[deleted]', '[removed]')
+  OR match(lowerUTF8(substringUTF8(raw,1,6000)), '"(locked|archived|is_removed|comments_disabled|isretweet|reposted)" *: *true')
+  OR (platform IN ('reddit','reddit_comment') AND if(platform='reddit',replaceRegexpOne(external_id,'^t3_',''),parent_id)
+    IN (SELECT key FROM ${db}.state FINAL WHERE scope='${REDDIT_CLOSED}' AND updated_at>=now()-INTERVAL ${ACTIVE_DAYS} DAY))`;
 export const compactText = (s: string) => s.normalize('NFKC').replace(/\s+/gu, ' ').trim();
 const surface = /(?:video|vídeo|film|clips?|reels?|livestream|live (?:shopping|selling|host|commerce)|tiktok|ugc\b|avatar|dubb|voice.?over|lip.?sync|subtitle|locali[sz]|creative (?:team|testing|production|variation|asset)|ad (?:variation|creative|fatigue)|kiosk|wayfinding|concierge|guided tour|receptionist|product listing|virtual (?:host|presenter|assistant|agent)|shopee|lazada|heygen|synthesia|tavus|wizstar|creatify|veo\b|kling\b|runway|dublagem|doblaje|anuncios|criativos|配音|改版|短剧|短劇|广告|廣告|视频|数字人|虛擬|數位人|商品图|圖生|影片|直播|導覽|讲解|口播|字幕|動画|映像|吹き替え|接客|アバター|ไลฟ์|วิดีโอ|โฆษณา|ผู้ช่วย|phim|quang cao|ban hang|san pham|jualan|siaran langsung|iklan|pelatihan)/iu;
 const ask = /(?:\b(?:looking for|looking to|can (?:anyone|somebody)|does anyone|which tools?|how (?:can|do|to)|any (?:ideas|tips|suggestions|advice)|recommend(?:ations?)?|help|seeking|switch(?:ing)? (?:from|to)|alternative(?:s)?|replac(?:e|ing)|need(?:ing)?|require(?:d|ments?)?|quotation|rfp|rfq|tender|request for|vendor|paid trial|white.?label|pricing|budget|per minute|too expensive|not converting|no sales?|can.t|struggl\w*|having (?:issues?|trouble)|frustrat\w*|desperat\w*|bottleneck|workaround|our team|we (?:produce|run|create|make|have|manage|currently)|we.re (?:an?|building)|butuh|cari|mencari|perlu|tim (?:doi tac|don vi|nha cung cap)|can thue|can tim|can tu van|xin hoi|moi thau|buscamos|necesito|solicitud|presupuesto|alternativa|precisamos|procuro|procuramos|orcamento|contratacao)\b|推荐|推薦|替代|切换|尋找|寻找|採購|采购|求助|请问|請問|需求|招标|報價|报价|切り替え|乗り換え|探して|募集|相談|見積|導入|検討|困って|必要|หาเอเจนซี่|ต้องการ|แนะนำ|หาผู้|กำลังหา|จัดซื้อ)/iu;
@@ -115,7 +121,7 @@ export function directLink(m: Material): ContactRoute['kind'] | undefined {
 export function subjectKey(m: Material, lead?: Lead): string {
   if (lead?.kind === 'company' && lead.domain) return 'web:' + lead.domain;
   if (lead) return 'lead:' + lead.lead_id;
-  if (m.author && !/^(\[deleted\]|\[removed\]|unknown|anonymous)$/i.test(m.author)) {
+  if (['x', 'reddit', 'reddit_comment', 'hn', 'tiktok'].includes(m.platform) && m.author && !/^(\[deleted\]|\[removed\]|unknown|anonymous)$/i.test(m.author)) {
     return 'author:' + sha1(`${new URL(m.url).hostname}|${m.author.toLowerCase().trim()}`);
   }
   return 'post:' + sha1(normalizeUrl(m.url));

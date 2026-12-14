@@ -78,20 +78,9 @@
     align-items: center;
     gap: 12px;
 }
-.desk-avatar {
-    flex: none;
-    width: 42px;
-    height: 42px;
-    display: grid;
-    place-items: center;
-    border-radius: 50%;
-    background: color-mix(in srgb, var(--ink-blue) 11%, var(--color-surface-elevated));
-    color: var(--ink-blue);
-    font-size: 17px;
-    font-weight: 600;
-}
 .desk-person h2 {
     text-wrap: balance;
+    font-size: 17px;
     font-weight: 620;
     letter-spacing: -.02em;
     line-height: 1.4;
@@ -141,6 +130,7 @@
     text-wrap: pretty;
 }
 .desk-story > p {
+    text-wrap: pretty;
     color: var(--color-fg-secondary);
     font-size: 15px;
     line-height: 1.8;
@@ -227,6 +217,7 @@ select.desk-status {
     overflow-wrap: anywhere;
 }
 .contact-proof section { padding: 22px 0; border-bottom: 1px solid var(--color-border-l1); }
+.desk-fact + .desk-fact { margin-top: 24px; }
 .contact-proof h3 { font-size: 15px; font-weight: 560; line-height: 1.65; }
 .contact-proof blockquote {
     margin: 12px 0 8px;
@@ -250,6 +241,9 @@ select.desk-status {
     color: var(--color-fg-invert);
     box-shadow: var(--shadow-lift);
 }
+@media (max-width: 620px) {
+    .desk-notice { top: max(6px, env(safe-area-inset-top)); bottom: auto; z-index: 11; padding: 10px 14px; }
+}
 .desk-notice button { font-weight: 600; margin-left: 12px; text-decoration: underline; text-underline-offset: 3px; }
 @media (max-width: 620px) {
     .desk-bar { height: 56px; padding: 0 16px; font-size: 16px; }
@@ -258,7 +252,6 @@ select.desk-status {
     .desk-tabs button { font-size: 17px; padding-bottom: 8px; }
     .contact-row { margin-block: 12px; padding: 18px 16px; border-radius: 15px; }
     .desk-story h3 { font-size: 18px; margin-top: 16px; }
-    .desk-avatar { width: 36px; height: 36px; }
     .desk-person { gap: 9px; }
     .desk-person h2 { font-size: 15px; }
     .desk-opening { padding: 9px 13px 13px; }
@@ -270,6 +263,5 @@ select.desk-status {
     .contact-proof { padding-inline: 18px; }
 }
 @media (max-width: 359px) {
-    .desk-avatar { display: none; }
     .desk-contact { width: 100%; margin-top: 4px; }
 }

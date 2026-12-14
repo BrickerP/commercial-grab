@@ -233,7 +233,7 @@ const NON_LIVE_B2B_SOURCES: Source[] = JOB_MARKETS.flatMap(({ country, gl, langu
     const opts = { ...LEAD, track, language, cap: 10 };
     return [
       mon(`Indeed 招聘 · ${job}（${country}）`, 'litescrape', '/indeed/search', { q: job, country: gl.toUpperCase(), sort: 'date', fromage: 3 }, 'jobs', '招聘', opts),
-      mon(`Google 采购 · ${job}（${country}）`, 'litescrape', '/google/search', { q: procurement, gl, hl: language, as_qdr: 'w' }, 'web', '采购', opts),
+      mon(`Google 采购 · ${job}（${country}）`, 'anyapi', '/google.search', { query: procurement, gl, hl: language.slice(0, 2), timeframe: '7d' }, 'web', '采购', opts),
     ];
   }));
 
@@ -301,12 +301,12 @@ export const BUYER_SOURCES: Source[] = [
   ...BUYER_JOBS.flatMap(([track, location, gl, language, q]) => {
     const options = { ...LEAD, track, language, cap: 10 };
     return [
-      mon(`LinkedIn 招聘 · ${q}（${location}）`, 'litescrape', '/linkedin/jobs', { q, location }, 'jobs', '招聘', options),
+      mon(`LinkedIn 招聘 · ${q}（${location}）`, 'crawl4ai', '/linkedin/jobs', { query: q, location, posted: 'week', with_description: true, timeout: 90 }, 'jobs', '招聘', options),
       mon(`Google Jobs · ${q}（${location}）`, 'serpapi', '/google/jobs', { q: q + ' ' + location, gl, hl: language }, 'jobs', '招聘', options),
     ];
   }),
   ...BUYER_WEB.map(([track, language, gl, q]) =>
-    mon(`公开需求 · ${q}`, 'litescrape', '/google/search', { q, gl, hl: language, as_qdr: 'm' }, 'web', '采购', { ...LEAD, track, language, cap: 10 })),
+    mon(`公开需求 · ${q}`, 'anyapi', '/google.search', { query: q, gl, hl: language, timeframe: '7d' }, 'web', '采购', { ...LEAD, track, language, cap: 10 })),
   ...BUYER_POSTS.map(([track, language, query]) =>
     wz('x_search', `X · ${query}`, { query }, { ...LEAD, ...COMMUNITY, track, language, cap: 20 })),
   ...['PPC', 'FacebookAds', 'shopify', 'agency', 'VideoEditingJobs', 'aitubers'].map((subreddit) =>
@@ -416,19 +416,19 @@ const WIZSTAR_INITIAL_SOURCES: Source[] = [
   ...['video-production', 'ecommerce-marketing'].map((category) => mon(`Clutch · ${category}`, 'clutch', '/search_companies', { category }, 'web', '资料', { ...LEAD, track: 'video_gen' })),
   // 招聘：LinkedIn、Indeed、Google Jobs（JobStreet、Glints、Kalibrr 经 Google Jobs 聚合）
   ...JOB_MARKETS.flatMap((m) => [
-    mon(`LinkedIn 招聘 · ${m.q}（${m.country}）`, 'litescrape', '/linkedin/jobs', { q: m.q, location: m.location }, 'jobs', '招聘', { ...LEAD, track: 'live_avatar', language: m.language }),
-    ...(m.q === 'livestream host' ? [] : [mon(`LinkedIn 招聘 · livestream host（${m.country}）`, 'litescrape', '/linkedin/jobs', { q: 'livestream host', location: m.location }, 'jobs', '招聘', { ...LEAD, track: 'live_avatar', language: 'en' })]),
+    mon(`LinkedIn 招聘 · ${m.q}（${m.country}）`, 'crawl4ai', '/linkedin/jobs', { query: m.q, location: m.location, posted: 'week', with_description: true, timeout: 90 }, 'jobs', '招聘', { ...LEAD, track: 'live_avatar', language: m.language }),
+    ...(m.q === 'livestream host' ? [] : [mon(`LinkedIn 招聘 · livestream host（${m.country}）`, 'crawl4ai', '/linkedin/jobs', { query: 'livestream host', location: m.location, posted: 'week', with_description: true, timeout: 90 }, 'jobs', '招聘', { ...LEAD, track: 'live_avatar', language: 'en' })]),
     mon(`Indeed 招聘 · ${m.indeed}（${m.country}）`, 'litescrape', '/indeed/search', { q: m.indeed, country: m.gl.toUpperCase(), sort: 'date', fromage: 3 }, 'jobs', '招聘', { ...LEAD, track: 'live_avatar', language: m.language }),
     mon(`Google Jobs · ${m.q}（${m.country}）`, 'serpapi', '/google/jobs', { q: `${m.q} ${m.location}`, gl: m.gl, hl: 'en' }, 'jobs', '招聘', { ...LEAD, track: 'live_avatar', language: m.language }),
   ]),
-  mon('LinkedIn 招聘 · 直播运营（Taiwan）', 'litescrape', '/linkedin/jobs', { q: '直播運營', location: 'Taiwan' }, 'jobs', '招聘', { ...LEAD, track: 'live_avatar', language: 'zh-TW' }),
+  mon('LinkedIn 招聘 · 直播运营（Taiwan）', 'crawl4ai', '/linkedin/jobs', { query: '直播運營', location: 'Taiwan', posted: 'week', with_description: true, timeout: 90 }, 'jobs', '招聘', { ...LEAD, track: 'live_avatar', language: 'zh-TW' }),
   // 东南亚卖家社区：Reddit 卖家版块与关键词（每天 4 轮）
   ...['TikTokshop', 'Shopee', 'ShopeePH', 'lazada', 'ecommerce'].map((sub) => wz('reddit_subreddit', `r/${sub}`, { subreddit: sub }, { ...LEAD, ...COMMUNITY, track: 'live_avatar', language: 'en', cap: 25 })),
   ...['AI live host', 'AI livestream shopee', 'tiktok shop AI live'].map((kw) => wz('reddit_keyword', `Reddit 关键词 ${kw}`, { keyword: kw }, { ...LEAD, ...COMMUNITY, track: 'live_avatar', language: 'en', cap: 15 })),
   // 东南亚卖家社区：本地论坛与公开合作 / 采购帖（Google 站内搜索，每天 4 轮）
   ...([['site:kaskus.co.id live streaming (AI OR host OR agensi)', 'id'], ['site:pantip.com ไลฟ์สด (AI OR ขายของ)', 'th'], ['site:voz.vn livestream (AI OR bán hàng)', 'vi'], ['site:dcard.tw AI 直播 蝦皮', 'zh-TW'], ['site:lowyat.net live streaming shopee', 'ms'],
     ['site:facebook.com/groups ("AI live" OR "live AI") (shopee OR "tiktok shop")', 'en'], ['("looking for" OR "hiring") ("live streaming agency" OR "livestream agency") (shopee OR "tiktok shop")', 'en'], ['("cari" OR "butuh") ("jasa live streaming" OR "host live") shopee', 'id']] as const)
-    .map(([q, language]) => mon(`Google 站内搜索 · ${q}`, 'litescrape', '/google/search', { q, as_qdr: 'w' }, 'web', '帖子', { ...LEAD, ...COMMUNITY, track: 'live_avatar', language })),
+    .map(([q, language]) => mon(`Google 站内搜索 · ${q}`, 'anyapi', '/google.search', { query: q, hl: language.slice(0, 2), timeframe: '7d' }, 'web', '帖子', { ...LEAD, ...COMMUNITY, track: 'live_avatar', language })),
 ];
 
 /** 第一次启动写进策略 v1 的信源：Wizstar 出厂名单 */

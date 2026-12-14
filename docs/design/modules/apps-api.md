@@ -20,10 +20,11 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 | `apps/api/src/weekly` | 周报生成与入库前清理（`sanitize.ts`） |
 | `apps/api/src/review` | 复盘 Agent（只出提案）与质检 |
 | `apps/api/src/strategy` | 策略版本、提案、出厂默认值（`defaults.ts`：信息源、产品、博主、竞品广告源 `AD_SOURCES`、预算） |
-| `apps/api/src/tasks` | 调度器、定时入口（hourly、daily、morning、reddit）与单步任务分派（`pipeline.service.ts`）、任务记录、费用归集（`task-context.ts`） |
+| `apps/api/src/leads` | `outreach.controller.ts` 输出联系人、公开依据、进度与内部审计。`outreach.service.ts` 从原文找需求，`outreach.research.ts` 补证据，`outreach.rules.ts` 做准入校验，`outreach.store.ts` 保留版本、跟进与复盘依据。档案与人工屏蔽继续由 `LeadStore` 读取。 |
+| `apps/api/src/tasks` | 调度器、定时入口（daily、community、morning、digest 等）与单步任务分派（`pipeline.service.ts`）、任务记录、费用归集（`task-context.ts`） |
 | `apps/api/src/llm` | 模型调用：模型服务适配器与网关差异的改写（`providers.ts`）；重试、结构化输出、思考档位、计价（`llm.service.ts`） |
 | `apps/api/src/mentions` | 内容入库与读取（`store.service.ts`）、规范化 |
-| `apps/api/src/analytics` | 概览、内容流、信源效果、冒头的产品与社区、步骤级报错；首页数据集总览（`dataset-overview.service.ts`） |
+| `apps/api/src/analytics` | 概览、内容流、信源效果、冒头的产品与社区、步骤级报错；数据集统计（`dataset-overview.service.ts`） |
 | `apps/api/src/http` | 网页用的公开与管理员控制器、会话、周报接口、SPA 兜底（`/v1` 下未知路径返回 problem 404） |
 | `apps/api/src/open-api` | 对外 API：鉴权与限流（`auth.guard.ts`）、Key（`keys.service.ts`）、读接口（`v1.service.ts`）、只读 SQL（`sql.service.ts`）、OpenAPI 描述与文档页（`spec.ts`）、调用日志 |
 | `apps/api/src/ads` | 竞品在投广告（产品情报）：Monid 步骤与解析（`normalize.ts`）、表读写（`ads.store.ts`，`AdsStore.save` / `list`）、采集（`ads.service.ts`，`AdsService.collect(runId)`，daily 流水线调）、`GET /api/ads` 控制器（`ads.controller.ts`，要登录） |
@@ -38,7 +39,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 
 ## 怎么工作
 
-- 调度器（`apps/api/src/tasks/scheduler.service.ts`）按时间调 `PipelineService` 的 `hourly` / `daily` / `morning` / `redditRun` ；网页「任务与费用」和命令行 `cli run <kind>` 走 `runOne(kind, by, params)`。每个任务在 `TaskContext` 里跑，模型与采集费用记到这一轮。
+- 调度器（`apps/api/src/tasks/scheduler.service.ts`）按时间调 `PipelineService` 的 `run`，其中 `daily` 和 `community` 在采集后执行 `outreach` ；网页「任务与费用」和命令行 `cli run <kind>` 走 `runOne(kind, by, params)`。每个任务在 `TaskContext` 里跑，模型与采集费用记到这一轮。
 - 采集写 `mentions` → 打标读未判或需重打的内容写 `labels` → 归并读有用内容写 `topics` / `topic_assignments` → 简报、周报读标签与话题写 `reports` / `weekly_reports` → 复盘读统计写 `proposals`，管理员批准后写 `strategy_versions`。
 - 竞品广告：daily 流水线里 `AdsService.collect` 按 `ugc_ads` 源调 Monid，写 `ads` 表，花费按产品情报的闸门（`docs/design/features/collection.md`「信息源类型」）。
 - 产品情报以外的数据集每次花钱都先过 `PurseService`（`apps/api/src/sources/purse.service.ts`）；模型调用的占位用 `TaskContext.releaseAfterUsage` 等模型费记账后再放，模型费为 0 的批次马上放。

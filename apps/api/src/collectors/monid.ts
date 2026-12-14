@@ -64,12 +64,16 @@ export const MONID_ENDPOINTS: MonidEndpoint[] = [
   { provider: 'litescrape', endpoint: '/tiktok/user-live', price: 0.00015, per: 'call', input: 'query' },
   { provider: 'datalegion', endpoint: '/company/enrich/base', price: 0.01, per: 'call', input: 'body' },
   { provider: 'clutch', endpoint: '/search_companies', price: 0.01, per: 'call', input: 'query', cursor: 'page' },
-  { provider: 'litescrape', endpoint: '/linkedin/jobs', price: 0.00015, per: 'call', input: 'query', cursor: 'page' },
+  { provider: 'crawl4ai', endpoint: '/linkedin/jobs', price: 0.00013, per: 'call', input: 'body',
+    limit: { param: 'limit', min: 1, max: 60 }, window: (d) => ({ posted: pick(d, [[1, 'day'], [7, 'week']], 'month') }) },
   { provider: 'litescrape', endpoint: '/indeed/search', price: 0.00015, per: 'call', input: 'query', cursor: 'page',
     normalize: (params) => typeof params.country === 'string' ? { ...params, country: params.country.trim().toUpperCase() } : params,
     window: (d) => ({ sort: 'date', fromage: d }) },
   { provider: 'serpapi', endpoint: '/google/jobs', price: 0.015, per: 'call', input: 'query', cursor: 'next_page_token' },
-  { provider: 'litescrape', endpoint: '/google/search', price: 0.00015, per: 'call', input: 'query', cursor: 'page_token', cursorAlone: true, window: (d) => ({ as_qdr: `d${d}` }) },
+  // Monid 目录的 AnyAPI 按页计价。保留自动选路，单次最高只到 0.00049 美元档。
+  { provider: 'anyapi', endpoint: '/google.search', price: 0.00049, per: 'call', input: 'body', cursor: 'page',
+    normalize: (p) => ({ ...p, limit: 10, max_cost_usd: 0.00049 }),
+    window: (d) => ({ timeframe: pick(d, [[1, '1d'], [7, '7d']], 'all') }) },
 ];
 
 /** 返回个人邮箱、手机号的服务商（ContactOut、Apollo 等联系方式反查）：不管哪个端点一律不接 */
@@ -146,6 +150,8 @@ export function monidRecords(output: unknown, e?: Pick<MonidEndpoint, 'items'>):
     for (const x of [o, o.result, o.answer]) if (isObj(x)) for (const k of e.items) if (objs(x[k]).length) return objs(x[k]);
     return [];
   }
+  // Crawl4AI 的 data 是调用元数据，职位数组与它平级。
+  if (isObj(output) && Array.isArray(output.rows)) return objs(output.rows);
   const known = LIST_KEYS.flatMap((k) => objs(o[k]));
   if (known.length) return known;
   let best: Raw[] = [];
@@ -239,7 +245,7 @@ export function monidMention(rec: Raw, ctx: MonidMentionCtx, now = new Date()): 
   const author = nameOf(first(r, ['author', 'authorName', 'user', 'channel', 'company_name', 'company', 'brandName', 'brand_name', 'advertiser', 'username']));
   const authorId = str(first(r, ['authorId', 'authorUserId', 'author_id'])) || (isObj(r.author) ? str(first(r.author, ['id', 'url'])) : '') || (isObj(r.channel) ? str(first(r.channel, ['channel_id', 'id'])) : '') || (isObj(r.user) ? str(first(r.user, ['id', 'uniqueId'])) : '');
   const id = str(first(r, ['id', 'post_id', 'postId', 'video_id', 'job_id', 'adId', 'ad_id', 'review_id', 'activityUrn', 'share_urn', 'urn', 'page_id', 'shop_id']));
-  const published = parseWhen(first(r, ['createdUtc', 'datePublished', 'published_at', 'publishTime', 'creation_time', 'posted_at', 'published_date', 'review_date', 'date', 'created_at', 'createdAt', 'firstShownUtc', 'startTime', 'timestamp']), now);
+  const published = parseWhen(first(r, ['createdUtc', 'publishedUtc', 'datePublished', 'posted_on', 'published_at', 'publishTime', 'creation_time', 'posted_at', 'published_date', 'review_date', 'date', 'created_at', 'createdAt', 'firstShownUtc', 'startTime', 'timestamp']), now);
   return {
     platform: ctx.platform, external_id: (id || sha1(url || `${title}|${text}`).slice(0, 24)).slice(0, 200), kind: ctx.kind, brand_hint: ctx.brand, keyword: ctx.keyword.slice(0, 200), source_id: ctx.sourceId,
     author: author.slice(0, 200), author_id: authorId.slice(0, 200), title, text, url, lang: ctx.lang || str(r.language).slice(0, 10), community: ctx.community.slice(0, 80),
