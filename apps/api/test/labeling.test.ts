@@ -107,7 +107,7 @@ test('出厂竞品名单：Wizstar 是唯一的自家产品，固定竞品 15 �
 
 test('出厂信息源（Wizstar）：id 唯一且合规、过校验，页面与订阅源都是公网 https 地址，同一个地址 / 账号 / 端点入参不重复登记', () => {
   expect(DEFAULT_SOURCES.length).toBeGreaterThanOrEqual(WIZSTAR_SOURCES.length);
-  expect(SEED_BATCHES.map((b) => b.id)).toEqual(['2026-12-wizstar', '2026-12-wizstar-b2b-demand']);
+  expect(SEED_BATCHES.map((b) => b.id)).toEqual(['2026-12-wizstar', '2026-12-wizstar-b2b-demand', '2026-12-wizstar-buyers']);
   expect(new Set(WIZSTAR_SOURCES.map((s) => s.id)).size).toBe(WIZSTAR_SOURCES.length);
   expect(new Set(WIZSTAR_SOURCES.map(sourceKey)).size).toBe(WIZSTAR_SOURCES.length);
   for (const s of WIZSTAR_SOURCES) {

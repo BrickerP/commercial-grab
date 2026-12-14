@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "./styles/base.css" layer(base);
 @import "./styles/components.css" layer(components);
+@import "./styles/contact-desk.css" layer(components);
 
 /*
   Wizstar 雷达 设计系统 · 令牌

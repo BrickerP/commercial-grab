@@ -127,11 +127,11 @@ const mon = (name: string, provider: string, endpoint: string, input: Record<str
 /** 固定竞品：产品名、主赛道、官网动态页（2026-12-10 直连 200）、X 官号、LinkedIn 公司页 */
 const COMPETITORS: { product: string; track: string; pages: string[]; x?: string; linkedin?: string; query: string }[] = [
   { product: 'byteplus-ai-live', track: 'live_avatar', pages: ['https://www.byteplus.com/en/product/ai-live', 'https://www.byteplus.com/en/blog'], x: 'BytePlusGlobal', linkedin: 'byteplus', query: '("byteplus" (live OR livestream OR avatar))' },
-  { product: 'anylive', track: 'live_avatar', pages: ['https://anylive.jp/', 'https://anymindgroup.com/news/'], x: 'AnyMindGroup', linkedin: 'anymind-group', query: '(anylive OR "anymind" live)' },
+  { product: 'anylive', track: 'live_avatar', pages: ['https://anylive.jp/', 'https://anymindgroup.com/news/'], x: 'AnyMindGroup', linkedin: 'anymindgroup', query: '(anylive OR "anymind" live)' },
   { product: 'heygen', track: 'avatar_video', pages: ['https://www.heygen.com/blog', 'https://www.liveavatar.com/'], x: 'HeyGen_Official', linkedin: 'heygen', query: '(heygen OR @HeyGen_Official OR liveavatar)' },
-  { product: 'tavus', track: 'realtime_avatar', pages: ['https://www.tavus.io/blog', 'https://www.tavus.io/updates'], x: 'heytavus', linkedin: 'tavus', query: '(tavus OR @heytavus)' },
+  { product: 'tavus', track: 'realtime_avatar', pages: ['https://www.tavus.io/blog', 'https://www.tavus.io/updates'], x: 'heytavus', linkedin: 'tavus-io', query: '(tavus OR @heytavus)' },
   { product: 'synthesia', track: 'avatar_video', pages: ['https://www.synthesia.io/blog'], x: 'synthesiaIO', linkedin: 'synthesia', query: '(synthesia OR @synthesiaIO)' },
-  { product: 'd-id', track: 'avatar_video', pages: ['https://www.d-id.com/blog/'], x: 'D_ID_', linkedin: 'd-id', query: '("d-id" OR @D_ID_) (avatar OR video OR agent)' },
+  { product: 'd-id', track: 'avatar_video', pages: ['https://www.d-id.com/blog/'], x: 'D_ID_', linkedin: 'deidentification', query: '("d-id" OR @D_ID_) (avatar OR video OR agent)' },
   { product: 'akool', track: 'avatar_video', pages: ['https://akool.com/blog'], linkedin: 'akool', query: '(akool)' },
   { product: 'deepbrain', track: 'avatar_video', pages: ['https://www.aistudios.com/blog'], linkedin: 'deepbrainai', query: '("deepbrain ai" OR "ai studios" avatar)' },
   { product: 'colossyan', track: 'avatar_video', pages: ['https://www.colossyan.com/blog/'], x: 'colossyan', linkedin: 'colossyan', query: '(colossyan)' },
@@ -249,6 +249,76 @@ const AI_QUESTIONS: [string, string, string][] = [
   ['video_gen', 'en', 'Best AI video generator for ecommerce product videos'],
 ];
 
+// 用买方常说的生产任务和选型问题找需求。每条查询单独执行，岗位只供核对产能。
+const BUYER_JOBS: [string, string, string, string, string][] = [
+  ['video_gen', 'Indonesia', 'id', 'id', 'video editor iklan produk'],
+  ['avatar_video', 'Philippines', 'ph', 'en', 'video localization specialist'],
+  ['video_gen', 'Philippines', 'ph', 'en', 'performance creative strategist'],
+  ['realtime_avatar', 'Singapore', 'sg', 'en', 'interactive kiosk solutions'],
+  ['realtime_avatar', 'Thailand', 'th', 'th', 'digital signage customer experience'],
+  ['avatar_video', 'Vietnam', 'vn', 'vi', 'sản xuất video bài giảng'],
+  ['avatar_video', 'Japan', 'jp', 'ja', '動画 ローカライズ ディレクター'],
+  ['video_gen', 'Brazil', 'br', 'pt', 'editor de criativos para tráfego pago'],
+  ['video_gen', 'Mexico', 'mx', 'es', 'editor de anuncios para ecommerce'],
+];
+const BUYER_WEB: [string, string, string, string][] = [
+  ['video_gen', 'en', 'us', 'site:upwork.com/jobs "video automation" API'],
+  ['avatar_video', 'en', 'us', 'site:freelancer.com/projects "video translation"'],
+  ['avatar_video', 'pt', 'br', 'site:workana.com "demanda semanal" vídeos'],
+  ['video_gen', 'es', 'mx', 'site:workana.com anuncios UGC prueba pagada'],
+  ['avatar_video', 'ja', 'jp', 'site:crowdworks.jp/public/jobs 動画翻訳 ツール'],
+  ['avatar_video', 'ja', 'jp', 'site:lancers.jp/work/detail 動画制作 継続'],
+  ['avatar_video', 'ja', 'jp', 'site:coconala.com/requests 動画 外注'],
+  ['video_gen', 'en', 'ph', 'site:onlinejobs.ph "creative variations"'],
+  ['video_gen', 'id', 'id', 'site:glints.com "video per hari" produk'],
+  ['video_gen', 'en', 'my', 'site:jobstreet.com "creative testing" video'],
+  ['avatar_video', 'en', 'ph', 'site:kalibrr.com "short-form video"'],
+  ['avatar_video', 'vi', 'vn', 'site:dauthau.asia "video bài giảng"'],
+  ['video_gen', 'pt', 'br', 'site:gov.br edital "inteligência artificial" audiovisual SaaS'],
+  ['realtime_avatar', 'en', 'sg', 'site:gebiz.gov.sg kiosk wayfinding tender'],
+  ['realtime_avatar', 'en', 'sg', '"digital concierge" request for proposal'],
+  ['realtime_avatar', 'ja', 'jp', 'デジタル接客 多言語 導入検討'],
+  ['video_gen', 'en', 'us', 'site:community.n8n.io/t/ product video automation'],
+  ['avatar_video', 'en', 'us', 'site:community.make.com/t/ HeyGen videos'],
+  ['avatar_video', 'en', 'gb', '"case study" localized video ads multiple markets agency'],
+  ['video_gen', 'en', 'us', 'site:shopify.com/partners/directory "video production"'],
+  ['video_gen', 'en', 'us', 'agency "ad variations" "brands" case study'],
+  ['live_avatar', 'id', 'id', 'integrasi katalog produk live Shopee biaya'],
+];
+const BUYER_POSTS: [string, string, string][] = [
+  ['avatar_video', 'en', '("HeyGen" OR "Synthesia") ("switching from" OR "too expensive" OR "alternative to")'],
+  ['video_gen', 'en', '"video API" ("pricing" OR "looking for" OR "bulk")'],
+  ['video_gen', 'en', '("creative fatigue" OR "ad variations") ("our ads" OR "we need" OR "looking for")'],
+  ['video_gen', 'en', '("product video" OR "product listing") ("no sales" OR "not converting" OR "per SKU")'],
+  ['realtime_avatar', 'en', '("virtual receptionist" OR "digital concierge") ("need" OR "looking for" OR "vendor")'],
+  ['realtime_avatar', 'en', '("roleplay simulation" OR "sales training") ("avatar" OR "AI coach")'],
+  ['avatar_video', 'es', '("alternativa a HeyGen" OR "doblaje automático") ("precio" OR "busco")'],
+  ['avatar_video', 'pt', '("dublagem" OR "voz") ("alternativa ao HeyGen" OR "vídeos por semana")'],
+  ['video_gen', 'ja', '("動画生成API" OR "HeyGen") ("見積もり" OR "乗り換え")'],
+  ['avatar_video', 'ja', '("縦型広告" OR "動画翻訳") ("有償" OR "導入" OR "外注")'],
+];
+export const BUYER_SOURCES: Source[] = [
+  ...BUYER_JOBS.flatMap(([track, location, gl, language, q]) => {
+    const options = { ...LEAD, track, language, cap: 10 };
+    return [
+      mon(`LinkedIn 招聘 · ${q}（${location}）`, 'litescrape', '/linkedin/jobs', { q, location }, 'jobs', '招聘', options),
+      mon(`Google Jobs · ${q}（${location}）`, 'serpapi', '/google/jobs', { q: q + ' ' + location, gl, hl: language }, 'jobs', '招聘', options),
+    ];
+  }),
+  ...BUYER_WEB.map(([track, language, gl, q]) =>
+    mon(`公开需求 · ${q}`, 'litescrape', '/google/search', { q, gl, hl: language, as_qdr: 'm' }, 'web', '采购', { ...LEAD, track, language, cap: 10 })),
+  ...BUYER_POSTS.map(([track, language, query]) =>
+    wz('x_search', `X · ${query}`, { query }, { ...LEAD, ...COMMUNITY, track, language, cap: 20 })),
+  ...['PPC', 'FacebookAds', 'shopify', 'agency', 'VideoEditingJobs', 'aitubers'].map((subreddit) =>
+    wz('reddit_subreddit', 'r/' + subreddit, { subreddit }, { ...LEAD, ...COMMUNITY, track: 'video_gen', language: 'en', cap: 20 })),
+  ...['HeyGen alternative', 'product video automation', 'video translation API', 'digital concierge', 'video localization', 'video ad variations'].map((keyword) =>
+    wz('reddit_keyword', 'Reddit · ' + keyword, { keyword }, { ...LEAD, ...COMMUNITY, track: 'video_gen', language: 'en', cap: 15 })),
+  ...['looking for a video localization partner', 'creative automation API', 'white label video platform',
+    'seeking UGC production agency', 'buscamos proveedor de vídeos', 'procuramos parceiro de produção de vídeos', '動画制作 パートナー募集'].map((query, i) =>
+    mon('LinkedIn · ' + query, 'scrapecreators', '/linkedin/search-posts', { query, date_posted: 'last-week' }, 'linkedin', '帖子',
+      { ...LEAD, track: 'video_gen', language: ['en', 'en', 'en', 'en', 'es', 'pt', 'ja'][i], cap: 10 })),
+];
+
 const WIZSTAR_INITIAL_SOURCES: Source[] = [
   // ===== 竞品与行业（product_intel） =====
   // 竞品产品页、更新日志、博客
@@ -325,9 +395,9 @@ const WIZSTAR_INITIAL_SOURCES: Source[] = [
 
   // ===== 目标用户与线索（leads） =====
   // LinkedIn 关键词帖子（多语言）
-  ...LEAD_TERMS.flatMap((t) => t.linkedin.map((q) => mon(`LinkedIn 帖子 · ${q}`, 'scrapecreators', '/linkedin/search-posts', { query: q, date_posted: 'last-day' }, 'linkedin', '帖子', { ...LEAD, track: 'live_avatar', language: t.language }))),
+  ...LEAD_TERMS.flatMap((t) => t.linkedin.map((q) => mon(`LinkedIn 帖子 · ${q}`, 'scrapecreators', '/linkedin/search-posts', { query: q, date_posted: 'last-week' }, 'linkedin', '帖子', { ...LEAD, track: 'live_avatar', language: t.language }))),
   ...([['AI avatar video agency', 'avatar_video'], ['interactive avatar kiosk', 'realtime_avatar'], ['AI video production agency', 'video_gen']] as const)
-    .map(([q, track]) => mon(`LinkedIn 帖子 · ${q}`, 'scrapecreators', '/linkedin/search-posts', { query: q, date_posted: 'last-day' }, 'linkedin', '帖子', { ...LEAD, track, language: 'en' })),
+    .map(([q, track]) => mon(`LinkedIn 帖子 · ${q}`, 'scrapecreators', '/linkedin/search-posts', { query: q, date_posted: 'last-week' }, 'linkedin', '帖子', { ...LEAD, track, language: 'en' })),
   // X 线索关键词（多语言）
   ...LEAD_TERMS.map((t) => wz('x_search', `X · AI 直播线索（${t.language}）`, { query: `${t.x} -is:retweet` }, { ...LEAD, ...COMMUNITY, track: 'live_avatar', language: t.language, cap: 30 })),
   // Facebook：东南亚卖家公开群组（每天 4 轮）与电商机构、MCN 公开主页（按名称找主页）
@@ -362,7 +432,7 @@ const WIZSTAR_INITIAL_SOURCES: Source[] = [
 ];
 
 /** 第一次启动写进策略 v1 的信源：Wizstar 出厂名单 */
-export const WIZSTAR_SOURCES: Source[] = [...WIZSTAR_INITIAL_SOURCES, ...NON_LIVE_B2B_SOURCES];
+export const WIZSTAR_SOURCES: Source[] = [...WIZSTAR_INITIAL_SOURCES, ...NON_LIVE_B2B_SOURCES, ...BUYER_SOURCES];
 
 // ---------- 竞品在投广告（产品情报，2026-12） ----------
 /** 广告源出厂名单的批次号：同 SEED_BATCH，每个环境只自动补一次。 */
@@ -395,6 +465,7 @@ export const WIZSTAR_SEED_BATCH = '2026-12-wizstar';
 export const SEED_BATCHES: { id: string; sources: Source[]; products: boolean }[] = [
   { id: WIZSTAR_SEED_BATCH, sources: [...WIZSTAR_INITIAL_SOURCES, ...AD_SOURCES], products: true },
   { id: '2026-12-wizstar-b2b-demand', sources: NON_LIVE_B2B_SOURCES, products: false },
+  { id: '2026-12-wizstar-buyers', sources: BUYER_SOURCES, products: false },
 ];
 
 /**

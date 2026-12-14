@@ -89,7 +89,7 @@ export function similarName(a: string, b: string): boolean {
 // ---------- 评分与队列 ----------
 /** 能作为高意向证据的一条：信号是需求、痛点、采购或招聘，且不是个人资料和主页，且没被标成无关 */
 export function isIntentEvidence(e: Pick<LeadEvidence, 'signal' | 'kind' | 'irrelevant'>): boolean {
-  return !e.irrelevant && INTENT_SIGNALS.includes(e.signal) && !PROFILE_KINDS.includes(e.kind);
+  return !e.irrelevant && e.signal !== '招聘' && e.kind !== '招聘' && INTENT_SIGNALS.includes(e.signal) && !PROFILE_KINDS.includes(e.kind);
 }
 
 /**

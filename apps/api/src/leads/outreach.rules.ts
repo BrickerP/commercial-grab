@@ -1,0 +1,175 @@
+import type { Capability, ContactProof, ContactRoute, Lead, OutreachStage } from '@medo-radar/shared';
+import { z } from 'zod';
+import { isIP } from 'node:net';
+import { isPrivateAddress } from '../common/safe-fetch';
+import { sha1 } from '../common/util';
+import { normalizeForPrefilter } from '../labeling/prefilter-v2';
+import { normalizeUrl, normName, parseBusinessUrl } from './lead-rules';
+
+export const OPPORTUNITY_KINDS = ['software', 'pain', 'partner', 'service', 'watch', 'exclude'] as const;
+export const TOPICS = ['ads', 'catalog', 'localization', 'presenter', 'live', 'interactive', 'api'] as const;
+export type ProjectKind = (typeof OPPORTUNITY_KINDS)[number];
+const string = (n: number) => z.string().trim().max(n);
+export const ScanBatch = z.object({
+  items: z.array(z.object({
+    id: string(12), kind: z.enum(OPPORTUNITY_KINDS), organization: string(180).default(''),
+    request: string(600).default(''), reason: string(320),
+  })),
+});
+export type Scan = z.infer<typeof ScanBatch>['items'][number];
+export const ReviewBatch = z.object({
+  decision: string(500),
+  opportunities: z.array(z.object({
+    kind: z.enum(OPPORTUNITY_KINDS), topic: z.enum(TOPICS), project: string(100),
+    existingId: string(80).default(''), direct: z.boolean(), blocked: string(300).default(''),
+    who: string(140), region: string(60).default(''), headline: string(130), context: string(450),
+    angle: string(240), unknown: string(240), deadline: string(10).default(''), trigger: string(600),
+    route: string(12), opening: string(1250), openingZh: string(900), capabilityIds: z.array(string(120)).max(6),
+    facts: z.array(z.object({
+      ref: string(12), quote: string(600), fact: string(260),
+      role: z.enum(['request', 'operation', 'identity', 'constraint']),
+    })).max(6),
+  })).max(4),
+});
+export type Proposal = z.infer<typeof ReviewBatch>['opportunities'][number];
+
+export type Material = {
+  ref: string; url: string; title: string; text: string; author: string; language: string;
+  publishedAt: string | null; fetchedAt: string; sourceId: string; run: string; query: string;
+  platform: string; kind: string; origin: string; independentKey: string;
+};
+export type ContactCandidate = {
+  primary: Material; score: number; lead?: Lead; subject: string;
+};
+export type RouteOption = ContactRoute & { ref: string };
+export type ReviewInput = {
+  materials: Material[]; routes: RouteOption[]; capabilities: Capability[];
+  subject: string; now: Date; lead?: Lead;
+};
+export type Approved = {
+  proposal: Proposal; route: ContactRoute; evidence: ContactProof[]; expiresAt: string;
+};
+
+const DAY = 86400_000;
+export const ACTIVE_DAYS = 30;
+export const compactText = (s: string) => s.normalize('NFKC').replace(/\s+/gu, ' ').trim();
+const surface = /(?:video|vídeo|film|clips?|reels?|livestream|live (?:shopping|selling|host|commerce)|tiktok|ugc\b|avatar|dubb|voice.?over|lip.?sync|subtitle|locali[sz]|creative (?:team|testing|production|variation|asset)|ad (?:variation|creative|fatigue)|kiosk|wayfinding|concierge|guided tour|receptionist|product listing|virtual (?:host|presenter|assistant|agent)|shopee|lazada|heygen|synthesia|tavus|wizstar|creatify|veo\b|kling\b|runway|dublagem|doblaje|anuncios|criativos|配音|改版|短剧|短劇|广告|廣告|视频|数字人|虛擬|數位人|商品图|圖生|影片|直播|導覽|讲解|口播|字幕|動画|映像|吹き替え|接客|アバター|ไลฟ์|วิดีโอ|โฆษณา|ผู้ช่วย|phim|quang cao|ban hang|san pham|jualan|siaran langsung|iklan|pelatihan)/iu;
+const ask = /(?:\b(?:looking for|looking to|can (?:anyone|somebody)|does anyone|which tools?|how (?:can|do|to)|any (?:ideas|tips|suggestions|advice)|recommend(?:ations?)?|help|seeking|switch(?:ing)? (?:from|to)|alternative(?:s)?|replac(?:e|ing)|need(?:ing)?|require(?:d|ments?)?|quotation|rfp|rfq|tender|request for|vendor|paid trial|white.?label|pricing|budget|per minute|too expensive|not converting|no sales?|can.t|struggl\w*|having (?:issues?|trouble)|frustrat\w*|desperat\w*|bottleneck|workaround|our team|we (?:produce|run|create|make|have|manage|currently)|we.re (?:an?|building)|butuh|cari|mencari|perlu|tim (?:doi tac|don vi|nha cung cap)|can thue|can tim|can tu van|xin hoi|moi thau|buscamos|necesito|solicitud|presupuesto|alternativa|precisamos|procuro|procuramos|orcamento|contratacao)\b|推荐|推薦|替代|切换|尋找|寻找|採購|采购|求助|请问|請問|需求|招标|報價|报价|切り替え|乗り換え|探して|募集|相談|見積|導入|検討|困って|必要|หาเอเจนซี่|ต้องการ|แนะนำ|หาผู้|กำลังหา|จัดซื้อ)/iu;
+const scale = /(?:\d+\s*(?:videos?|creatives?|skus?|ads|clips?|versions?|reels?|languages?|markets?|brands?|hours?|分钟|分|条|條|套|支|本|か国)|(?:per |every |each |\/)(?:week|month|day|sku|video|hour)|monthly|weekly|at scale|bulk|high.volume|variants?|versions? of|multi.?lingual|new market|agency|creative production|integrat(?:ion|e)|API\b|n8n|每[天周月日]|批量|多语|多語|日産|量産|毎[日月週]|每款|por semana|por mes|por dia|moi ngay|moi tuan|hang tuan|per hari|ต่อวัน)/iu;
+const hiring = /(?:\b(?:hiring|vacan(?:cy|cies)|job opening|apply now|lowongan|recruiting|tuyen dung|vagas|recrutamento)\b|招聘|徵才|招募|求人|採用情報|รับสมัคร)/iu;
+const closed = /(?:applications? (?:are )?closed|no longer accepting|position (?:is )?filled|project (?:is )?(?:closed|cancelled)|no (?:generative )?ai (?:tools|allowed)|do not (?:contact|use (?:any )?ai)|ai (?:is )?(?:not allowed|prohibited)|已截标|已结束|已結束|禁止使用.{0,5}(?:ai|生成式)|募集終了|生成ai.{0,8}(?:禁止|不可)|proibido (?:usar )?ia)/iu;
+const seller = /(?:^|\s)(?:i will (?:create|make|edit)|i offer|my services|for hire|available for work|use (?:my|our) (?:promo|referral)|join my course|dm me for (?:a )?free|接单中|承接各类|我司提供)/iu;
+
+export function publicUrl(value: string): URL | undefined {
+  const url = parseBusinessUrl(value);
+  if (!url || !url.hostname.includes('.') || url.port || /(?:^|\.)(?:localhost|internal|local|enrich|test|invalid)$/i.test(url.hostname)) return;
+  const ip = url.hostname.replace(/^\[|\]$/g, '');
+  if (isIP(ip) && isPrivateAddress(ip)) return;
+  return url;
+}
+
+export function jobOnly(m: Material): boolean {
+  return m.platform === 'jobs' || m.kind === '招聘' || hiring.test(normalizeForPrefilter(m.title));
+}
+
+export function articleText(m: Material): string {
+  return compactText(`${m.title} ${m.text}`);
+}
+
+/** 对所有原文独立找需求。这里的分数只控制先调查谁，不允许靠分数上屏。 */
+export function discoveryPriority(m: Material): number {
+  const text = normalizeForPrefilter(articleText(m));
+  if (!publicUrl(m.url) || text.length < 14 || closed.test(text) || seller.test(text)) return 0;
+  if (['changelog', 'feed', 'producthunt'].includes(m.platform) || ['official', 'ad', '官方广告', '广告', '引用'].includes(m.kind)) return 0;
+  if (!surface.test(text)) return 0;
+  const buyer = ask.test(text);
+  const capacity = scale.test(text);
+  if (jobOnly(m)) return capacity && /(?:\d+\s*(?:video|creative|ad |sku|clips?|language|条|支|本)|locali[sz]ation|multilingual|automation|at scale|per week|per day|批量|多语|每周|量産|毎週)/i.test(text) ? 1 : 0;
+  if (!buyer && !capacity) return 0;
+  return (buyer ? 4 : 0) + (capacity ? 2 : 0) + (/pricing|alternative|quotation|rfp|paid trial|替代|見積|orcamento|presupuesto/i.test(text) ? 2 : 0);
+}
+
+export function directLink(m: Material): ContactRoute['kind'] | undefined {
+  const url = publicUrl(m.url);
+  if (!url || jobOnly(m)) return;
+  const host = url.hostname.toLowerCase().replace(/^www\./, '');
+  const path = url.pathname;
+  if (/^(?:reddit\.com|old\.reddit\.com)$/.test(host) && /^\/r\/[^/]+\/comments\/[\w-]+/i.test(path)) return 'reply';
+  if (/^(?:twitter\.com|x\.com|mobile\.twitter\.com)$/.test(host) && /\/status\/\d+/.test(path)) return 'reply';
+  if (/(^|\.)linkedin\.com$/.test(host) && /^\/(?:posts\/[^/]+|feed\/update\/[^/]+)/.test(path)) return 'reply';
+  if (/(^|\.)facebook\.com$/.test(host) && /\/(?:posts|permalink)\/|^\/(?:story|permalink)\.php/.test(path)) return 'reply';
+  if (host === 'news.ycombinator.com' && path === '/item' && /^\d+$/.test(url.searchParams.get('id') || '')) return 'reply';
+  if (['community.n8n.io', 'community.make.com'].includes(host) && /^\/t\/[^/]+\/\d+/.test(path)) return 'reply';
+  if (/(?:^|\.)(?:upwork\.com|workana\.com|freelancer\.com|crowdworks\.jp|lancers\.jp|coconala\.com)$/.test(host)
+    && /\/(?:jobs?|projects?|work\/detail|public\/jobs|requests)\/[^/]+/.test(path)) return 'project';
+  if ((/(^|\.)tiktok\.com$/.test(host) && /\/video\/\d+/.test(path)) ||
+      (/(^|\.)youtube\.com$/.test(host) && (url.searchParams.has('v') || path.startsWith('/shorts/')))) return 'reply';
+}
+
+export function subjectKey(m: Material, lead?: Lead): string {
+  if (lead?.kind === 'company' && lead.domain) return 'web:' + lead.domain;
+  if (lead) return 'lead:' + lead.lead_id;
+  if (m.author && !/^(\[deleted\]|\[removed\]|unknown|anonymous)$/i.test(m.author)) {
+    return 'author:' + sha1(`${new URL(m.url).hostname}|${m.author.toLowerCase().trim()}`);
+  }
+  return 'post:' + sha1(normalizeUrl(m.url));
+}
+
+export const normalProof = (text: string) => compactText(text).toLocaleLowerCase().replace(/[“”]/g, '"').replace(/[‘’]/g, "'");
+export function includesQuote(m: Material, text: string): boolean {
+  return text.trim().length >= 6 && normalProof(articleText(m)).includes(normalProof(text));
+}
+
+function sameOrigin(a: Material, b: Material): boolean {
+  if (normalizeUrl(a.url) === normalizeUrl(b.url) || a.independentKey === b.independentKey) return true;
+  const left = normName(a.title), right = normName(b.title);
+  return Boolean(left && left.length >= 12 && left === right) || normalProof(a.text) === normalProof(b.text);
+}
+
+/** 客户端打开的所有目标都由服务端选择，模型只能引用编号。 */
+export function validateOpportunity(p: Proposal, input: ReviewInput): Approved | string {
+  const primary = input.materials[0];
+  const route = input.routes.find((r) => r.ref === p.route);
+  if (!['software', 'pain', 'partner'].includes(p.kind) || p.blocked.trim()) return '非当前可联系需求';
+  if (closed.test(articleText(primary)) || seller.test(articleText(primary))) return '需求已结束、受限或来自卖方';
+  if (!route || input.lead?.suppressed || input.lead?.status === '无效') return '缺少允许的联系入口';
+  if (input.lead?.contact_permission === '仅观察' || input.lead?.locked_fields.includes('intent') && input.lead.intent === '低') return '尊重人工判断';
+  if (!p.who || !p.project || !p.headline || !p.context || !p.angle || !p.unknown || !p.opening || !p.openingZh) return '关键信息不足';
+  if (!includesQuote(primary, p.trigger)) return '时间或需求触发点缺少原话';
+  if (!p.capabilityIds.length || !p.capabilityIds.every((id) => input.capabilities.some((c) => c.capability_id === id && !c.conflict && c.status === '官方确认'))) return '产品能力未核实';
+  const facts: ContactProof[] = [];
+  const events: Material[] = [];
+  let request = false;
+  for (const f of p.facts) {
+    const m = input.materials.find((item) => item.ref === f.ref);
+    if (!m || !publicUrl(m.url) || !f.fact.trim() || !includesQuote(m, f.quote)) return '引文与原文不符';
+    if (f.role === 'request' && !jobOnly(m) && !['官网', 'LinkedIn 资料', '社媒主页', '资料', '广告'].includes(m.kind)) request = true;
+    if (f.role !== 'identity' && !events.some((prev) => sameOrigin(prev, m))) events.push(m);
+    facts.push({ fact: f.fact, quote: f.quote, url: m.url, publishedAt: m.publishedAt, fetchedAt: m.fetchedAt });
+  }
+  if (!request || !events.includes(primary)) return '缺少可核实的需求证据';
+  const direct = p.direct && !jobOnly(primary) && p.facts.some((f) => f.ref === primary.ref && f.role === 'request');
+  if (!direct && events.length < 2) return '间接需求缺少独立佐证';
+  if (route.kind === 'reply' || route.kind === 'project') {
+    if (!direct || route.url !== primary.url || route.kind !== directLink(primary)) return '原帖与渠道不符';
+  }
+  if (p.kind === 'partner' && !direct && !input.lead?.domain) return '未核实合作主体';
+  const words = [p.headline, p.context, p.angle, p.opening, p.openingZh, ...p.facts.map((f) => f.fact)].join(' ');
+  const corpus = [...p.facts.map((f) => f.quote), p.trigger, primary.author].join(' ').replace(/[,，]/g, '');
+  const numbers = words.replace(/[,，]/g, '').match(/\d+(?:\.\d+)?/g) ?? [];
+  if (numbers.some((n) => !corpus.includes(n))) return '使用了证据之外的数字';
+  if (/(?:https?:\/\/|[\w.+-]+@[\w.-]+|(?:\+\d{1,3}[\s.-]?)?\d[\d -]{8,}\d|\[(?:name|company|姓名|公司)\])/i.test(words)) return '展示文本包含链接、私人联系信息或占位符';
+  const date = primary.publishedAt || primary.fetchedAt;
+  const freshness = Date.parse(date) + ACTIVE_DAYS * DAY;
+  const deadline = p.deadline ? Date.parse(p.deadline + 'T23:59:59Z') : freshness;
+  if (!Number.isFinite(deadline) || !Number.isFinite(freshness) || Math.min(deadline, freshness) <= input.now.getTime()) return '已过期或日期无效';
+  if (p.deadline && !articleText(primary).includes(p.deadline)) return '截止日未在原文核实';
+  const { kind, url, source, verifiedAt } = route;
+  return { proposal: p, evidence: facts, route: { kind, url, source, verifiedAt }, expiresAt: new Date(Math.min(freshness, deadline)).toISOString() };
+}
+
+export const stageChanges: Record<OutreachStage, OutreachStage[]> = {
+  new: ['contacted', 'skipped'], contacted: ['replied', 'demo', 'won', 'skipped', 'new'],
+  replied: ['demo', 'won', 'skipped', 'contacted'], demo: ['won', 'skipped', 'replied'],
+  won: ['demo'], skipped: ['new'],
+};

@@ -1,0 +1,54 @@
+import { z } from 'zod';
+
+/** 联系动作由成员确认；点开链接或复制文本不会改变进度。 */
+export const OUTREACH_STAGES = ['new', 'contacted', 'replied', 'demo', 'won', 'skipped'] as const;
+export type OutreachStage = (typeof OUTREACH_STAGES)[number];
+export const STAGE_LABEL: Record<OutreachStage, string> = {
+  new: '值得联系', contacted: '已联系', replied: '有回复', demo: '约了 Demo', won: '已成交', skipped: '已跳过',
+};
+export const OutreachUpdate = z.object({
+  stage: z.enum(OUTREACH_STAGES),
+  revision: z.string().min(1).max(80),
+}).strict();
+
+export type ContactRoute = {
+  kind: 'reply' | 'email' | 'form' | 'account' | 'project';
+  url: string;
+  source: string;
+  verifiedAt: string;
+};
+export const CONTACT_LABEL: Record<ContactRoute['kind'], string> = {
+  reply: '去原帖回复', email: '写邮件', form: '打开合作表单', account: '打开企业账号', project: '查看项目',
+};
+
+export type ContactProof = {
+  fact: string;
+  quote: string;
+  url: string;
+  publishedAt: string | null;
+  fetchedAt: string;
+};
+
+export type ContactOpportunity = {
+  id: string;
+  revision: string;
+  who: string;
+  region: string;
+  headline: string;
+  context: string;
+  angle: string;
+  opening: string;
+  openingZh: string;
+  route: ContactRoute | null;
+  postedAt: string | null;
+  expiresAt: string;
+  stage: OutreachStage;
+  updatedAt: string;
+  mine: boolean;
+};
+export type ContactExplanation = {
+  evidence: ContactProof[];
+  verifiedAt: string;
+  history: { at: string; stage: OutreachStage }[];
+};
+export type ContactInbox = { items: ContactOpportunity[] };

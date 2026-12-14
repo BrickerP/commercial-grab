@@ -82,6 +82,12 @@ export class GlasserClient implements GlasserApi {
     }
     let d: Record<string, any> = {};
     try { d = JSON.parse(text); } catch { /* 下面按状态码报错 */ }
+    // 搜帖无匹配也以 404 返回。只认该端点明确给出的空结果，保留真实的资源错误。
+    if (r.status === 404 && provider === 'scrapecreators' && endpoint === '/linkedin/search-posts'
+      && d.status === 'COMPLETED' && d.providerResponse?.httpStatus === 404
+      && /^no posts found[.!]?$/i.test(String(d.providerResponse.error?.message ?? d.providerResponse.message ?? '').trim())) {
+      return { ...toRun(d), output: { posts: [] }, error: '', http: 200 };
+    }
     if (r.status === 200) return this.withFile(toRun(d));
     if (r.status === 202) return this.withFile(await this.poll(String(d.runId ?? '')));
     // 拒绝（余额不足、Key 没有这个端点的权限、参数不合法）不产生 Run、不扣钱

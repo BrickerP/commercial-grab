@@ -1,5 +1,5 @@
 // Wizstar 雷达 前端数据层：所有请求走同源 /api，带 cookie，全部要成员登录。类型与枚举来自 @medo-radar/shared。
-import type { BudgetStatus } from '@medo-radar/shared';
+import type { ContactExplanation, ContactInbox, OutreachStage, BudgetStatus } from '@medo-radar/shared';
 export type { BudgetStatus };
 import type { Annotation, ApiKeyView, ApiScope, AuditReport, Budget, Capability, ChangeProposal, Change, DatasetCard, DatasetId, IntelCard, Lead, LeadDetailView, LeadEvidence, LeadListView, Member, MeView, Mention, PlatformPolicy, Product, ProductTier, Proposal, QualityDrift, Report, Role, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Suggestion, Task, Topic, Track, WeeklyDoc, WeeklyMeta, FreshnessView, WizBrief, WizBriefItem } from '@medo-radar/shared';
 export type { Annotation, Budget, Capability, ChangeProposal, Change, DatasetCard, DatasetId, IntelCard, Lead, LeadDetailView, LeadEvidence, LeadListView, Member, MeView, Mention, PlatformPolicy, Product, ProductTier, Proposal, Report, Role, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Suggestion, Task, Topic, Track, WeeklyDoc, WeeklyMeta, WizBrief, WizBriefItem };
@@ -56,6 +56,10 @@ export const evidenceKey = (e: Pick<LeadEvidence, 'lead_id' | 'url_hash'>) => `$
 export const api = {
   // 账号
   me: () => call<MeView>('/api/admin/me'),
+  inbox: () => call<ContactInbox>('/api/outreach'),
+  proof: (key: string) => call<ContactExplanation>(`/api/outreach/${id(key)}/proof`),
+  progress: (key: string, revision: string, stage: OutreachStage) =>
+    post<{ revision: string; stage: OutreachStage }>(`/api/outreach/${id(key)}/stage`, { revision, stage }),
   login: (user: string, password: string) => post<{ ok: boolean; user: string; role: Role }>('/api/admin/login', { user, password }),
   logout: () => post<{ ok: boolean }>('/api/admin/logout'),
   changePassword: (old_password: string, new_password: string) => post<{ ok: boolean }>('/api/admin/password', { old_password, new_password }),
@@ -131,7 +135,7 @@ export const SIGNAL_COLOR: Record<string, string> = {
 };
 export const TASK_LABEL: Record<string, string> = {
   collect_daily: '每日采集', collect_community: '社区采集', collect_hourly: '每小时采集', collect_reddit: 'Reddit 采集', label: 'AI 打标', cluster: '归并话题', consolidate: '话题去重',
-  lead_judge: '线索判定', lead_merge: '线索合并去重', cards: '生成卡片', suggest: '生成产品建议', capability_diff: '能力基线对照',
+  outreach: '核验联系需求', lead_judge: '线索判定', lead_merge: '线索合并去重', cards: '生成卡片', suggest: '生成产品建议', capability_diff: '能力基线对照',
   digest: '生成日报', weekly_digest: '生成近 7 天简报', weekly_report: '生成周报', review: '策略复盘', audit: '热点质检', source_state: '重算信源状态与额度', seed_defaults: '补齐出厂名单', recluster: '重新清洗话题', source_test: '试抓', pipeline: '打标 + 归并',
   backup: '备份', backfill: '补跑',
 };

@@ -31,6 +31,7 @@ import { Optional } from '@nestjs/common';
 import { LessonsService } from '../lessons/lessons.service';
 import { applyLessonOps, type Lesson } from '../lessons/lessons.rules';
 import { LeadStore } from '../leads/lead.store';
+import { OutreachService } from '../leads/outreach.service';
 import { bjAt, lastSlot, pipelineSpec, type PipelineName } from './schedule';
 import { PendingFollowupTracker } from './schedule-v2';
 import { TaskBusyError, TasksService } from './tasks.service';
@@ -52,7 +53,7 @@ export class PipelineService {
   constructor(private readonly tasks: TasksService, private readonly strategy: StrategyService, private readonly x: XService, private readonly free: FreeSourcesService, private readonly reddit: RedditService,
     private readonly labeling: LabelingService, private readonly topics: TopicsService, private readonly digest: DigestService, private readonly review: ReviewService, private readonly llm: LlmService, private readonly store: StoreService, private readonly sourceState: SourceStateService, private readonly weekly: WeeklyService,
     private readonly leadJudge: LeadJudgeService, private readonly intel: IntelJobsService, private readonly backup: BackupService,
-    private readonly ads: AdsService, private readonly monid: MonidCollectService, private readonly backfillSvc: BackfillService, @Optional() private readonly lessonsSvc?: LessonsService, @Optional() private readonly leadStore?: LeadStore) {}
+    private readonly ads: AdsService, private readonly monid: MonidCollectService, private readonly backfillSvc: BackfillService, private readonly outreach: OutreachService, @Optional() private readonly lessonsSvc?: LessonsService, @Optional() private readonly leadStore?: LeadStore) {}
 
   /** 等待间隔，测试里替换成不等。 */
   sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -109,6 +110,7 @@ export class PipelineService {
       // 调度 v2：每轮采集完直接把整条链跑完（打标 → 线索判定/补资料/复核/草稿 → 归并 → 卡片 → 产品建议 → 变更建议 → 信源状态）
       case 'daily': return this.pipe(name, trigger, async (out) => {
         out.collect = await this.step('collect_daily', trigger, {}, async () => this.collectSources((await this.roundSources()).daily));
+        out.outreach = await this.step('outreach', trigger, {}, (runId) => this.outreach.run(runId));
         out.label = await this.step('label', trigger, {}, () => this.labeling.labelPending());
         out.leads = await this.step('lead_judge', trigger, {}, (runId) => this.leadJudge.run({ runId }));
         out.enrich_old = await this.step('lead_enrich', trigger, {}, () => this.leadJudge.enrichPending(15));
@@ -122,6 +124,7 @@ export class PipelineService {
       case 'community': return this.pipe(name, trigger, async (out) => {
         const comments = lastSlot(pipelineSpec('community'), new Date())?.getTime() === bjAt(new Date(), 7).getTime();
         out.collect = await this.step('collect_community', trigger, { comments }, async () => this.collectSources((await this.roundSources()).community, { comments }));
+        out.outreach = await this.step('outreach', trigger, {}, (runId) => this.outreach.run(runId));
         out.label = await this.step('label', trigger, {}, () => this.labeling.labelPending());
         out.leads = await this.step('lead_judge', trigger, {}, (runId) => this.leadJudge.run({ runId }));
         out.cluster = await this.step('cluster', trigger, {}, () => this.topics.clusterPending());
@@ -276,6 +279,7 @@ export class PipelineService {
         return this.collectSources(pick([...daily, ...community].filter(isReddit)), { force, comments: Boolean(params.comments ?? true) });
       });
       case 'label': return run(() => (params.missed ? this.labeling.relabelMissed(params.days ? Number(params.days) : undefined) : this.labeling.labelPending(params.max_batches ? Number(params.max_batches) : undefined)));   // missed：把近几天模型漏判的补判一遍
+      case 'outreach': return run((runId) => this.outreach.run(runId, params));
       case 'lead_judge': return run((runId) => this.leadJudge.run({ runId, days: params.days ? Number(params.days) : undefined, limit: params.limit ? Number(params.limit) : undefined }));
       case 'lead_merge': return run(() => this.leadJudge.mergeDuplicates());
       case 'lead_enrich': return run(async () => {
@@ -301,7 +305,8 @@ export class PipelineService {
       case 'backfill': return run(async (runId) => {
         const days = Math.min(90, Math.max(1, Number(params.days) || 30));
         const collect = await this.backfillSvc.backfill(runId, days, { dataset: params.dataset as never, source: params.source ? String(params.source) : undefined });
-        return { days, collect, label: await this.labeling.labelPending(), leads: await this.leadJudge.run({ runId, days }) };
+        return { days, collect, outreach: await this.step('outreach', trigger, { days }, (id) => this.outreach.run(id, { days })),
+          label: await this.labeling.labelPending(), leads: await this.leadJudge.run({ runId, days }) };
       });
       case 'recluster': return run(async () => {
         // 换了打标提示词之后用：等标签重洗完再跑。放掉归属 → 反复归并直到没有待归并的 → 去重

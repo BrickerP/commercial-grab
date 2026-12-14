@@ -24,7 +24,7 @@ const judgeOut = (id: string, refs: string[], recheck: boolean) => ({
   current_tools: [], pain_points: ['主播排班不够'], fit: '高', intent: nextIntent, reachability: '高', contact_permission: '商务联系',
   business_contacts: [{ kind: '商务邮箱', value: 'partner@acme-live.co.id', url: 'https://acme-live.co.id/contact' }, { kind: '商务邮箱', value: 'budi@gmail.com', url: 'https://acme-live.co.id/contact' }, { kind: '电话', value: '+62 812 0000 1111', url: 'https://acme-live.co.id/contact' }],
   reason: `在招 Shopee 直播运营 [${refs[0]}]`,
-  evidence: refs.map((r) => ({ ref: r, signal: '招聘', kind: '招聘', source_label: '用户自述', excerpt: 'Dicari host live Shopee', language: 'id' })),
+  evidence: refs.map((r) => ({ ref: r, signal: '需求', kind: '帖子', source_label: '用户自述', excerpt: 'Kami butuh solusi untuk jadwal live Shopee', language: 'id' })),
   ...(recheck ? { draft: 'Halo tim Acme, ...', draft_zh: '你好 Acme 团队……', draft_channel: '公开回复', draft_evidence: [refs[0]], draft_capability_ids: ['cap_shopee'] } : {}),
 });
 const llm = new FakeLlm((_system, user) => {
@@ -34,7 +34,7 @@ const llm = new FakeLlm((_system, user) => {
 
 async function seedMention(id: string, url: string, signal = '招聘采购') {
   const store = app.get(StoreService);
-  await store.upsertMentions([mention({ platform: 'reddit', external_id: id, author: 'acme_hr', title: 'Lowongan host live Shopee', text: 'Dicari host live Shopee untuk agency kami', url, published_at: new Date() })]);
+  await store.upsertMentions([mention({ platform: 'reddit', external_id: id, author: 'acme_hr', title: 'Solusi live Shopee', text: 'Kami butuh solusi untuk jadwal live Shopee', url, published_at: new Date() })]);
   await store.upsertLabels([label({ platform: 'reddit', external_id: id, relevant: true, signal_type: signal, source_role: 'user', summary_zh: '印尼 MCN 招 Shopee 直播运营', model: 'm', prompt_version: 'enrich_test' })]);
 }
 
@@ -79,7 +79,7 @@ it('判定 → 复核 → 销售待领取 → 领取 → 改状态 → 标注锁
   const id = lead.lead_id as string;
   let detail = (await request(srv()).get(`/api/leads/${id}`).set('Cookie', sales)).body;
   expect(detail.evidence).toHaveLength(1);
-  expect(detail.evidence[0]).toMatchObject({ mention_id: 'reddit:m1', signal: '招聘', kind: '招聘', title: 'Lowongan host live Shopee' });
+  expect(detail.evidence[0]).toMatchObject({ mention_id: 'reddit:m1', signal: '需求', kind: '帖子', title: 'Solusi live Shopee' });
   expect(detail.events.map((e: { action: string; to_status: string }) => [e.action, e.to_status])).toEqual([
     ['created', '待评估'],
     ['evidence', '销售待领取'],
