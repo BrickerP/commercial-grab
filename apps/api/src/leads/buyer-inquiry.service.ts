@@ -53,9 +53,10 @@ export class BuyerInquiry {
 
   private target(d: Dossier, url: string, label: string, request = '') {
     const u = publicUrl(url);
-    if (!u || !normDomain(url) || u.protocol !== 'https:' || d.pages.length >= 25 || d.pages.some((p) => normalizeUrl(p.url) === normalizeUrl(url))) return;
+    if (!u || !normDomain(url) || u.protocol !== 'https:') return;
     if (/logout|unsubscribe|sign.?up|delete|mailto:|checkout|auth|reset-password|\/admin/i.test(u.pathname)) return;
     u.hash = ''; u.search = '';
+    if (d.pages.some((p) => normalizeUrl(p.url) === normalizeUrl(u.href))) return;
     d.pages.push({ ref: 'p' + (d.pages.length + 1), url: u.href, label: publicSnippet(label, 100), request });
   }
 
@@ -70,7 +71,13 @@ export class BuyerInquiry {
 
   private async propose(d: Dossier, scan: Scan, ctx: CaseContext, primary: Material, left: number) {
     const options = ['decide','wait','stop'];
-    const offered = d.pages.filter((p) => !d.actions.some((a) => a.target === p.ref));
+    const offered = d.pages.filter((p) => !d.actions.some((a) => a.target === p.ref)).map(({ ref, label, url }) => ({
+      ref, label, firstParty: Boolean(d.domain && normDomain(url) === d.domain),
+      contact: isBusinessSection(new URL(url).pathname + ' ' + label),
+    }));
+    // 只限制本次给模型的候选数。之前的搜索命中不能挤掉后来从官网实际找到的合作入口。
+    const priority = (p: typeof offered[number]) => Number(p.firstParty) * 2 + Number(p.contact);
+    offered.sort((a,b) => priority(b) - priority(a));
     const searchChannels = ctx.policy.channels.filter((ch) => ['web','semantic'].includes(ch) && !ctx.policy.disabled.includes(ch));
     const usable = ctx.capabilities.map((v) => ({ name: publicSnippet(v.name, 80),
       scope: publicSnippet(v.statement, 140), limits: publicSnippet(v.limits, 100) }));
@@ -84,7 +91,7 @@ export class BuyerInquiry {
       constraints: publicSnippet(scan.constraint), current: publicSnippet(scan.current), gap: publicSnippet(scan.gap),
       facts: d.materials.map((m) => ({ ref: m.ref, title: publicSnippet(m.title), text: publicSnippet(m.text, 1250),
         kind: m.kind, published: m.publishedAt, self: Boolean(primary.author && primary.author === m.author) })),
-      pages: offered.map(({ ref, label }) => ({ ref, label })),
+      pages: offered.slice(0,25), websiteConfirmed: Boolean(d.domain),
       channels: d.routes.map((r) => r.kind),
       history: d.actions.map((s) => ({ action: s.action, target: s.target, channel: s.channel, question: publicSnippet(s.question, 150), result: publicSnippet(s.result), refs: s.refs })),
     };
@@ -100,7 +107,7 @@ export class BuyerInquiry {
         latest.channels.includes(ch as SearchChannel) && !latest.disabled.includes(ch))) return '网页访问未获准';
       const t = d.pages.find((p) => p.ref === a.ref);
       step.target = a.ref;
-      if (!t || (a.action === 'contact' && !isBusinessSection(t.label + ' ' + t.url))) return '没有可核对的页面编号';
+      if (!t || (a.action === 'contact' && !isBusinessSection(new URL(t.url).pathname + ' ' + t.label))) return '没有可核对的页面编号';
       if (latest.disabled.includes(normDomain(t.url))) return '该站点已停用';
       if (!await this.permitted(c, normDomain(t.url), t.url, d.company)) {
         d.outcome = 'stop'; d.reason = '主体已限制联系'; return d.reason;

@@ -88,6 +88,21 @@ export class ObserveCommand extends CommandRunner {
         }
       }
       if (await this.store.getState('observation_day', day, false)) {
+        const report = await this.store.getState<{ trialAt?: string } | null>('discovery_complete',day,null);
+        if (report?.trialAt && !await this.store.getState('observation_followup',day,false)) {
+          const slot = Date.parse(report.trialAt);
+          if (Date.now() < slot) {
+            await this.pipeline.sleep(slot - Date.now());
+            continue;
+          }
+          const actual = new Date();
+          if (bjDate(actual) === day && policy === await this.identity()) {
+            const probe = await this.tasks.run(pipelineV2Spec('community').kind, 'observation', { day, slot: report.trialAt },
+              () => this.pipeline.discover('observation', actual, true));
+            await this.store.setState('observation_followup', day, { day, run: probe.run_id, at: actual.toISOString(),
+              incomplete: probe.output.incomplete });
+          }
+        }
         if (index + 1 >= days) break;
         const next = bjDayStart(now).getTime() + 86400000;
         await this.pipeline.sleep(Math.max(1, next - Date.now()));
@@ -109,7 +124,8 @@ export class ObserveCommand extends CommandRunner {
     const frozen = digest(JSON.stringify({ paths, decisions, trials, hits, ids: cohort.map((r) => r.id).sort() }));
     const daily = await this.api.read<{ recovery?: string }>('observation_day','');
     const total = daily.length;
-    const partialDays = daily.filter((d) => d.recovery).length;
+    const followups = await this.api.read<{ incomplete: string[] }>('observation_followup','');
+    const partialDays = daily.filter((d) => d.recovery).length + followups.filter((r) => r.incomplete.length).length;
     const boots = (await this.api.read('observation_boot','')).length;
     const probes = (await this.api.read<{ probe: boolean; status: string }>('discovery_result','')).filter((r) => r.probe && ['active','trial'].includes(r.status)).length;
     // 头尾日不完整，正式抽样至少包含中间七个完整自然日。结果只供用户盲评，不自判意愿。
@@ -122,9 +138,9 @@ export class ObserveCommand extends CommandRunner {
     const missingUsage = await this.store.db.query<{ n: number }>(`SELECT count() AS n FROM ${this.store.d}.llm_calls
       WHERE position(warnings, 'usage_not_reported') > 0`);
     const unknownModelCalls = Number(missingUsage[0]?.n ?? 0);
-    const result = { ended: new Date().toISOString(), version, total, partialDays, boots, probes, complete, metrics, financial, unknownModelCalls, proof,
+    const result = { ended: new Date().toISOString(), version, total, followups: followups.length, partialDays, boots, probes, complete, metrics, financial, unknownModelCalls, proof,
       eligibleHash: frozen, rankingHashes: order.map((r) => digest(JSON.stringify(r))) };
     await this.store.setState('observation','closed',result);
-    console.log(JSON.stringify({ total, partialDays, boots, probes, complete, ...metrics, financial, unknownModelCalls, proofCount: proof.length }));
+    console.log(JSON.stringify({ total, followups: followups.length, partialDays, boots, probes, complete, ...metrics, financial, unknownModelCalls, proofCount: proof.length }));
   }
 }

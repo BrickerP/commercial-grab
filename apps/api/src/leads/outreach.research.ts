@@ -239,6 +239,11 @@ export class BuyerResearch {
     const material: Material = { ref: '', url, title: redactText(parsed.title), text, author: name, language: '',
       publishedAt: published?.toISOString() ?? null, fetchedAt: now.toISOString(), sourceId: '', run: '', platform: 'company',
       kind, query: '', origin: 'site:' + urlHash(url), independentKey: sha1(text.toLowerCase()) };
-    return { domain, verified, noPitch, material, routes, links: verified ? [...links].slice(0, 16) : [] };
+    // 导航栏可能有几十个案例，联系页常在页脚。先区分用途再取样，保留两类入口。
+    const offered = verified ? [...links] : [];
+    const contact = offered.filter(([href, label]) => isBusinessSection(new URL(href).pathname + ' ' + label));
+    const content = offered.filter((row) => !contact.includes(row));
+    return { domain, verified, noPitch, material, routes,
+      links: [...contact.slice(0,8), ...content.slice(0,8), ...contact.slice(8), ...content.slice(8)].slice(0,16) };
   }
 }

@@ -8,7 +8,7 @@ export const digest = (value: string) => createHash('sha256').update(value).dige
 export type Baseline = Record<'keys' | 'actors' | 'hosts' | 'texts' | 'names' | 'subjects' | 'communities', string[]>;
 export type Decision = { subject: string; entity: string; origin: string; sourceId: string; checked: boolean; cross: boolean;
   corroborated: boolean; status: string; opportunities: string[] };
-export type Trial = { path: string; pages: string[]; hits: number; fresh: number; stage: string; error: string; cutoff: string };
+export type Trial = { day?: string; version?: number; followup?: boolean; path: string; pages: string[]; hits: number; fresh: number; stage: string; error: string; cutoff: string };
 
 export function crossSource(decisions: Decision[]) {
   const required = new Set<string>(), supported = new Set<string>();
@@ -57,7 +57,9 @@ export function pathProof(paths: SearchPath[], trials: Trial[], pages: PageRecei
     for (const k of t.pages) {
       const request = byId.get(k);
       if (!request?.run || request.path !== p.id || !['ok','empty','undated'].includes(request.outcome)) continue;
-      const cause = pages.find((r) => r.path === parent && r.day < request.day && r.run &&
+      const earlier = (r: PageReceipt) => r.day < request.day || (r.day === request.day &&
+        r.version < request.version && Date.parse(r.receivedAt ?? '') < Date.parse(request.upper));
+      const cause = pages.find((r) => r.path === parent && earlier(r) && r.run &&
         (origin && r.origins.includes(origin) || r.id === priorHint?.id || p.target && r.hints.some((h) => h.id.toLowerCase() === p.target.toLowerCase())));
       if (!cause) continue;
       proof.push({ day: request.day, path: p.id, parent, trigger: cause.id, request: k, run: request.run,

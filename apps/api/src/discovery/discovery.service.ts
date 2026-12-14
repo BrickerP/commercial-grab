@@ -8,12 +8,19 @@ import { LeadStore } from '../leads/lead.store';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { bjDate } from '../tasks/schedule';
+import { nextSlotV2, pipelineV2Spec } from '../tasks/schedule-v2';
 import { advance, allowed, CONTRACTS, later, parsePath, pathKey, publicSnippet, type RouteResult } from './paths';
 import { DiscoveryRequests, type PageReceipt, SearchBlocked } from './requests.service';
 
 const allowedChannel = (k: SearchChannel, p: DiscoveryPolicy) => p.channels.includes(k) && !p.disabled.includes(k);
 
 type Seed = { ref: string; origin: string; path: string; work: string; venue: string; locale: string; gap: string };
+type Followup = { trialAt: string; ready: string[] };
+export function nextTrialSlot(day: string, closedAt: Date) {
+  const due = nextSlotV2(pipelineV2Spec('community'),closedAt);
+  return bjDate(due) === day ? due.toISOString() : '';
+}
+
 type Window = { day: string; version: number; end: string; task: string; policy: DiscoveryPolicy; paths: SearchPath[] };
 type ObservedTrial = Trial & { publishers?: number; identified?: number; verifiedActivity?: number; distinctSubjects?: number };
 type Plan = { paths: SearchSpec[]; model: string; seq?: number; rejected: number; catalog: string[]; task: string; expand: string[] };
@@ -158,14 +165,34 @@ export class DiscoveryService {
     await this.prepare(task, now);
     const w = await this.freeze(task, now);
     const plan = await this.propose('search_plan', w, await this.seeds([]), []);
+    return this.execute(task, w, plan.paths.length, false);
+  }
+
+  /** 日复盘完成后的下一次社区轮，用新版本试抓有出处的新路径。当天不再规划或复盘。 */
+  async followup(task: string, now: Date) {
+    const day = bjDate(now);
+    const report = await this.store.getState<Followup | null>('discovery_complete', day, null);
+    if (!report?.trialAt || Date.parse(report.trialAt) > now.getTime() || !report.ready.length ||
+      await this.store.getState('discovery_tested', day, false)) return { skipped: true, incomplete: 0 };
+    let w = await this.store.getState<Window | null>('discovery_community_window', day, null);
+    if (!w) {
+      const { version, strategy } = await this.strategy.pinned();
+      const paths = (strategy.paths ?? []).filter((p) => p.status === 'candidate' && report.ready.includes(p.id));
+      w = { day, task, version, end: now.toISOString(), paths, policy: DiscoveryPolicy.parse(strategy.discovery ?? {}) };
+      await this.store.setState('discovery_community_window',day,w);
+    }
+    return this.execute(task,w,w.paths.length,true);
+  }
+
+  private async execute(task: string, w: Window, count: number, followup: boolean) {
     const due = w.paths.filter((p) => allowed(p, w.policy) && p.next <= w.day && p.last !== w.day);
     due.sort((a, b) => a.next.localeCompare(b.next) || sha1(w.day + a.id).localeCompare(sha1(w.day + b.id)));
-    const summary = { day: w.day, version: w.version, proposals: plan.paths.length, attempted: 0, shared: 0, incremental: 0, incomplete: 0, received: 0, added: 0 };
+    const summary = { day: w.day, version: w.version, proposals: count, attempted: 0, shared: 0, incremental: 0, incomplete: 0, received: 0, added: 0 };
     for (const path of due) {
       const key = w.day + ':' + path.id;
       const existing = await this.store.getState<Trial | null>('discovery_trial', key, null);
       if (existing && !existing.error) { summary.attempted += Number(Boolean(existing.pages.length)); continue; }
-      const attempt: Trial = { path: path.id, pages: [], hits: 0, fresh: 0, stage: '未执行', error: '', cutoff: w.end };
+      const attempt: Trial = { day: w.day, version: w.version, followup, path: path.id, pages: [], hits: 0, fresh: 0, stage: '未执行', error: '', cutoff: w.end };
       const type = path.status === 'active' ? 'regular' : 'trial';
       let cursor = '';
       const seen = new Set<string>();
@@ -200,7 +227,7 @@ export class DiscoveryService {
     }
     if (summary.incomplete) {
       await this.store.setState('discovery_incomplete', task, { day: w.day, step: 'discovery_search', count: summary.incomplete });
-    } else await this.store.setState('discovery_searched', w.day, summary);
+    } else await this.store.setState(followup ? 'discovery_tested' : 'discovery_searched', w.day, summary);
     return summary;
   }
 
@@ -227,11 +254,18 @@ export class DiscoveryService {
     if (done) return { ...done, day, replay: true };
     const w = await this.store.getState<Window | null>('discovery_window', day, null);
     if (!w || !await this.store.getState('discovery_searched', day, false)) throw new Error('缺少当天检索记录');
-    const trials = await this.api.read<ObservedTrial>('discovery_trial', day + ':');
+    const priorDay = later(day,-1);
+    const previousTrials = (await this.api.read<ObservedTrial>('discovery_trial', priorDay + ':'))
+      .filter((t) => t.followup && t.pages.length && !t.error);
+    const today = await this.api.read<ObservedTrial>('discovery_trial', day + ':');
+    const trials = [...previousTrials,...today];
     const refs = new Set(trials.flatMap((t) => t.pages));
-    const receipts = (await this.api.read<PageReceipt>('discovery_page', day + ':')).filter((r) => refs.has(r.id));
+    const currentPages = await this.api.read<PageReceipt>('discovery_page', day + ':');
+    const priorPages = previousTrials.length ? await this.api.read<PageReceipt>('discovery_page', priorDay + ':') : [];
+    const receipts = [...priorPages,...currentPages].filter((r) => refs.has(r.id));
     const pages = new Map(receipts.map((r) => [r.id,r]));
     const decisions = await this.decisions(day);
+    const allDecisions = previousTrials.length ? [...await this.decisions(priorDay),...decisions] : decisions;
     const history = new Map(w.paths.map((p) => [p.id, p]));
     for (const t of trials) {
       const previous = history.get(t.path);
@@ -247,19 +281,20 @@ export class DiscoveryService {
         t.identified = data[0].identified;
       }
       const observed = new Set(data.flatMap((r) => r.origins));
-      const studied = decisions.filter((r) => r.checked && observed.has(r.origin));
+      const studied = allDecisions.filter((r) => r.checked && observed.has(r.origin));
       t.distinctSubjects = new Set(studied.map((r) => r.entity)).size;
       t.verifiedActivity = new Set(studied.filter((r) => r.corroborated).map((r) => r.entity)).size;
       const probe = previous.status === 'paused' || previous.status === 'cooldown';
-      const next = advance(probe ? { ...previous, status: 'probe' } : previous, score, day, w.policy);
+      const observedDay = t.day ?? day;
+      const next = advance(probe ? { ...previous, status: 'probe' } : previous, score, observedDay, w.policy);
       if (!score.issued && t.stage !== 'shared') continue;
       if (t.stage === 'shared') {
         next.reason = '相同请求已结算，保留辅助路径并降频';
-        next.status = 'cooldown'; next.next = later(day,w.policy.retryDays); next.last = day;
+        next.status = 'cooldown'; next.next = later(observedDay,w.policy.retryDays); next.last = observedDay;
         score.reason = '共享请求';
       }
       history.set(next.id, next);
-      await this.store.setState('discovery_result', day + ':' + next.id, { task, version: w.version, path: next.id,
+      await this.store.setState('discovery_result', observedDay + ':' + next.id, { task, reviewed: day, version: t.version ?? w.version, path: next.id,
         previous: previous.status, probe, status: next.status, next: next.next, score, requests: t.pages });
     }
     const seeds = await this.seeds(receipts);
@@ -292,17 +327,21 @@ export class DiscoveryService {
       if (JSON.stringify(nextScope.get(old.id)) === JSON.stringify(old)) nextScope.set(old.id, changed);
     }
     const asks = new Set<SearchChannel>();
+    const parents = new Set(seeds.flatMap((s) => [s.origin,s.path]).filter(Boolean));
+    const ready: string[] = [];
     let added = 0;
     for (const spec of menu) {
       const id = pathKey(spec);
       if (nextScope.has(id)) continue;
-      const candidate: SearchPath = { ...spec, id, status: 'candidate', next: later(day, 1), misses: 0, successes: 0, reason: '等待试抓' };
+      const anchored = parents.has(spec.parent);
+      const candidate: SearchPath = { ...spec, id, status: 'candidate', next: anchored ? day : later(day, 1), misses: 0, successes: 0, reason: '等待试抓' };
       await this.store.setState('discovery_candidate', day + ':' + id, { task, version: w.version, candidate });
       const policy = current.strategy.discovery!;
       if (!policy.channels.includes(spec.channel)) { asks.add(spec.channel); continue; }
       if (!allowed(spec, policy) || !policy.dailyCalls || !policy.exploratoryCalls ||
         policy.dailyUsd !== -1 && CONTRACTS[spec.channel].maxUsd > policy.dailyUsd) continue;
       nextScope.set(id, candidate); added++;
+      if (anchored) ready.push(id);
     }
     if (asks.size) {
       const pending = await this.strategy.proposals('pending', 200);
@@ -317,11 +356,13 @@ export class DiscoveryService {
     if (JSON.stringify(current.strategy.paths ?? []) !== JSON.stringify([...nextScope.values()])) {
       version = await this.strategy.publishPaths(current.version, [...nextScope.values()], day);
     }
-    const paired = comparisons(w.paths, receipts, decisions);
+    const paired = comparisons(w.paths, receipts.filter((p) => p.day === day), decisions);
     await this.store.setState('discovery_comparisons', day, paired);
-    const summary = { day, version, recovery, paired: paired.length, crossSource: crossSource(decisions),
-      investigations: decisions.filter((d) => d.checked).length, qualified: new Set(decisions.flatMap((d) => d.opportunities)).size, frozen: w.version, added, candidates: menu.length, task, tried: trials.length,
-      requests: receipts.length, amount: receipts.reduce((sum, r) => sum + r.amount, 0), model: reflection.model };
+    const closedAt = new Date();
+    const summary = { day, version, recovery, ready, trialAt: ready.length ? nextTrialSlot(day,closedAt) : '',
+      closedAt: closedAt.toISOString(), carried: previousTrials.length, paired: paired.length, crossSource: crossSource(decisions),
+      investigations: decisions.filter((d) => d.checked).length, qualified: new Set(decisions.flatMap((d) => d.opportunities)).size, frozen: w.version, added, candidates: menu.length, task, tried: today.length,
+      requests: receipts.filter((p) => p.day === day).length, amount: receipts.filter((p) => p.day === day).reduce((sum, r) => sum + r.amount, 0), model: reflection.model };
     await this.store.setState('discovery_complete', day, summary);
     return summary;
   }
@@ -336,6 +377,7 @@ export class DiscoveryService {
     if (!/^\d{4}-\d\d-\d\d$/.test(day)) throw new Error('日期格式不正确');
     const prefix = day + ':';
     return { complete: await this.store.getState('discovery_complete', day, null),
+      followup: await this.store.getState('discovery_tested', day, null),
       crossSource: crossSource(await this.decisions(day)),
       comparisons: await this.store.getState('discovery_comparisons', day, []),
       discovered: await this.api.read('discovery_directory', prefix),

@@ -71,7 +71,7 @@ export function extractDiscoveredCompanyLinks(output: unknown): { domain: string
 export function isBusinessSection(value: string) {
   let decoded = value;
   try { decoded = decodeURIComponent(value); } catch { return false; }
-  return /contact|kontakt|partner|business|collab|inquir|enquir|cooperat|lien-he|liên hệ|hubungi|kerja.sama|contato|parceri|fale.conosco|alianzas|聯絡|洽談|連携|相談|聯繫|合作|联系|商务|協業|提案|お問い合わせ|問合せ|ติดต่อ|พันธมิตร|제휴|문의/iu.test(decoded);
+  return /contact|kontakt|partner|business|collab|inquir|enquir|cooperat|get[- ]in[- ]touch|let.s[- ]talk|work[- ]with[- ]us|lien-he|liên hệ|hubungi|kerja.sama|contato|parceri|fale.conosco|alianzas|聯絡|洽談|連携|相談|聯繫|合作|联系|商务|協業|提案|お問い合わせ|問合せ|ติดต่อ|พันธมิตร|제휴|문의/iu.test(decoded);
 }
 
 /** 从企业官网 HTML 里抽取页面标题、摘要片段、公开商务邮箱、合作页面链接与官网附带的 LinkedIn 公司链接。 */

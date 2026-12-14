@@ -106,10 +106,15 @@ export class PipelineService {
   async discover(trigger: string, cutoff = new Date(), resume = false): Promise<StepOut> {
     const day = bjDate(cutoff);
     const out: StepOut = {};
-    const pending = !await this.store.getState('discovery_complete', day, false) &&
+    const complete = await this.store.getState<{ trialAt?: string } | null>('discovery_complete',day,null);
+    const pending = !complete &&
       (!resume || (!this.tasks.isRunning('pipe_daily') && await this.store.getState('discovery_started', day, false)));
     if (pending && !await this.store.getState('discovery_searched', day, false)) {
       out.search = await this.step('discovery_search', trigger, { day }, (id) => this.discovery.search(id, cutoff));
+    } else if (resume && complete?.trialAt && Date.parse(complete.trialAt) <= cutoff.getTime() &&
+      !await this.store.getState('discovery_tested', day, false)) {
+      out.search = await this.step('discovery_search', trigger, { day, followup: true },
+        (id) => this.discovery.followup(id, cutoff));
     }
     const judged = await this.step('outreach', trigger, { day }, (runId) => this.outreach.run(runId, {}, day));
     out.outreach = judged;

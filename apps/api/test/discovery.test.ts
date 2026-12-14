@@ -585,3 +585,75 @@ test('跨日的单条调用失败只补该项，已完成决定按原业务日�
     await mod.close();
   }
 });
+
+test('官网长导航之后的合作链接仍进入动作候选，不能仅凭锚点判定可联系', async () => {
+  const { BuyerResearch } = await import('../src/leads/outreach.research');
+  const research = new BuyerResearch(...[{}, {}, {}] as ConstructorParameters<typeof BuyerResearch>);
+  const entries = Array.from({length:42},(_,i) => '<a href="/services/' + i + '">Our portfolio</a>');
+  research.fetchPage = async (url) => ({ url, html: '<title>Studio</title><body><main>Studio produces commercial videos</main>' +
+    entries.join('') + '<footer><a href="/get-in-touch">Get in touch</a></footer></body>' });
+  const page = await research.inspect('https://studio.example.org','Studio','studio.example.org',now);
+  expect(page.links).toContainEqual(['https://studio.example.org/get-in-touch','Get in touch']);
+  expect(page.links.some(([url]) => url.includes('/services/'))).toBe(true);
+  expect(page.routes).toEqual([]);
+});
+
+test('复盘后只在下一个社区时段试抓新版本，旧路径不重扣，之后按实际业务日结算', async () => {
+  const { coreModule, FakeGlasser, FakeLlm } = await import('./helpers');
+  const { DiscoveryService, nextTrialSlot } = await import('../src/discovery/discovery.service');
+  const { GlasserService } = await import('../src/collectors/glasser');
+  const { StoreService } = await import('../src/mentions/store.service');
+  const { StrategyService } = await import('../src/strategy/strategy.service');
+  const { PipelineService } = await import('../src/tasks/pipeline.service');
+  const { IntelJobsService } = await import('../src/intel/intel-jobs.service');
+  const { ClickHouseService } = await import('../src/clickhouse/clickhouse.service');
+  const { pathProof } = await import('../src/discovery/evaluation');
+  const model = new FakeLlm(() => ({ paths: [] }));
+  const mod = await coreModule('radar_test_discovery_community',model);
+  const db = mod.get(ClickHouseService);
+  try {
+    const cfg = mod.get(StrategyService), journal = mod.get(StoreService), service = mod.get(DiscoveryService);
+    await mod.get(IntelJobsService).seedBaseline();
+    const pipe = mod.get(PipelineService);
+    const mock = new FakeGlasser(() => ({ data: { posts: [] } }),0.0003);
+    mod.get(GlasserService).override = Object.assign(mock, {
+      inspect: async (provider: string, endpoint: string) => ({ provider, endpoint,
+        price: {type:'PER_UNIT_MATRIX',amount:{value:0.0003,currency:'USD'}},
+        input:{ body:{ properties:{ subreddit:{}, query:{}, timeframe:{}, sort:{},max_cost_usd:{} } } } }),
+    });
+    const pinned = await cfg.set('discovery',{ channels:['reddit','subreddit'], dailyCalls:4, dailyUsd:0.02, exploratoryCalls:4 },'admin');
+    const original = { ...spec, id:pathKey(spec), last:'2026-12-14',status:'active' as const, successes:2,misses:0,
+      next:'2026-12-15',reason:'previous' };
+    const proposal = { ...spec, channel:'subreddit' as const, target:'ForumExamples',parent:original.id };
+    const child: SearchPath = { ...proposal,id:pathKey(proposal),status:'candidate',next:'2026-12-14',successes:0,misses:0,reason:'proposal' };
+    const version = await cfg.publishPaths(pinned,[original,child],'2026-12-14');
+    const trialAt = nextTrialSlot('2026-12-14',new Date('2026-12-14T04:30:00.000Z'));
+    expect(trialAt).toBe('2026-12-14T05:00:00.000Z');
+    expect(nextTrialSlot('2026-12-14',new Date('2026-12-14T12:25:00.000Z'))).toBe('');
+    await journal.setState('discovery_complete','2026-12-14',{version,ready:[child.id],trialAt});
+    await pipe.discover('schedule',new Date('2026-12-14T04:59:00Z'),true);
+    expect(mock.calls).toHaveLength(0);
+    await pipe.discover('schedule',new Date(trialAt),true);
+    await pipe.discover('schedule',new Date('2026-12-14T11:00:00Z'),true);
+    expect(mock.calls).toHaveLength(1);
+    expect(mock.calls[0].endpoint).toBe('/reddit.subreddit_search');
+    expect(model.calls).toHaveLength(0);
+    const audit = await service.audit('2026-12-14');
+    expect(audit.followup).toMatchObject({attempted:1,version});
+    const at = new Date('2026-12-15T04:30:00Z');
+    await service.search('second',at);
+    const review = await service.review('review',at);
+    expect(review).toMatchObject({carried:1});
+    expect((await cfg.pinned()).strategy.paths?.find((r) => r.id===child.id)?.status).toBe('cooldown');
+    const page = audit.requests[0] as Parameters<typeof pathProof>[2][number];
+    const origin = { ...page,id:'first-request',run:'first-receipt',path:original.id,version:pinned,
+      receivedAt:'2026-12-14T03:30:00Z',origins:['reddit:t3_abc'] };
+    const facts = new Map([['reddit:t3_abc',{source:original.id,venue:child.target,anchor:'evidence'}]]);
+    const trials = audit.attempts as Parameters<typeof pathProof>[1];
+    expect(pathProof([child],trials,[origin,page],facts)).toHaveLength(1);
+    expect(pathProof([child],trials,[{...origin,version:page.version},page],facts)).toEqual([]);
+  } finally {
+    await db.command('DROP DATABASE IF EXISTS radar_test_discovery_community');
+    await mod.close();
+  }
+});
