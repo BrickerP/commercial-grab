@@ -51,13 +51,14 @@ export function pathProof(paths: SearchPath[], trials: Trial[], pages: PageRecei
   for (const t of trials) {
     const p = byPath.get(t.path);
     if (!p?.parent) continue;
-    const parent = facts.get(p.parent)?.source ?? p.parent;
+    const priorHint = pages.find((r) => r.hints.some((h) => h.channel + ':' + h.id === p.parent));
+    const parent = facts.get(p.parent)?.source ?? priorHint?.path ?? p.parent;
     const origin = facts.has(p.parent) ? p.parent : evidence.get(parent + '|' + p.target.toLowerCase());
     for (const k of t.pages) {
       const request = byId.get(k);
       if (!request?.run || request.path !== p.id || !['ok','empty','undated'].includes(request.outcome)) continue;
       const cause = pages.find((r) => r.path === parent && r.day < request.day && r.run &&
-        (origin && r.origins.includes(origin) || p.target && r.hints.some((h) => h.id.toLowerCase() === p.target.toLowerCase())));
+        (origin && r.origins.includes(origin) || r.id === priorHint?.id || p.target && r.hints.some((h) => h.id.toLowerCase() === p.target.toLowerCase())));
       if (!cause) continue;
       proof.push({ day: request.day, path: p.id, parent, trigger: cause.id, request: k, run: request.run,
         channel: p.channel, received: request.received, fresh: request.added, status: request.outcome });
@@ -80,7 +81,9 @@ export function evaluate(
     rows.push(row);
     subjects.set(row.subject, rows);
   }
-  const fresh = [...subjects.entries()].filter(([who]) => !prior.has(who));
+  // 只有帖子键时仍保留可回复项目，但无法据此证明两个不同的独立主体。
+  const unidentified = [...subjects.entries()].filter(([who]) => who.startsWith('post:'));
+  const fresh = [...subjects.entries()].filter(([who]) => !who.startsWith('post:') && !prior.has(who));
   const via = new Set(proof.map((p) => p.path));
   const all = new Map<string, Set<string>>();
   for (const hit of hits) {
@@ -96,7 +99,8 @@ export function evaluate(
     key: order(key), row: [...rows].sort((a,b) => order(a.id).localeCompare(order(b.id)))[0],
   })).sort((a,b) => a.key.localeCompare(b.key)).slice(0,20);
   return {
-    eligible: cohort.length, uniqueSubjects: subjects.size, priorSubjects: prior.size,
+    eligible: cohort.length, uniqueSubjects: subjects.size - unidentified.length, unidentifiedProjects: unidentified.flatMap(([,r]) => r).length,
+    priorSubjects: [...prior].filter((k) => !k.startsWith('post:')).length,
     freshSubjects: fresh.length, freshCompanies: fresh.filter(([id]) => id.startsWith('web:')).length,
     indirect: fresh.flatMap(([,rows]) => rows).filter((r) => !r.data.proposal.direct).length,
     indirectSubjects: fresh.filter(([,rows]) => rows.some((r) => !r.data.proposal.direct)).length,

@@ -13,6 +13,7 @@ export type PageReceipt = {
   id: string; path: string; run: string; rank: number; issued: boolean; version: number; day: string;
   amount: number; status: 'zero' | 'charged'; outcome: 'ok' | 'empty' | 'unavailable' | 'undated' | 'unparsed';
   received: number; admitted: number; added: number; missingDate: number; oldest: string; lower: string; upper: string;
+  comments?: Record<string, { hash: string; published: string | null }>;
   origins: string[]; freshOrigins: string[]; hints: SourceHint[]; cursor: string; truncated: boolean;
 };
 export class SearchBlocked extends Error {}
@@ -181,6 +182,9 @@ export class DiscoveryRequests {
       const out: PageReceipt = {
         id, path, run: run.id, rank: page, issued: true, version, day, amount: run.charge,
         status: run.charge === 0 ? 'zero' : 'charged', outcome, received: parsed.raw, admitted: items.length, added,
+        ...(spec.channel === 'thread' ? { comments: Object.fromEntries(items.map(({ post }) => [mentionKey(post), {
+          hash: sha1(post.text.normalize('NFKC').replace(/\s+/gu,' ').trim()), published: post.published_at.getTime() ? post.published_at.toISOString() : null,
+        }])) } : {}),
         missingDate, oldest, lower: new Date(since).toISOString(), upper: end.toISOString(), origins, freshOrigins,
         hints: parsed.hints.slice(0, 30), cursor: parsed.cursor, truncated: items.length < accepted.length || !!parsed.cursor,
       };

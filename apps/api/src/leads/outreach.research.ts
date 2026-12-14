@@ -27,10 +27,10 @@ async function readPage(url: string) {
   return { html: await readCapped(response, 1_500_000), url: response.url || url };
 }
 
-export type PostCheck = { at: string; run: string; endpoint: string; bodyHash: string; post: Material | null };
+export type PostCheck = { parentRun?: string; at: string; run: string; endpoint: string; bodyHash: string; post: Material | null };
 export type PostReceipt = Omit<PostCheck, 'post'>;
-export const postReceipt = ({ at, run, endpoint, bodyHash }: PostCheck): PostReceipt => ({ at, run, endpoint, bodyHash });
-export const needsPostCheck = (m: Material) => m.platform === 'reddit' || m.platform === 'x';
+export const postReceipt = ({ at, run, endpoint, bodyHash, parentRun }: PostCheck): PostReceipt => ({ at, run, endpoint, bodyHash, parentRun });
+export const needsPostCheck = (m: Material) => m.platform === 'reddit' || m.platform === 'reddit_comment' || m.platform === 'x';
 
 export function postMatches(approved: Approved, check: PostCheck) {
   const current = check.post;
@@ -47,7 +47,7 @@ export class BuyerResearch {
 
   /** 详情用于查证缺失日期和核对待交付原帖。恢复时只读同一回执。 */
   async checkPost(m: Material, window?: string): Promise<PostCheck> {
-    if (!needsPostCheck(m) || directLink(m) !== 'reply') throw new Error('不能核验这个渠道');
+    if (m.platform === 'reddit_comment' || !needsPostCheck(m) || directLink(m) !== 'reply') throw new Error('不能核验这个渠道');
     const reddit = m.platform === 'reddit';
     const endpoint = reddit ? '/reddit.post' : '/twitter.tweet';
     const ceiling = reddit ? 0.0012 : 0.00049;
@@ -128,9 +128,26 @@ export class BuyerResearch {
           }
           if (link === 'project' && !/(?:submit a proposal|apply now|send proposal|bid on|enviar proposta|enviar propuesta|応募する|応募画面|提案する)/i.test(text)) throw new Error('无法确认仍可提案');
           if (link === 'reply' && !/(?:comments?|repl(?:y|ies)|评论|留言|bình luận|komentar|responder|返信)/iu.test(text)) throw new Error('未核实回复入口');
-          const date = parseWhen($('article time[datetime]').first().attr('datetime'), now);
+          const first = $('article,.topic-post,.message--post,[itemprop="articleBody"]').first();
+          const date = parseWhen($('meta[property="article:published_time"]').attr('content')
+            || first.find('time[datetime]').first().attr('datetime'), now);
+          let body = text;
+          if (link === 'reply' && primary.kind === '搜索摘要') {
+            const reply = $('button:not([disabled]),a[href],form').toArray().some((node) => {
+              const el = $(node);
+              const label = compactText(el.text() + ' ' + (el.attr('aria-label') ?? '') + ' ' + (el.attr('href') ?? ''));
+              if (/login|sign.in|register|subscribe/i.test(label)) return false;
+              return el.is('form') ? el.find('textarea:not([disabled])').length > 0 : /(?:reply|respond|回复|回覆|返信|responder|répondre)/iu.test(label);
+            });
+            if (!reply || !date || !first.length || /(?:thread|topic|discussion).{0,40}(?:closed|locked)|replies disabled|禁止回复/i.test(text)) {
+              throw new Error('尚未核实主题、日期或可回复状态');
+            }
+            first.find('form,blockquote,aside,.replies,.comments,[itemprop="comment"]').remove();
+            body = compactText(first.text());
+            if (body.length < 30) throw new Error('原帖正文不足');
+          }
           result.materials[0] = { ...primary, kind: link === 'project' ? '采购' : '原帖',
-            title: compactText($('title').text()).slice(0, 350), text: text.slice(0, 3600), fetchedAt: verifiedAt,
+            title: redactText(compactText($('title').text())).slice(0, 350), text: redactText(body).slice(0, 3600), fetchedAt: verifiedAt,
             publishedAt: date?.toISOString() ?? primary.publishedAt };
           addRoute(link, page.url, primary.url);
           result.checks.push('已核实原始需求页');

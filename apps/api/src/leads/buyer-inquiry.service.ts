@@ -12,7 +12,7 @@ import { extractDiscoveredCompanyLinks } from './lead-enrich.service';
 import { blankLead } from './lead-judge.service';
 import { isSuppressed, normDomain, normName, normalizeUrl, suppressSetOf, urlHash } from './lead-rules';
 import { LeadStore } from './lead.store';
-import { BuyerResearch, type InvestigationSources } from './outreach.research';
+import { BuyerResearch, type InvestigationSources, type PostCheck } from './outreach.research';
 import { articleText, includesQuote, jobOnly, sameOrigin, publicUrl, subjectKey, type ContactCandidate, type Material, type Scan } from './outreach.rules';
 import type { ActionStep } from './outreach.store';
 
@@ -223,6 +223,25 @@ export class BuyerInquiry {
       if (d.reason) break;
     }
     return d;
+  }
+
+  /** 评论只在本人原话仍存在且父帖允许回复时交付。找不到目标楼层先保留待核，不能推断已撤文。 */
+  async verifyPost(m: Material, ctx: CaseContext & { day: string }): Promise<PostCheck> {
+    if (m.platform !== 'reddit_comment') return this.research.checkPost(m, ctx.day);
+    const u = publicUrl(m.url);
+    const parent = u?.pathname.match(/^\/r\/[a-z0-9_]+\/comments\/([a-z0-9]+)\//i);
+    if (!u || !parent || !ctx.policy.channels.includes('thread')) throw new Error('缺少获准的讨论核验路径');
+    const spec = parsePath({ channel: 'thread', target: parent[1], term: 'post comments', language: 'en',
+      market: 'US', sort: 'relevance', days: 30, pages: 1, question: '原始评论是否仍允许回复', stop: '找不到本人原话' });
+    if (!spec) throw new Error('讨论编号无效');
+    const page = await this.search.page({ spec, version: ctx.version, end: new Date(), day: ctx.day,
+      page: 1, cursor: '', type: 'inquiry', task: ctx.runId, subject: subjectKey(m) });
+    const item = page.comments?.[m.origin];
+    if (!item || item.hash !== sha1(m.text.normalize('NFKC').replace(/\s+/gu,' ').trim())) throw new Error('目标评论暂无法核实');
+    const root = await this.research.checkPost({ ...m, platform: 'reddit', origin: 'reddit:t3_' + parent[1],
+      title: '', text: '', url: u.origin + parent[0], publishedAt: null }, ctx.day);
+    return { run: page.run, parentRun: root.run, endpoint: '/reddit.post_comments', at: root.at, bodyHash: item.hash,
+      post: root.post && { ...m, publishedAt: item.published ?? m.publishedAt, fetchedAt: root.at } };
   }
 
   /** 已有档案仅追加从未见过的证据，不把自动推断写入人工字段。 */

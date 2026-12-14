@@ -11,7 +11,7 @@ import { StoreService } from '../mentions/store.service';
 import { publicSnippet } from '../discovery/paths';
 import { bjDate } from '../tasks/schedule';
 import { BuyerInquiry, businessName, type CaseContext } from './buyer-inquiry.service';
-import { BuyerResearch, needsPostCheck, postMatches, postReceipt } from './outreach.research';
+import { needsPostCheck, postMatches, postReceipt } from './outreach.research';
 import {
   ACTIVE_DAYS, unavailableSql, ReviewBatch, ScanBatch, compactText, discoveryPriority, includesQuote, jobOnly,
   normalProof, publicUrl, subjectKey, validateOpportunity,
@@ -21,7 +21,7 @@ import { OutreachStore, opportunityId, type StoredOpportunity } from './outreach
 
 const SCOPE = 'buyer_decision_v2';
 const BATCH = 10;
-type Candidate = ContactCandidate & { fingerprint: string; fact: string; attempt: string; venue: string };
+type Candidate = ContactCandidate & { followup: boolean; fingerprint: string; fact: string; attempt: string; venue: string };
 type Extracted = { scan: Scan; model: string; seq?: number; task: string };
 type AdRow = Row & {
   network: string; ad_id: string; title: string; text: string; landing_url: string;
@@ -60,6 +60,19 @@ function sourceMaterial(m: SourceRow): Material {
   };
 }
 
+/** 补证发现的新内容仍可独立调查。两类队列互相让出空位，连续派生页面不能占满整个批次。 */
+export function interleaveOrigins<T extends { followup: boolean }>(ordered: readonly T[]): T[] {
+  const first = ordered.filter((r) => !r.followup);
+  const extra = ordered.filter((r) => r.followup);
+  const result: T[] = [];
+  let i = 0, j = 0;
+  while (i < first.length || j < extra.length) {
+    for (let n = 0; n < 4 && i < first.length; n++) result.push(first[i++]);
+    if (j < extra.length) result.push(extra[j++]);
+  }
+  return result;
+}
+
 @Injectable()
 export class OutreachService {
   private readonly log = new Logger('outreach');
@@ -69,7 +82,6 @@ export class OutreachService {
     private readonly store: OutreachStore,
     private readonly strategy: StrategyService,
     private readonly llm: LlmService,
-    private readonly research: BuyerResearch,
     private readonly inquiry: BuyerInquiry,
     private readonly journal: StoreService,
   ) {}
@@ -77,7 +89,7 @@ export class OutreachService {
   /** 原文和经营事件进入统一调查，是否值得交付由核实结果决定。 */
   private async candidates(days: number, ctx: Context, origin = '') {
     const d = this.db.database;
-    const [rows, evidence, prior, accounts, ads] = await Promise.all([
+    const [rows, evidence, prior, accounts, ads, supplemental] = await Promise.all([
       this.db.query<SourceRow>(`SELECT platform,external_id,source_id,source_run,keyword,community,kind,title,
         substringUTF8(text,1,3000) AS text,url,author,lang,published_at,fetched_at,
         if(kind='广告',JSONExtractString(raw,'link_url'),'') AS company_domain
@@ -91,7 +103,12 @@ export class OutreachService {
       this.db.query<AdRow>(`SELECT network,ad_id,title,substringUTF8(text,1,1200) AS text,landing_url,advertiser,domain,
         source_id,started_at,fetched_at FROM ${d}.ads FINAL WHERE active=1 AND landing_url!=''
         AND fetched_at>=now()-INTERVAL ${ACTIVE_DAYS} DAY ORDER BY fetched_at DESC LIMIT 5000`),
+      this.db.query<{ run: string }>(`SELECT JSONExtractString(value,'run') AS run FROM ${d}.state FINAL
+        WHERE scope='discovery_page' AND updated_at>=now()-INTERVAL ${days + 1} DAY
+          AND key IN (SELECT key FROM ${d}.state FINAL WHERE scope='discovery_intent'
+            AND JSONExtractString(value,'type')='inquiry')`),
     ]);
+    const followups = new Set(supplemental.map((r) => r.run));
     const bySource = new Map<string, Lead>();
     const byHash = new Map<string, Lead>();
     const ignored = new Set<string>();
@@ -149,7 +166,7 @@ export class OutreachService {
         lead?.locked_fields.map((k) => [k, lead[k as keyof Lead]]).sort() ?? [],
         related.filter((e) => e.mention_id !== m.origin && (e.added_by || e.mention_id)).map((e) => [e.url_hash, e.excerpt]).sort()]));
       const fact = sha1(JSON.stringify([ctx.scan,m.origin,m.title,m.text,m.publishedAt,hash]));
-      pending.push({ primary: m, score, lead, subject, fingerprint, fact, attempt: '', venue: ['reddit','reddit_comment','web'].includes(m.platform) && /^[a-zA-Z0-9_]{2,24}$/.test(row.community) ? row.community : '' });
+      pending.push({ primary: m, followup: followups.has(m.run), score, lead, subject, fingerprint, fact, attempt: '', venue: ['reddit','reddit_comment','web'].includes(m.platform) && /^[a-zA-Z0-9_]{2,24}$/.test(row.community) ? row.community : '' });
     }
     // 新佐证会触发重新调查，只有查询词和抓取时间变化则不重复计费。
     const todo = pending.filter((c) => {
@@ -168,7 +185,7 @@ export class OutreachService {
     const positions = new Map(randomRows.map((v,i) => [v, i]));
     const order = new Map(todo.map((v,i) => [v, Math.min(i + Math.floor(i / 4), positions.get(v)! * 5 + 4)]));
     todo.sort((a,b) => order.get(a)! - order.get(b)!);
-    return { pending: todo, inspected: rows.length };
+    return { pending: interleaveOrigins(todo), inspected: rows.length };
   }
 
   private async review(c: Candidate, scan: Scan, scanModel: string, scanSeq: number | undefined, ctx: Context, scanRunId: string): Promise<ScanResult> {
@@ -205,7 +222,7 @@ export class OutreachService {
     const { materials, routes, checks, actions } = investigated;
     // 免费索引常常不带时间。只对仍有核实价值的原帖回读详情，日期不从抓取时间猜。
     const detail = !m.publishedAt && needsPostCheck(m) && investigated.outcome !== 'stop' &&
-      routes.some((r) => r.kind === 'reply') ? await this.research.checkPost(m, ctx.day) : undefined;
+      routes.some((r) => r.kind === 'reply') ? await this.inquiry.verifyPost(m, ctx) : undefined;
     if (detail?.post) {
       materials[0] = detail.post;
       checks.push('原始平台已核对发布时间与正文');
@@ -269,7 +286,7 @@ export class OutreachService {
     }
     const reasons = new Set<string>();
     const check = needsPostCheck(m) && verdicts.some((v) => typeof v !== 'string' && v.route.kind === 'reply')
-      ? detail ?? await this.research.checkPost(m, ctx.day) : undefined;
+      ? detail ?? await this.inquiry.verifyPost(m, ctx) : undefined;
     for (const accepted of verdicts) {
       if (typeof accepted === 'string') { reasons.add(accepted); continue; }
       if (check && accepted.route.kind === 'reply') {
@@ -309,7 +326,7 @@ export class OutreachService {
         || !needsPostCheck(m) || Date.parse(item.data.expiresAt) <= Date.now()
         || Date.parse(item.data.trace.postCheck?.at ?? '') > Date.now() - 86400_000) continue;
       try {
-        const check = await this.research.checkPost(m, ctx.day);
+        const check = await this.inquiry.verifyPost(m, ctx);
         const reason = postMatches(item.data, check) ? '' : '原帖已失效或引文已变更';
         await this.store.recordCheck(item.id, item.origin, ctx.runId, reason, postReceipt(check));
         stats.checked++;
@@ -401,7 +418,7 @@ export class OutreachService {
           const reviewed = await decision;
           if ('replayed' in reviewed || reviewed.outcome === '留待本轮后续调查') return reviewed;
           // 迟到材料、网络中断或暂缓不能充当销售撤回操作。原文失效由独立的原帖核对处理。
-          const record = { day: ctx.day, checked: reviewed.checked, cross: reviewed.cross, corroborated: reviewed.corroborated,
+          const record = { day: ctx.day, followup: candidate.followup, checked: reviewed.checked, cross: reviewed.cross, corroborated: reviewed.corroborated,
             entity: reviewed.entity, fingerprint: candidate.fingerprint, runId, sourceId: candidate.primary.sourceId, attempt: candidate.attempt,
             kind: item.kind, reason: item.reason, result: reviewed.outcome, model: extracted.model, seq: extracted.seq,
             fact: candidate.fact, scanRunId: extracted.task, origin: reviewed.id, subject: reviewed.subject,

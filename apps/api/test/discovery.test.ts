@@ -367,3 +367,71 @@ test('招聘精确匹配真的改变请求，未知响应不能算零结果', ()
   expect(parsePage(job,{ rows: [] },'r','s','',now).recognized).toBe(true);
   expect(parsePage(job,{ message: 'temporary issue' },'r','s','',now).recognized).toBe(false);
 });
+
+test('访问补证页不会淹没新的独立信号，第二组仍有探测位置且没有丢项', async () => {
+  const { interleaveOrigins } = await import('../src/leads/outreach.service');
+  const rows = Array.from({ length: 30 },(_,id) => ({ id, followup: id < 20 }));
+  const result = interleaveOrigins(rows);
+  expect(result.slice(0,5).map((r) => r.id)).toEqual([20,21,22,23,0]);
+  expect(result.map((v) => v.id).sort((a,b) => a-b)).toEqual(rows.map((v) => v.id));
+  expect(interleaveOrigins(rows.slice(0,10))).toEqual(rows.slice(0,10));
+});
+
+test('周治理模型也不接收商机展示、跳过与销售转化', async () => {
+  const { coreModule, FakeLlm } = await import('./helpers');
+  const { ReviewService } = await import('../src/review/review.service');
+  const { OutreachStore } = await import('../src/leads/outreach.store');
+  const { ClickHouseService } = await import('../src/clickhouse/clickhouse.service');
+  const mod = await coreModule('radar_test_discovery_separation', new FakeLlm(() => ({})));
+  const db = mod.get(ClickHouseService);
+  try {
+    const calls = jest.spyOn(mod.get(OutreachStore),'performance');
+    const data = await mod.get(ReviewService).input();
+    expect(data).not.toHaveProperty('outreach');
+    expect(calls).not.toHaveBeenCalled();
+    calls.mockRestore();
+  } finally {
+    await db.command('DROP DATABASE IF EXISTS radar_test_discovery_separation');
+    await mod.close();
+  }
+});
+
+test('开放论坛只接受原作者的正文、真实发布时间和仍允许回复的入口', async () => {
+  const { BuyerResearch } = await import('../src/leads/outreach.research');
+  const research = new BuyerResearch(...[{}, {}, {}] as ConstructorParameters<typeof BuyerResearch>);
+  const source = { platform: 'web', kind: '搜索摘要', url: 'https://community.example.org/t/training/391',
+    text: 'An index summary', title: 'Index', ref: 'm1', publishedAt: null, fetchedAt: now.toISOString() } as Material;
+  const purpose = 'We repeatedly record a new set of lessons for each market as our printed instructions change.';
+  const check = (extra: string) => {
+    research.fetchPage = async (url) => ({ url, html: '<title>Our process</title><main><article><time datetime="2026-12-13"></time>'
+      + purpose + '</article><article>Another author offering services</article>' + extra + '</main>' });
+    return research.investigate({ primary: source, score: 1, subject: 'post:fixture' },[],[],now);
+  };
+  expect((await check('<span>Comments 41</span>')).routes).toEqual([]);
+  expect((await check('<button>Reply</button><span>Thread closed</span>')).routes).toEqual([]);
+  const open = await check('<button>Reply</button>');
+  expect(open.routes).toMatchObject([{ kind: 'reply', url: source.url }]);
+  expect(open.materials[0]).toMatchObject({ text: purpose, publishedAt: '2026-12-13T00:00:00.000Z', kind: '原帖' });
+});
+
+test('对已知评论核对正文摘要和父帖状态，撤下锁帖，缺楼层不伪造删除', async () => {
+  const { BuyerInquiry } = await import('../src/leads/buyer-inquiry.service');
+  const { sha1 } = await import('../src/common/util');
+  const primary = { origin: 'reddit_comment:abcd', url: 'https://www.reddit.com/r/work/comments/abc0/brief/abcd/',
+    platform: 'reddit_comment', author: 'fixture', title: '', text: 'Our versions' } as Material;
+  const ctx = { version: 1, action: '', runId: 'task', capabilities: [], day: '2026-12-14',
+    policy: DiscoveryPolicy.parse({ channels: ['thread'] }) };
+  let locked = false;
+  const threads = { page: async () => ({ run: 'comments-receipt', comments: {
+    [primary.origin]: { hash: sha1('Our versions'), published: '2026-12-13T00:00:00.000Z' },
+  } }) };
+  const post = { checkPost: async (root: Material) => {
+    expect(root.origin).toBe('reddit:t3_abc0');
+    return { run:'root-receipt', post:locked ? null : root, at: now.toISOString() };
+  } };
+  const inquiry = new BuyerInquiry(...[post,threads,{},{},{},{}] as unknown as ConstructorParameters<typeof BuyerInquiry>);
+  expect(await inquiry.verifyPost(primary,ctx)).toMatchObject({ run:'comments-receipt', parentRun:'root-receipt', post: { text:'Our versions' } });
+  locked = true;
+  expect((await inquiry.verifyPost(primary,ctx)).post).toBeNull();
+  await expect(inquiry.verifyPost({ ...primary, origin: 'reddit_comment:missing' },ctx)).rejects.toThrow('暂无法核实');
+});
