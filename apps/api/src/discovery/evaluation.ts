@@ -6,7 +6,7 @@ import type { SearchPath } from '@medo-radar/shared';
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 export type Baseline = Record<'keys' | 'actors' | 'hosts' | 'texts' | 'names' | 'subjects' | 'communities', string[]>;
-export type Decision = { subject: string; entity: string; origin: string; sourceId: string; checked: boolean; cross: boolean;
+export type Decision = { followup?: boolean; subject: string; entity: string; origin: string; sourceId: string; checked: boolean; cross: boolean;
   corroborated: boolean; status: string; opportunities: string[] };
 export type Trial = { day?: string; version?: number; followup?: boolean; path: string; pages: string[]; hits: number; fresh: number; stage: string; error: string; cutoff: string };
 
@@ -73,6 +73,7 @@ export function pathProof(paths: SearchPath[], trials: Trial[], pages: PageRecei
 export function evaluate(
   cohort: StoredOpportunity[], historical: Baseline, seed: string, proof: RouteProof[], decisions: Decision[],
   hits: { origin: string; source: string }[], complete: boolean,
+  published: { origin: string; platform: string; author: string; kind: string }[] = [],
 ) {
   const known = knownBefore(historical);
   const subjects = new Map<string, StoredOpportunity[]>();
@@ -92,7 +93,29 @@ export function evaluate(
     const set = all.get(hit.origin) ?? new Set<string>();
     set.add(hit.source); all.set(hit.origin,set);
   }
-  const independent = fresh.filter(([,rows]) => rows.every((r) => {
+  // 同一主体的其他原文即使尚未通过交付，也能推翻“只有新路径找到”的归因。
+  const overlap = new Set<string>();
+  for (const d of decisions) {
+    if (d.followup) continue;
+    const sources = all.get(d.origin);
+    if (!via.has(d.sourceId) || !sources?.size || [...sources].some((source) => !via.has(source))) {
+      overlap.add(d.subject); overlap.add(d.entity);
+    }
+  }
+  // 覆盖已入库但未排到调查的原文。单凭同名不能合并客户，这里仅保守拒绝独占归因。
+  const byPublisher = new Set<string>();
+  const publisher = (r: { platform: string; author: string; kind: string }) => {
+    if (!r.author?.trim()) return '';
+    const platform = r.platform === 'reddit_comment' ? 'reddit' : r.platform;
+    return r.platform === 'jobs' || r.kind === '广告' ? 'org:' + normName(r.author) :
+      platform + ':' + r.author.trim().toLowerCase();
+  };
+  for (const doc of published) {
+    const key = publisher(doc);
+    if (key && [...(all.get(doc.origin) ?? [])].some((id) => !via.has(id))) byPublisher.add(key);
+  }
+  const independent = fresh.filter(([subject,rows]) => !overlap.has(subject) && rows.every((r) => {
+    if (byPublisher.has(publisher(r.data.trace.original))) return false;
     const sources = all.get(r.origin);
     return sources?.size && via.has(r.sourceId) && [...sources].every((k) => via.has(k));
   }));

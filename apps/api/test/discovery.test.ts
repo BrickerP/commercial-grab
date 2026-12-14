@@ -339,6 +339,14 @@ test('核对独立主体和新路径贡献，历史命中和多来源重复不�
   const result = evaluate(rows, base, 'fixed', proof, [], hits, true);
   expect(result).toMatchObject({ eligible: 4, uniqueSubjects: 3, priorSubjects: 1, freshSubjects: 2, indirect: 3, uniqueToLearnedScope: 1, willingness: null });
   expect(result.sample).toHaveLength(2);
+  const earlier = { subject:'web:one.org',entity:'web:one.org',origin:'jobs:other',sourceId:'other',
+    checked:true,cross:true,corroborated:false,status:'wait',opportunities:[] };
+  expect(evaluate(rows,base,'fixed',proof,[earlier],hits,true).uniqueToLearnedScope).toBe(0);
+  expect(evaluate(rows,base,'fixed',proof,[{...earlier,followup:true}],hits,true).uniqueToLearnedScope).toBe(1);
+  const knownPublisher = { platform:'jobs', author:'Publisher Example', kind:'招聘', origin:'jobs:other' };
+  const samePublisher = structuredClone(rows);
+  Object.assign(samePublisher[0].data.trace.original,knownPublisher);
+  expect(evaluate(samePublisher,base,'fixed',proof,[],[...hits,{origin:'jobs:other',source:'older'}],true,[knownPublisher]).uniqueToLearnedScope).toBe(0);
   expect(evaluate([...rows].reverse(),base,'fixed',proof,[],hits,true).sample).toEqual(result.sample);
   expect(evaluate(rows,base,'fixed',proof,[],hits,false).sample).toEqual([]);
 });

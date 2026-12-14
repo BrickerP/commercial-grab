@@ -117,7 +117,10 @@ export class ObserveCommand extends CommandRunner {
     const trials = await this.api.read<Trial>('discovery_trial','');
     const pages = await this.api.read<PageReceipt>('discovery_page','');
     const decisions = await this.api.read<Decision>('discovery_decision','');
-    const hits = await this.api.read<{ origin: string; source: string }>('source_hit','');
+    const intents = await this.api.read<{ id: string; type: string }>('discovery_intent','');
+    const supporting = new Set(intents.filter((r) => r.type === 'inquiry').map((r) => r.id));
+    const hits = (await this.api.read<{ origin: string; source: string; request: string }>('source_hit',''))
+      .filter((r) => !supporting.has(r.request));
     const facts = await this.store.db.query<{ key: string; value: string }>(`SELECT key,value FROM ${this.store.d}.state FINAL WHERE scope='discovery_fact'`);
     const proof = pathProof(paths,trials,pages,new Map(facts.map((r) => [r.key,JSON.parse(r.value)])));
     const cohort = await this.outreach.eligible();
@@ -130,7 +133,9 @@ export class ObserveCommand extends CommandRunner {
     const probes = (await this.api.read<{ probe: boolean; status: string }>('discovery_result','')).filter((r) => r.probe && ['active','trial'].includes(r.status)).length;
     // 头尾日不完整，正式抽样至少包含中间七个完整自然日。结果只供用户盲评，不自判意愿。
     const complete = !partialDays && total === days && days >= 9 && boots >= 2 && probes > 0 && proof.length > 0;
-    const metrics = evaluate(cohort,baseline,seal.seed,proof,decisions,hits,complete);
+    const publishers = await this.store.db.query<{ origin: string; platform: string; author: string; kind: string }>(
+      `SELECT concat(platform,':',external_id) AS origin,platform,author,kind FROM ${this.store.d}.mentions FINAL WHERE author!=''`);
+    const metrics = evaluate(cohort,baseline,seal.seed,proof,decisions,hits,complete,publishers);
     const order = [1,0,-1].map((w) => displayOrder(cohort,{ production:w, recurring:w, pressure:w, integration:w }).map((r) => r.id));
     if (order.some((o) => [...o].sort().join() !== cohort.map((r) => r.id).sort().join()) ||
       digest(JSON.stringify({ paths, decisions, trials, hits, ids: cohort.map((r) => r.id).sort() })) !== frozen) throw new Error('偏好影响了封存结果');
