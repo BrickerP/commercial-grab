@@ -2,19 +2,19 @@ import { Injectable } from '@nestjs/common';
 import type { LeadEvidence } from '@medo-radar/shared';
 import { load } from 'cheerio';
 import { GlasserService, runOk, unwrap } from '../collectors/glasser';
-import { monidEndpoint, monidInput } from '../collectors/monid';
+import { parseWhen, redactText } from '../collectors/monid';
 import { StoreService } from '../mentions/store.service';
 import { PurseService } from '../sources/purse.service';
 import { readCapped, safeFetch } from '../common/safe-fetch';
 import { parseDate, sha1 } from '../common/util';
-import { extractDiscoveredCompanyLinks, parseCompanyWebsiteHtml } from './lead-enrich.service';
+import { parseCompanyWebsiteHtml } from './lead-enrich.service';
 import { normDomain, normName, normalizeUrl, urlHash } from './lead-rules';
 import {
   ACTIVE_DAYS, compactText, directLink, includesQuote, jobOnly, publicUrl, type Approved, type ContactCandidate, type Material, type RouteOption,
 } from './outreach.rules';
 
 const BUSINESS_INBOX = /^(?:info|contact|hello|business|biz|partnerships?|partners?|inquir(?:ies|y)|sales|marketing|media|commercial|office|team|cooperation|collab|contato|ventas|comercial|lienhe|kinhdoanh)@/i;
-const SITE_SECTION = /(?:case[-_ ]?stud|customer.stor|portfolio|careers?|our-work|partnerships?|clients?|success.stor|projects?|solutions?|casos-de|事例|導入実績|採用|顧客|案例|招聘)/iu;
+const SITE_SECTION = /(?:integration|developers?|releases?|services?|about|news|products?|case[-_ ]?stud|customer.stor|portfolio|careers?|our-work|partnerships?|clients?|success.stor|projects?|solutions?|casos-de|事例|導入実績|採用|顧客|案例|招聘)/iu;
 const contactPage = /(?:contact|inquir|partner|business|lien-he|hubungi|contato|contacto|お問い合わせ|合作|联系|聯絡)/iu;
 
 /** 受控读取公开 HTML；验证实际落地站点，限定体积和时限。 */
@@ -74,29 +74,6 @@ export class BuyerResearch {
     } finally { release(); }
   }
 
-  /** 仅补已获商务联系许可的企业，搜索摘要不能成为联系依据。 */
-  private async discover(candidate: ContactCandidate, checks: string[]) {
-    const lead = candidate.lead;
-    const spec = monidEndpoint('anyapi', '/google.search');
-    if (!spec || !lead || normName(lead.name).length < 4) return '';
-    const q = `"${lead.name.replace(/"/g, '').slice(0, 120)}" ${lead.country} official website`;
-    try {
-      const api = this.glasser.client();
-      const release = await this.purse.reserve('leads', spec.price);
-      try {
-        const hit = await api.run(spec.provider, spec.endpoint, monidInput(spec, { query: q }));
-        const found = runOk(hit) ? extractDiscoveredCompanyLinks(hit.output).domain : '';
-        await this.store.recordUsage({ provider: 'glasser', source: 'monid:anyapi/google.search', brand: '', records: Number(Boolean(found)),
-          newRecords: 0, runId: 'buyer:' + hit.id, costUsd: hit.charge, sourceId: candidate.primary.sourceId, dataset: 'leads' });
-        checks.push(`企业检索 ${q}（${hit.id}）${found || '无可核实域名'}`);
-        return found;
-      } finally { release(); }
-    } catch (e) {
-      checks.push('企业检索未完成 ' + (e as Error).name);
-      return '';
-    }
-  }
-
   async investigate(candidate: ContactCandidate, related: Material[], evidence: LeadEvidence[], now: Date): Promise<InvestigationSources> {
     const { primary, lead } = candidate;
     const result: InvestigationSources = { materials: [primary], routes: [], checks: [] };
@@ -113,7 +90,7 @@ export class BuyerResearch {
     };
 
     const link = directLink(primary);
-    if (link && !jobOnly(primary) && (!lead || lead.contact_permission !== '仅观察')) {
+    if (link && !['广告','引用','官方广告','official','ad','目录'].includes(primary.kind) && !jobOnly(primary) && (!lead || lead.contact_permission !== '仅观察')) {
       // 以原渠道近期实际返回的原帖作为可回复凭据；搜索引擎的摘要必须回到项目页核实。
       if (primary.platform !== 'web' && link === 'reply') {
         addRoute(link, primary.url, primary.url, primary.fetchedAt);
@@ -155,76 +132,73 @@ export class BuyerResearch {
       });
     }
 
-    if (!lead || lead.kind !== 'company' || lead.contact_permission !== '商务联系' || link === 'project') return result;
-    const known = normDomain(lead.domain);
-    const domain = known || await this.discover(candidate, result.checks);
-    if (!domain) return result;
-    const root = `https://${domain}/`;
-    const onSite = (value: string) => {
-      const url = publicUrl(value);
-      return url && (url.hostname === domain || url.hostname.endsWith('.' + domain)) ? url : undefined;
-    };
-    const discovered = new Set<string>();
-    const paths = new Set<string>();
-    let confirmed = Boolean(known);
-    const inspect = async (requested: string, kind: string) => {
-      if (!onSite(requested) || discovered.has(normalizeUrl(requested))) return;
-      discovered.add(normalizeUrl(requested));
-      try {
-        const { html, url } = await this.fetchPage(requested);
-        if (!onSite(url)) throw new Error('非企业域名');
-        const $ = load(html);
-        if (/^(?:access denied|just a moment|403|forbidden|request blocked)/i.test($('title').text().trim())) throw new Error('无法访问');
-        const parsed = parseCompanyWebsiteHtml(html, url);
-        $('script,style,nav,header,footer,noscript,svg').remove();
-        const text = compactText($('main').first().text() || $('body').text()).slice(0, 1800);
-        if (text.length < 25) throw new Error('空页面');
-        if (!confirmed) {
-          const name = normName(lead.name);
-          confirmed = normName(parsed.title).includes(name) && normName(text).includes(name);
-          if (!confirmed) throw new Error('站点未证实公司身份');
-        }
-        result.checks.push(`已读取 ${kind} ${url}`);
-        addMaterial({
-          ref: '', url, title: parsed.title, text, author: lead.name, language: '', publishedAt: null, fetchedAt: verifiedAt,
-          sourceId: '', run: '', platform: 'company', kind, query: requested,
-          origin: 'site:' + urlHash(url), independentKey: sha1(text.toLowerCase()),
-        });
-        for (const contact of parsed.contacts) {
-          if (contact.kind === '商务邮箱' && BUSINESS_INBOX.test(contact.value) && contact.value.toLowerCase().endsWith('@' + domain)) {
-            addRoute('email', 'mailto:' + contact.value, url);
-          }
-        }
-        if (contactPage.test(new URL(url).pathname) && $('form').filter((_, form) => {
-          const f = $(form);
-          return f.find('textarea,[name*="message"],[name*="inquiry"]').length > 0 && f.find('input,button').length > 0;
-        }).length) addRoute('form', url, url);
-        if (parsed.linkedinUrl && lead.profile_urls.some((p) => normalizeUrl(p) === normalizeUrl(parsed.linkedinUrl))) {
-          addRoute('account', parsed.linkedinUrl, url);
-        }
-        for (const u of parsed.contactPageUrls) if (onSite(u)) paths.add(u);
-        if (requested === root) {
-          // 用原始导航定位案例、招聘和产品页；同一站点的不同页也要逐条核实内容。
-          const site = load(html);
-          site('a[href]').each((_, a) => {
-            const href = site(a).attr('href');
-            if (!href || !SITE_SECTION.test(href + ' ' + site(a).text())) return;
-            try {
-              const candidate = new URL(href, url).href;
-              if (onSite(candidate)) paths.add(candidate);
-            } catch { /* 忽略损坏的导航链接 */ }
-          });
-        }
-      } catch { result.checks.push(`未核实 ${kind} ${requested}`); }
-    };
-    await inspect(root, '官网');
-    if (!confirmed) return result;
-    for (const c of lead.business_contacts) if (onSite(c.url) && contactPage.test(c.url)) paths.add(c.url);
-    const targets = [...paths].filter((u) => !discovered.has(normalizeUrl(u)));
-    const contacts = targets.filter((u) => contactPage.test(new URL(u).pathname)).slice(0, 2);
-    const research = targets.filter((u) => !contacts.includes(u) && SITE_SECTION.test(new URL(u).pathname)).slice(0, 2);
-    for (const u of contacts) await inspect(u, '商务联系页');
-    for (const u of research) await inspect(u, /career|job|採用|招聘/i.test(u) ? '招聘' : '客户案例');
     return result;
+  }
+
+  /** 每次只读一页。页面上出现的链接作为下一步候选，模型只能选编号。 */
+  async inspect(target: string, name: string, known: string, now: Date) {
+    const requested = publicUrl(target);
+    const candidate = normDomain(target);
+    if (!requested || !candidate || requested.protocol !== 'https:' || !name) throw new Error('缺少公开主体或安全网址');
+    const { html, url } = await this.fetchPage(target);
+    const domain = normDomain(url);
+    if (!publicUrl(url) || !domain || domain !== candidate) throw new Error('页面跳转到未知主体');
+    const $ = load(html);
+    const parsed = parseCompanyWebsiteHtml(html, url);
+    const published = parseWhen($('meta[property="article:published_time"]').attr('content') ||
+      $('article time[datetime]').first().attr('datetime'), now);
+    $('script,style,noscript,svg').remove();
+    const full = compactText($('body').text());
+    if (full.length < 25 || /^(?:access denied|just a moment|403|forbidden|request blocked)/i.test(parsed.title)) throw new Error('页面不可用');
+    const company = normName(name);
+    const textMatch = normName(parsed.title + ' ' + full.slice(0, 4500)).includes(company);
+    const domainMatch = normName(domain.split('.')[0]).length >= 3 &&
+      (company.includes(normName(domain.split('.')[0])) || normName(domain.split('.')[0]).includes(company));
+    const verified = domain === known || (!known && company.length >= 3 && textMatch &&
+      (domainMatch || (normName(parsed.title).includes(company) && normName(full).includes(company))));
+    const onSite = (x: string) => normDomain(x) === domain && publicUrl(x)?.protocol === 'https:';
+    const links = new Map<string, string>();
+    $('a[href]').each((_, a) => {
+      const href = $(a).attr('href') ?? '';
+      const label = compactText($(a).text()).slice(0, 100);
+      if (!SITE_SECTION.test(href + ' ' + label) && !contactPage.test(href + ' ' + label)) return;
+      try {
+        const to = new URL(href, url);
+        to.hash = ''; to.search = '';
+        if (onSite(to.href) && !/unsubscribe|logout|delete|checkout|sign[-_]?up|auth|login|register|download/i.test(to.pathname)) {
+          links.set(to.href, label || to.pathname);
+        }
+      } catch { /* 格式错误的链接不入候选。 */ }
+    });
+    const noPitch = /no solicit|not accept.{0,35}(?:proposal|sales)|do not (?:send|contact).{0,40}(?:sales|proposal)|営業.{0,25}(?:ご遠慮|お断り|勧誘)|禁止推销|谢绝推销/iu.test(full);
+    const purpose = /business (?:inquir|enquir)|partnership|technology partner|business development|collaborat|general (?:contact|inquir|enquir)|向けのご提案|当社へのご提案|協業|パートナーシップ|商务|合作|業務提携|liên hệ hợp tác|parcerias|alianzas/iu;
+    const restricted = /customer (?:support|care)|order (?:number|status)|returns? and refunds|monthly ad spend|apply for|submit (?:your )?resume|track your order|careers only|注文番号|ご購入金額|採用応募|求职|售后|退换货/iu;
+    const routes: RouteOption[] = [];
+    const add = (kind: RouteOption['kind'], href: string) => routes.push({ ref: '', kind, url: href, source: url, verifiedAt: now.toISOString() });
+    if (verified && !noPitch) {
+      for (const c of parsed.contacts) {
+        if (c.kind !== '商务邮箱' || !BUSINESS_INBOX.test(c.value) || !c.value.toLowerCase().endsWith('@' + domain)) continue;
+        if (/^(?:business|biz|partnerships?|partners?|commercial|cooperation|collab)@/i.test(c.value) ||
+          (purpose.test(full) && !restricted.test(full))) add('email', 'mailto:' + c.value);
+      }
+      if (contactPage.test(new URL(url).pathname)) {
+        for (const node of $('form').toArray()) {
+          const f = $(node);
+          const shape = compactText(f.text() + ' ' + f.find('input,select,textarea').map((_, el) =>
+            $(el).attr('name') + ' ' + $(el).attr('placeholder')).get().join(' '));
+          if (f.find('textarea,[name*="message"],[name*="inquiry"]').length && f.find('input,button').length &&
+            purpose.test(shape + ' ' + full) && !restricted.test(shape) && (!restricted.test(full) || purpose.test(shape))) add('form', url);
+        }
+      }
+    }
+    $('nav,header,footer,form').remove();
+    const text = redactText(compactText($('main').first().text() || $('body').text() || full)).slice(0, 2600);
+    if (!verified && !textMatch) throw new Error('页面没有主体证据');
+    const kind = contactPage.test(new URL(url).pathname) ? '商务联系页' :
+      /career|job|採用|招聘/i.test(url) ? '招聘' : requested.pathname === '/' ? '官网' : '业务资料';
+    const material: Material = { ref: '', url, title: redactText(parsed.title), text, author: name, language: '',
+      publishedAt: published?.toISOString() ?? null, fetchedAt: now.toISOString(), sourceId: '', run: '', platform: 'company',
+      kind, query: '', origin: 'site:' + urlHash(url), independentKey: sha1(text.toLowerCase()) };
+    return { domain, verified, noPitch, material, routes, links: verified ? [...links].slice(0, 16) : [] };
   }
 }

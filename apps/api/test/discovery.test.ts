@@ -132,3 +132,68 @@ test('三次独立业务日从公开信号生成下一版、实际请求且同�
     await mod.close();
   }
 });
+
+
+test('无档案的招聘按模型下一步查证，独立生产证据和商务入口可交付间接项目', async () => {
+  const { coreModule, FakeGlasser, FakeLlm } = await import('./helpers');
+  const { BuyerResearch } = await import('../src/leads/outreach.research');
+  const { OutreachService } = await import('../src/leads/outreach.service');
+  const { OutreachStore } = await import('../src/leads/outreach.store');
+  const { StoreService } = await import('../src/mentions/store.service');
+  const { mention } = await import('../src/mentions/types');
+  const { GlasserService } = await import('../src/collectors/glasser');
+  const { ClickHouseService } = await import('../src/clickhouse/clickhouse.service');
+  const { StrategyService } = await import('../src/strategy/strategy.service');
+  const org = 'Fixture Orchard', hiring = 'We need an editor for social campaigns.';
+  const workflow = 'Our producers re-record training modules for every new client.';
+  const model = new FakeLlm((_sys, user) => {
+    const input = JSON.parse(user);
+    if (Array.isArray(input)) return { items: input.map((r) => ({ id: r.id, kind: 'watch', organization: org, request: hiring, reason: '核实制作流程' })) };
+    if (input.options) {
+      const action = ['identify','visit','contact','decide'][input.history.length];
+      return { action, ref: action === 'visit' ? 'p1' : action === 'contact' ? 'p2' : '', reason: '确认入口与版本工作' };
+    }
+    return { decision: '可询问', opportunities: [{
+      kind: 'partner', direct: false, topic: 'presenter', project: '培训更新', route: 'r1', who: org,
+      headline: '团队在招募制作人员', context: '按客户重复制作培训内容', angle: '问改稿后需不需要重录', unknown: '讲师许可',
+      hypothesis: '可能适合口播样片', experiment: '比较一次更新', exit: '禁止生成内容时放弃',
+      opening: 'Wizstar here. Which modules do you record again?', openingZh: '哪些模块需要重新录制？',
+      trigger: hiring, capabilityIds: ['voice'], facts: [
+        { ref: 'm1', role: 'operation', quote: hiring, fact: '招募剪辑人员' },
+        { ref: 'm2', role: 'constraint', quote: workflow, fact: '按客户重录' },
+      ],
+    }] };
+  });
+  const mod = await coreModule('radar_test_company_inquiry', model);
+  const db = mod.get(ClickHouseService);
+  try {
+    const strategy = mod.get(StrategyService);
+    await strategy.set('discovery', { channels: ['web'], dailyCalls: 3, dailyUsd: 0.02, perCompany: 4 }, 'admin');
+    const api = new FakeGlasser(() => ({ data: { results: [{ title: org, link: 'https://fixtureorchard.co/', snippet: org + ' services' }] } }));
+    mod.get(GlasserService).override = Object.assign(api, { inspect: async (provider: string, endpoint: string) => ({
+      provider, endpoint, price: { type: 'PER_UNIT_MATRIX', amount: { value: 0.00044, currency: 'USD' } },
+      input: { body: { properties: { query: {}, gl: {}, hl: {}, timeframe: {}, limit: {}, requireDirectLinks: {}, max_cost_usd: {} } } },
+    }) });
+    mod.get(BuyerResearch).fetchPage = async (url) => ({ url, html: url.includes('/contact')
+      ? '<body>External partnerships and business inquiries. <form><input><textarea></textarea></form></body>'
+      : '<title>Fixture Orchard</title><body><main>Fixture Orchard. ' + workflow + '</main><a href="/contact">Partnerships</a></body>' });
+    await db.insert('capabilities', [{ capability_id: 'voice', name: '授权口播', domain: '数字人视频', status: '官方确认', basis: '公开资料',
+      entry: '', statement: '口播预览', limits: '', conflict: 0, source_url: 'https://wizstar.com/', source_type: '帮助中心',
+      languages: [], verified_at: '2026-12-01', updated_at: new Date() }]);
+    await mod.get(StoreService).upsertMentions([mention({ platform: 'jobs', external_id: 'job1', source_id: 'new-board',
+      source_run: 'source-run', url: 'https://example.org/jobs/job1', author: org, text: hiring, title: 'Editor', kind: '招聘',
+      published_at: new Date(Date.now() - 86400000) })]);
+    const stats = await mod.get(OutreachService).run('isolated-inquiry');
+    expect(stats).toMatchObject({ qualified: 1, researched: 1 });
+    expect(api.calls).toHaveLength(1);
+    const output = await mod.get(OutreachStore).all();
+    expect(output[0].data.proposal.direct).toBe(false);
+    expect(output[0].data.trace.actions?.map((a) => a.action)).toEqual(['identify','visit','contact','decide']);
+    expect(output[0].data.route.url).toBe('https://fixtureorchard.co/contact');
+    expect(output[0].leadId).toBeTruthy();
+    expect(model.calls.filter((a) => a.opts.task === 'buyer_action').every((v) => v.opts.thinking === 'max')).toBe(true);
+  } finally {
+    await db.command('DROP DATABASE IF EXISTS radar_test_company_inquiry');
+    await mod.close();
+  }
+});

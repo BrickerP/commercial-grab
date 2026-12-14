@@ -82,9 +82,12 @@ test('企业调查验证邮箱和表单，排除目录、个人邮箱及无表�
   research.fetchPage = async (target) => ({ url: target, html: target.includes('contact')
     ? '<body>Write to the partnerships team at sales@acme.co or person@gmail.com<form><input><textarea></textarea></form></body>'
     : '<body>Acme production team, commercial localization <a href="/contact-us">Contact us</a><a href="/case-studies">Our clients</a></body>' });
-  const output = await research.investigate({ primary: { ...original, kind: '招聘' }, lead, score: 1, subject: 'web:acme.co' }, [], [], now);
-  expect(output.routes.map((x) => x.url)).toEqual(['mailto:sales@acme.co', 'https://acme.co/contact-us']);
-  expect(output.materials.some((m) => m.url === 'https://acme.co/case-studies')).toBe(true);
+  const home = await research.inspect('https://acme.co/', lead.name, lead.domain, now);
+  expect(home.links.map(([u]) => u)).toContain('https://acme.co/case-studies');
+  const contact = await research.inspect('https://acme.co/contact-us', lead.name, lead.domain, now);
+  expect(contact.routes.map((x) => x.url)).toEqual(['mailto:sales@acme.co', 'https://acme.co/contact-us']);
+  research.fetchPage = async (url) => ({ url, html: '<body>Business inquiries. No solicitations. Apply for work.<form><textarea></textarea><input></form></body>' });
+  expect((await research.inspect('https://acme.co/contact-us', lead.name, lead.domain, now)).routes).toEqual([]);
 });
 
 test('保留平台给出的锁帖、归档与移除状态', () => {
@@ -133,6 +136,7 @@ describe('联系人从原文到人工跟进', () => {
   const llm = new FakeLlm((_system, user) => {
     const data = JSON.parse(user);
     if (Array.isArray(data)) return { items: data.map((r: { id: string }) => ({ id: r.id, kind: 'pain', request: post, reason: '求助' })) };
+    if (data.options) return { action: 'decide', reason: '原帖有本人求助和工作细节' };
     if (!data.correction) return { decision: '需要核对工作量', opportunities: [{ ...proposal, context: '制作过 999 条视频' }] };
     return { decision: '核实两项需求', opportunities: [proposal, { ...proposal, project: '短片剪辑', topic: 'ads', headline: '咨询现有素材剪辑' }] };
   });

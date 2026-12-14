@@ -39,7 +39,7 @@ export const ReviewBatch = z.object({
 export type Proposal = z.infer<typeof ReviewBatch>['opportunities'][number];
 
 export type Material = {
-  ref: string; url: string; title: string; text: string; author: string; language: string;
+  ref: string; url: string; title: string; text: string; author: string; language: string; companyDomain?: string;
   publishedAt: string | null; fetchedAt: string; sourceId: string; run: string; query: string;
   platform: string; kind: string; origin: string; independentKey: string;
 };

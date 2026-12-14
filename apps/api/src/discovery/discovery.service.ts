@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { DiscoveryPolicy, SEARCH_CHANNELS, type SearchChannel, type SearchPath, type SearchSpec } from '@medo-radar/shared';
 import { z } from 'zod';
 import { esc, sha1 } from '../common/util';
-import { LlmService } from '../llm/llm.service';
+import { EFFORT_MID, LlmService } from '../llm/llm.service';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { bjDate } from '../tasks/schedule';
@@ -68,7 +68,7 @@ export class DiscoveryService {
       date: w.day, channels, evidence: seeds.map(({ ref, work, locale, gap, venue }) => ({ ref, work, locale, gap, venue })),
       outcomes: trials.map(({ path, hits, fresh, stage, error }) => ({ ref: path, hits, fresh, stage, error: !!error })),
       coverage: w.paths.slice(-60).map(({ id, channel, language, market, status }) => ({ ref: id, channel, language, market, status })),
-    }), { task: kind, tier: 'heavy', thinking: 'max', maxOutputTokens: 6500 });
+    }), { task: kind, tier: 'heavy', thinking: EFFORT_MID, maxOutputTokens: 6500 });
     const unique = new Map<string, SearchSpec>();
     for (const raw of result.value.paths) {
       const spec = parsePath(raw);

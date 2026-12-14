@@ -30,6 +30,7 @@ export type Investigation = {
   capabilities: { id: string; name: string; source: string; verified: string | null; statement: string; limits: string }[];
   reviewSeq?: number;
   scanSeq?: number;
+  scanRunId?: string;
   scanModel: string;
   scanHash: string;
 };

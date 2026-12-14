@@ -1,0 +1,234 @@
+import { Injectable } from '@nestjs/common';
+import { type DiscoveryPolicy, type Lead, type LeadEvidence, type SearchChannel } from '@medo-radar/shared';
+import { z } from 'zod';
+import { chDateTime, sha1 } from '../common/util';
+import { DiscoveryRequests, SearchBlocked } from '../discovery/requests.service';
+import { parsePath, publicSnippet } from '../discovery/paths';
+import { EFFORT_MID, LlmService } from '../llm/llm.service';
+import { StoreService } from '../mentions/store.service';
+import { bjDate } from '../tasks/schedule';
+import { blankLead } from './lead-judge.service';
+import { isSuppressed, normDomain, normName, normalizeUrl, suppressSetOf, urlHash } from './lead-rules';
+import { LeadStore } from './lead.store';
+import { BuyerResearch, type InvestigationSources } from './outreach.research';
+import { articleText, jobOnly, publicUrl, subjectKey, type ContactCandidate, type Material, type Scan } from './outreach.rules';
+import type { ActionStep } from './outreach.store';
+
+const Action = z.object({
+  action: z.enum(['identify','search','visit','contact','thread','decide','wait','stop']),
+  query: z.string().max(110).default(''), ref: z.string().max(14).default(''),
+  question: z.string().max(240).default(''), reason: z.string().min(1).max(260),
+  hypothesis: z.string().max(260).default(''), against: z.string().max(260).default(''),
+  retryDays: z.number().int().min(1).max(30).default(3),
+}).strict();
+type Directive = z.infer<typeof Action>;
+type Target = { ref: string; url: string; label: string; request: string };
+type RecordStep = ActionStep & { hypothesis: string; against: string; reason: string; task: string };
+type Dossier = InvestigationSources & {
+  actions: RecordStep[]; pages: Target[]; domain: string; company: string;
+  outcome: 'decide' | 'wait' | 'stop'; reason: string; retryAt: string; temporary: boolean;
+};
+export type CaseContext = { runId: string; version: number; action: string; policy: DiscoveryPolicy };
+const retry = (days = 3) => new Date(Date.now() + days * 86400000).toISOString();
+const contactTag = /contact|inquir|partner|business|提案|協業|商务|合作|聯絡|lien-he|hubungi|contato|contacto/iu;
+export function businessName(primary: Material, scan: Scan) {
+  const org = publicSnippet(scan.organization, 120);
+  const employer = primary.platform === 'jobs' || primary.kind === '广告' ? primary.author : '';
+  if (org && normName(org).length >= 3 && normName(articleText(primary) + ' ' + employer).includes(normName(org))) return org;
+  return employer && normName(employer).length >= 3 ? publicSnippet(employer, 120) : '';
+}
+
+@Injectable()
+export class BuyerInquiry {
+  constructor(private readonly research: BuyerResearch, private readonly search: DiscoveryRequests, private readonly llm: LlmService,
+    private readonly store: StoreService, private readonly leads: LeadStore) {}
+
+  private target(d: Dossier, url: string, label: string, request = '') {
+    const u = publicUrl(url);
+    if (!u || !normDomain(url) || u.protocol !== 'https:' || d.pages.length >= 25 || d.pages.some((p) => normalizeUrl(p.url) === normalizeUrl(url))) return;
+    if (/logout|unsubscribe|sign.?up|delete|mailto:|checkout|auth|reset-password|\/admin/i.test(u.pathname)) return;
+    u.hash = ''; u.search = '';
+    d.pages.push({ ref: 'p' + (d.pages.length + 1), url: u.href, label: publicSnippet(label, 100), request });
+  }
+
+  private async permitted(c: ContactCandidate, domain: string, url: string) {
+    const all = await this.leads.leads();
+    if (isSuppressed({ domain, urls: [url,c.primary.url] }, suppressSetOf(all))) return false;
+    if (all.some((l) => (c.lead?.lead_id === l.lead_id || domain && l.domain === domain) &&
+      (l.status === '无效' || l.suppressed || l.locked_fields.includes('contact_permission') && l.contact_permission === '仅观察'))) return false;
+    return true;
+  }
+
+  private async propose(d: Dossier, scan: Scan, ctx: CaseContext, primary: Material, left: number) {
+    const options = ['decide','wait','stop'];
+    if (d.company) {
+      if (ctx.policy.channels.includes('web') || ctx.policy.channels.includes('semantic')) options.push('identify','search');
+      if (d.pages.length) options.push('visit','contact');
+    }
+    if (['reddit','reddit_comment'].includes(primary.platform) && ctx.policy.channels.includes('thread')) options.push('thread');
+    const publicData = {
+      options, left, company: d.company, source: scan.kind, operation: publicSnippet(scan.operation),
+      constraints: publicSnippet(scan.constraint), current: publicSnippet(scan.current), gap: publicSnippet(scan.gap),
+      facts: d.materials.map((m) => ({ ref: m.ref, title: publicSnippet(m.title), text: publicSnippet(m.text, 1250),
+        kind: m.kind, published: m.publishedAt, self: Boolean(primary.author && primary.author === m.author) })),
+      pages: d.pages.map(({ ref, label }) => ({ ref, label })),
+      channels: d.routes.map((r) => r.kind),
+      history: d.actions.map((s) => ({ action: s.action, result: s.result, refs: s.refs })),
+    };
+    const response = await this.llm.object(Action, ctx.action, JSON.stringify(publicData),
+      { task: 'buyer_action', tier: 'heavy', thinking: EFFORT_MID, maxOutputTokens: 3600, timeoutMs: Math.min(120000, ctx.policy.maxSeconds * 1000) });
+    return { directive: response.value, model: response.usage.model, seq: response.seq, available: options.includes(response.value.action) };
+  }
+
+  private async act(c: ContactCandidate, d: Dossier, a: Directive, ctx: CaseContext, now: Date, step: RecordStep) {
+    if (a.action === 'visit' || a.action === 'contact') {
+      const t = d.pages.find((p) => p.ref === a.ref);
+      if (!t || (a.action === 'contact' && !contactTag.test(t.label + ' ' + t.url))) return '没有可核对的页面编号';
+      if (!await this.permitted(c, normDomain(t.url), t.url)) {
+        d.outcome = 'stop'; d.reason = '主体已限制联系'; return d.reason;
+      }
+      const page = await this.research.inspect(t.url, d.company, d.domain, now);
+      if (page.noPitch && page.verified) {
+        d.routes.length = 0; d.outcome = 'stop'; d.reason = '页面明确拒绝推介'; return d.reason;
+      }
+      const m = page.material;
+      m.run = t.request || ctx.runId; m.sourceId = c.primary.sourceId;
+      if (normalizeUrl(m.url) === normalizeUrl(c.primary.url)) {
+        d.materials[0] = { ...m, ref: 'm1', origin: c.primary.origin, sourceId: c.primary.sourceId,
+          run: c.primary.run, query: c.primary.query, publishedAt: m.publishedAt || c.primary.publishedAt };
+        step.refs.push('m1');
+      } else if (!d.materials.some((r) => urlHash(r.url) === urlHash(m.url))) {
+        m.ref = 'm' + (d.materials.length + 1); d.materials.push(m); step.refs.push(m.ref);
+      }
+      if (page.verified) {
+        d.domain = page.domain;
+        for (const [url, label] of page.links) this.target(d, url, label, t.request);
+        for (const route of page.routes) {
+          if (!d.routes.some((r) => r.url === route.url)) d.routes.push({ ...route, ref: 'r' + (d.routes.length + 1) });
+        }
+      }
+      return page.verified ? '已核实主体网页及其中的业务事实，合宜入口数 ' + page.routes.length : '第三方页面，仅供核实事件';
+    }
+    const thread = a.action === 'thread';
+    const channel: SearchChannel = thread ? 'thread' : ctx.policy.channels.includes('web') ? 'web' : 'semantic';
+    const target = thread ? new URL(c.primary.url).pathname.match(/\/comments\/([a-z0-9]+)/i)?.[1] : '';
+    const term = thread ? 'post comments' : [d.company, a.action === 'identify' ? 'official website' : publicSnippet(a.query, 70)].join(' ');
+    const spec = parsePath({ channel, target, term, language: /^[a-z]{2}$/.test(c.primary.language) ? c.primary.language : 'en',
+      market: /^[A-Z]{2}$/.test(c.lead?.country ?? '') ? c.lead!.country : 'US', sort: 'relevance', days: 30, pages: 1,
+      question: a.question || '核实业务事实', stop: '没有新事实', parent: c.primary.sourceId });
+    if (!spec || !d.company && !thread || !ctx.policy.channels.includes(channel)) return '没有获准的检索操作';
+    const result = await this.search.page({ spec, version: ctx.version, end: now, day: bjDate(now), page: 1, cursor: '',
+      type: 'inquiry', task: ctx.runId, subject: normName(d.company) || c.subject });
+    step.request = result.id;
+    if (result.outcome === 'unavailable') { d.temporary = true; return '来源暂时不可用'; }
+    const found = await this.search.mentions(result);
+    if (thread) {
+      const owner = c.primary.author;
+      const self = found.filter((m) => owner && m.author === owner && m.parent_id === target);
+      for (const m of self.slice(0, 4)) {
+        if (!publicUrl(m.url) || !m.published_at.getTime() || d.materials.some((v) => v.url === m.url)) continue;
+        const ref = 'm' + (d.materials.length + 1);
+        d.materials.push({ ref, origin: m.platform + ':' + m.external_id, url: m.url, author: owner, kind: '楼主补充', title: '',
+          platform: m.platform, sourceId: m.source_id, run: m.source_run, language: m.lang, text: m.text.slice(0, 1500),
+          query: term, publishedAt: m.published_at.toISOString(), fetchedAt: now.toISOString(), independentKey: c.primary.independentKey });
+        step.refs.push(ref);
+      }
+      return '核对同一讨论中的本人补充 ' + step.refs.length + ' 条';
+    }
+    const key = normName(d.company);
+    for (const m of found) {
+      const domain = normDomain(m.url);
+      if (!domain || !key || !normName(m.title + ' ' + m.text + ' ' + domain.split('.')[0]).includes(key)) continue;
+      this.target(d, 'https://' + domain + '/', m.title + ' 企业首页', result.id);
+      this.target(d, m.url, m.title + ' ' + m.text.slice(0, 45), result.id);
+    }
+    return '取得可回访入口 ' + d.pages.length + ' 个，搜索摘要不作证据';
+  }
+
+  async investigate(c: ContactCandidate, scan: Scan, related: Material[], evidence: LeadEvidence[], ctx: CaseContext, key: string): Promise<Dossier> {
+    const now = new Date();
+    const d: Dossier = { ...await this.research.investigate(c, related, evidence, now),
+      company: c.lead?.kind === 'company' ? c.lead.name : businessName(c.primary, scan), domain: c.lead?.domain ?? '',
+      actions: [], pages: [], reason: '', outcome: 'wait', retryAt: retry(), temporary: false };
+    if (d.company) {
+      const domain = d.domain || c.primary.companyDomain || '';
+      if (domain) this.target(d, 'https://' + domain + '/', '企业首页');
+      if (c.primary.platform === 'web') this.target(d, c.primary.url, '初始页面 ' + c.primary.title);
+      for (const info of c.lead?.business_contacts ?? []) this.target(d, info.url, '合作入口 ' + info.kind);
+    }
+    const seen = new Set<string>();
+    const policy = ctx.policy;
+    let reads = 0;
+    for (let i = 0; i <= policy.maxActions; i++) {
+      if (Date.now() - now.getTime() >= policy.maxSeconds * 1000) { d.reason = '超过调查时限'; break; }
+      const hold = await this.store.getState<Dossier | null>('discovery_progress', key + ':' + i, null);
+      if (hold) {
+        Object.assign(d, hold);
+        if (hold.reason) break;
+        continue;
+      }
+      const plan = await this.propose(d, scan, ctx, c.primary, policy.maxActions - i);
+      const a = plan.directive;
+      const step: RecordStep = { action: a.action, question: a.question, reason: a.reason, result: '', hypothesis: a.hypothesis,
+        against: a.against, refs: [], task: ctx.runId, model: plan.model, seq: plan.seq };
+      const signature = [a.action, a.ref, a.query.trim().toLowerCase()].join('|');
+      if (!plan.available || seen.has(signature) || i === policy.maxActions && !['decide','wait','stop'].includes(a.action)) {
+        d.reason = '动作不可执行、重复或超出本次深度'; step.result = d.reason;
+      } else if (a.action === 'decide' || a.action === 'wait' || a.action === 'stop') {
+        d.outcome = a.action; d.reason = a.reason; d.retryAt = a.action === 'wait' ? retry(a.retryDays) : '';
+        step.result = a.reason;
+      } else {
+        seen.add(signature);
+        if (++reads > policy.perCompany || !await this.permitted(c, d.domain, c.primary.url)) {
+          d.reason = '本次取证额度不足或主体受限'; step.result = d.reason;
+        } else {
+          try { step.result = await this.act(c, d, a, ctx, now, step); }
+          catch (err) {
+            step.result = err instanceof SearchBlocked ? err.message : '暂未取得可核实的证据';
+            d.temporary = true;
+          }
+        }
+      }
+      d.actions.push(step);
+      d.checks.push(step.result);
+      await this.store.setState('discovery_progress', key + ':' + i, d);
+      if (d.reason) break;
+    }
+    return d;
+  }
+
+  /** 已有档案仅追加从未见过的证据，不把自动推断写入人工字段。 */
+  async attach(c: ContactCandidate, d: Dossier, task: string): Promise<boolean> {
+    if (!d.domain || !d.company || !d.routes.some((r) => r.kind === 'form' || r.kind === 'email')) return false;
+    const all = await this.leads.leads();
+    if (isSuppressed({ domain: d.domain, urls: d.materials.map((m) => m.url) }, suppressSetOf(all))) return false;
+    const matches = all.filter((l) => !l.merged_into && l.kind === 'company' && l.domain === d.domain);
+    if (matches.length > 1 || (c.lead && !matches.some((v) => v.lead_id === c.lead?.lead_id))) return false;
+    const stamp = chDateTime(new Date());
+    let lead: Lead = matches[0];
+    if (!lead) {
+      const id = 'ld_' + sha1(d.domain).slice(0, 24);
+      if (all.some((l) => l.lead_id === id || l.kind === 'company' && normName(l.name) === normName(d.company))) return false;
+      lead = { ...blankLead(id, stamp), name: d.company, domain: d.domain, kind: 'company', user_type: 'b2b',
+        contact_permission: '商务联系', language: c.primary.language, business_contacts: d.routes.filter((r) => r.kind === 'email' || r.kind === 'form')
+          .map((r) => ({ kind: r.kind === 'email' ? '商务邮箱' : '合作表单', value: r.url.replace(/^mailto:/,''), url: r.source })) };
+      await this.leads.saveLeads([lead]);
+      await this.leads.addEvents([{ lead_id: id, action: 'created', from_status: '', to_status: lead.status, invalid_reason: '',
+        note: '公开企业身份和合作渠道核验', actor: task }]);
+    }
+    if (lead.suppressed || lead.status === '无效' || lead.contact_permission !== '商务联系') return false;
+    const existing = new Set((await this.leads.evidence([lead.lead_id])).map((m) => m.url_hash));
+    const fresh = d.materials.filter((m) => m.ref === 'm1' || m.platform === 'company').filter((m) => !existing.has(urlHash(m.url)));
+    if (fresh.length) {
+      await this.leads.saveEvidence(fresh.map((m) => ({ lead_id: lead.lead_id, kind: m.kind, signal: jobOnly(m) ? '招聘' : '画像匹配',
+        source_label: m.platform === 'company' ? '官方' : m.kind === '广告' ? '官方广告' : '用户自述',
+        url: m.url, url_hash: urlHash(m.url), mention_id: m.ref === 'm1' ? m.origin : '', excerpt: m.ref === 'm1' ? '' : m.text,
+        language: m.language, observed_at: m.publishedAt ? chDateTime(new Date(m.publishedAt)) : null, title: m.title,
+        added_by: '', irrelevant: false, updated_at: stamp })));
+      await this.leads.addEvents([{ lead_id: lead.lead_id, action: 'evidence', from_status: lead.status, to_status: lead.status,
+        invalid_reason: '', note: '新增调查证据 ' + fresh.length, actor: task }]);
+    }
+    c.lead = lead; c.subject = subjectKey(c.primary, lead);
+    return true;
+  }
+}
