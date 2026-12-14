@@ -299,11 +299,16 @@ test('核对独立主体和新路径贡献，历史命中和多来源重复不�
   const hits = rows.map((r) => ({ origin: r.origin, source: r.sourceId }));
   hits.push({ origin: 'jobs:102', source: 'original' });
   const paths = [{ ...spec, target: 'Workshop', id: 'child', parent: 'parent' } as SearchPath];
-  const requests = [{ id: 'r1', day: '2026-12-10', path: 'parent', run: 'receipt1', origins: ['reddit:t3_abc'], hints: [] },
-    { id: 'r2', day: '2026-12-11', path: 'child', run: 'receipt2', outcome: 'ok', received: 5, added: 4 }];
+  const receipt = { rank: 1, issued: true, version: 2, amount: 0.001, status: 'charged' as const, outcome: 'ok' as const,
+    received: 1, admitted: 1, added: 1, missingDate: 0, oldest: '', lower: '', upper: '', origins: ['reddit:t3_abc'],
+    freshOrigins: ['reddit:t3_abc'], hints: [], cursor: '', truncated: false };
+  const requests: Parameters<typeof pathProof>[2] = [
+    { ...receipt, id: 'r1', day: '2026-12-10', path: 'parent', run: 'receipt1' },
+    { ...receipt, id: 'r2', day: '2026-12-11', path: 'child', run: 'receipt2', received: 5, added: 4 },
+  ];
   const facts = new Map([['reddit:t3_abc',{ source: 'parent', venue: 'Workshop', anchor: 'quote-hash' }]]);
   const proof = pathProof(paths,[{ path: 'child', pages: ['r2'], hits: 5, fresh: 4, stage: 'ok', error: '', cutoff: '' }],
-    requests as Parameters<typeof pathProof>[2], facts);
+    requests, facts);
   expect(proof).toHaveLength(1);
   expect(proof[0]).toMatchObject({ trigger: 'r1', request: 'r2', run: 'receipt2' });
   expect(crossSource([]).ratio).toBeNull();
