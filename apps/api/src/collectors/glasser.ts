@@ -72,6 +72,10 @@ export class GlasserClient implements GlasserApi {
     return { Authorization: `Bearer ${this.key}`, 'Content-Type': 'application/json', 'User-Agent': UA, Accept: 'application/json', ...extra };
   }
   async run(provider: string, endpoint: string, input: Record<string, unknown>): Promise<GlasserRun> {
+    return this.request(provider, endpoint, input, true);
+  }
+
+  private async request(provider: string, endpoint: string, input: Record<string, unknown>, canRetry: boolean): Promise<GlasserRun> {
     // Monid 的 input 分 body / queryParams / pathParams（官方 CLI @monid-ai/cli 0.2.0 的 run() 就这样组装）。
     // ScrapeCreators 在 Monid 上的端点都是 GET、参数只有 Query Params；AnyAPI 是 JSON body，直接给一个普通对象也会被当成 body。
     const body = JSON.stringify({ provider, endpoint, input: provider === 'scrapecreators' ? { queryParams: stringly(input) } : input });
@@ -88,6 +92,12 @@ export class GlasserClient implements GlasserApi {
     let d: Record<string, any> = {};
     try { d = JSON.parse(text); } catch { /* 下面按状态码报错 */ }
     const parsed = toRun({ ...d, provider, endpoint });
+    // 只重试已完成、明确未扣费的 AnyAPI 检索故障。超时和费用不明的请求绝不重复提交。
+    if (canRetry && provider === 'anyapi' && ['/twitter.search', '/google.search'].includes(endpoint)
+      && parsed.status === 'COMPLETED' && parsed.http === 502 && d.providerResponse?.error?.code === 'provider_failure'
+      && d.cost?.value != null && Number(d.cost.value) === 0) {
+      return this.request(provider, endpoint, input, false);
+    }
     if (r.status === 404 && parsed.empty) return parsed;
     if (r.status === 200) return this.withFile(parsed);
     if (r.status === 202) return this.withFile(await this.poll(String(d.runId ?? '')));

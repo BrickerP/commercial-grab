@@ -377,7 +377,7 @@ Wizstar 雷达是面向 B 端增长和产品迭代的线索与决策系统：从
 | 公司基础信息 | 规模、行业、成立年份 | 进优先队列前查一次 | 画像匹配 | `datalegion /company/enrich/base`（0.01 美元），只用公司接口 |
 | 服务商目录 | Clutch 上东南亚的视频制作、电商营销代理 | 每天 1 次 | 发现代理商 | `clutch /search_companies`（0.01 美元） |
 | 招聘、采购与公开合作 | 直播运营与主播招聘；互动客服及导购机台、短剧与数字人口播、电商广告视频的招聘、公开采购与合作需求 | 每天 1 次 | 判断项目投入和建联意向 | `crawl4ai /linkedin/jobs`（0.00013 美元，带岗位描述）和 `litescrape /indeed/search`（0.00015 美元）；JobStreet、Glints、Kalibrr 在 Monid 上没有专用端点，走 Google Jobs 聚合 `serpapi /google/jobs`（0.015 美元，按国家查）；采购和合作帖走下面的站内搜索 |
-| 东南亚卖家社区 | Reddit 卖家版块（如 r/TikTokshop、r/Shopee）；本地论坛（印尼 Kaskus、泰国 Pantip、越南 Voz） | 每天 4 轮 | 需求、痛点、线索证据 | Reddit 现有类型；本地论坛在 Monid 上没有专用端点，走 Google 站内搜索 `anyapi /google.search`（每次最高 0.00049 美元，`site:` 限定域名） |
+| 东南亚卖家社区 | Reddit 卖家版块（如 r/TikTokshop、r/Shopee）；本地论坛（印尼 Kaskus、泰国 Pantip、越南 Voz） | 每天 4 轮 | 需求、痛点、线索证据 | Reddit 现有类型；本地论坛在 Monid 上没有专用端点，走 Google 站内搜索 `anyapi /google.search`（每次最高 0.0009 美元，要求原始直链，用 `site:` 限定域名） |
 
 - 付费采集走 Monid（`docs/design/features/collection.md`「Monid」）。每种源类型只允许调用上表列出的端点（代码里写死的白名单）；返回个人邮箱、手机号的端点（ContactOut、Apollo 的人员接口、反查联系方式类）禁止接入。
 - 关键词按赛道和采集语言配置在策略里；首批关键词由实现时按赛道定义和 KU 的目标用户写出，经负责人过目后进策略 v1。

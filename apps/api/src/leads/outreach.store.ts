@@ -5,7 +5,7 @@ import { esc, newRunId, parseDate, sha1 } from '../common/util';
 import type { MemberCtx } from '../http/roles';
 import { LeadStore } from './lead.store';
 import { isSuppressed, normName, suppressSetOf, urlHash } from './lead-rules';
-import { unavailableSql, type Approved, type Material, type Scan } from './outreach.rules';
+import { hasCommercialContext, unavailableSql, type Approved, type Material, type Scan } from './outreach.rules';
 
 export type Investigation = {
   input: Material[];
@@ -114,7 +114,9 @@ function outcomes(items: StoredOpportunity[]) {
 /** 固定业务准入线；历史反馈只调整同一层次中的先后次序。 */
 function priority(item: StoredOpportunity, stats?: Outcomes) {
   const p = item.data.proposal;
-  const value = p.kind === 'software' ? 3 : p.kind === 'pain' ? 2 : 1;
+  const evidence = p.facts.filter((f) => f.ref === 'm1' && f.role !== 'identity').map((f) => f.quote);
+  const commercial = item.subject.startsWith('web:') || hasCommercialContext(evidence);
+  const value = (commercial ? 3 : 0) + (p.kind === 'software' ? 3 : p.kind === 'partner' ? 2 : 1);
   if (!stats || stats.shown < 5) return value;
   return value + (stats.replied + 2 * stats.demos + 3 * stats.won - stats.skipped) / (6 * (stats.shown + 5));
 }

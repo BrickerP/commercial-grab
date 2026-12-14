@@ -70,9 +70,9 @@ export const MONID_ENDPOINTS: MonidEndpoint[] = [
     normalize: (params) => typeof params.country === 'string' ? { ...params, country: params.country.trim().toUpperCase() } : params,
     window: (d) => ({ sort: 'date', fromage: d }) },
   { provider: 'serpapi', endpoint: '/google/jobs', price: 0.015, per: 'call', input: 'query', cursor: 'next_page_token' },
-  // Monid 目录的 AnyAPI 按页计价。保留自动选路，单次最高只到 0.00049 美元档。
-  { provider: 'anyapi', endpoint: '/google.search', price: 0.00049, per: 'call', input: 'body', cursor: 'page',
-    normalize: (p) => ({ ...p, limit: 10, max_cost_usd: 0.00049 }),
+  // 只接收原站直链，拒绝把 Google 带会话的跳转页当作证据或联系入口。
+  { provider: 'anyapi', endpoint: '/google.search', price: 0.0009, per: 'call', input: 'body', cursor: 'page',
+    normalize: (p) => ({ ...p, limit: 10, requireDirectLinks: true, max_cost_usd: 0.0009 }),
     window: (d) => ({ timeframe: pick(d, [[1, '1d'], [7, '7d']], 'all') }) },
 ];
 
@@ -129,6 +129,11 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'n
 /** 下一页的游标：页码类按本页的页码 + 1；其余在返回里找常见的游标字段。没有下一页返回 undefined。 */
 export function monidNext(e: MonidEndpoint, output: unknown, page: number | string | undefined): string | number | undefined {
   if (!e.cursor) return undefined;
+  if (e.endpoint === '/google.search') {
+    // Google 不足一页时仍可能带 nextCursor，继续请求空页会产生 502。
+    const result = unwrap(output);
+    if (!result.nextCursor || !Array.isArray(result.results) || result.results.length < 10) return;
+  }
   if (e.cursor === 'page') return (typeof page === 'number' ? page : e.provider === 'clutch' ? 0 : 1) + 1;
   const o = unwrap(output);
   for (const x of [o, o.pagination, o.litescrape_pagination, o.serpapi_pagination]) {
@@ -231,6 +236,7 @@ export type MonidMentionCtx = { platform: string; kind: string; brand: string; k
 export function monidMention(rec: Raw, ctx: MonidMentionCtx, now = new Date()): Mention | null {
   const r = scrubPii(rec);
   const url = str(first(r, ['url', 'link', 'permalink', 'post_url', 'postUrl', 'share_url', 'shareUrl', 'share_link', 'shareLink', 'job_link', 'productUrl'])) || (Array.isArray(r.apply_options) && isObj(r.apply_options[0]) ? str(r.apply_options[0].link) : '') || (isObj(r.room) || isObj(r.user) ? '' : ctx.fallbackUrl);
+  if (ctx.platform === 'web' && /^https?:\/\/(?:www\.)?google\.com\/(?:goto|url)(?:[?/#]|$)/i.test(url)) return null;
   const title = str(first(r, ['title', 'adTitle', 'headline', 'name', 'shop_name', 'job_title'])).slice(0, 500);
   const parts = [first(r, ['text', 'description', 'caption', 'content', 'body', 'snippet', 'markdown', 'review', 'summary', 'about'])];
   for (const k of ['pros', 'cons', 'comments_text', 'ownerResponseText']) if (typeof r[k] === 'string' && r[k]) parts.push(`${k}: ${r[k]}`);

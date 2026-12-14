@@ -1,6 +1,6 @@
 // 新档案当轮补资料服务（PRD「判定流水线与模型」第 4 步、「信源」「目标用户与线索」）：
 // 建档或新增证据后，在同一轮里自动补查：
-// 1) 公司名反查官网与 LinkedIn 公司页（AnyAPI /google.search，最高 $0.00049）：B 端/高意向档案缺域名或 LinkedIn 主页时，
+// 1) 公司名反查官网与 LinkedIn 公司页（AnyAPI /google.search，最高 $0.0009）：B 端/高意向档案缺域名或 LinkedIn 主页时，
 //    先搜 `"公司名" <国家> official website OR linkedin`，优先精准抽 LinkedIn 公司页与官网域名，支持识别 knowledge_graph.website；
 // 2) LinkedIn 公司页（litescrape /linkedin/company，参数 company=<slug>，单价 $0.00015）：
 //    2026-12-10 实测直接返回官方 website、industry、company_size、employee_count、specialties、headquarters！
@@ -86,7 +86,7 @@ export function planEnrichSteps(
   const name = String(lead.name ?? '').trim();
   const liSlug = extractLinkedInCompanySlug(lead.profile_urls);
 
-  // 1) B 端或高意向公司档案缺官网域名或 LinkedIn 公司页时，先走 Google 反查（最高 $0.00049/次）
+  // 1) B 端或高意向公司档案缺官网域名或 LinkedIn 公司页时，先走 Google 反查（最高 $0.0009/次）
   if ((!domain || !liSlug) && name.length >= 2 && lead.kind !== 'person' && (lead.user_type === 'b2b' || lead.intent === '高')) {
     const countryText = COUNTRY_NAME[String(lead.country ?? '').toUpperCase()] ?? lead.country ?? '';
     const q = `"${name}" ${countryText} linkedin OR official website -maukerja -jobstreet -indeed -glints -ricebowl -518 -104`.replace(/\s+/g, ' ').trim();

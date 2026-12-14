@@ -80,6 +80,7 @@ export function hasBusinessTask(m: Material): boolean {
 export function publicUrl(value: string): URL | undefined {
   const url = parseBusinessUrl(value);
   if (!url || !url.hostname.includes('.') || url.port || /(?:^|\.)(?:localhost|internal|local|enrich|test|invalid)$/i.test(url.hostname)) return;
+  if (/^(?:www\.)?google\.com$/i.test(url.hostname) && /^\/(?:goto|url)(?:\/|$)/i.test(url.pathname)) return;
   const ip = url.hostname.replace(/^\[|\]$/g, '');
   if (isIP(ip) && isPrivateAddress(ip)) return;
   return url;
@@ -99,7 +100,7 @@ export function discoveryPriority(m: Material): number {
   if (!publicUrl(m.url) || text.length < 14 || closed.test(text) || seller.test(text)) return 0;
   if (['changelog', 'feed', 'producthunt'].includes(m.platform) || ['official', 'ad', '官方广告', '广告', '引用'].includes(m.kind)) return 0;
   if (!surface.test(text)) return 0;
-  const buyer = ask.test(text);
+  const buyer = ask.test(text) || (m.platform === 'web' && directLink(m) === 'project');
   const capacity = scale.test(text);
   if (jobOnly(m)) return capacity && /(?:\d+\s*(?:video|creative|ad |sku|clips?|language|条|支|本)|locali[sz]ation|multilingual|automation|at scale|per week|per day|批量|多语|每周|量産|毎週)/i.test(text) ? 1 : 0;
   if (!buyer && !capacity) return 0;
@@ -124,6 +125,12 @@ export function directLink(m: Material): ContactRoute['kind'] | undefined {
     && /\/(?:jobs?|projects?|work\/detail|public\/jobs|requests)\/[^/]+/.test(path)) return 'project';
   if ((/(^|\.)tiktok\.com$/.test(host) && /\/video\/\d+/.test(path)) ||
       (/(^|\.)youtube\.com$/.test(host) && (url.searchParams.has('v') || path.startsWith('/shorts/')))) return 'reply';
+}
+
+/** 只按当事人原文中的经营和交付事实优先排序，不用赛道分配名额。 */
+export function hasCommercialContext(quotes: string[]) {
+  const text = normalizeForPrefilter(quotes.join(' '));
+  return /(?:\b(?:my|our|own a|own an|run a|run an)\s+(?:small |online |[a-z]{2,18} |e-commerce ){0,2}(?:business|agency|clients?|shop|store|brand|campaign|customers?)\b|\b(?:i|we) (?:sell|sold|launched our|manage|operate|produce for)\b|\d+\s*(?:skus?|brands?|clients?)\b|paid (?:ads?|campaign|trial)|purchase order|request for proposals?|mi tienda|nuestros clientes|minha loja|nossos clientes|loja virtual|toko saya|kami menjual|khach hang|自社|弊社|当社|店舗|我司|公司|客户|店铺|投放|商品卡|采购|招标)/iu.test(text);
 }
 
 export function subjectKey(m: Material, lead?: Lead): string {

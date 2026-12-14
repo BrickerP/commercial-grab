@@ -174,7 +174,7 @@ export class OutreachService {
       ({ policy_id, market, platform, statement, risk, conflict, verified_at, source_url }));
     const input = {
       now: now.toISOString(), source: scan,
-      acceptance: '只接受有实际交付背景、已开工或有明确选型条件的制作需求。至少一条 operation 或 constraint 原话。排除单纯起号、涨粉、求教程、泛经营和创意设想。平台限制本身不构成制作需求。',
+      acceptance: '只接受有实际交付背景、已开工或有明确选型条件的制作需求。至少一条 operation 或 constraint 原话。排除单纯起号、涨粉、求教程、泛经营和创意设想。平台限制本身不构成制作需求。who 用简短身份或企业名称，省略检索平台、发帖者字样和用户名。',
       policies: policies.map(({ market, platform, statement, risk, conflict }) => ({ market, platform, statement, risk, conflict })),
       materials: materials.map((r) => ({ ref: r.ref, platform: r.platform, title: r.title, text: r.text,
         language: r.language, author: r.author, kind: r.kind, publishedAt: r.publishedAt })),

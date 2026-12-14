@@ -9,7 +9,7 @@ import { blankLead } from '../src/leads/lead-judge.service';
 import { BuyerResearch } from '../src/leads/outreach.research';
 import { OutreachService } from '../src/leads/outreach.service';
 import { OutreachStore } from '../src/leads/outreach.store';
-import { directLink, discoveryPriority, hasBusinessTask, publicUrl, validateOpportunity, type Material, type Proposal, type ReviewInput } from '../src/leads/outreach.rules';
+import { directLink, discoveryPriority, hasBusinessTask, hasCommercialContext, publicUrl, validateOpportunity, type Material, type Proposal, type ReviewInput } from '../src/leads/outreach.rules';
 import { REDDIT_CLOSED, fromRedditPost, redditPostsFrom } from '../src/mentions/normalize';
 import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
@@ -47,7 +47,7 @@ test('海外场景词独立召回，排除公开自荐和明确禁用生成式�
     'We need product videos. No generative AI allowed.']) expect(discoveryPriority({ ...original, text, title: '' })).toBe(0);
   expect(directLink({ ...original, url: 'https://www.reddit.com/r/TikTokshop/' })).toBeUndefined();
   expect(directLink({ ...original, url: 'https://crowdworks.jp/public/jobs/345' })).toBe('project');
-  for (const value of ['https://127.0.0.1/x', 'http://localhost/', 'javascript:alert(1)', 'https://google.enrich/acme',
+  for (const value of ['https://127.0.0.1/x', 'http://localhost/', 'javascript:alert(1)', 'https://google.enrich/acme', 'https://www.google.com/goto?url=opaque',
     'https://user:pw@example.org/', 'https://company.org/wp-json/contact']) expect(publicUrl(value)).toBeUndefined();
 });
 
@@ -57,6 +57,9 @@ test('起号和涨粉本身不足以推荐，保留明确的制作任务', () =>
   expect(draft('I can only post 5 videos a week. Any advice on growing my following?')).toBe(false);
   expect(draft('How to grow my channel? Our shop has 30 SKUs and needs product video variations.')).toBe(true);
   expect(draft('I need a kiosk vendor for a multilingual concierge.')).toBe(true);
+  expect(hasCommercialContext(['I own a small cleaning business and want to create short video ads.'])).toBe(true);
+  expect(hasCommercialContext(['I sell phone accessories, 30 SKUs.'])).toBe(true);
+  expect(hasCommercialContext(['I heard about a new video tool.'])).toBe(false);
 });
 
 test('有效需求要有原话、时效、核实渠道和能力，转载不能自证，招聘与购买成片不能晋级', () => {
@@ -104,6 +107,19 @@ test('只把服务商明确返回的空搜帖视为零结果，其他 404 仍报
   expect(runOk(empty)).toBe(true);
   await expect(client.run('litescrape', '/linkedin/company', {})).rejects.toThrow('404');
   await expect(new GlasserClient('fixture', response('resource missing')).run('scrapecreators', '/linkedin/search-posts', {})).rejects.toThrow('404');
+});
+
+test('只对明确未扣费的上游 502 检索故障重试一次', async () => {
+  for (const [charge, expected] of [[0, 2], [0.01, 1], [null, 1]] as const) {
+    let calls = 0;
+    const client = new GlasserClient('fixture', async () => {
+      calls++;
+      return Response.json({ runId: 'err', status: 'COMPLETED', providerResponse: { httpStatus: 502, error: { code: 'provider_failure' } },
+        ...(charge === null ? {} : { cost: { value: charge } }) });
+    });
+    expect(runOk(await client.run('anyapi', '/twitter.search', { query: 'video' }))).toBe(false);
+    expect(calls).toEqual(expected);
+  }
 });
 
 describe('联系人从原文到人工跟进', () => {

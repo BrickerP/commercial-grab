@@ -167,7 +167,7 @@ describe('lead-enrich', () => {
     });
     expect(res.steps_attempted).toEqual(['company_search', 'linkedin_company', 'website']);
     expect(seenInputs[0]).toMatchObject({ provider: 'anyapi', endpoint: '/google.search',
-      input: { query: expect.stringContaining('ORRO HOME'), limit: 10, max_cost_usd: 0.00049 } });
+      input: { query: expect.stringContaining('ORRO HOME'), limit: 10, requireDirectLinks: true, max_cost_usd: 0.0009 } });
     expect(seenInputs[1].input).toEqual({ queryParams: { company: 'orro-home-philippines' } });
     expect(res.discovered_domain).toBe('orrohome.ph');
     expect(res.discovered_profile_urls).toEqual(['https://www.linkedin.com/company/orro-home-philippines']);
