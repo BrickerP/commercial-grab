@@ -120,13 +120,16 @@ export function comparisons(paths: SearchPath[], pages: PageReceipt[], decisions
     if (!p || !r.run || !['ok','empty','undated'].includes(r.outcome) || r.rank !== 1) continue;
     const k = digest(JSON.stringify([r.day,r.lower,r.upper,p.channel,p.market,p.language,p.term.toLowerCase(),p.target]));
     const group = groups.get(k) ?? [];
-    group.push(r); groups.set(k,group);
+    const separate = new Set([...(r.incremental ?? []), ...(r.undated ?? [])]);
+    group.push({ ...r, origins: r.origins.filter((o) => !separate.has(o)) });
+    groups.set(k,group);
   }
   const pairs = [];
   const measure = (r: PageReceipt, other: PageReceipt) => {
     const ids = new Set(r.origins), unique = [...ids].filter((k) => !other.origins.includes(k));
     const read = [...ids].map((k) => inspected.get(k)).filter((d) => d !== undefined);
-    return { request: r.id, path: r.path, amount: r.amount, hits: r.received, unique: unique.length,
+    return { request: r.id, path: r.path, amount: r.amount, hits: r.received, inWindow: ids.size,
+      incremental: r.incremental?.length ?? 0, undated: r.undated?.length ?? 0, unique: unique.length,
       read: read.length, checked: read.filter((d) => d.checked).length,
       qualified: new Set(read.filter((d) => d.status === 'qualified').map((d) => d.entity)).size };
   };
@@ -136,7 +139,8 @@ export function comparisons(paths: SearchPath[], pages: PageReceipt[], decisions
       if (a.run === b.run || (x.sort !== y.sort) === (x.exact !== y.exact)) continue;
       const left = measure(a,b), right = measure(b,a);
       pairs.push({ parameter: x.sort !== y.sort ? 'sort' : 'exact', left, right,
-        comparable: left.amount === right.amount && left.read === right.read && left.checked === right.checked,
+        comparable: left.amount === right.amount && left.read === right.read && left.checked === right.checked &&
+          !left.undated && !right.undated && !left.incremental && !right.incremental,
         overlap: new Set(a.origins.filter((k) => b.origins.includes(k))).size });
     }
   }

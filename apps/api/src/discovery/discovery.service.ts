@@ -158,7 +158,7 @@ export class DiscoveryService {
     const plan = await this.propose('search_plan', w, await this.seeds([]), []);
     const due = w.paths.filter((p) => allowed(p, w.policy) && p.next <= w.day && p.last !== w.day);
     due.sort((a, b) => a.next.localeCompare(b.next) || sha1(w.day + a.id).localeCompare(sha1(w.day + b.id)));
-    const summary = { day: w.day, version: w.version, proposals: plan.paths.length, attempted: 0, shared: 0, incomplete: 0, received: 0, added: 0 };
+    const summary = { day: w.day, version: w.version, proposals: plan.paths.length, attempted: 0, shared: 0, incremental: 0, incomplete: 0, received: 0, added: 0 };
     for (const path of due) {
       const key = w.day + ':' + path.id;
       const existing = await this.store.getState<Trial | null>('discovery_trial', key, null);
@@ -175,7 +175,10 @@ export class DiscoveryService {
           attempt.hits += record.received;
           if (record.path === path.id) attempt.fresh += record.added;
           attempt.stage = record.path === path.id ? record.outcome : 'shared';
-          if (record.issued) { summary.received += record.received; summary.added += record.added; }
+          if (record.issued) {
+            summary.received += record.received; summary.added += record.added;
+            summary.incremental += record.incremental?.length ?? 0;
+          }
           if (!record.cursor || seen.has(record.cursor) || !record.received || record.outcome === 'unavailable') break;
           cursor = record.cursor; seen.add(cursor);
         } catch (err) {

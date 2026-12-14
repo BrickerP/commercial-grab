@@ -108,6 +108,14 @@ export function searchInput(p: SearchSpec, end: Date, cursor = ''): Record<strin
       sort_by: p.sort === 'new' ? 'newest' : 'impressions', media_type: 'video', exact_phrase: p.exact };
   }
 }
+/** 同一页可能同时含冻结窗口样本、请求期间新增的实时内容以及时间缺失的索引。 */
+export function timeBucket(event: Date, lower: Date, end: Date, receivedAt: Date) {
+  const t = event.getTime();
+  if (!t || !Number.isFinite(t)) return 'undated';
+  if (event < lower || event > receivedAt) return 'outside';
+  return event < end ? 'window' : 'incremental';
+}
+
 export type SourceHint = { name: string; id: string; url: string; channel: SearchChannel };
 type Raw = Record<string, any>;
 export type SearchPage = {

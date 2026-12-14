@@ -6,13 +6,14 @@ import { StoreService } from '../mentions/store.service';
 import { mentionKey, type Mention } from '../mentions/types';
 import { PurseService } from '../sources/purse.service';
 import { StrategyService } from '../strategy/strategy.service';
-import { allowed, checkCatalog, CONTRACTS, DAY_MS, parsePage, pathKey, searchInput, type SourceHint } from './paths';
+import { allowed, checkCatalog, CONTRACTS, DAY_MS, parsePage, pathKey, searchInput, timeBucket, type SourceHint } from './paths';
 
 type Intent = { at: string; id: string; day: string; source: string; max: number; owner: string; type: 'trial' | 'regular' | 'inquiry' };
 export type PageReceipt = {
   id: string; path: string; run: string; rank: number; issued: boolean; version: number; day: string;
   amount: number; status: 'zero' | 'charged'; outcome: 'ok' | 'empty' | 'unavailable' | 'undated' | 'unparsed';
   received: number; admitted: number; added: number; missingDate: number; oldest: string; lower: string; upper: string;
+  receivedAt?: string; incremental?: string[]; undated?: string[];
   comments?: Record<string, { hash: string; published: string | null }>;
   origins: string[]; freshOrigins: string[]; hints: SourceHint[]; cursor: string; truncated: boolean;
 };
@@ -154,13 +155,17 @@ export class DiscoveryRequests {
         !run.id || run.billing === 'pending' || !Number.isFinite(run.charge) || ['QUEUED','RUNNING'].includes(run.status)) {
         throw new GlasserError('运行或费用尚待核对', true);
       }
-      const parsed = parsePage(spec, runOk(run) ? run.output : {}, run.id, path, cursor, end);
-      const since = end.getTime() - spec.days * DAY_MS;
+      // 规划和队列可能需要数分钟。窗口保持可比，同时留住供应商在此期间实际取回的新帖。
+      const receivedAt = new Date();
+      const parsed = parsePage(spec, runOk(run) ? run.output : {}, run.id, path, cursor, receivedAt);
+      const since = new Date(end.getTime() - spec.days * DAY_MS);
       const dated = parsed.items.filter(({ post }) => post.published_at.getTime() > 0);
-      const accepted = parsed.items.filter(({ post }) => !post.published_at.getTime() ||
-        (post.published_at.getTime() >= since && post.published_at < end));
+      const bucket = (m: Mention) => timeBucket(m.published_at, since, end, receivedAt);
+      const accepted = parsed.items.filter(({ post }) => bucket(post) !== 'outside');
       const items = accepted.slice(0, 50);
       const origins = [...new Set(items.map(({ post }) => mentionKey(post)))];
+      const incremental = items.filter(({ post }) => bucket(post) === 'incremental').map(({ post }) => mentionKey(post));
+      const undated = items.filter(({ post }) => bucket(post) === 'undated').map(({ post }) => mentionKey(post));
       const first = await this.store.getState<string[] | null>('discovery_fresh', id, null);
       const freshOrigins = first ?? [];
       if (!first) {
@@ -172,7 +177,8 @@ export class DiscoveryRequests {
         await this.store.setState('discovery_fresh', id, freshOrigins);
       }
       await this.store.recordHits(parsed.items.map((hit) => ({ ...hit, reason: !accepted.includes(hit) ? 'outside' :
-        !items.includes(hit) ? 'cap' : freshOrigins.includes(mentionKey(hit.post)) ? 'included' : 'known' })), id);
+        !items.includes(hit) ? 'cap' : bucket(hit.post) === 'incremental' ? 'incremental' :
+          freshOrigins.includes(mentionKey(hit.post)) ? 'included' : 'known' })), id);
       await this.store.upsertMentions(items.map((m) => m.post), false);
       const added = freshOrigins.length;
       const missingDate = parsed.items.length - dated.length;
@@ -185,7 +191,7 @@ export class DiscoveryRequests {
         ...(spec.channel === 'thread' ? { comments: Object.fromEntries(items.map(({ post }) => [mentionKey(post), {
           hash: sha1(post.text.normalize('NFKC').replace(/\s+/gu,' ').trim()), published: post.published_at.getTime() ? post.published_at.toISOString() : null,
         }])) } : {}),
-        missingDate, oldest, lower: new Date(since).toISOString(), upper: end.toISOString(), origins, freshOrigins,
+        missingDate, oldest, receivedAt: receivedAt.toISOString(), incremental, undated, lower: since.toISOString(), upper: end.toISOString(), origins, freshOrigins,
         hints: parsed.hints.slice(0, 30), cursor: parsed.cursor, truncated: items.length < accepted.length || !!parsed.cursor,
       };
       await this.store.recordUsage({ provider: 'glasser', dataset: 'leads', source: 'monid:' + c.provider + c.endpoint,

@@ -476,3 +476,16 @@ test('当地语言商务链接只打开实际合作表单，拒联和订单必�
   expect((await check('เลขที่คำสั่งซื้อ<input name="order_id" required>')).routes).toEqual([]);
   expect((await check('ไม่รับเสนอขาย')).routes).toEqual([]);
 });
+
+test('按真实回执时间接住规划结束前的新帖，不把它们当作冻结窗内命中', async () => {
+  const { timeBucket } = await import('../src/discovery/paths');
+  const at = (time: string) => new Date('2026-12-14T' + time + 'Z');
+  const lower = at('01:00:00'), upper = at('15:19:55'), seen = at('15:36:43');
+  expect(timeBucket(at('15:32:54'),lower,upper,seen)).toBe('incremental');
+  expect(timeBucket(at('15:36:18'),lower,upper,seen)).toBe('incremental');
+  expect(timeBucket(upper,lower,upper,seen)).toBe('incremental');
+  expect(timeBucket(at('15:15:20'),lower,upper,seen)).toBe('window');
+  expect(timeBucket(at('00:59:59'),lower,upper,seen)).toBe('outside');
+  expect(timeBucket(at('15:36:44'),lower,upper,seen)).toBe('outside');
+  expect(timeBucket(new Date(0),lower,upper,seen)).toBe('undated');
+});
