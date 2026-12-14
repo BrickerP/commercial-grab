@@ -7,6 +7,7 @@ import {
   planEnrichSteps,
 } from '../src/leads/lead-enrich.service';
 import type { GlasserApi } from '../src/collectors/glasser';
+import { normDomain, sanitizeContacts } from '../src/leads/lead-rules';
 
 const blankLead = (id: string, at: string): Lead => ({
   lead_id: id, kind: 'undetermined', company_lead_id: '', user_type: 'undetermined', name: '', country: '', language: '', org_type: '', track: '', tracks: [], platforms: [], markets: [],
@@ -29,6 +30,50 @@ describe('lead-enrich', () => {
     expect(parsed.contacts.map((c) => c.value)).not.toContain('boss@gmail.com');
     expect(parsed.contacts.some((c) => c.value === 'https://contohmedia.co.id/partnership')).toBe(true);
     expect(parsed.linkedinUrl).toBe('https://www.linkedin.com/company/contoh-media');
+  });
+
+  test('contact pages come only from navigable anchors; resources and directory results are skipped before the limit', () => {
+    const parsed = parseCompanyWebsiteHtml(`
+      <link rel="stylesheet" href="/wp-content/plugins/contact-form-7/styles.css?ver=6">
+      <link href="/contact-alternate" rel="alternate">
+      <div data-href="/contact-element"></div>
+      <script>const fake = '<a href="/contact-script">Contact</a>';</script>
+      <template><a href="/contact-template">Contact</a></template>
+      <!-- <a href="/contact-comment">Contact</a> -->
+      <a href="/contact.js?ver=6">Script</a>
+      <a href="/contact.png">Image</a>
+      <a href="/wp-json/contact">API</a>
+      <a href="/wp-content/plugins/contact-form">Plugin</a>
+      <a href="javascript:contact()">Script</a>
+      <a href="https://ph.companieshouse.ph/contact">Registry</a>
+      <a HREF = /hubungi>Contact</a>
+      <a href='/partner?from=site&amp;lang=id'>Partner</a>
+      <a href='mailto:partner@contohmedia.co.id'>Email</a>
+      <a href="https://id.linkedin.com/company/contoh-media">LinkedIn</a>
+    `, 'https://contohmedia.co.id');
+    expect(parsed.contactPageUrls).toEqual([
+      'https://contohmedia.co.id/hubungi', 'https://contohmedia.co.id/partner?from=site&lang=id',
+    ]);
+    expect(parsed.contacts.map((c) => c.value)).toEqual([
+      'partner@contohmedia.co.id', ...parsed.contactPageUrls,
+    ]);
+    expect(parsed.linkedinUrl).toBe('https://www.linkedin.com/company/contoh-media');
+  });
+
+  test('stored contact sanitization rejects directory hosts in the value or source and invalid paths', () => {
+    const official = { kind: '合作入口', value: 'https://realco.com/partners', url: 'https://realco.com' };
+    const linkedin = { kind: '企业公开账号', value: 'https://www.linkedin.com/company/realco', url: 'https://www.linkedin.com/company/realco' };
+    expect(normDomain('https://ph.companieshouse.gov.uk/company/123')).toBe('');
+    expect(normDomain('https://www.dataforthai.com')).toBe('');
+    expect(normDomain('https://realco.com')).toBe('realco.com');
+    expect(sanitizeContacts([
+      { ...official, value: 'https://realco.com/contact.css?ver=6' },
+      { ...official, url: 'https://realco.com/wp-json/contacts' },
+      { ...official, value: 'https://sub.companieshouse.ph/contact' },
+      { kind: '商务邮箱', value: 'info@datavaultinsights.com', url: 'https://realco.com' },
+      official,
+      linkedin,
+    ])).toEqual([official, linkedin]);
   });
 
   test('inEnrichCooldown enforces 7-day cooldown to prevent enrich → rejudge loops', () => {
@@ -60,6 +105,7 @@ describe('lead-enrich', () => {
 
   test('extractDiscoveredCompanyLinks parses LinkedIn company URL (with country subdomain) and skips aggregator domains', () => {
     const found = extractDiscoveredCompanyLinks({
+      knowledge_graph: { website: 'https://uk.companieshouse.gov.uk/companies' },
       organic_results: [
         { title: 'ORRO HOME Philippines', link: 'https://ph.linkedin.com/company/orro-home-philippines', displayed_link: '330+ followers', snippet: 'Brand management' },
         { title: 'Crunchbase', link: 'https://www.crunchbase.com/org/orro', displayed_link: 'crunchbase.com', snippet: '...' },
@@ -77,6 +123,7 @@ describe('lead-enrich', () => {
       kind: 'company' as const,
       user_type: 'b2b' as const,
       name: 'ORRO HOME Philippines',
+      domain: 'companieshouse.ph',
       country: 'PH',
       intent: '高' as const,
     };

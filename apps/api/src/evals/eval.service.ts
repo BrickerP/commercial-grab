@@ -13,7 +13,7 @@ import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc } from '../common/util';
 import { APP_CONFIG, type AppConfig } from '../config/config';
 import { ConsolidateSchema, TopicsService } from '../topics/topics.service';
-import { LabelBatchSchema, labelTokens, packItems } from '../labeling/labeling.service';
+import { LabelBatchSchema, labelTokens, matchLabelItems, packItems } from '../labeling/labeling.service';
 import { EFFORT_MID, LlmService, type LlmEffort } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
 
@@ -88,7 +88,10 @@ export class EvalService {
         maxOutputTokens: labelTokens(rows.length), task: `eval:${file}`, thinking: opts.effort ?? EFFORT_MID, model: opts.model,
       });
       cost += r.usage.cost_usd; calls++;
-      for (const it of r.value.items) pred.set(it.id, { relevant: it.relevant, useful: it.useful, signal_type: it.signal_type, quote: it.quote, topic: it.topic });
+      for (const { row, item } of matchLabelItems(rows, r.value.items)) {
+        const { relevant, useful, signal_type, quote, topic } = item;
+        pred.set(`${row.platform}:${row.external_id}`, { relevant, useful, signal_type, quote, topic });
+      }
     }
     const scored = usable.filter((g) => pred.has(g.id));
     const rel = prf(scored.map((g) => [g.relevant, pred.get(g.id)!.relevant] as [boolean, boolean]));

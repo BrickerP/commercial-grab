@@ -1,9 +1,10 @@
 // 线索读写：leads、lead_evidence、lead_events、annotations，外加判定要读的能力基线、平台政策和「哪些内容已判过」的游标。
 // 改动写新行、读取取每个主键的最新一行（FINAL）；JSON 字段在这里序列化与解析，上层只见 shared 的类型。
 import { Injectable } from '@nestjs/common';
-import type { Annotation, Capability, Lead, LeadEvent, LeadEvidence, PlatformPolicy } from '@medo-radar/shared';
+import type { Annotation, BusinessContact, Capability, Lead, LeadEvent, LeadEvidence, PlatformPolicy } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
-import { esc } from '../common/util';
+import { esc, parseDate } from '../common/util';
+import { normDomain, sanitizeContacts } from './lead-rules';
 import { applyLeadEventsState } from './lead-state';
 
 const JSON_COLS = ['wizstar_support', 'policy_risk', 'business_contacts'] as const;
@@ -24,6 +25,16 @@ function leadRow(l: Lead, at: Date): Row {
   const o: Row = { ...l, updated_at: at, suppressed: l.suppressed ? 1 : 0, lessons_version: Number(l.lessons_version ?? 0) || 0 };
   for (const c of JSON_COLS) o[c] = JSON.stringify(l[c] ?? []);
   return o;
+}
+type ContactRow = { lead_id: string; domain: string; business_contacts: string };
+function cleanContactFields(row: ContactRow) {
+  return {
+    domain: normDomain(row.domain),
+    business_contacts: JSON.stringify(sanitizeContacts(parseJson(row.business_contacts) as BusinessContact[], Infinity)),
+  };
+}
+function needsContactRepair(row: ContactRow, clean = cleanContactFields(row)): boolean {
+  return row.domain !== clean.domain || row.business_contacts !== clean.business_contacts;
 }
 export function toEvidence(r: Row): LeadEvidence {
   return { ...(r as unknown as LeadEvidence), irrelevant: Number(r.irrelevant) === 1, title: String(r.title ?? '') };
@@ -83,9 +94,67 @@ export class LeadStore {
     );
   }
   async saveLeads(ls: Lead[]): Promise<Lead[]> {
-    const out = ls.map((l) => { const at = this.stamp(); return { lead: { ...l, updated_at: at.toISOString().slice(0, 23).replace('T', ' ') }, row: leadRow(l, at) }; });
+    const out = ls.map((l) => {
+      const at = this.stamp();
+      const clean = { ...l, domain: normDomain(l.domain), business_contacts: sanitizeContacts(l.business_contacts, Infinity) };
+      return { lead: { ...clean, updated_at: at.toISOString().slice(0, 23).replace('T', ' ') }, row: leadRow(clean, at) };
+    });
     await this.db.insert('leads', out.map((x) => x.row));
     return out.map((x) => x.lead);
+  }
+
+  /** 草稿补跑期间档案有更新时跳过，避免覆盖合并或人工改判。 */
+  async saveDraftForVersion(lead: Lead, draft: Pick<Lead, 'draft' | 'draft_zh' | 'draft_channel' | 'draft_at' | 'draft_evidence_ids'>): Promise<boolean> {
+    const table = `${this.d}.leads`;
+    const byId = `lead_id = '${esc(lead.lead_id)}'`;
+    this.last = Math.max(this.stamp().getTime(), parseDate(lead.updated_at).getTime() + 1);
+    const updatedAt = new Date(this.last).toISOString().slice(0, 23).replace('T', ' ');
+    await this.db.command(`
+      INSERT INTO ${table}
+      SELECT * REPLACE (
+        '${esc(draft.draft)}' AS draft,
+        '${esc(draft.draft_zh)}' AS draft_zh,
+        '${esc(draft.draft_channel)}' AS draft_channel,
+        toDateTime64OrNull('${esc(draft.draft_at ?? '')}', 3, 'UTC') AS draft_at,
+        [${list(draft.draft_evidence_ids)}] AS draft_evidence_ids,
+        toDateTime64('${updatedAt}', 3, 'UTC') AS updated_at
+      )
+      FROM (SELECT * FROM ${table} FINAL WHERE ${byId} AND merged_into = '' AND suppressed = 0
+        AND updated_at = toDateTime64('${esc(lead.updated_at)}', 3, 'UTC'))`);
+    const current = await this.lead(lead.lead_id);
+    return Boolean(current && current.updated_at === updatedAt && !current.suppressed && current.status !== '无效');
+  }
+
+  /** 写新版本修正存量联系字段，其他字段从写入时的最新档案原样继承。 */
+  async repairCompanyContacts(): Promise<{ checked: number; repaired: number; remaining: number }> {
+    const table = `${this.d}.leads`;
+    const fields = 'lead_id, domain, business_contacts';
+    const rows = await this.db.query<ContactRow>(`SELECT ${fields} FROM ${table} FINAL`);
+    const changes = rows.map((row) => ({ row, clean: cleanContactFields(row) }))
+      .filter(({ row, clean }) => needsContactRepair(row, clean));
+    if (!changes.length) return { checked: rows.length, repaired: 0, remaining: 0 };
+
+    // 对照原值，跳过已被并发更新的档案，避免用过期的联系方式覆盖新内容。
+    for (let i = 0; i < changes.length; i += 10) {
+      const batch = changes.slice(i, i + 10);
+      const ids = list(batch.map(({ row }) => row.lead_id));
+      const domains = list(batch.map(({ clean }) => clean.domain));
+      const contacts = list(batch.map(({ clean }) => clean.business_contacts));
+      const expected = batch.map(({ row }) => `(${list([row.lead_id, row.domain, row.business_contacts])})`).join(',');
+      await this.db.command(`
+        INSERT INTO ${table}
+        SELECT * REPLACE (
+          transform(lead_id, [${ids}], [${domains}], domain) AS domain,
+          transform(lead_id, [${ids}], [${contacts}], business_contacts) AS business_contacts,
+          greatest(now64(3, 'UTC'), updated_at + toIntervalMillisecond(1)) AS updated_at
+        )
+        FROM (SELECT * FROM ${table} FINAL WHERE (${fields}) IN (${expected}))`);
+    }
+
+    const current = await this.db.query<ContactRow>(`SELECT ${fields} FROM ${table} FINAL`);
+    const remaining = new Set(current.filter((row) => needsContactRepair(row)).map((row) => row.lead_id));
+    const repaired = changes.filter(({ row }) => !remaining.has(row.lead_id)).length;
+    return { checked: rows.length, repaired, remaining: remaining.size };
   }
 
   async evidence(leadIds: readonly string[]): Promise<LeadEvidence[]> {

@@ -13,10 +13,11 @@
 // 防循环约束：同一档案 7 天内只自动补一次（记在 lead_events.action='enrich'）；绝不采集个人邮箱与手机号。
 import { Injectable } from '@nestjs/common';
 import type { BusinessContact, Lead, LeadEvent, LeadEvidence } from '@medo-radar/shared';
+import { load } from 'cheerio';
 import { monidEndpoint, monidInput } from '../collectors/monid';
 import { runOk, type GlasserApi } from '../collectors/glasser';
 import { readCapped, safeFetch } from '../common/safe-fetch';
-import { normDomain, sanitizeContacts, urlHash } from './lead-rules';
+import { normDomain, parseBusinessUrl, sanitizeContacts, urlHash } from './lead-rules';
 
 export const ENRICH_COOLDOWN_MS = 7 * 86400_000;
 export const ENRICH_DEFAULT_CAP = 40;
@@ -37,7 +38,9 @@ const COUNTRY_NAME: Record<string, string> = {
 
 export const extractLinkedInCompanySlug = (urls: readonly string[]): string => {
   for (const u of urls) {
-    const m = /linkedin\.com\/company\/([a-zA-Z0-9][a-zA-Z0-9-]{0,99})/i.exec(u);
+    const url = parseBusinessUrl(u);
+    if (!url || !/(^|\.)linkedin\.com\.?$/i.test(url.hostname)) continue;
+    const m = /^\/company\/([a-zA-Z0-9][a-zA-Z0-9-]{0,99})(\/|$)/i.exec(url.pathname);
     if (m?.[1]) return m[1];
   }
   return '';
@@ -198,19 +201,21 @@ export function parseCompanyWebsiteHtml(html: string, siteUrl: string): {
   contactPageUrls: string[];
   linkedinUrl: string;
 } {
-  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
-  const title = (titleMatch?.[1] ?? '').replace(/\s+/g, ' ').trim().slice(0, 160);
-  const stripped = html
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+  const $ = load(html);
+  const title = $('title').first().text().replace(/\s+/g, ' ').trim().slice(0, 160);
+  $('script, style, template').remove();
+  const body = $('body');
+  const hrefs = body.find('a[href]').toArray().map((a) => ($(a).attr('href') ?? '').trim());
+  const stripped = (body.html() ?? '')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  const excerpt = stripped.slice(0, 600);
+  const excerpt = [title, stripped].filter(Boolean).join(' ').slice(0, 600);
 
   const rawContacts: BusinessContact[] = [];
   // 抓页面文本和 mailto: 链接中的邮箱（自动经 sanitizeContacts 过滤个人免费邮箱与无效格式）
-  const mailtos = [...html.matchAll(/mailto:([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/gi)].map((m) => m[1]);
+  const mailtos = hrefs.flatMap((href) => /^mailto:([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i.exec(href)?.[1] ?? []);
   const textEmails = stripped.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) ?? [];
   for (const em of [...new Set([...mailtos, ...textEmails])].slice(0, 6)) {
     // 跳过图片/静态资源后缀误匹配（如 logo@2x.png）
@@ -219,21 +224,23 @@ export function parseCompanyWebsiteHtml(html: string, siteUrl: string): {
   }
 
   const contactPageUrls: string[] = [];
-  const contactLinks = html.match(/href=["']([^"']*(?:contact|partner|business|collab|inquiry|cooperation|lien-he|hubungi|ติดต่อ)[^"']*)["']/gi) ?? [];
-  for (const m of contactLinks.slice(0, 4)) {
-    const href = /href=["']([^"']+)["']/i.exec(m)?.[1];
-    if (!href || href.startsWith('mailto:') || href.startsWith('tel:') || href.startsWith('#') || /(login|signin|signup|register|vip_login|customer_service|help-helpser)/i.test(href)) continue;
-    try {
-      const abs = new URL(href, siteUrl).toString();
-      if (/^https?:\/\//i.test(abs)) {
-        rawContacts.push({ kind: '合作入口', value: abs, url: abs });
-        if (!contactPageUrls.includes(abs)) contactPageUrls.push(abs);
-      }
-    } catch { /* ignore invalid relative URL */ }
+  const anchors: string[] = [];
+  for (const href of hrefs) {
+    if (!href || href.startsWith('#')) continue;
+    const url = parseBusinessUrl(href, siteUrl);
+    if (!url) continue;
+    const abs = url.toString();
+    anchors.push(abs);
+    const target = `${decodeURIComponent(url.pathname)}${url.search}`;
+    if (contactPageUrls.length >= 4 || contactPageUrls.includes(abs)) continue;
+    if (!/(contact|partner|business|collab|inquiry|cooperation|lien-he|hubungi|ติดต่อ)/i.test(target)
+      || /(login|sign.?in|sign.?up|register|customer_service|help-helpser)/i.test(target)) continue;
+    rawContacts.push({ kind: '合作入口', value: abs, url: abs });
+    contactPageUrls.push(abs);
   }
 
-  const liM = /https?:\/\/(?:[a-z]+\.)?linkedin\.com\/company\/([a-zA-Z0-9][a-zA-Z0-9-]{0,99})/i.exec(html);
-  const linkedinUrl = liM ? `https://www.linkedin.com/company/${liM[1]}` : '';
+  const linkedinSlug = extractLinkedInCompanySlug(anchors);
+  const linkedinUrl = linkedinSlug ? `https://www.linkedin.com/company/${linkedinSlug}` : '';
 
   return { title, excerpt, contacts: sanitizeContacts(rawContacts), contactPageUrls, linkedinUrl };
 }

@@ -3,7 +3,7 @@ import type { Row } from '../src/clickhouse/clickhouse.service';
 import { ChainError, FILE_MAX_BYTES, GlasserClient, GlasserError, GlasserService, runChain, unwrap } from '../src/collectors/glasser';
 import { readCapped } from '../src/common/safe-fetch';
 import { RedditService, postSteps } from '../src/collectors/reddit.service';
-import { XService, keepAccountPost, newer } from '../src/collectors/x.service';
+import { XService, keepAccountPost, newer, searchSteps } from '../src/collectors/x.service';
 import { LabelingService } from '../src/labeling/labeling.service';
 import { redditCommentsFrom, xPostsFromScrapeCreators, type XPost } from '../src/mentions/normalize';
 import { StoreService } from '../src/mentions/store.service';
@@ -30,6 +30,13 @@ describe('Glasser 客户端与服务商链', () => {
     const slow = new FakeGlasser((p) => { if (p === 'a') throw new GlasserError('Glasser 150 秒没返回结果', true); return { posts: [] }; });
     await expect(runChain(slow, [{ provider: 'a', endpoint: '/x', input: {} }, { provider: 'b', endpoint: '/y', input: {} }])).rejects.toBeInstanceOf(ChainError);
     expect(slow.calls.map((c) => c.provider)).toEqual(['a']);
+  });
+
+  test('X 关键词搜索显式给足 AnyAPI 的单页价格上限，继续传递同一路由的游标', () => {
+    expect(searchSteps('wizstar', 'next')).toEqual([{
+      provider: 'anyapi', endpoint: '/twitter.search',
+      input: { query: 'wizstar', queryType: 'Latest', max_cost_usd: 0.00046, cursor: 'next' },
+    }]);
   });
 
   test('请求带显式 UA 与幂等键；202 时轮询到结束；拒绝时报错且不算费用', async () => {
@@ -96,6 +103,39 @@ describe('Glasser 客户端与服务商链', () => {
     await expect(readCapped(new Response('x'.repeat(100)), 10)).rejects.toThrow('上限');
     await expect(readCapped(new Response('{}', { headers: { 'content-length': String(FILE_MAX_BYTES + 1) } }), FILE_MAX_BYTES)).rejects.toThrow('上限');
     expect(await readCapped(new Response('{"ok":1}'), 100)).toBe('{"ok":1}');
+  });
+
+  test('MrScraper 渲染页的短期文件只向公网匿名下载，失败保留费用并隐藏签名', async () => {
+    const html = '<main><h1>Wizstar help</h1></main>';
+    const downloads: RequestInit[] = [];
+    const read = (link: string, body: () => Response, endpoint = '/scrape/html') => {
+      const fetcher = (async (url: string, init: RequestInit = {}) => {
+        if (url.endsWith('/v1/run')) return Response.json({
+          provider: 'mrscraper', endpoint, status: 'COMPLETED', providerResponse: { httpStatus: 200 },
+          output: { data: { download_link: link, content_type: 'application/json' } }, cost: { value: 0.001 },
+        });
+        downloads.push(init);
+        return body();
+      }) as unknown as typeof fetch;
+      return new GlasserClient('k', fetcher, async () => ['93.184.216.34']).run('mrscraper', endpoint, {});
+    };
+    const link = 'https://files.example.com/page?signature=example';
+    expect((await read(link, () => Response.json({ html }))).output).toEqual({ html });
+    expect((await read(link, () => new Response(html))).output).toEqual({ html });
+    expect(downloads[0].redirect).toBe('error');
+    expect(new Headers(downloads[0].headers).has('authorization')).toBe(false);
+    expect(new Headers(downloads[0].headers).has('cookie')).toBe(false);
+    for (const url of ['http://files.example.com/x', 'https://127.0.0.1/x', 'https://user:pw@files.example.com/x']) {
+      expect(await read(url, () => Response.json({ html }))).toMatchObject({ output: null, charge: 0.001 });
+    }
+    await read(link, () => Response.json({ html }), '/gpt/web-search');
+    expect(downloads).toHaveLength(2);
+    const oversize = () => new Response('{}', { headers: { 'content-length': String(FILE_MAX_BYTES + 1) } });
+    for (const body of [oversize, () => { throw new Error(link); }]) {
+      const failed = await read(link, body);
+      expect(failed).toMatchObject({ output: null, charge: 0.001 });
+      expect(failed.error).not.toContain('signature');
+    }
   });
 
   test('AnyAPI 的两层包装拆到 data；ScrapeCreators 原样', () => {

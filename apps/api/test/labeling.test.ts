@@ -107,7 +107,7 @@ test('出厂竞品名单：Wizstar 是唯一的自家产品，固定竞品 15 �
 
 test('出厂信息源（Wizstar）：id 唯一且合规、过校验，页面与订阅源都是公网 https 地址，同一个地址 / 账号 / 端点入参不重复登记', () => {
   expect(DEFAULT_SOURCES.length).toBeGreaterThanOrEqual(WIZSTAR_SOURCES.length);
-  expect(SEED_BATCHES.map((b) => b.id)).toEqual(['2026-12-wizstar']);
+  expect(SEED_BATCHES.map((b) => b.id)).toEqual(['2026-12-wizstar', '2026-12-wizstar-b2b-demand']);
   expect(new Set(WIZSTAR_SOURCES.map((s) => s.id)).size).toBe(WIZSTAR_SOURCES.length);
   expect(new Set(WIZSTAR_SOURCES.map(sourceKey)).size).toBe(WIZSTAR_SOURCES.length);
   for (const s of WIZSTAR_SOURCES) {
@@ -117,6 +117,23 @@ test('出厂信息源（Wizstar）：id 唯一且合规、过校验，页面与�
     if (s.type === 'feed' || s.type === 'changelog') expect(new URL(s.params.url).protocol === 'https:').toBe(true);
     // 按条计费的 Monid 源都设了 cap
     if (s.type === 'monid' && monidEndpoint(s.params.provider, s.params.endpoint)?.per === 'item') expect(s.cap).toBeGreaterThan(0);
+  }
+});
+
+test('非直播 B 端招聘与采购源按本地市场成对上线，已有策略只补这个批次', () => {
+  const batch = SEED_BATCHES.find((b) => b.id === '2026-12-wizstar-b2b-demand')!;
+  expect(batch.products).toBe(false);
+  const tracks = ['realtime_avatar', 'avatar_video', 'video_gen'];
+  for (const track of tracks) {
+    const sources = batch.sources.filter((s) => s.track === track);
+    expect(sources).toHaveLength(12);
+    expect(sources.every((s) => s.dataset === 'leads' && s.schedule === 'daily')).toBe(true);
+    for (const [language, country] of [['id', 'ID'], ['th', 'TH'], ['vi', 'VN'], ['en', 'PH'], ['ms', 'MY'], ['zh-TW', 'TW']]) {
+      const pair = sources.filter((s) => s.language === language);
+      expect(pair.map((s) => s.params.kind)).toEqual(['招聘', '采购']);
+      expect(JSON.parse(pair[0].params.input)).toMatchObject({ country, q: expect.any(String) });
+      expect(JSON.parse(pair[1].params.input)).toMatchObject({ gl: country.toLowerCase(), hl: language, q: expect.any(String) });
+    }
   }
 });
 
@@ -275,6 +292,27 @@ describe('db-backed', () => {
     expect(await st.prompt('review')).toContain('并发');
   });
 
+  test('长招聘 ID 只在本批映射，乱序、重复和未知编号不会串写原文', async () => {
+    const prefix = 'a'.repeat(199);
+    const rows = ['1', '2'].map((suffix) => ({ platform: 'jobs', external_id: prefix + suffix, text: `job ${suffix}` }));
+    llm.handler = (_system, user) => {
+      const [first, second] = JSON.parse(user) as { id: string }[];
+      expect(first.id).not.toBe(second.id);
+      expect(user).not.toContain(prefix);
+      return { items: [
+        { id: second.id, relevant: true, summary_zh: '第二条' },
+        { id: 'unknown', relevant: true, summary_zh: '未知' },
+        { id: second.id, relevant: false, summary_zh: '重复' },
+        { id: first.id, relevant: true, summary_zh: '第一条' },
+      ] };
+    };
+    const [labels, usage] = await mod.get(LabelingService).judge(rows);
+    expect(usage).toMatchObject({ retried: 0, missed: 0 });
+    expect(labels.map((l) => [l.platform, l.external_id, l.summary_zh])).toEqual([
+      ['jobs', rows[1].external_id, '第二条'], ['jobs', rows[0].external_id, '第一条'],
+    ]);
+  });
+
   test('labelPending writes labels, fills missing, then clusters into topics', async () => {
     // 社区帖子（原评论用例留下的数据，后面几条用例的计数依赖它们）
     {
@@ -294,8 +332,8 @@ describe('db-backed', () => {
     ]);
     llm.handler = (system, user) => {
       if (system.includes('情报分析员')) {
-        const ids = [...user.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]);
-        return { items: ids.filter((id) => id !== 'x:l3').map((id) => (id === 'x:l1' || id === 'x:l2'
+        const items = JSON.parse(user) as { id: string; text: string }[];
+        return { items: items.filter((row) => !row.text.includes('akool.new')).map(({ id, text }) => (text.includes('domain')
           ? { id, relevant: true, useful: true, why_useful: '需求求助', brand: 'heygen', products: ['heygen'], sentiment: 'neutral', signal_type: '需求求助', topic: '希望支持自定义域名', module: '平台与站点', impact: 3, summary_zh: '想绑域名' }
           : { id, relevant: false })) };
       }

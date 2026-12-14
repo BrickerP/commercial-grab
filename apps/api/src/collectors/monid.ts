@@ -23,6 +23,8 @@ export type MonidEndpoint = {
   dailyMax?: number;
   /** 回灌时按时间窗改写的参数 */
   window?: (days: number) => Record<string, unknown>;
+  /** 将已有策略保存的参数收敛到端点的请求契约。 */
+  normalize?: (params: Record<string, unknown>) => Record<string, unknown>;
   /** 结果数组不在通用位置时，按这些键找（AI 搜索只收答案引用的原文，答案本身不入库） */
   items?: string[];
 };
@@ -54,7 +56,8 @@ export const MONID_ENDPOINTS: MonidEndpoint[] = [
   { provider: 'scrapecreators', endpoint: '/linkedin/profile', price: 0.00188, per: 'call', input: 'query', dailyMax: 300 },
   { provider: 'anyapi', endpoint: '/facebook.group_posts', price: 0.00119, per: 'item', input: 'body', cursor: 'cursor', window: () => ({ sort: 'CHRONOLOGICAL' }) },
   { provider: 'litescrape', endpoint: '/facebook/page-posts', price: 0.00015, per: 'call', input: 'query' },
-  { provider: 'litescrape', endpoint: '/facebook/search-pages', price: 0.00015, per: 'call', input: 'query' },
+  { provider: 'litescrape', endpoint: '/facebook/search-pages', price: 0.00015, per: 'call', input: 'query',
+    normalize: (params) => ({ ...params, limit: Math.min(15, Math.max(1, Math.trunc(Number(params.limit) || 15))) }) },
   { provider: 'mrscraper', endpoint: '/scrape/markdown', price: 0.001, per: 'call', input: 'body' },
   { provider: 'mrscraper', endpoint: '/scrape/html', price: 0.001, per: 'call', input: 'body' },
   { provider: 'everyinfra', endpoint: '/shopee/shop_info', price: 0.00056, per: 'call', input: 'body' },
@@ -62,7 +65,9 @@ export const MONID_ENDPOINTS: MonidEndpoint[] = [
   { provider: 'datalegion', endpoint: '/company/enrich/base', price: 0.01, per: 'call', input: 'body' },
   { provider: 'clutch', endpoint: '/search_companies', price: 0.01, per: 'call', input: 'query', cursor: 'page' },
   { provider: 'litescrape', endpoint: '/linkedin/jobs', price: 0.00015, per: 'call', input: 'query', cursor: 'page' },
-  { provider: 'litescrape', endpoint: '/indeed/search', price: 0.00015, per: 'call', input: 'query', cursor: 'page', window: (d) => ({ sort: 'date', fromage: d }) },
+  { provider: 'litescrape', endpoint: '/indeed/search', price: 0.00015, per: 'call', input: 'query', cursor: 'page',
+    normalize: (params) => typeof params.country === 'string' ? { ...params, country: params.country.trim().toUpperCase() } : params,
+    window: (d) => ({ sort: 'date', fromage: d }) },
   { provider: 'serpapi', endpoint: '/google/jobs', price: 0.015, per: 'call', input: 'query', cursor: 'next_page_token' },
   { provider: 'litescrape', endpoint: '/google/search', price: 0.00015, per: 'call', input: 'query', cursor: 'page_token', cursorAlone: true, window: (d) => ({ as_qdr: `d${d}` }) },
 ];
@@ -105,7 +110,7 @@ export function validateMonidSource(s: { params: Record<string, string>; cap: nu
  * cursor：翻页游标；cursorAlone 的端点只发游标。
  */
 export function monidInput(e: MonidEndpoint, base: Record<string, unknown>, opts: { limit?: number; cursor?: string | number; windowDays?: number } = {}): Record<string, unknown> {
-  let input: Record<string, unknown> = { ...base };
+  let input: Record<string, unknown> = { ...(e.normalize ? e.normalize(base) : base) };
   if (opts.windowDays && e.window) input = { ...input, ...e.window(opts.windowDays) };
   if (e.limit && opts.limit && input[e.limit.param] === undefined) input[e.limit.param] = Math.min(e.limit.max, Math.max(e.limit.min, Math.trunc(opts.limit)));
   if (opts.cursor !== undefined && e.cursor) input = e.cursorAlone ? { [e.cursor]: opts.cursor } : { ...input, [e.cursor]: opts.cursor };

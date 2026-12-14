@@ -12,6 +12,8 @@ import { isUnlimited } from '../sources/source-rules';
 import { StrategyService } from '../strategy/strategy.service';
 import { ChainError, GlasserService, runChain, unwrap, type GlasserApi, type Step } from './glasser';
 
+/** AnyAPI 自动选路默认只按最低有价档预留，最低费率上调时会拒单；允许到目录下一档。 */
+const X_SEARCH_MAX_COST_USD = 0.00046;
 /** 一页大约多少条：AnyAPI 两个端点默认都是 20 */
 export const X_PAGE = 20;
 /** 竞品与领域的源一轮最多翻几页 */
@@ -59,7 +61,7 @@ export function accountSteps(handle: string, cursor?: string): Step[] {
   return steps;
 }
 export function searchSteps(query: string, cursor?: string): Step[] {
-  return [{ provider: 'anyapi', endpoint: '/twitter.search', input: { query, queryType: 'Latest', limit: X_PAGE, ...(cursor ? { cursor } : {}) } }];
+  return [{ provider: 'anyapi', endpoint: '/twitter.search', input: { query, queryType: 'Latest', max_cost_usd: X_SEARCH_MAX_COST_USD, ...(cursor ? { cursor } : {}) } }];
 }
 
 type Page = { posts: XPost[]; next?: string; charge: number; via: string };

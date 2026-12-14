@@ -40,6 +40,8 @@ master 合入后 iPipe 流水线 `aws-ecr`（空间 `baidu/miaoda/medo-radar`）
 - 优先在网页「任务与费用」手动运行，结果在同一页看。
 - 没有浏览器时从 Pod 里调管理接口：`kubectl -n metabase exec -i deploy/medo-radar -- node -`，脚本从 Pod 的环境变量取管理员账号，`POST http://127.0.0.1:8080/api/admin/login` 拿会话 cookie，再 `POST /api/admin/tasks/run`（`{"kind": "…", "params": {…}}`，后台运行、立即返回 `run_id`），用 `GET /api/admin/tasks/<run_id>` 看结果。脚本里不打印账号口令。
 - 会花钱的任务（采集、重打标、重新清洗）先估量；长任务避开发版。
+- 定向重抓用 `collect_daily` 或 `collect_community`，传各自轮次的 `{"source_ids":["<信源 ID>"]}`。任务略过这些源的健康降频，仍遵守额度，末尾跑 `source_state` 回读。
+- 修复存量线索时，`lead_enrich` 传 `{"repair_contacts":true}` 清理联系方式，传 `{"drafts_only":true,"limit":25}` 给缺草稿的活跃优先档案补写。分别核对两条任务的 `remaining`，并在「线索与建联」抽查草稿、证据和渠道。
 
 ## 查库
 

@@ -1,5 +1,4 @@
-// 免费来源：Hacker News（Algolia）、Product Hunt（Atom）、任意网页更新页 / 博客（HTML 标题块逐日对比）、RSS / Atom、原始 Markdown 更新日志。
-// 全部从 AWS 直连实测可达。首次抓一个页面只入库最新 cap 条并建基线，之后只入新条目。
+// 免费来源、网页更新页和 Wizstar 官方页。首次抓一个页面只入库最新 cap 条并建基线，之后只入新条目。
 // 页面与订阅源带条件请求（ETag / Last-Modified）：没变化时对方回 304，不用下载也不用解析。
 import { Injectable } from '@nestjs/common';
 import type { Source } from '@medo-radar/shared';
@@ -10,6 +9,9 @@ import { newRunId, sha1 } from '../common/util';
 import { fromFeedEntry, fromHn, type FeedEntry } from '../mentions/normalize';
 import { StoreService } from '../mentions/store.service';
 import type { Mention } from '../mentions/types';
+import { BudgetStop, PurseService } from '../sources/purse.service';
+import { GlasserService, runOk, unwrap } from './glasser';
+import { monidEndpoint } from './monid';
 
 const UA = 'medo-radar/0.2 (+https://medo.dev; internal product research)';
 const BROWSER_UA = 'Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/128 Safari/537.36';
@@ -26,6 +28,9 @@ export const PAGE_MAX_AGE_DAYS = 30;
 /** 回灌时每个 HN 查询、每个订阅源最多收几条 */
 export const BACKFILL_FREE_CAP = 100;
 type PageState = { ids: string[]; etag?: string; modified?: string };
+type Page = { entries: FeedEntry[]; etag?: string; modified?: string; charge?: number };
+const WIZSTAR_SCRAPE = monidEndpoint('mrscraper', '/scrape/html')!;
+const isWizstarOfficialPage = (s: Source) => s.type === 'changelog' && s.params.role === 'wizstar_official';
 
 /** Google News 关键词订阅的时间窗（q 里的 when:7d）改成 days 天；不是 Google News 的地址原样返回。 */
 export function newsWindow(url: string, days: number): string {
@@ -190,9 +195,25 @@ function extractHeadingEntries(url: string, body: string, base = url): FeedEntry
   return out.slice(0, 80);
 }
 
+function wizstarSitemapEntries(xml: string): FeedEntry[] {
+  const $ = cheerio.load(xml, { xml: true });
+  return $('sitemapindex > sitemap, urlset > url').toArray().flatMap((node) => {
+    const link = $(node).children('loc').text().trim();
+    if (!/^https:\/\/(www\.)?wizstar\.com\//i.test(link)) return [];
+    return [{ id: sha1(link).slice(0, 20), link, title: link, published: $(node).children('lastmod').text().trim() || null }];
+  });
+}
+
+/** HTTP 200 的拦截页也不能建采集基线。 */
+function deniedPage(html: string): boolean {
+  const $ = cheerio.load(html);
+  return /^(?:403\b|access denied\b|forbidden\b|just a moment\b|request blocked\b)/i.test($('title').first().text().trim())
+    || /^(?:403\b|access denied\b|forbidden\b|request blocked\b)/i.test($('h1').first().text().trim());
+}
+
 @Injectable()
 export class FreeSourcesService {
-  constructor(private readonly store: StoreService) {}
+  constructor(private readonly store: StoreService, private readonly glasser: GlasserService, private readonly purse: PurseService) {}
 
   private async hnHits(q: string, f: Fetcher, days = 3, perPage = 50): Promise<any[]> {
     const since = Math.floor(Date.now() / 1000) - days * 86400;
@@ -243,9 +264,31 @@ export class FreeSourcesService {
     return { run, got, new: nw };
   }
 
+  private async fetchWizstarPage(url: string): Promise<Page> {
+    const parsed = new URL(url);
+    if (!['https://wizstar.com', 'https://www.wizstar.com'].includes(parsed.origin) || parsed.username || parsed.password) {
+      throw new Error('Wizstar 官方页只允许无凭据的 wizstar.com HTTPS 地址');
+    }
+    const sitemap = parsed.pathname === '/sitemap.xml';
+    const run = await this.glasser.client().run(WIZSTAR_SCRAPE.provider, WIZSTAR_SCRAPE.endpoint, {
+      body: { url, browserRendering: !sitemap, blockResources: true, timeout: 45, super: false },
+    });
+    const fail = (message: string) => Object.assign(new Error(message), { charge: run.charge });
+    if (!runOk(run)) throw fail(`Wizstar 官网页抓取失败：${run.status} ${run.http} ${run.error}`);
+    const html = typeof run.output === 'string' ? run.output : unwrap(run.output).html;
+    if (typeof html !== 'string' || !html.trimStart().startsWith('<')) throw fail('Wizstar 官网未返回 HTML');
+    if (!sitemap && deniedPage(html)) throw fail('Wizstar 官网返回拦截页');
+    let entries: FeedEntry[];
+    try { entries = sitemap ? wizstarSitemapEntries(html) : await extractEntries(url, html); }
+    catch (e) { throw fail(`Wizstar 官网解析失败：${(e as Error).message}`); }
+    if (!entries.length) throw fail('Wizstar 官网未返回可用的公开条目');
+    return { entries, charge: run.charge };
+  }
+
   /** prev 带上次的 ETag / Last-Modified 时发条件请求；没变化返回 null。fetchUrl：实际请求的地址（回灌时改过时间窗的 Google News），条目 id 仍按 s.params.url 算。 */
-  private async fetchPage(s: Source, f: Fetcher, prev?: PageState | null, fetchUrl = s.params.url): Promise<{ entries: FeedEntry[]; etag?: string; modified?: string } | null> {
+  private async fetchPage(s: Source, f: Fetcher, prev?: PageState | null, fetchUrl = s.params.url): Promise<Page | null> {
     const url = s.params.url;
+    if (isWizstarOfficialPage(s)) return this.fetchWizstarPage(url);
     const cond: Record<string, string> = {};
     if (prev?.etag) cond['If-None-Match'] = prev.etag;
     if (prev?.modified) cond['If-Modified-Since'] = prev.modified;
@@ -277,14 +320,23 @@ export class FreeSourcesService {
     const res: Record<string, any> = { run, sources: {} };
     for (const s of sources.filter((x) => x.type === 'changelog' || x.type === 'feed')) {
       // 一个源出错只记到它自己头上，不能拖垮整轮
+      const paid = isWizstarOfficialPage(s);
+      let release: (() => void) | undefined;
+      let charge = 0, recorded = false;
+      const usage = (records: number, newRecords: number, costUsd: number) => this.store.recordUsage({
+        provider: paid ? 'glasser' : 'free', source: paid ? `monid:${WIZSTAR_SCRAPE.provider}${WIZSTAR_SCRAPE.endpoint}` : s.type,
+        brand: s.product, records, newRecords, runId: `${run}:${s.id}`, costUsd, sourceId: s.id, dataset: s.dataset,
+      });
       try {
+        if (paid) release = await this.purse.reserve(s.dataset, WIZSTAR_SCRAPE.price);
         const prev = await this.store.getState<PageState | null>('page_seen', s.params.url, null);
         const page = await this.fetchPage(s, f, backfillDays ? null : prev, backfillDays ? newsWindow(s.params.url, backfillDays) : s.params.url);
         if (!page) {
-          await this.store.recordUsage({ provider: 'free', source: s.type, brand: s.product, records: 0, newRecords: 0, runId: `${run}:${s.id}`, costUsd: 0, sourceId: s.id, dataset: s.dataset });   // 记一行 0：信源状态靠它知道这个源最近成功跑过
+          await usage(0, 0, 0);
           res.sources[s.id] = { entries: 0, new: 0, not_modified: true };
           continue;
         }
+        charge = page.charge ?? 0;
         const entries = page.entries;
         const ids = new Set(entries.map((e) => String(e.id)));
         const prevIds = new Set(prev?.ids ?? []);
@@ -297,18 +349,43 @@ export class FreeSourcesService {
         const fresh = backfillDays ? usable.filter((e) => inWindow(e) || (prev && !prevIds.has(String(e.id)) && !(e.published || e.updated))).slice(0, Math.max(s.cap, BACKFILL_FREE_CAP))
           : prev ? usable.filter((e) => !prevIds.has(String(e.id)) && !tooOld(e)).slice(0, s.cap || PAGE_NEW_PER_RUN) : usable.filter((e) => (e.published || e.updated) && !tooOld(e)).slice(0, s.cap || 10);
         const [got, nw] = await this.store.upsertMentions(this.toMentions(s, fresh, run));
-        await this.store.recordUsage({ provider: 'free', source: s.type, brand: s.product, records: got, newRecords: nw, runId: `${run}:${s.id}`, costUsd: 0, sourceId: s.id, dataset: s.dataset });
+        await usage(got, nw, charge);
+        recorded = true;
         await this.store.setState('page_seen', s.params.url, { ids: [...new Set([...ids, ...prevIds])].sort().slice(-3000), etag: page.etag, modified: page.modified });
         res.sources[s.id] = { entries: entries.length, new: nw, baseline: !prev };
-      } catch (e) { res.sources[s.id] = { error: String((e as Error).message ?? e).slice(0, 200) }; res.failed = (res.failed ?? 0) + 1; }
+      } catch (e) {
+        if (e instanceof BudgetStop) { res.sources[s.id] = `skipped: ${e.message}`; continue; }
+        const cost = charge || Number((e as { charge?: number }).charge ?? 0);
+        if (paid && !recorded && cost > 0) await usage(0, 0, cost);
+        res.sources[s.id] = { error: String((e as Error).message ?? e).slice(0, 200) };
+        res.failed = (res.failed ?? 0) + 1;
+      } finally { release?.(); }
     }
     return res;
   }
 
-  /** 试抓：不写库。 */
+  /** 试抓不写内容；付费官网试抓只记费用。 */
   async sample(s: Source, cap = 10, f: Fetcher = defaultFetch): Promise<Mention[]> {
     if (s.type === 'hn_query') return (await this.hnHits(s.params.query, f, 30)).slice(0, cap).map((h) => fromHn(h, s.product, s.params.query, 'sample'));
     if (s.type === 'producthunt') { const r = await f(PH_FEED, { 'User-Agent': UA }); if (!r.ok) throw new Error(`Product Hunt ${r.status}`); return phEntries(await parseFeed(await r.text())).slice(0, cap).map((e) => fromFeedEntry(e, 'producthunt', '', '', 'longform', 'sample', 'producthunt')); }
+    if (isWizstarOfficialPage(s)) {
+      const release = await this.purse.reserve(s.dataset, WIZSTAR_SCRAPE.price);
+      let charge = 0, count = 0;
+      try {
+        const page = await this.fetchWizstarPage(s.params.url);
+        charge = page.charge ?? 0;
+        const items = this.toMentions(s, page.entries.slice(0, cap), 'sample');
+        count = items.length;
+        return items;
+      } catch (e) {
+        charge ||= Number((e as { charge?: number }).charge ?? 0);
+        throw e;
+      } finally {
+        try {
+          if (charge > 0) await this.store.recordUsage({ provider: 'glasser', source: 'sample', brand: s.product, records: count, newRecords: 0, runId: newRunId('sample'), costUsd: charge, dataset: s.dataset });
+        } finally { release(); }
+      }
+    }
     if (s.type === 'changelog' || s.type === 'feed') return this.toMentions(s, (await this.fetchEntries(s, f)).slice(0, cap), 'sample');
     throw new Error(`不支持试抓 ${s.type}`);
   }

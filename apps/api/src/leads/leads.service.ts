@@ -185,7 +185,11 @@ export class LeadsService {
     if (lockable) {
       const next = { ...lead, [b.field]: b.human_value, locked_fields: lead.locked_fields.includes(b.field) ? lead.locked_fields : [...lead.locked_fields, b.field] } as Lead;
       next.queue = queueOf(next);
+      await this.judge.prepareManualPriority(next, lead.queue);
       await this.store.saveLeads([next]);
+      if (next.draft && next.draft !== lead.draft) {
+        await this.store.addEvents([{ lead_id: next.lead_id, action: 'draft', from_status: next.status, to_status: next.status, invalid_reason: '', note: `${next.draft_channel} 草稿已生成`, actor: 'system' }]);
+      }
     }
     return a;
   }

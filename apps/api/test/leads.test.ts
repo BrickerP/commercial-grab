@@ -163,3 +163,64 @@ it('自动合并同域名档案、证据迁到最早的那条；名称相近的�
   const events = (await request(srv()).get('/api/leads/ld_a').set('Cookie', sales)).body.events.map((e: { action: string; actor: string }) => [e.action, e.actor]);
   expect(events).toEqual([['merge', 'system'], ['merge', 'sales@x.com']]);
 });
+
+it('拒收未确认能力的草稿并重写，补跑只补活跃优先档案的草稿', async () => {
+  const store = app.get(LeadStore);
+  const judge = app.get(LeadJudgeService);
+  const source = 'https://www.reddit.com/r/ShopeeID/comments/draft_recheck/';
+  const original = llm.handler;
+  let modelUnavailable = false;
+  const trustedDraft = { draft: 'Halo, apakah kita bisa berdiskusi tentang kebutuhan tim Anda?', draft_zh: '您好，能聊聊贵团队的需求吗？', draft_channel: '商务邮件' };
+  llm.handler = (_system, user) => {
+    const u = JSON.parse(user) as { mode?: string; material?: { id: string }; items?: { id: string; materials: { id: string }[] }[] };
+    if (u.material) {
+      if (modelUnavailable) throw new Error('model unavailable');
+      return { ...trustedDraft, draft_evidence: [u.material.id], draft_capability_ids: [] };
+    }
+    return { items: u.items?.map((it) => ({
+      ...judgeOut(it.id, it.materials.map((m) => m.id), u.mode === 'recheck'),
+      name: 'Example Live Studio', domain: 'example-live.co.id', profile_urls: [],
+      business_contacts: [{ kind: '商务邮箱', value: 'team@example-live.co.id', url: 'https://example-live.co.id/contact' }],
+      ...(u.mode === 'recheck' ? { draft: 'Unsupported platform claim', draft_capability_ids: ['cap_unconfirmed'] } : {}),
+    })) };
+  };
+  try {
+    await seedMention('draft_recheck', source);
+    const from = llm.calls.length;
+    await judge.run({ runId: 'draft-recheck' });
+    const calls = llm.calls.slice(from);
+    expect(calls.map((c) => c.opts.task)).toEqual(['lead_judge', 'lead_recheck', 'lead_recheck']);
+    expect(calls[1].system).toContain('禁止填未确认');
+    expect(JSON.parse(calls[2].user)).toMatchObject({ material: { url: source } });
+    const lead = (await store.activeLeads()).find((l) => l.domain === 'example-live.co.id')!;
+    expect(lead).toMatchObject({ ...trustedDraft, queue: 'priority', status: '销售待领取', draft_evidence_ids: [`${lead.lead_id}:${urlHash(source)}`] });
+
+    // 模拟历史上缺草稿的优先档案和一条已合并档案。
+    const cleared = { ...lead, draft: '', draft_zh: '', draft_channel: '', draft_at: null, draft_evidence_ids: [] };
+    await store.saveLeads([{ ...cleared, locked_fields: ['intent'] }, { ...cleared, lead_id: 'ld_merged_draft', merged_into: lead.lead_id }]);
+    const beforeBackfill = llm.calls.length;
+    modelUnavailable = true;
+    expect(await judge.backfillMissingDrafts()).toMatchObject({ checked: 1, generated: 1, remaining: 0 });
+    expect(llm.calls.slice(beforeBackfill).map((c) => c.opts.task)).toEqual(['lead_recheck']);
+    const detail = (await request(srv()).get(`/api/leads/${lead.lead_id}`).set('Cookie', sales).expect(200)).body;
+    expect(detail.lead).toMatchObject({ draft: expect.stringMatching(/^Halo, saya dari tim Wizstar/), draft_zh: expect.stringContaining('Wizstar 团队'), draft_channel: '商务邮件', status: '销售待领取', locked_fields: ['intent'], judged_at: lead.judged_at });
+    expect((await store.lead('ld_merged_draft'))?.draft).toBe('');
+    expect(await judge.backfillMissingDrafts()).toMatchObject({ checked: 0, generated: 0, remaining: 0 });
+
+    // 人工升档保留评分，公开证据足够时同步生成草稿，缺证据则留在待培育池。
+    const unsupported = 'ld_no_material';
+    await store.saveLeads([
+      { ...cleared, queue: 'nurture', fit: '中' },
+      { ...cleared, lead_id: unsupported, domain: 'other-live.co.id', queue: 'nurture', fit: '中' },
+    ]);
+    const beforeAnnotations = llm.calls.length;
+    for (const id of [lead.lead_id, unsupported]) {
+      await request(srv()).post('/api/annotations').set('Cookie', sales).send({ target_type: 'lead', target_id: id, field: 'fit', human_value: '高' }).expect(200);
+    }
+    expect(await store.lead(lead.lead_id)).toMatchObject({ fit: '高', locked_fields: ['fit'], queue: 'priority', draft: expect.stringMatching(/^Halo, saya dari tim Wizstar/) });
+    expect(await store.lead(unsupported)).toMatchObject({ fit: '高', locked_fields: ['fit'], queue: 'nurture', draft: '' });
+    expect(llm.calls).toHaveLength(beforeAnnotations);
+  } finally {
+    llm.handler = original;
+  }
+});

@@ -5,6 +5,7 @@ import { newsWindow } from '../src/collectors/free-sources.service';
 import { MONID_ENDPOINTS, monidEndpoint, monidInput, monidMention, monidNext, monidRecords, parseCount, parseWhen, scrubPii, validateMonidSource, type MonidMentionCtx } from '../src/collectors/monid';
 import { MonidCollectService } from '../src/collectors/monid.service';
 import { StoreService } from '../src/mentions/store.service';
+import { sourceKey } from '../src/strategy/strategy.service';
 import { FakeGlasser, coreModule } from './helpers';
 
 const NOW = new Date('2026-12-10T08:00:00Z');
@@ -24,6 +25,16 @@ const linkedinPosts = (n: number, from = 0) => ({
 });
 const youtube = { video_results: [{ video_id: 'abc123', title: 'AI live host demo', link: 'https://www.youtube.com/watch?v=abc123', channel: { name: 'Seller Tips', channel_id: 'UC1' }, published_date: '11d ago', views: '41 views' }],
   shorts_results: [{ video_id: 'sh1', title: 'short', link: 'https://www.youtube.com/shorts/sh1', views: '1.2K views' }], pagination: { next_page_token: 'tok2' } };
+
+test('已有策略的 Facebook 与 Indeed 入参在发请求前对齐 Monid 契约，信源身份保持一致', () => {
+  const facebook = { query: 'live selling agency', country: 'PH', limit: 20 };
+  const fixed = { ...facebook, limit: 15 };
+  expect(monidInput(monidEndpoint('litescrape', '/facebook/search-pages')!, facebook)).toEqual({ queryParams: fixed });
+  expect(sourceKey(src('old', 'litescrape', '/facebook/search-pages', facebook)))
+    .toBe(sourceKey(src('new', 'litescrape', '/facebook/search-pages', fixed)));
+  expect(monidInput(monidEndpoint('litescrape', '/indeed/search')!, { q: 'video producer', country: 'tw' }))
+    .toEqual({ queryParams: { q: 'video producer', country: 'TW' } });
+});
 
 describe('Monid 端点：白名单与禁用', () => {
   test('白名单里的端点都有单价与计费方式；ContactOut、Apollo、联系方式反查类一律拒绝', () => {

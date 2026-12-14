@@ -10,7 +10,7 @@ import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc, newRunId } from '../common/util';
 import { APP_CONFIG, type AppConfig } from '../config/config';
 import { DEFAULT_BUDGET, DEFAULT_PRODUCTS, DEFAULT_SOURCES, WIZSTAR_SOURCES } from './defaults';
-import { validateMonidSource } from '../collectors/monid';
+import { monidEndpoint, monidParams, validateMonidSource } from '../collectors/monid';
 import { checkLessonFloor, LESSON_PROMPTS, LESSON_STATUSES, type Lesson } from '../lessons/lessons.rules';
 
 export { PROMPT_FILES };
@@ -57,7 +57,12 @@ export function sourceKey(s: Source): string {
   if (s.type === 'x_account') return `${ds}|x_account|${v('handle').replace(/^@/, '')}`;
   if (s.type === 'reddit_subreddit') return `${ds}|reddit_subreddit|${v('subreddit').replace(/^\/?r\//, '')}`;
   if (s.type === 'feed' || s.type === 'changelog') return `${ds}|url|${v('url').replace(/^https?:\/\/(www\.)?/, '').replace(/\/+$/, '')}`;
-  return `${ds}|${s.type}|${Object.keys(s.params).sort().map((k) => v(k)).join('|')}`;
+  const normalize = s.type === 'monid' ? monidEndpoint(v('provider'), v('endpoint'))?.normalize : undefined;
+  let input = v('input');
+  if (normalize) {
+    try { input = JSON.stringify(normalize(monidParams(s.params))).toLowerCase(); } catch { /* 参数校验会单独报告 */ }
+  }
+  return `${ds}|${s.type}|${Object.keys(s.params).sort().map((k) => k === 'input' ? input : v(k)).join('|')}`;
 }
 
 export function validateSource(s: Source): string | null {

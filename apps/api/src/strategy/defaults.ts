@@ -95,7 +95,7 @@ export const AMBIGUOUS_NAMES = new Set(['runway', 'luma', 'kling', 'captions', '
 // ---------- Wizstar 出厂信源（2026-12-10） ----------
 // 按 PRD「信源」两张表配：竞品与行业进产品情报（product_intel），目标用户与线索进线索（leads）。
 // 社区讨论（Reddit、X 关键词、YouTube / TikTok 搜索、Hacker News）、东南亚卖家社区与 Facebook 群组每天 4 轮（schedule: community），其余每天 1 次。
-// 免费的网页与订阅源在 2026-12-10 直连试抓过（200）；wizstar.com 对本机网络回 403（AWS 负载均衡拦截），上线后看信源状态，不通就改走 Monid 网页抓取端点。
+// Wizstar 官方页经 Monid 采集，继续走 changelog 的去重和能力变更提案。
 // 付费采集全部走 Monid 白名单端点（collectors/monid.ts），按条计费的源都设了 cap。按线索查的端点（Shopee 店铺、TikTok 直播状态、公司基础信息、LinkedIn 个人资料）由线索流程按需调用，不在这里配固定源。
 // 产品按名字引用（产品名单以策略中心为准）；id 由类型 + 关键参数生成，可以随意增删、调顺序。
 const slug = (s: string) => s.toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
@@ -184,7 +184,8 @@ const LEAD_TERMS: { language: string; x: string; linkedin: string[]; tiktok: str
 ];
 
 /** 招聘：直播运营、主播、短视频制作（按国家查） */
-const JOB_MARKETS: { country: string; gl: string; location: string; language: string; q: string; indeed: string }[] = [
+type LeadLanguage = 'id' | 'th' | 'vi' | 'en' | 'ms' | 'zh-TW';
+const JOB_MARKETS: { country: string; gl: string; location: string; language: LeadLanguage; q: string; indeed: string }[] = [
   { country: 'Indonesia', gl: 'id', location: 'Indonesia', language: 'id', q: 'host live streaming', indeed: 'host live' },
   { country: 'Thailand', gl: 'th', location: 'Thailand', language: 'th', q: 'ไลฟ์สด', indeed: 'livestream host' },
   { country: 'Vietnam', gl: 'vn', location: 'Vietnam', language: 'vi', q: 'nhân viên livestream', indeed: 'livestream' },
@@ -192,6 +193,49 @@ const JOB_MARKETS: { country: string; gl: string; location: string; language: st
   { country: 'Malaysia', gl: 'my', location: 'Malaysia', language: 'ms', q: 'live streaming host', indeed: 'live host' },
   { country: 'Taiwan', gl: 'tw', location: 'Taiwan', language: 'zh-TW', q: '直播主', indeed: '直播 主播' },
 ];
+
+/** 东南亚及台湾的非直播线索：每个赛道同时找招聘和明确的找供应商、寻合作帖。 */
+const NON_LIVE_B2B_QUERIES: Record<LeadLanguage, [track: Track, job: string, procurement: string][]> = {
+  id: [
+    ['realtime_avatar', 'AI chatbot customer service kiosk', '("cari vendor" OR "butuh vendor") ("kios AI" OR "chatbot layanan pelanggan")'],
+    ['avatar_video', 'produser drama pendek video avatar', '("cari vendor" OR "butuh jasa") ("video avatar AI" OR "produksi drama pendek")'],
+    ['video_gen', 'editor video iklan produk e-commerce', '("cari agensi" OR "butuh jasa") ("video iklan produk" OR "produksi video e-commerce")'],
+  ],
+  th: [
+    ['realtime_avatar', 'AI แชทบอท บริการลูกค้า', '("จัดซื้อ" OR "หาผู้ให้บริการ") ("ตู้บริการ AI" OR "แชทบอทบริการลูกค้า")'],
+    ['avatar_video', 'โปรดิวเซอร์ ละครสั้น วิดีโอ', '("จัดหา" OR "หาทีมผลิต") ("วิดีโออวตาร" OR "ผลิตละครสั้น")'],
+    ['video_gen', 'ตัดต่อวิดีโอโฆษณาสินค้า', '("จัดซื้อ" OR "หาเอเจนซี่") ("วิดีโอโฆษณาสินค้า" OR "ผลิตวิดีโออีคอมเมิร์ซ")'],
+  ],
+  vi: [
+    ['realtime_avatar', 'chatbot AI chăm sóc khách hàng', '("tìm nhà cung cấp" OR "mời thầu") ("kiosk AI" OR "chatbot chăm sóc khách hàng")'],
+    ['avatar_video', 'sản xuất phim ngắn video avatar', '("tìm đối tác" OR "cần thuê") ("video avatar AI" OR "sản xuất phim ngắn")'],
+    ['video_gen', 'biên tập video quảng cáo thương mại điện tử', '("tìm đối tác" OR "cần thuê") ("video quảng cáo sản phẩm" OR "video thương mại điện tử")'],
+  ],
+  en: [
+    ['realtime_avatar', 'interactive AI customer service kiosk', '("RFP" OR "looking for a vendor") ("interactive avatar" OR "AI customer service kiosk")'],
+    ['avatar_video', 'short drama video producer', '("request for proposal" OR "looking for a production partner") ("AI avatar video" OR "short drama series")'],
+    ['video_gen', 'ecommerce advertising video editor', '("seeking agency" OR "looking for a vendor" OR "RFP") ("ecommerce video production" OR "product ad videos")'],
+  ],
+  ms: [
+    ['realtime_avatar', 'chatbot AI khidmat pelanggan', '("cari pembekal" OR "tender") ("kiosk AI" OR "chatbot khidmat pelanggan")'],
+    ['avatar_video', 'penerbit drama pendek video avatar', '("cari vendor" OR "cari rakan produksi") ("video avatar AI" OR "produksi drama pendek")'],
+    ['video_gen', 'editor video iklan produk e-dagang', '("cari agensi" OR "tender") ("video iklan produk" OR "produksi video e-dagang")'],
+  ],
+  'zh-TW': [
+    ['realtime_avatar', '數位人 AI 客服 導覽', '(徵求 OR 採購 OR 招標) ("互動數位人" OR "AI客服機台")'],
+    ['avatar_video', '短劇製作 AI 數位人口播', '(徵求 OR 外包 OR 尋找合作) ("數位人口播" OR "短劇製作團隊")'],
+    ['video_gen', '電商 商品廣告 影片製作', '(外包 OR 徵求 OR 採購) ("電商商品影片" OR "商品廣告影片製作")'],
+  ],
+};
+
+const NON_LIVE_B2B_SOURCES: Source[] = JOB_MARKETS.flatMap(({ country, gl, language }) =>
+  NON_LIVE_B2B_QUERIES[language].flatMap(([track, job, procurement]) => {
+    const opts = { ...LEAD, track, language, cap: 10 };
+    return [
+      mon(`Indeed 招聘 · ${job}（${country}）`, 'litescrape', '/indeed/search', { q: job, country: gl.toUpperCase(), sort: 'date', fromage: 3 }, 'jobs', '招聘', opts),
+      mon(`Google 采购 · ${job}（${country}）`, 'litescrape', '/google/search', { q: procurement, gl, hl: language, as_qdr: 'w' }, 'web', '采购', opts),
+    ];
+  }));
 
 /** AI 搜索答案：每条赛道、每种语言一组买家会问的问题，只入库答案引用的原文 */
 const AI_QUESTIONS: [string, string, string][] = [
@@ -205,7 +249,7 @@ const AI_QUESTIONS: [string, string, string][] = [
   ['video_gen', 'en', 'Best AI video generator for ecommerce product videos'],
 ];
 
-export const WIZSTAR_SOURCES: Source[] = [
+const WIZSTAR_INITIAL_SOURCES: Source[] = [
   // ===== 竞品与行业（product_intel） =====
   // 竞品产品页、更新日志、博客
   ...COMPETITORS.flatMap((c) => c.pages.map((u) => cpage(u, c.product, c.track))),
@@ -290,7 +334,7 @@ export const WIZSTAR_SOURCES: Source[] = [
   ...([['https://www.facebook.com/groups/614751765653533/', 'Shopee Malaysia Seller Community', 'ms'], ['https://www.facebook.com/groups/7755062504547911/', '虾皮 Shopee Lazada TikTok MY 卖家交流群', 'zh-TW']] as const)
     .map(([url, name, language]) => mon(`Facebook 群组 · ${name}`, 'anyapi', '/facebook.group_posts', { url, sort: 'CHRONOLOGICAL' }, 'facebook', '帖子', { ...LEAD, ...COMMUNITY, track: 'live_avatar', language, cap: 30 })),
   ...([['live streaming agency Indonesia', 'ID', 'id'], ['livestream agency Thailand', 'TH', 'th'], ['livestream agency Vietnam', 'VN', 'vi'], ['live selling agency Philippines', 'PH', 'en'], ['live streaming agency Malaysia', 'MY', 'ms'], ['直播代播 台灣', 'TW', 'zh-TW']] as const)
-    .map(([query, country, language]) => mon(`Facebook 主页搜索 · ${query}`, 'litescrape', '/facebook/search-pages', { query, country, limit: 20 }, 'facebook', '资料', { ...LEAD, track: 'live_avatar', language })),
+    .map(([query, country, language]) => mon(`Facebook 主页搜索 · ${query}`, 'litescrape', '/facebook/search-pages', { query, country, limit: 15 }, 'facebook', '资料', { ...LEAD, track: 'live_avatar', language })),
   // TikTok 与 YouTube 上的线索关键词（卖家视角）
   ...([['agency live streaming shopee', 'id'], ['agency livestream tiktok shop', 'vi'], ['เอเจนซี่ไลฟ์สด', 'th'], ['直播代播', 'zh-TW'], ['agensi live streaming', 'ms']] as const)
     .map(([q, language]) => mon(`TikTok 搜索 · ${q}`, 'anyapi', '/tiktok.search_keyword', { query: q, sortBy: 'date-posted', datePosted: 7 }, 'tiktok', '视频', { ...LEAD, ...COMMUNITY, track: 'live_avatar', language, cap: 20 })),
@@ -304,7 +348,7 @@ export const WIZSTAR_SOURCES: Source[] = [
   ...JOB_MARKETS.flatMap((m) => [
     mon(`LinkedIn 招聘 · ${m.q}（${m.country}）`, 'litescrape', '/linkedin/jobs', { q: m.q, location: m.location }, 'jobs', '招聘', { ...LEAD, track: 'live_avatar', language: m.language }),
     ...(m.q === 'livestream host' ? [] : [mon(`LinkedIn 招聘 · livestream host（${m.country}）`, 'litescrape', '/linkedin/jobs', { q: 'livestream host', location: m.location }, 'jobs', '招聘', { ...LEAD, track: 'live_avatar', language: 'en' })]),
-    mon(`Indeed 招聘 · ${m.indeed}（${m.country}）`, 'litescrape', '/indeed/search', { q: m.indeed, country: m.gl, sort: 'date', fromage: 3 }, 'jobs', '招聘', { ...LEAD, track: 'live_avatar', language: m.language }),
+    mon(`Indeed 招聘 · ${m.indeed}（${m.country}）`, 'litescrape', '/indeed/search', { q: m.indeed, country: m.gl.toUpperCase(), sort: 'date', fromage: 3 }, 'jobs', '招聘', { ...LEAD, track: 'live_avatar', language: m.language }),
     mon(`Google Jobs · ${m.q}（${m.country}）`, 'serpapi', '/google/jobs', { q: `${m.q} ${m.location}`, gl: m.gl, hl: 'en' }, 'jobs', '招聘', { ...LEAD, track: 'live_avatar', language: m.language }),
   ]),
   mon('LinkedIn 招聘 · 直播运营（Taiwan）', 'litescrape', '/linkedin/jobs', { q: '直播運營', location: 'Taiwan' }, 'jobs', '招聘', { ...LEAD, track: 'live_avatar', language: 'zh-TW' }),
@@ -318,6 +362,7 @@ export const WIZSTAR_SOURCES: Source[] = [
 ];
 
 /** 第一次启动写进策略 v1 的信源：Wizstar 出厂名单 */
+export const WIZSTAR_SOURCES: Source[] = [...WIZSTAR_INITIAL_SOURCES, ...NON_LIVE_B2B_SOURCES];
 
 // ---------- 竞品在投广告（产品情报，2026-12） ----------
 /** 广告源出厂名单的批次号：同 SEED_BATCH，每个环境只自动补一次。 */
@@ -348,7 +393,8 @@ export const WIZSTAR_SEED_BATCH = '2026-12-wizstar';
 
 /** 出厂名单的全部批次，按顺序各补一次。MeDo 时期的批次（Agent 全赛道、行业博主、营销、机会帖）已停用。 */
 export const SEED_BATCHES: { id: string; sources: Source[]; products: boolean }[] = [
-  { id: WIZSTAR_SEED_BATCH, sources: [...WIZSTAR_SOURCES, ...AD_SOURCES], products: true },
+  { id: WIZSTAR_SEED_BATCH, sources: [...WIZSTAR_INITIAL_SOURCES, ...AD_SOURCES], products: true },
+  { id: '2026-12-wizstar-b2b-demand', sources: NON_LIVE_B2B_SOURCES, products: false },
 ];
 
 /**
