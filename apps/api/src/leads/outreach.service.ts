@@ -21,7 +21,7 @@ import { OutreachStore, opportunityId, type StoredOpportunity } from './outreach
 
 const SCOPE = 'buyer_decision_v2';
 const BATCH = 10;
-type Candidate = ContactCandidate & { followup: boolean; fingerprint: string; fact: string; attempt: string; venue: string };
+type Candidate = ContactCandidate & { followup: boolean; group: string; fingerprint: string; fact: string; attempt: string; venue: string };
 type Extracted = { scan: Scan; model: string; seq?: number; task: string };
 type AdRow = Row & {
   network: string; ad_id: string; title: string; text: string; landing_url: string;
@@ -61,9 +61,20 @@ function sourceMaterial(m: SourceRow): Material {
 }
 
 /** 补证发现的新内容仍可独立调查。两类队列互相让出空位，连续派生页面不能占满整个批次。 */
-export function interleaveOrigins<T extends { followup: boolean }>(ordered: readonly T[]): T[] {
-  const first = ordered.filter((r) => !r.followup);
-  const extra = ordered.filter((r) => r.followup);
+export function interleaveOrigins<T extends { followup: boolean; group?: string }>(ordered: readonly T[]): T[] {
+  const rotate = (followup: boolean) => {
+    const used = new Map<string,number>();
+    const levels: T[][] = [];
+    for (const r of ordered) {
+      if (r.followup !== followup) continue;
+      const n = r.group ? used.get(r.group) ?? 0 : 0;
+      if (r.group) used.set(r.group,n+1);
+      (levels[n] ??= []).push(r);
+    }
+    return levels.flat();
+  };
+  const first = rotate(false);
+  const extra = rotate(true);
   const result: T[] = [];
   let i = 0, j = 0;
   while (i < first.length || j < extra.length) {
@@ -166,7 +177,10 @@ export class OutreachService {
         lead?.locked_fields.map((k) => [k, lead[k as keyof Lead]]).sort() ?? [],
         related.filter((e) => e.mention_id !== m.origin && (e.added_by || e.mention_id)).map((e) => [e.url_hash, e.excerpt]).sort()]));
       const fact = sha1(JSON.stringify([ctx.scan,m.origin,m.title,m.text,m.publishedAt,hash]));
-      pending.push({ primary: m, followup: followups.has(m.run), score, lead, subject, fingerprint, fact, attempt: '', venue: ['reddit','reddit_comment','web'].includes(m.platform) && /^[a-zA-Z0-9_]{2,24}$/.test(row.community) ? row.community : '' });
+      // 排队轮换用发布者线索，不能凭同名自动归并档案或商机。
+      const owner = (m.platform === 'jobs' || m.kind === '广告') && normName(m.author);
+      const group = owner ? 'publisher:' + sha1(owner) : subject.startsWith('post:') ? m.independentKey : subject;
+      pending.push({ primary: m, group, followup: followups.has(m.run), score, lead, subject, fingerprint, fact, attempt: '', venue: ['reddit','reddit_comment','web'].includes(m.platform) && /^[a-zA-Z0-9_]{2,24}$/.test(row.community) ? row.community : '' });
     }
     // 新佐证会触发重新调查，只有查询词和抓取时间变化则不重复计费。
     const todo = pending.filter((c) => {

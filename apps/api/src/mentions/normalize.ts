@@ -5,6 +5,16 @@ import { mention, type Mention } from './types';
 type Raw = Record<string, any>;
 const js = (v: unknown, n = 0) => { const s = JSON.stringify(v ?? {}); return n ? s.slice(0, n) : s; };
 
+/** 只使用平台给出的公开账号。显示名、空对象和缺失字段不能成为合并身份。 */
+export function publicHandle(source: unknown): string {
+  const obj = source && typeof source === 'object' ? source as Raw : undefined;
+  const value = obj ? obj.handle ?? obj.username ?? obj.screen_name : source;
+  if (typeof value !== 'string') return '';
+  const raw = value.trim().replace(/^(?:\/?u\/|@)/i,'');
+  if (/^(?:\[deleted\]|\[removed\])$/i.test(raw)) return raw.toLowerCase();
+  return /^[\p{L}\p{M}\p{N}_.-]{1,80}$/u.test(raw) ? raw : '';
+}
+
 // ---------- Glasser：X ----------
 /**
  * X 帖子的统一形状。AnyAPI（twitter.user_posts / twitter.search）与 ScrapeCreators（twitter/user-tweets）字段各不相同，先收成这一种再入库。
@@ -24,7 +34,7 @@ export function xPostsFromAnyApi(data: Raw, fallbackHandle = ''): XPost[] {
   const list: Raw[] = Array.isArray(data.tweets) ? data.tweets : Array.isArray(data.items) ? data.items : [];
   return list.filter((t) => /^\d+$/.test(String(t.id ?? ''))).map((t) => {
     const text = String(t.text ?? '');
-    const handle = String(t.authorHandle ?? t.authorUsername ?? fallbackHandle ?? '');
+    const handle = publicHandle(t.authorHandle ?? t.authorUsername) || publicHandle(t.author) || fallbackHandle;
     return {
       id: String(t.id), text, url: String(t.url || `https://x.com/${handle || 'i'}/status/${t.id}`), lang: String(t.lang ?? ''), handle, authorId: String(t.authorId ?? ''),
       createdAt: fromUnix(t.createdUtc), likes: toInt(t.likes ?? t.likeCount), replies: toInt(t.replies ?? t.replyCount), retweets: toInt(t.retweets ?? t.retweetCount),
@@ -76,10 +86,10 @@ export function redditPostsFrom(data: Raw): RedditPost[] {
     const sub = String(r.subreddit ?? '');
     const url = String(r.url ?? '');
     const isSelf = /reddit\.com\/r\/[^/]+\/comments\//.test(url);
-    return { id, title: String(r.title ?? ''), text: String(r.selftext ?? r.body ?? ''), author: String(r.author ?? ''), subreddit: sub,
+    return { id, title: String(r.title ?? ''), text: String(r.selftext ?? r.body ?? ''), author: publicHandle(r.author), subreddit: sub,
       url: isSelf ? url : permalinkUrl(r.permalink, sub, id), link: isSelf ? '' : url,
       locked: r.locked === true || r.isLocked === true, archived: r.archived === true || r.isArchived === true, removed: Boolean(r.removed_by_category || r.removedByCategory || r.is_removed === true || r.isRemoved === true
-        || ['[deleted]', '[removed]'].includes(r.selftext ?? r.body) || r.author === '[deleted]'),
+        || ['[deleted]', '[removed]'].includes(r.selftext ?? r.body) || ['[deleted]', '[removed]'].includes(publicHandle(r.author))),
       createdAt: fromUnix(r.createdUtc ?? r.created_utc ?? r.created), score: toInt(r.score ?? r.ups), comments: toInt(r.numComments ?? r.num_comments) };
   }).filter((p) => /^[a-z0-9]+$/.test(p.id));
 }
@@ -92,7 +102,7 @@ export function redditCommentsFrom(data: Raw, postId: string): RedditComment[] {
       const id = bare(c.id ?? c.name);
       const body = String(c.body ?? '');
       if (/^[a-z0-9]+$/.test(id) && body && body !== '[deleted]' && body !== '[removed]') {
-        out.push({ id, locked: c.locked === true || c.isLocked === true || data.locked === true || data.isLocked === true, archived: c.archived === true || c.isArchived === true || data.archived === true || data.isArchived === true, postId: bare(postId), text: body, author: String(c.author ?? ''), url: String(c.url ?? ''), createdAt: fromUnix(c.createdUtc ?? c.created_utc), score: toInt(c.score ?? c.ups) });
+        out.push({ id, locked: c.locked === true || c.isLocked === true || data.locked === true || data.isLocked === true, archived: c.archived === true || c.isArchived === true || data.archived === true || data.isArchived === true, postId: bare(postId), text: body, author: publicHandle(c.author), url: String(c.url ?? ''), createdAt: fromUnix(c.createdUtc ?? c.created_utc), score: toInt(c.score ?? c.ups) });
       }
       walk(c.replies?.items);
     }

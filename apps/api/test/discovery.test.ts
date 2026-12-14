@@ -489,3 +489,23 @@ test('按真实回执时间接住规划结束前的新帖，不把它们当作�
   expect(timeBucket(at('15:36:44'),lower,upper,seen)).toBe('outside');
   expect(timeBucket(new Date(0),lower,upper,seen)).toBe('undated');
 });
+
+test('按公开账号读取 SFT，不把对象本身或显示名当作客户键', () => {
+  const rows = [{ id: 'abc', url: 'https://www.reddit.com/r/studio/comments/abc/', title: 'Planning weekly videos',
+    author: { handle: 'u/one_reader', displayName:'Same Name' }, subreddit: 'studio', text: 'What would work for a team?' },
+    { id: 'def', url: 'https://www.reddit.com/r/studio/comments/def/', author: { displayName:'Same Name' }, title: 'Another task' }];
+  const page = parsePage({ ...spec,channel: 'sft_reddit' },{posts:rows},'run','s','',now);
+  expect(page.items.map((r) => r.post.author)).toEqual(['one_reader','']);
+  const social = parsePage({ ...spec,channel: 'sft_x' },{posts:[
+    {id:'87002001',url:'https://x.com/studio/status/87002001',author:{handle:'@studio'},text:'Working on a catalogue'}
+  ]},'run','s','',now);
+  expect(social.items[0].post.author).toBe('studio');
+});
+
+test('同一主体的重复原文不占满调查队列，其他客户先各得到一次机会', async () => {
+  const { interleaveOrigins } = await import('../src/leads/outreach.service');
+  const rows = ['a','a','a','b','c','a','c'].map((group,i) => ({ group,i,followup:false }));
+  const result = interleaveOrigins(rows);
+  expect(result.map((x) => x.group)).toEqual(['a','b','c','a','c','a','a']);
+  expect(new Set(result.map((x) => x.i)).size).toBe(rows.length);
+});

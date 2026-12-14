@@ -14,6 +14,7 @@ export type PageReceipt = {
   amount: number; status: 'zero' | 'charged'; outcome: 'ok' | 'empty' | 'unavailable' | 'undated' | 'unparsed';
   received: number; admitted: number; added: number; missingDate: number; oldest: string; lower: string; upper: string;
   receivedAt?: string; incremental?: string[]; undated?: string[];
+  publishers?: number; identified?: number;
   comments?: Record<string, { hash: string; published: string | null }>;
   origins: string[]; freshOrigins: string[]; hints: SourceHint[]; cursor: string; truncated: boolean;
 };
@@ -181,6 +182,10 @@ export class DiscoveryRequests {
           freshOrigins.includes(mentionKey(hit.post)) ? 'included' : 'known' })), id);
       await this.store.upsertMentions(items.map((m) => m.post), false);
       const added = freshOrigins.length;
+      const publicAuthors = items.flatMap(({ post }) => {
+        const author = post.author.normalize('NFKC').trim().toLowerCase();
+        return !author || /^(?:\[deleted\]|\[removed\]|\[object object\]|null|unknown|anonymous)$/.test(author) ? [] : [author];
+      });
       const missingDate = parsed.items.length - dated.length;
       const oldest = dated.length ? new Date(Math.min(...dated.map((m) => m.post.published_at.getTime()))).toISOString() : '';
       const outcome = !runOk(run) ? 'unavailable' : !parsed.recognized ? 'unparsed' : !parsed.raw ? 'empty' :
@@ -191,6 +196,7 @@ export class DiscoveryRequests {
         ...(spec.channel === 'thread' ? { comments: Object.fromEntries(items.map(({ post }) => [mentionKey(post), {
           hash: sha1(post.text.normalize('NFKC').replace(/\s+/gu,' ').trim()), published: post.published_at.getTime() ? post.published_at.toISOString() : null,
         }])) } : {}),
+        publishers: new Set(publicAuthors).size, identified: publicAuthors.length,
         missingDate, oldest, receivedAt: receivedAt.toISOString(), incremental, undated, lower: since.toISOString(), upper: end.toISOString(), origins, freshOrigins,
         hints: parsed.hints.slice(0, 30), cursor: parsed.cursor, truncated: items.length < accepted.length || !!parsed.cursor,
       };

@@ -15,6 +15,7 @@ const allowedChannel = (k: SearchChannel, p: DiscoveryPolicy) => p.channels.incl
 
 type Seed = { ref: string; origin: string; path: string; work: string; venue: string; locale: string; gap: string };
 type Window = { day: string; version: number; end: string; task: string; policy: DiscoveryPolicy; paths: SearchPath[] };
+type ObservedTrial = Trial & { publishers?: number; identified?: number; verifiedActivity?: number; distinctSubjects?: number };
 type Plan = { paths: SearchSpec[]; model: string; seq?: number; rejected: number; catalog: string[]; task: string; expand: string[] };
 const Recommendations = z.object({
   paths: z.array(SearchSpec.nullable().catch(null)).max(16),
@@ -62,7 +63,7 @@ export class DiscoveryService {
     return list.slice(0, 48);
   }
 
-  private async propose(kind: 'search_plan' | 'discovery_review', w: Window, seeds: Seed[], trials: Trial[]): Promise<Plan> {
+  private async propose(kind: 'search_plan' | 'discovery_review', w: Window, seeds: Seed[], trials: ObservedTrial[]): Promise<Plan> {
     const saved = await this.store.getState<Plan | null>('discovery_' + kind, w.day, null);
     if (saved) return saved;
     const previous = await this.store.getState<string[]>('discovery_catalog', w.day, []);
@@ -85,7 +86,8 @@ export class DiscoveryService {
     if (!generated) await this.store.setState('discovery_phase', key + ':planning', { task: w.task, at: new Date().toISOString(), version: w.version });
     const result = generated ?? await this.llm.object(Recommendations, pinned.prompts?.[kind] || this.strategy.promptDefault(kind), JSON.stringify({
       date: w.day, capabilities, channels, evidence: seeds.map(({ ref, work, locale, gap, venue }) => ({ ref, work, locale, gap, venue })),
-      outcomes: trials.map(({ path, hits, fresh, stage, error }) => ({ ref: path, hits, fresh,
+      outcomes: trials.map(({ path, hits, fresh, stage, error, publishers, identified, verifiedActivity, distinctSubjects }) => ({
+        ref: path, hits, fresh, publishers, identified, verifiedActivity, distinctSubjects,
         stage: ['ok','empty','undated','unavailable','unparsed'].includes(stage) ? stage : 'blocked', error: !!error })),
       coverage: w.paths.slice(-60).map(({ id, channel, language, market, status }) => ({ ref: id, channel, language, market, status })),
     }), { task: kind, tier: 'heavy', thinking: EFFORT_MID, maxOutputTokens: 10000 });
@@ -225,15 +227,29 @@ export class DiscoveryService {
     if (done) return { ...done, day, replay: true };
     const w = await this.store.getState<Window | null>('discovery_window', day, null);
     if (!w || !await this.store.getState('discovery_searched', day, false)) throw new Error('缺少当天检索记录');
-    const trials = await this.api.read<Trial>('discovery_trial', day + ':');
+    const trials = await this.api.read<ObservedTrial>('discovery_trial', day + ':');
     const refs = new Set(trials.flatMap((t) => t.pages));
     const receipts = (await this.api.read<PageReceipt>('discovery_page', day + ':')).filter((r) => refs.has(r.id));
     const pages = new Map(receipts.map((r) => [r.id,r]));
+    const decisions = await this.decisions(day);
     const history = new Map(w.paths.map((p) => [p.id, p]));
     for (const t of trials) {
       const previous = history.get(t.path);
       if (!previous) continue;
       const score = await this.outcome(t, pages);
+      const data = t.pages.flatMap((id) => {
+        const r = pages.get(id);
+        return r && r.path === t.path ? [r] : [];
+      });
+      // 单页试抓能够准确统计不同发布者。多页不能累加去重数。
+      if (data.length === 1) {
+        t.publishers = data[0].publishers;
+        t.identified = data[0].identified;
+      }
+      const observed = new Set(data.flatMap((r) => r.origins));
+      const studied = decisions.filter((r) => r.checked && observed.has(r.origin));
+      t.distinctSubjects = new Set(studied.map((r) => r.entity)).size;
+      t.verifiedActivity = new Set(studied.filter((r) => r.corroborated).map((r) => r.entity)).size;
       const probe = previous.status === 'paused' || previous.status === 'cooldown';
       const next = advance(probe ? { ...previous, status: 'probe' } : previous, score, day, w.policy);
       if (!score.issued && t.stage !== 'shared') continue;
@@ -301,7 +317,6 @@ export class DiscoveryService {
     if (JSON.stringify(current.strategy.paths ?? []) !== JSON.stringify([...nextScope.values()])) {
       version = await this.strategy.publishPaths(current.version, [...nextScope.values()], day);
     }
-    const decisions = await this.decisions(day);
     const paired = comparisons(w.paths, receipts, decisions);
     await this.store.setState('discovery_comparisons', day, paired);
     const summary = { day, version, paired: paired.length, crossSource: crossSource(decisions),

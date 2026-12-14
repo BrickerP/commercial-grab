@@ -156,8 +156,7 @@ export function parsePage(p: SearchSpec, output: unknown, run: string, source: s
       post = fromRedditComment(a, String(row.subreddit?.name ?? row.subreddit ?? ''), '', run, source);
       post.keyword = p.term;
     } else if (['x','x_community','sft_x'].includes(p.channel)) {
-      const handle = row.author?.username ?? row.author?.handle ?? (typeof row.author === 'string' ? row.author : '');
-      const x = xPostsFromAnyApi({ items: [row] }, /^[\w]{1,20}$/.test(handle) ? handle : '')[0];
+      const x = xPostsFromAnyApi({ items: [row] })[0];
       if (!x || x.isRetweet) continue;
       post = { ...fromXPost(x, '', p.term, 'mention', run), source_id: source, community: p.target };
     } else {

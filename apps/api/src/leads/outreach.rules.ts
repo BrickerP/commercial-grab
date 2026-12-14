@@ -141,7 +141,7 @@ export function hasCommercialContext(quotes: string[]) {
 export function subjectKey(m: Material, lead?: Lead): string {
   if (lead?.kind === 'company' && lead.domain) return 'web:' + lead.domain;
   if (lead) return 'lead:' + lead.lead_id;
-  if (['x', 'reddit', 'reddit_comment', 'hn', 'tiktok'].includes(m.platform) && m.author && !/^(\[deleted\]|\[removed\]|unknown|anonymous)$/i.test(m.author)) {
+  if (['x', 'reddit', 'reddit_comment', 'hn', 'tiktok'].includes(m.platform) && m.author && !/^(?:\[deleted\]|\[removed\]|\[object Object\]|unknown|anonymous|null|undefined)$/i.test(m.author.trim())) {
     return 'author:' + sha1(`${new URL(m.url).hostname}|${m.author.toLowerCase().trim()}`);
   }
   return 'post:' + sha1(normalizeUrl(m.url));
