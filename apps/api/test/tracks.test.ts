@@ -42,9 +42,9 @@ describe('赛道改版', () => {
   });
 
   test('打标写入赛道：名单内的产品落在它挂的赛道里，名单外的用模型判的，无关内容不带赛道', async () => {
-    llm.handler = (_system, user) => ({ items: [...user.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]).map((id) =>
-      id === 'x:recent-old-label' ? { id, relevant: true, useful: true, brand: 'heygen', products: ['heygen'], signal_type: '产品动作', topic: 'HeyGen 上线', track: 'live_avatar', summary_zh: 's', quote: 'q' }
-        : id === 'x:ancient-never' ? { id, relevant: true, useful: true, brand: 'other', products: ['mira'], signal_type: '新品发布', topic: 'Mira 发布', track: 'realtime_avatar', summary_zh: 's', quote: 'q' }
+    llm.handler = (_system, user) => ({ items: (JSON.parse(user) as { id: string; text: string }[]).map(({ id, text }) =>
+      text === 'a' ? { id, relevant: true, useful: true, brand: 'heygen', products: ['heygen'], signal_type: '产品动作', topic: 'HeyGen 上线', track: 'live_avatar', summary_zh: 's', quote: 'q' }
+        : text === 'c' ? { id, relevant: true, useful: true, brand: 'other', products: ['mira'], signal_type: '新品发布', topic: 'Mira 发布', track: 'realtime_avatar', summary_zh: 's', quote: 'q' }
           : { id, relevant: false }) });
     await mod.get(LabelingService).labelPending(2);
     const rows = await store.db.query<{ external_id: string; track: string; prompt_version: string }>(`SELECT external_id, argMax(track, judged_at) AS track, argMax(prompt_version, judged_at) AS prompt_version FROM ${store.d}.labels WHERE platform = 'x' GROUP BY external_id ORDER BY external_id`);
@@ -135,8 +135,9 @@ describe('赛道改版', () => {
     let giveNever = false;
     const before = llm.calls.length;
     // 模拟服务商的输出上限：一次最多返回 4 条；另有一条模型始终不返回
-    llm.handler = (_system, user) => ({ items: [...user.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]).filter((id) => giveNever || id !== 'x:trunc-never').slice(0, 4)
-      .map((id) => ({ id, relevant: true, useful: false, brand: 'heygen', summary_zh: 's' })) });
+    llm.handler = (_system, user) => ({ items: (JSON.parse(user) as { id: string; text: string }[])
+      .filter(({ text }) => giveNever || text !== 'heygen trunc-never').slice(0, 4)
+      .map(({ id }) => ({ id, relevant: true, useful: false, brand: 'heygen', summary_zh: 's' })) });
     const [labels, usage] = await labeling.judge(rows);
     expect(llm.calls.length - before).toBe(2);                                        // 第一次 6 条只回 4 条，剩下 2 条再送一次，只补这一次
     expect(usage).toMatchObject({ retried: 2, missed: 1 });

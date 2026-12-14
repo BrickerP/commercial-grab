@@ -292,6 +292,27 @@ describe('db-backed', () => {
     expect(await st.prompt('review')).toContain('并发');
   });
 
+  test('长招聘 ID 只在本批映射，乱序、重复和未知编号不会串写原文', async () => {
+    const prefix = 'a'.repeat(199);
+    const rows = ['1', '2'].map((suffix) => ({ platform: 'jobs', external_id: prefix + suffix, text: `job ${suffix}` }));
+    llm.handler = (_system, user) => {
+      const [first, second] = JSON.parse(user) as { id: string }[];
+      expect(first.id).not.toBe(second.id);
+      expect(user).not.toContain(prefix);
+      return { items: [
+        { id: second.id, relevant: true, summary_zh: '第二条' },
+        { id: 'unknown', relevant: true, summary_zh: '未知' },
+        { id: second.id, relevant: false, summary_zh: '重复' },
+        { id: first.id, relevant: true, summary_zh: '第一条' },
+      ] };
+    };
+    const [labels, usage] = await mod.get(LabelingService).judge(rows);
+    expect(usage).toMatchObject({ retried: 0, missed: 0 });
+    expect(labels.map((l) => [l.platform, l.external_id, l.summary_zh])).toEqual([
+      ['jobs', rows[1].external_id, '第二条'], ['jobs', rows[0].external_id, '第一条'],
+    ]);
+  });
+
   test('labelPending writes labels, fills missing, then clusters into topics', async () => {
     // 社区帖子（原评论用例留下的数据，后面几条用例的计数依赖它们）
     {
@@ -311,8 +332,8 @@ describe('db-backed', () => {
     ]);
     llm.handler = (system, user) => {
       if (system.includes('情报分析员')) {
-        const ids = [...user.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]);
-        return { items: ids.filter((id) => id !== 'x:l3').map((id) => (id === 'x:l1' || id === 'x:l2'
+        const items = JSON.parse(user) as { id: string; text: string }[];
+        return { items: items.filter((row) => !row.text.includes('akool.new')).map(({ id, text }) => (text.includes('domain')
           ? { id, relevant: true, useful: true, why_useful: '需求求助', brand: 'heygen', products: ['heygen'], sentiment: 'neutral', signal_type: '需求求助', topic: '希望支持自定义域名', module: '平台与站点', impact: 3, summary_zh: '想绑域名' }
           : { id, relevant: false })) };
       }

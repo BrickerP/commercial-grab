@@ -109,12 +109,15 @@ function metricsOf(r: Row): Record<string, number> {
   return metrics;
 }
 
+// 招聘源的外部 ID 可长达 200 字符，模型照抄容易出错。只在本次请求内使用短编号。
+const batchLabelId = (index: number) => `m${index + 1}`;
+
 /** 把待打标记录压成模型输入：id + 平台 + 命中品牌词 + 互动量 + 正文（截断）。 */
 export function packItems(rows: Row[], maxChars = 1200): string {
-  return JSON.stringify(rows.map((r) => {
+  return JSON.stringify(rows.map((r, index) => {
     const metrics = metricsOf(r);
     return {
-      id: `${r.platform}:${r.external_id}`, platform: r.platform, kind: r.kind ?? '', hint_product: r.brand_hint ?? '', community: r.community ?? '', author: String(r.author ?? '').slice(0, 40),
+      id: batchLabelId(index), platform: r.platform, kind: r.kind ?? '', hint_product: r.brand_hint ?? '', community: r.community ?? '', author: String(r.author ?? '').slice(0, 40),
       source: isOfficialSource(r) ? 'official' : isAdSource(r) ? 'ad' : String(r.source_id ?? '').startsWith(BLOGGER_ID_PREFIX) ? 'blogger' : '',
       engagement: Object.fromEntries(Object.entries(metrics).filter(([, v]) => v)), title: String(r.title ?? '').slice(0, 200), text: String(r.text ?? '').slice(0, maxChars),
     };
@@ -134,6 +137,19 @@ export const LabelItemSchema = z.object({
 });
 export const LabelBatchSchema = z.object({ items: z.array(LabelItemSchema) });
 export type LabelItem = z.infer<typeof LabelItemSchema>;
+
+/** 线上与评测按同一批输入还原原文，接受乱序结果，跳过未知和重复编号。 */
+export function matchLabelItems(rows: Row[], items: LabelItem[]) {
+  const pending = new Map(rows.map((row, index) => [batchLabelId(index), row]));
+  const matched: { row: Row; item: LabelItem }[] = [];
+  for (const item of items) {
+    const row = pending.get(item.id);
+    if (!row) continue;
+    pending.delete(item.id);
+    matched.push({ row, item });
+  }
+  return matched;
+}
 
 /**
  * 单人用户帖的影响力上限：模型容易因为「内容听起来厉害」给高分，但没人看的帖子不该排到前面。
@@ -233,15 +249,11 @@ export class LabelingService {
       maxOutputTokens: labelTokens(rows.length), task: 'label', thinking: EFFORT_MID, timeoutMs: LABEL_TIMEOUT_MS,
       lessonIds: pickedLessons.map((l) => l.lesson_id),
     });
-    const byId = new Map(rows.map((x) => [`${x.platform}:${x.external_id}`, x as { platform: string; external_id: string; _sampled_audit?: number }]));
     const labels: Label[] = [];
-    for (const it of r.value.items) {
-      const row = byId.get(it.id);
-      if (row) {
-        const lb = toLabel(it, row, aliases, r.usage.model, PROMPT_VERSION, tracks);
-        if (row._sampled_audit) lb.sampled_audit = true;
-        labels.push(lb);
-      }
+    for (const { row, item } of matchLabelItems(rows, r.value.items)) {
+      const lb = toLabel(item, row as { platform: string; external_id: string }, aliases, r.usage.model, PROMPT_VERSION, tracks);
+      if (row._sampled_audit) lb.sampled_audit = true;
+      labels.push(lb);
     }
     return [labels, { ...r.usage, returned: r.value.items.length, matched: labels.length }];
   }
