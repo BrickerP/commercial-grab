@@ -132,7 +132,8 @@ test('非直播 B 端招聘与采购源按本地市场成对上线，已有策�
       const pair = sources.filter((s) => s.language === language);
       expect(pair.map((s) => s.params.kind)).toEqual(['招聘', '采购']);
       expect(JSON.parse(pair[0].params.input)).toMatchObject({ country, q: expect.any(String) });
-      expect(JSON.parse(pair[1].params.input)).toMatchObject({ gl: country.toLowerCase(), hl: language, q: expect.any(String) });
+      expect(pair[1].params).toMatchObject({ provider: 'anyapi', endpoint: '/google.search' });
+      expect(JSON.parse(pair[1].params.input)).toMatchObject({ gl: country.toLowerCase(), hl: language.slice(0, 2), query: expect.any(String), timeframe: '7d' });
     }
   }
 });

@@ -9,7 +9,7 @@ import { blankLead } from '../src/leads/lead-judge.service';
 import { BuyerResearch } from '../src/leads/outreach.research';
 import { OutreachService } from '../src/leads/outreach.service';
 import { OutreachStore } from '../src/leads/outreach.store';
-import { directLink, discoveryPriority, publicUrl, validateOpportunity, type Material, type Proposal, type ReviewInput } from '../src/leads/outreach.rules';
+import { directLink, discoveryPriority, hasBusinessTask, publicUrl, validateOpportunity, type Material, type Proposal, type ReviewInput } from '../src/leads/outreach.rules';
 import { REDDIT_CLOSED, fromRedditPost, redditPostsFrom } from '../src/mentions/normalize';
 import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
@@ -49,6 +49,14 @@ test('海外场景词独立召回，排除公开自荐和明确禁用生成式�
   expect(directLink({ ...original, url: 'https://crowdworks.jp/public/jobs/345' })).toBe('project');
   for (const value of ['https://127.0.0.1/x', 'http://localhost/', 'javascript:alert(1)', 'https://google.enrich/acme',
     'https://user:pw@example.org/', 'https://company.org/wp-json/contact']) expect(publicUrl(value)).toBeUndefined();
+});
+
+test('起号和涨粉本身不足以推荐，保留明确的制作任务', () => {
+  const draft = (text: string) => hasBusinessTask({ ...original, title: '', text });
+  expect(draft('I am thinking of starting a shorts channel. Tips for getting started?')).toBe(false);
+  expect(draft('I can only post 5 videos a week. Any advice on growing my following?')).toBe(false);
+  expect(draft('How to grow my channel? Our shop has 30 SKUs and needs product video variations.')).toBe(true);
+  expect(draft('I need a kiosk vendor for a multilingual concierge.')).toBe(true);
 });
 
 test('有效需求要有原话、时效、核实渠道和能力，转载不能自证，招聘与购买成片不能晋级', () => {

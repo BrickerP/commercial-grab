@@ -9,7 +9,7 @@ import { LeadStore } from './lead.store';
 import { BuyerResearch } from './outreach.research';
 import {
   ACTIVE_DAYS, unavailableSql, ReviewBatch, ScanBatch, articleText, compactText, discoveryPriority, includesQuote, jobOnly,
-  normalProof, publicUrl, subjectKey, validateOpportunity,
+  hasBusinessTask, normalProof, publicUrl, subjectKey, validateOpportunity,
   type ContactCandidate, type Material, type Scan,
 } from './outreach.rules';
 import { OutreachStore, opportunityId, type StoredOpportunity } from './outreach.store';
@@ -151,6 +151,7 @@ export class OutreachService {
     const acceptedIds = new Set<string>();
     const result = (outcome: string, checked = false) => ({ id: m.origin, outcome, checked, accepted: acceptedIds });
     if (scan.kind === 'exclude' || scan.kind === 'service') return result(scan.kind);
+    if (!hasBusinessTask(m)) return result('只有泛运营咨询或起步设想');
     if (!includesQuote(m, scan.request)) return result('没有可核实原话');
     const org = normName(scan.organization);
     if (!c.lead && org.length >= 4 && normalProof(articleText(m)).includes(normalProof(scan.organization))) {
@@ -173,6 +174,7 @@ export class OutreachService {
       ({ policy_id, market, platform, statement, risk, conflict, verified_at, source_url }));
     const input = {
       now: now.toISOString(), source: scan,
+      acceptance: '只接受有实际交付背景、已开工或有明确选型条件的制作需求。至少一条 operation 或 constraint 原话。排除单纯起号、涨粉、求教程、泛经营和创意设想。平台限制本身不构成制作需求。',
       policies: policies.map(({ market, platform, statement, risk, conflict }) => ({ market, platform, statement, risk, conflict })),
       materials: materials.map((r) => ({ ref: r.ref, platform: r.platform, title: r.title, text: r.text,
         language: r.language, author: r.author, kind: r.kind, publishedAt: r.publishedAt })),

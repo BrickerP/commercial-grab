@@ -69,6 +69,14 @@ const hiring = /(?:\b(?:hiring|vacan(?:cy|cies)|job opening|apply now|lowongan|r
 const closed = /(?:applications? (?:are )?closed|no longer accepting|position (?:is )?filled|project (?:is )?(?:closed|cancelled)|no (?:generative )?ai (?:tools|allowed)|do not (?:contact|use (?:any )?ai)|ai (?:is )?(?:not allowed|prohibited)|已截标|已结束|已結束|禁止使用.{0,5}(?:ai|生成式)|募集終了|生成ai.{0,8}(?:禁止|不可)|proibido (?:usar )?ia)/iu;
 const seller = /(?:^|\s)(?:i will (?:create|make|edit)|i offer|my services|for hire|available for work|use (?:my|our) (?:promo|referral)|use (?:code|coupon)|affiliate disclosure|sponsored post|join my course|dm me for (?:a )?free|接单中|承接各类|我司提供)/iu;
 
+// 问涨粉、如何起号等泛运营建议，只有同时给出明确制作任务、交付限制或采购条件才考虑。
+const generalAdvice = /(?:grow(?:ing)? (?:my |our |a )?(?:following|followers?|audience)|get(?:ting)? more followers|how (?:do i|to) (?:go viral|grow (?:my|our) (?:channel|account))|tips for getting started|(?:thinking (?:of|about)|considering) (?:starting|launching|opening) (?:an? |my )?|如何涨粉|怎么起号|打算开个频道|フォロワーを増や|conseguir (?:más |mais )?seguidores|menambah followers)/iu;
+const activeBrief = /(?:our (?:client|customers?|campaign|store|shop)|(?:paid|free) trial|request for (?:proposal|quote)|(?:deadline|invoice|budget|switching from|replacing|reshoot|lip.?sync|dubbing|locali[sz]ation|voice.?over|product video|ad (?:versions?|variations?)|turnaround|video api|white.?label)|\d+\s*(?:skus?|clients?|brands?)\b|付费试用|交付|预算|商品演示|配音|口型|招标|納期|見積|presupuesto|orçamento)/iu;
+export function hasBusinessTask(m: Material): boolean {
+  const article = articleText(m);
+  return !generalAdvice.test(article) || activeBrief.test(article);
+}
+
 export function publicUrl(value: string): URL | undefined {
   const url = parseBusinessUrl(value);
   if (!url || !url.hostname.includes('.') || url.port || /(?:^|\.)(?:localhost|internal|local|enrich|test|invalid)$/i.test(url.hostname)) return;
@@ -144,6 +152,7 @@ export function validateOpportunity(p: Proposal, input: ReviewInput): Approved |
   const route = input.routes.find((r) => r.ref === p.route);
   if (!['software', 'pain', 'partner'].includes(p.kind) || p.blocked.trim()) return '非当前可联系需求';
   if (closed.test(articleText(primary)) || seller.test(articleText(primary))) return '需求已结束、受限或来自卖方';
+  if (!hasBusinessTask(primary)) return '只有泛运营咨询或起步设想';
   if (!route || input.lead?.suppressed || input.lead?.status === '无效') return '缺少允许的联系入口';
   if (input.lead?.contact_permission === '仅观察' || input.lead?.locked_fields.includes('intent') && input.lead.intent === '低') return '尊重人工判断';
   if (route.kind !== 'reply' && route.kind !== 'project' && input.lead?.contact_permission !== '商务联系') return '没有商务联系许可';
@@ -163,7 +172,7 @@ export function validateOpportunity(p: Proposal, input: ReviewInput): Approved |
   }
   if (!request || !events.includes(primary)) return '缺少可核实的需求证据';
   const quotes = new Set(p.facts.filter((f) => f.role !== 'identity').map((f) => normalProof(f.quote)));
-  if (quotes.size < 2) return '缺少具体处境或限制';
+  if (quotes.size < 2 || !p.facts.some((f) => f.role === 'operation' || f.role === 'constraint')) return '缺少具体处境或限制';
   const direct = p.direct && !jobOnly(primary) && p.facts.some((f) => f.ref === primary.ref && f.role === 'request');
   if (!direct && events.length < 2) return '间接需求缺少独立佐证';
   if (route.kind === 'reply' || route.kind === 'project') {
