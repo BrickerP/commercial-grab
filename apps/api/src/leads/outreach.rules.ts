@@ -179,7 +179,7 @@ export function validateOpportunity(p: Proposal, input: ReviewInput): Approved |
   for (const f of p.facts) {
     const m = input.materials.find((item) => item.ref === f.ref);
     if (!m || !publicUrl(m.url) || !f.fact.trim() || !includesQuote(m, f.quote)) return '引文与原文不符';
-    if (f.role === 'request' && m === primary && !jobOnly(m) && !['官网', '商务联系页', '客户案例', 'LinkedIn 资料', '社媒主页', '资料', '广告', 'official', 'ad', '引用'].includes(m.kind)) request = true;
+    if (f.role === 'request' && m === primary && !jobOnly(m) && !['官网', '商务联系页', '首发资料', '客户案例', 'LinkedIn 资料', '社媒主页', '资料', '广告', 'official', 'ad', '引用'].includes(m.kind)) request = true;
     if (f.role !== 'identity' && !events.some((prev) => sameOrigin(prev, m))) events.push(m);
     facts.push({ fact: f.fact, quote: f.quote, url: m.url, publishedAt: m.publishedAt, fetchedAt: m.fetchedAt });
   }

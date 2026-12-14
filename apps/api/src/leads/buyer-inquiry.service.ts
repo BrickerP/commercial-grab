@@ -12,12 +12,14 @@ import { extractDiscoveredCompanyLinks, isBusinessSection } from './lead-enrich.
 import { blankLead } from './lead-judge.service';
 import { isSuppressed, normDomain, normName, normalizeUrl, suppressSetOf, urlHash } from './lead-rules';
 import { LeadStore } from './lead.store';
-import { BuyerResearch, type InvestigationSources, type PostCheck } from './outreach.research';
+import { BuyerResearch, canReadOriginal, type InvestigationSources, type PostCheck } from './outreach.research';
 import { articleText, includesQuote, jobOnly, sameOrigin, publicUrl, subjectKey, type ContactCandidate, type Material, type Scan } from './outreach.rules';
 import type { ActionStep } from './outreach.store';
 
 const Action = z.object({
-  action: z.enum(['identify','search','visit','contact','thread','decide','wait','stop']),
+  action: z.enum(['source','identify','search','visit','contact','thread','decide','wait','stop']),
+  organization: z.string().max(120).default(''), roleQuote: z.string().max(500).default(''),
+  siteOnly: z.boolean().default(false),
   query: z.string().max(110).default(''), ref: z.string().max(14).default(''),
   channel: z.enum(['web','semantic']).optional(), market: z.string().regex(/^[A-Z]{2}$/).optional(),
   language: z.string().regex(/^[a-z]{2,3}$/).optional(),
@@ -30,6 +32,7 @@ type Directive = z.infer<typeof Action>;
 type Target = { ref: string; url: string; label: string; request: string };
 type RecordStep = ActionStep & { target?: string; channel?: SearchChannel; hypothesis: string; against: string; reason: string; task: string };
 type Dossier = InvestigationSources & {
+  organizations?: string[];
   actions: RecordStep[]; pages: Target[]; domain: string; company: string;
   support?: { ref: string; url: string; quote: string; at: string; origin: string };
   outcome: 'decide' | 'wait' | 'stop'; reason: string; retryAt: string; temporary: boolean;
@@ -39,8 +42,18 @@ export type CaseContext = {
   pageReads: Map<string, ReturnType<BuyerResearch['inspect']>>;
 };
 const retry = (days = 3) => new Date(Date.now() + days * 86400000).toISOString();
+/** 只承认页面直接标注的组织或带法定组织标识的名称。不能按作者姓名称呼企业。 */
+export function originalOperator(m: Material, names: string[], name: string, quote: string) {
+  const literal = name.trim();
+  if (m.kind !== '首发资料' || m.platform !== 'web' || !includesQuote(m, quote) || literal.length < 2 ||
+      quote.length <= literal.length + 5 || !quote.includes(literal) || publicSnippet(literal,120) !== literal) return '';
+  const legal = /(?:公司|株式会社|合同会社|有限会社|주식회사|บริษัท|有限公司|(?:\b(?:inc|corp|corporation|gmbh|ltd|llc|plc|sarl|ltda|pte|limited|s\.a\.s|b\.v)\.?)$)/iu.test(literal);
+  return names.includes(literal) || legal ? literal : '';
+}
+
 export function businessName(primary: Material, scan: Scan) {
   const org = publicSnippet(scan.organization, 120);
+  if (primary.kind === '搜索摘要') return '';
   const employer = primary.platform === 'jobs' || primary.kind === '广告' ? primary.author : '';
   if (org && normName(org).length >= 3 && normName(articleText(primary) + ' ' + employer).includes(normName(org))) return org;
   return employer && normName(employer).length >= 3 ? publicSnippet(employer, 120) : '';
@@ -81,6 +94,10 @@ export class BuyerInquiry {
     const searchChannels = ctx.policy.channels.filter((ch) => ['web','semantic'].includes(ch) && !ctx.policy.disabled.includes(ch));
     const usable = ctx.capabilities.map((v) => ({ name: publicSnippet(v.name, 80),
       scope: publicSnippet(v.statement, 140), limits: publicSnippet(v.limits, 100) }));
+    if (left > 0 && searchChannels.length && !d.actions.some((s) => s.action === 'source') && canReadOriginal(d.materials[0])) {
+      options.push('source');
+    }
+    if (!d.company && left > 0 && searchChannels.length && d.materials[0].kind === '首发资料') options.push('identify');
     if (d.company && left > 0) {
       if (searchChannels.length) options.push('identify','search');
       if (offered.length && searchChannels.length) options.push('visit','contact');
@@ -91,7 +108,7 @@ export class BuyerInquiry {
       constraints: publicSnippet(scan.constraint), current: publicSnippet(scan.current), gap: publicSnippet(scan.gap),
       facts: d.materials.map((m) => ({ ref: m.ref, title: publicSnippet(m.title), text: publicSnippet(m.text, 1250),
         kind: m.kind, published: m.publishedAt, self: Boolean(primary.author && primary.author === m.author) })),
-      pages: offered.slice(0,25), websiteConfirmed: Boolean(d.domain),
+      pages: offered.slice(0,25), websiteConfirmed: Boolean(d.domain), organizations: d.organizations ?? [],
       channels: d.routes.map((r) => r.kind),
       history: d.actions.map((s) => ({ action: s.action, target: s.target, channel: s.channel, question: publicSnippet(s.question, 150), result: publicSnippet(s.result), refs: s.refs })),
     };
@@ -102,6 +119,25 @@ export class BuyerInquiry {
 
   private async act(c: ContactCandidate, d: Dossier, a: Directive, ctx: CaseContext, now: Date, step: RecordStep) {
     const latest = (await this.strategy.pinned()).strategy.discovery!;
+    if (a.action === 'source') {
+      const original = c.primary;
+      const domain = normDomain(original.url);
+      if (!canReadOriginal(original) || latest.disabled.includes(domain) ||
+        !ctx.policy.channels.some((ch) => ['web','semantic'].includes(ch) && latest.channels.includes(ch) && !latest.disabled.includes(ch))) {
+        return '读取原始业务页面未获准';
+      }
+      if (!await this.permitted(c, domain, original.url, d.company)) {
+        d.outcome = 'stop'; d.reason = '主体已限制联系'; return d.reason;
+      }
+      step.site = { domain, target: urlHash(original.url), reused: false };
+      const page = await this.research.original(original,new Date());
+      step.site.content = page.material.independentKey;
+      step.site.fetchedAt = page.material.fetchedAt;
+      d.materials[0] = page.material;
+      d.organizations = page.organizations;
+      step.refs.push('m1');
+      return '已打开首发正文，请核对实际经营方与发布方，不能据此认定采购意图';
+    }
     if (a.action === 'visit' || a.action === 'contact') {
       if (!['web','semantic'].some((ch) => ctx.policy.channels.includes(ch as SearchChannel) &&
         latest.channels.includes(ch as SearchChannel) && !latest.disabled.includes(ch))) return '网页访问未获准';
@@ -147,10 +183,20 @@ export class BuyerInquiry {
       }
       return page.verified ? '已核实主体网页及其中的业务事实，合宜入口数 ' + page.routes.length : '第三方页面，仅供核实事件';
     }
+    if (a.action === 'identify' && !d.company) {
+      const candidate = originalOperator(d.materials[0], d.organizations ?? [], a.organization, a.roleQuote);
+      if (!candidate) return '经营组织缺少可定位的首发原话，不能反查个人';
+      if (!await this.permitted(c, '', c.primary.url, candidate)) {
+        d.outcome = 'stop'; d.reason = '组织受到人工限制'; return d.reason;
+      }
+      d.company = candidate;
+      step.refs.push('m1');
+    }
     const thread = a.action === 'thread';
     const channel: SearchChannel = thread ? 'thread' : a.channel ?? (ctx.policy.channels.includes('web') && !latest.disabled.includes('web') ? 'web' : 'semantic');
     step.channel = channel;
-    const target = thread ? new URL(c.primary.url).pathname.match(/\/comments\/([a-z0-9]+)/i)?.[1] : '';
+    const target = thread ? new URL(c.primary.url).pathname.match(/\/comments\/([a-z0-9]+)/i)?.[1] :
+      channel === 'semantic' && a.siteOnly && d.domain ? d.domain : '';
     const term = thread ? 'post comments' : [d.company, a.action === 'identify' ? 'official website' : publicSnippet(a.query, 70)].join(' ');
     const spec = parsePath({ channel, target, term, language: a.language ?? (/^[a-z]{2}$/.test(c.primary.language) ? c.primary.language : 'en'),
       market: a.market ?? (/^[A-Z]{2}$/.test(c.lead?.country ?? '') ? c.lead!.country : 'US'), sort: 'relevance', days: 30, pages: 1,
@@ -178,7 +224,7 @@ export class BuyerInquiry {
     const before = d.pages.length;
     for (const m of found) {
       const { domain } = extractDiscoveredCompanyLinks({ results: [{ link: m.url, snippet: m.text, title: m.title }] });
-      if (!domain || !key || !normName(m.title + ' ' + m.text + ' ' + domain.split('.')[0]).includes(key)) continue;
+      if (!domain || !key || (domain !== d.domain && !normName(m.title + ' ' + m.text + ' ' + domain.split('.')[0]).includes(key))) continue;
       this.target(d, 'https://' + domain + '/', m.title + ' 企业首页', result.id);
       this.target(d, m.url, m.title + ' ' + m.text.slice(0, 45), result.id);
     }
@@ -196,7 +242,7 @@ export class BuyerInquiry {
     if (d.company && !checkpoint) {
       const domain = d.domain || c.primary.companyDomain || c.lead?.domain || '';
       if (domain) this.target(d, 'https://' + domain + '/', '企业首页');
-      if (c.primary.platform === 'web') this.target(d, c.primary.url, '初始页面 ' + c.primary.title);
+      if (c.primary.platform === 'web' && c.primary.kind !== '搜索摘要') this.target(d, c.primary.url, '初始页面 ' + c.primary.title);
       for (const info of c.lead?.business_contacts ?? []) this.target(d, info.url, '合作入口 ' + info.kind);
     }
     const seen = new Set<string>(checkpoint?.signatures);
@@ -213,7 +259,7 @@ export class BuyerInquiry {
       const step: RecordStep = { action: a.action, question: a.question, reason: a.reason, result: '', hypothesis: a.hypothesis,
         against: a.against, refs: [], task: ctx.runId, model: plan.model, seq: plan.seq };
       const signature = a.action === 'contact' || a.action === 'visit' ? 'visit:' + a.ref :
-        [a.action, a.channel ?? '', a.action === 'search' ? a.query.trim().toLowerCase() : ''].join('|');
+        [a.action, a.channel ?? '', Number(a.siteOnly), a.action === 'search' ? a.query.trim().toLowerCase() : ''].join('|');
       if (!plan.available || seen.has(signature) || i === policy.maxActions && !['decide','wait','stop'].includes(a.action)) {
         d.reason = '动作不可执行、重复或超出本次深度'; step.result = d.reason;
       } else if (a.action === 'decide' || a.action === 'wait' || a.action === 'stop') {

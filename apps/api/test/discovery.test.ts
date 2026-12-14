@@ -657,3 +657,67 @@ test('复盘后只在下一个社区时段试抓新版本，旧路径不重扣�
     await mod.close();
   }
 });
+
+test('无公司名的网页摘要先读原文，再凭可核组织及职责发起调查，阻止反查个人', async () => {
+  const { BuyerInquiry, originalOperator, businessName } = await import('../src/leads/buyer-inquiry.service');
+  const { BuyerResearch, canReadOriginal } = await import('../src/leads/outreach.research');
+  const { FakeLlm } = await import('./helpers');
+  const { coreModule } = await import('./helpers');
+  const { ClickHouseService } = await import('../src/clickhouse/clickhouse.service');
+  const { StrategyService } = await import('../src/strategy/strategy.service');
+  const { DiscoveryRequests } = await import('../src/discovery/requests.service');
+  const original = { ref:'m1',origin:'web:article',title:'Index title',kind:'搜索摘要',platform:'web',url:'https://publication.example.org/news/update',
+    language:'en', text:'Our training clips are due for an update',sourceId:'public',run:'index-run',
+    query:'course updates',author:'',independentKey:'index',publishedAt:'2026-12-11T11:00:00Z',fetchedAt:'2026-12-13T11:00:00Z' };
+  const operator = 'Workshop North';
+  const quote = operator + ' records revised training courses in two languages.';
+  expect(canReadOriginal(original)).toBe(true);
+  expect(canReadOriginal({ ...original, url:'http://127.0.0.1/test' })).toBe(false);
+  expect(canReadOriginal({ ...original, url:'https://publication.example.org/profile/one' })).toBe(false);
+  expect(canReadOriginal({ ...original, url:'https://publication.example.org/news?token=value' })).toBe(false);
+  expect(canReadOriginal({ ...original, platform:'reddit' })).toBe(false);
+  const scan = { id:'m1', kind:'watch' as const, organization:'Index', operation:'course update', constraint:'', scale:'',current:'',
+    request:original.text, reason:'核实在发生的工作', gap:'实际运营主体',trigger:'' };
+  expect(businessName(original,scan)).toBe('');
+  const model = new FakeLlm((_s,body) => {
+    const input = JSON.parse(body);
+    expect(body).not.toContain('private-name@example.org');
+    if (!input.history.length) {
+      expect(input.options).toContain('source');
+      expect(input.options).not.toContain('identify');
+      return {action:'source', reason:'回到原始公告'};
+    }
+    if (input.history.length === 1) {
+      expect(input.organizations).toEqual([operator]);
+      expect(input.options).toContain('identify');
+      return {action:'identify', organization:operator, roleQuote:quote, reason:'核实组织官网'};
+    }
+    return {action:'wait',reason:'还没有独立证据'};
+  });
+  const mod = await coreModule('radar_test_source_read',model);
+  const db = mod.get(ClickHouseService);
+  try {
+    const cfg = mod.get(StrategyService);
+    const policy = DiscoveryPolicy.parse({ channels:['web'],dailyCalls:5,dailyUsd:0.05,perCompany:4 });
+    const version = await cfg.set('discovery',policy,'admin');
+    const research = mod.get(BuyerResearch);
+    research.fetchPage = async (url) => ({ url, html: '<title>Updated materials</title><script type="application/ld+json">' +
+      JSON.stringify({ '@type':'Organization',name:operator }) + '</script><article><time datetime="2026-12-10"></time>' +
+      quote + ' Every release has to be validated after editing. private-name@example.org</article>' });
+    const req = mod.get(DiscoveryRequests);
+    const calls = jest.spyOn(req,'page').mockRejectedValue(new Error('offline'));
+    const dossier = await mod.get(BuyerInquiry).investigate({ primary:original, subject:'post:one', score:1 },scan,[],[],
+      { policy, version, action:'instruction', runId:'run', capabilities:[], pageReads:new Map() },'isolated-source');
+    expect(dossier.materials[0]).toMatchObject({kind:'首发资料',publishedAt:'2026-12-10T00:00:00.000Z'});
+    expect(dossier.company).toBe(operator);
+    expect(calls.mock.calls[0][0].spec.term).toBe(operator + ' official website');
+    expect(dossier.routes).toHaveLength(0);
+    expect(originalOperator(dossier.materials[0],[],operator,quote)).toBe('');
+    expect(originalOperator(dossier.materials[0],[operator],operator,'not on the page')).toBe('');
+    expect(originalOperator(original,[operator],operator,quote)).toBe('');
+    expect(dossier.actions.map((a) => a.action)).toEqual(['source','identify','wait']);
+  } finally {
+    await db.command('DROP DATABASE IF EXISTS radar_test_source_read');
+    await mod.close();
+  }
+});

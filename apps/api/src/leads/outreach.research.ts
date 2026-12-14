@@ -37,12 +37,54 @@ export function postMatches(approved: Approved, check: PostCheck) {
     && approved.proposal.facts.filter((f) => f.ref === current.ref).every((f) => includesQuote(current, f.quote));
 }
 
+/** 索引可以带我们到首发业务页面，但不能让模型提供另一个 URL 或反查个人资料。 */
+export function canReadOriginal(m: Material) {
+  const u = publicUrl(m.url);
+  return m.kind === '搜索摘要' && m.platform === 'web' && !!u && u.protocol === 'https:' &&
+    Boolean(normDomain(m.url)) && !directLink(m) && !/\/(?:auth|logout|login|profile|users?|account|editor|checkout|register|admin)(?:\/|$)/i.test(u.pathname) &&
+    ![...u.searchParams.keys()].some((k) => /token|signature|auth|session|password|credential|secret|api[-_]?key/i.test(k));
+}
+
 export type InvestigationSources = { materials: Material[]; routes: RouteOption[]; checks: string[] };
 
 @Injectable()
 export class BuyerResearch {
   constructor(private readonly glasser: GlasserService, private readonly purse: PurseService, private readonly store: StoreService) {}
   fetchPage = readPage;
+
+  /** 无企业档案时先核实原文。仅取公开正文、发布时间和页面明确标记的组织，不读取个人简介。 */
+  async original(m: Material, now: Date): Promise<{ material: Material; organizations: string[] }> {
+    if (!canReadOriginal(m)) throw new Error('首发页面不可访问');
+    const { html, url } = await this.fetchPage(m.url);
+    if (!canReadOriginal({ ...m, url }) || normalizeUrl(url) !== normalizeUrl(m.url)) throw new Error('无法核实首发地址');
+    const $ = load(html);
+    const names = new Set<string>();
+    const organization = (v: unknown, depth: number) => {
+      if (depth > 5 || !v || typeof v !== 'object') return;
+      if (Array.isArray(v)) { for (const item of v.slice(0,40)) organization(item,depth+1); return; }
+      const node = v as Record<string,unknown>;
+      const type = String(node['@type'] ?? '');
+      if (/^(?:Organization|Corporation|LocalBusiness|EducationalOrganization|GovernmentOrganization)$/i.test(type) &&
+          typeof node.name === 'string' && node.name.length < 120 && !/@|:\/\/|\d{8}/.test(node.name)) names.add(node.name.trim());
+      for (const k of ['@graph','hiringOrganization','provider','sourceOrganization','organizer','publisher','about','brand']) {
+        organization(node[k],depth+1);
+      }
+    };
+    for (const tag of $('script[type="application/ld+json"]').toArray().slice(0,8)) {
+      try { organization(JSON.parse($(tag).text()),0); } catch { /* 缺少结构化标注仍可读取正文。 */ }
+    }
+    const published = parseWhen($('meta[property="article:published_time"]').attr('content') ||
+      $('article time[datetime],main time[datetime],time[itemprop="datePublished"]').first().attr('datetime'),now);
+    const title = redactText(compactText($('title').first().text())).slice(0,300);
+    $('nav,header,footer,form,aside,script,style,template,noscript,svg,.comments,.author-bio,[itemprop="comment"]').remove();
+    const text = redactText(compactText($('article').first().text() || $('main').first().text() || $('body').text())).slice(0,4000);
+    if (text.length < 90 || /log in to continue|only members can|sign in to (?:view|read)|^access denied|just a moment|captcha|请先登录|会員限定/i.test(title + ' ' + text.slice(0,600))) throw new Error('首发原文不足或受限');
+    return {
+      material: { ...m, url, title, text, kind: '首发资料', publishedAt: published?.toISOString() ?? null,
+        fetchedAt: now.toISOString(), independentKey: sha1(text.toLowerCase()) },
+      organizations: [...names].filter((n) => n && (text.includes(n) || title.includes(n))).slice(0,8),
+    };
+  }
 
   /** 详情用于查证缺失日期和核对待交付原帖。恢复时只读同一回执。 */
   async checkPost(m: Material, window?: string): Promise<PostCheck> {

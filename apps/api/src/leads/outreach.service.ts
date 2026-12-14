@@ -221,12 +221,13 @@ export class OutreachService {
     const m = c.primary;
     const acceptedIds = new Set<string>();
     let disposition = 'stop', retryAt = '', confirmed = false, corroborated = false;
-    const name = normName(businessName(m, scan));
-    const cross = Boolean(name || c.lead?.kind === 'company' || ['service','watch','partner'].includes(scan.kind));
+    let name = normName(businessName(m, scan));
+    let verifiedDomain = c.lead?.domain ?? '';
+    let cross = Boolean(name || c.lead?.kind === 'company' || ['service','watch','partner'].includes(scan.kind));
     const result = (outcome: string, checked = false): ScanResult => ({ id: m.origin, outcome, checked, accepted: acceptedIds,
       disposition: acceptedIds.size ? 'qualified' : disposition, retryAt: acceptedIds.size ? '' : retryAt,
       subject: c.subject, confirmed: confirmed || acceptedIds.size > 0, cross, corroborated,
-      entity: c.lead?.domain ? 'web:' + c.lead.domain : name ? 'org:' + sha1(name) : c.subject });
+      entity: verifiedDomain ? 'web:' + verifiedDomain : name ? 'org:' + sha1(name) : c.subject });
     if (scan.kind === 'exclude') return result(scan.kind);
     if (c.lead?.suppressed || c.lead?.status === '无效') return result('不允许联系');
     const org = name;
@@ -249,6 +250,11 @@ export class OutreachService {
     const now = new Date();
     const investigated = await this.inquiry.investigate(c, scan, related, evidence, ctx, c.attempt);
     const { materials, routes, checks, actions } = investigated;
+    if (investigated.company) {
+      name = normName(investigated.company);
+      cross = true;
+    }
+    if (investigated.domain && (!c.nameMatch || investigated.support)) verifiedDomain = investigated.domain;
     // 免费索引常常不带时间。只对仍有核实价值的原帖回读详情，日期不从抓取时间猜。
     const detail = !m.publishedAt && needsPostCheck(m) && investigated.outcome !== 'stop' &&
       routes.some((r) => r.kind === 'reply') ? await this.inquiry.verifyPost(m, ctx) : undefined;
@@ -260,7 +266,10 @@ export class OutreachService {
     }
     if (investigated.domain && investigated.outcome !== 'stop' && materials[0].kind !== '搜索摘要') {
       confirmed = await this.inquiry.attach(c, investigated, ctx.runId);
-      if (confirmed && c.lead) ctx.profiles.set(normName(c.lead.name), c.lead);
+      if (confirmed && c.lead) {
+        ctx.profiles.set(normName(c.lead.name), c.lead);
+        verifiedDomain = c.lead.domain;
+      }
     }
     disposition = investigated.outcome === 'stop' ? 'stop' : 'wait';
     retryAt = disposition === 'stop' ? '' : investigated.retryAt || new Date(Date.now() + 3 * 86400000).toISOString();
