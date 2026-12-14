@@ -721,3 +721,40 @@ test('无公司名的网页摘要先读原文，再凭可核组织及职责发�
     await mod.close();
   }
 });
+
+test('模型容量已耗尽时停止提取更多原文，保存整批未完成键，下轮只补剩余项目', async () => {
+  const { coreModule, FakeLlm } = await import('./helpers');
+  const { ClickHouseService } = await import('../src/clickhouse/clickhouse.service');
+  const { StoreService } = await import('../src/mentions/store.service');
+  const { mention } = await import('../src/mentions/types');
+  const { OutreachService } = await import('../src/leads/outreach.service');
+  const { IntelJobsService } = await import('../src/intel/intel-jobs.service');
+  let busy = true;
+  const model = new FakeLlm((_sys,raw) => {
+    const input = JSON.parse(raw);
+    if (Array.isArray(input)) return { items: input.map((q) => ({ id:q.id, request:q.text, kind:'watch', reason:'核实实际工作' })) };
+    if (busy) throw Object.assign(new Error('sub-pool at safe physical concurrency capacity, retry after 15s'),{statusCode:503});
+    return { action:'wait', reason:'尚无其他事实' };
+  });
+  const mod = await coreModule('radar_test_capacity_hold',model);
+  const db = mod.get(ClickHouseService);
+  try {
+    await mod.get(IntelJobsService).seedBaseline();
+    const journal = mod.get(StoreService);
+    const svc = mod.get(OutreachService);
+    await journal.upsertMentions(Array.from({length:12},(_,i) => mention({ platform:'jobs',external_id:'job'+i,source_id:'public-jobs',
+      source_run:'provider',url:'https://example.org/jobs/'+i,kind:'招聘',published_at:new Date(Date.now()-86400000),
+      text:'New editing workflow for reporting period '+i })));
+    await expect(svc.run('capacity-hold')).rejects.toThrow('未完成');
+    const pending = await journal.getState<{ ids:string[];pause:string } | null>('discovery_incomplete','capacity-hold',null);
+    expect(pending?.pause).toBe('模型容量不足');
+    expect(new Set(pending?.ids).size).toBe(12);
+    expect(model.calls.filter((r) => r.opts.task === 'buyer_action').length).toBeLessThanOrEqual(4);
+    busy = false;
+    expect(await svc.run('capacity-recovered')).toMatchObject({screened:12,remaining:0,errors:0});
+    expect(model.calls.filter((r) => r.opts.task === 'buyer_scan')).toHaveLength(2);
+  } finally {
+    await db.command('DROP DATABASE IF EXISTS radar_test_capacity_hold');
+    await mod.close();
+  }
+});

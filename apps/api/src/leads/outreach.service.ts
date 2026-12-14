@@ -3,7 +3,7 @@ import { PROMPT_FILES, type Capability, type Lead, type LeadEvidence, type Platf
 import { adLanding } from '../ads/normalize';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { parseDate, sha1 } from '../common/util';
-import { EFFORT_MID, LlmService } from '../llm/llm.service';
+import { capacityDelay, classifyErr, EFFORT_MID, LlmService } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { isSuppressed, normDomain, normName, suppressSetOf, urlHash } from './lead-rules';
 import { LeadStore } from './lead.store';
@@ -401,6 +401,13 @@ export class OutreachService {
     const unfinished: string[] = [];
     const locks = new Map<string, Promise<void>>();
     const interrupted: Candidate[] = [];
+    const resumed: string[] = [];
+    let pause = '';
+    const checkProvider = (error: unknown) => {
+      if (classifyErr(error) === 'auth') pause = '授权异常';
+      else if (capacityDelay(error, Date.now()) !== null) pause = '模型容量不足';
+    };
+    const stop = () => Boolean(pause) || failures.length >= 3;
     const processBatch = async (batch: Candidate[], recovery = false) => {
       const byOrigin = new Map<string, Extracted>();
       const todo: Candidate[] = [];
@@ -433,15 +440,21 @@ export class OutreachService {
           missing = missing.filter((c) => !byOrigin.has(c.primary.origin));
         } catch (e) {
           failures.push((e as Error).name);
+          checkProvider(e);
           break;
         }
       }
       for (let i = 0; i < batch.length; i += 2) {
+        if (stop()) {
+          unfinished.push(...batch.slice(i).map((c) => c.primary.origin));
+          break;
+        }
         const slice = batch.slice(i, i + 2);
         const completed = await Promise.allSettled(slice.map(async (candidate) => {
           const extracted = byOrigin.get(candidate.primary.origin);
           if (!extracted) throw new Error('缺少可核实的初判');
           const item = extracted.scan;
+          if (recovery) resumed.push(candidate.primary.origin);
           // 同一主体的相邻帖子要看见上一份调查，避免两个并行复核各建一条。
           const subject = normName(businessName(candidate.primary, item)) || candidate.subject;
           const decision = (locks.get(subject) ?? Promise.resolve()).then(async () => {
@@ -472,8 +485,9 @@ export class OutreachService {
         for (const item of completed) {
           if (item.status === 'rejected') {
             const c = slice[completed.indexOf(item)];
+            checkProvider(item.reason);
             // 已抽取且没有落判的单项可从动作断点恢复一次。批内坏编号已经单独补过，不再整批重发。
-            if (!recovery && byOrigin.has(c.primary.origin)) {
+            if (!recovery && !stop() && byOrigin.has(c.primary.origin)) {
               interrupted.push(c);
               continue;
             }
@@ -491,15 +505,17 @@ export class OutreachService {
         }
       }
     };
-    const unstarted = await readBatches(selected, processBatch, () => failures.length >= 3);
+    const unstarted = await readBatches(selected, processBatch, stop);
     unfinished.push(...unstarted.map((c) => c.primary.origin));
     if (interrupted.length) {
-      await this.journal.setState('discovery_resumed', runId, { day: businessDay, ids: interrupted.map((c) => c.primary.origin) });
-      await readBatches(interrupted, (items) => processBatch(items, true), () => false);
+      // 模型服务已用完自身重试时，本轮不能继续用每条线索轮番试探。
+      const deferred = await readBatches(interrupted, (items) => processBatch(items,true), stop);
+      unfinished.push(...deferred.map((c) => c.primary.origin));
+      if (resumed.length) await this.journal.setState('discovery_resumed', runId, { day: businessDay, ids: resumed });
     }
     stats.remaining -= stats.screened;
-    if (unfinished.length) await this.journal.setState('discovery_incomplete', runId, { day: businessDay, ids: unfinished, step: 'outreach' });
-    if (stats.errors && !stats.screened) throw new Error(`本次需求核验未完成（${stats.errors} 条），保留原有游标${failures.length ? '：' + failures[0] : ''}`);
-    return { ...stats, resumed: interrupted.length, incomplete: unfinished.length, recovery: unfinished.length ? runId : '' };
+    if (unfinished.length) await this.journal.setState('discovery_incomplete', runId, { day: businessDay, ids: unfinished, step: 'outreach', pause });
+    if (unfinished.length && !stats.screened) throw new Error(`本次需求核验未完成（${unfinished.length} 条），保留原有游标${failures.length ? '：' + failures[0] : ''}`);
+    return { ...stats, resumed: resumed.length, pause, incomplete: unfinished.length, recovery: unfinished.length ? runId : '' };
   }
 }
