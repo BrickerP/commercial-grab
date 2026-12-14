@@ -380,7 +380,7 @@ export class OutreachService {
         }));
         try {
           const response = await this.llm.object(ScanBatch, ctx.scan, JSON.stringify(prompts), {
-            task: 'buyer_scan', tier: 'fast', thinking: EFFORT_MID, maxOutputTokens: 10000,
+            task: 'buyer_scan', tier: 'fast', thinking: 'off', maxOutputTokens: 10000,
           });
           for (const [index, c] of missing.entries()) {
             const matches = response.value.items.filter((v) => v.id === prompts[index].id);

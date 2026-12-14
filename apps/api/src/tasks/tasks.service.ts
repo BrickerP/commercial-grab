@@ -47,13 +47,13 @@ export class TasksService {
     const body = async () => {
       try {
         const output = await this.ctx.run(state, () => fn(state));
-        if (state.llm_calls) await this.store.recordUsage(llmUsage(kind, state));
+        if (state.calls.length) await this.store.recordUsage(llmUsage(kind, state));
         await this.writeCalls(state);
         await this.write(state, 'done', trigger, input, withWarnings(output, state), '', started, new Date());
         return { run_id: state.runId, output, cost_usd: state.cost_usd, ms: Date.now() - started.getTime() };
       } catch (e) {
         const msg = `${(e as Error).name}: ${String((e as Error).message).slice(0, 1000)}`;
-        if (state.llm_calls) await this.store.recordUsage(llmUsage(kind, state)).catch(() => undefined);
+        if (state.calls.length) await this.store.recordUsage(llmUsage(kind, state)).catch(() => undefined);
         await this.writeCalls(state).catch(() => undefined);
         await this.write(state, 'failed', trigger, input, null, msg, started, new Date()).catch(() => undefined);
         throw e;
@@ -82,7 +82,7 @@ export class TasksService {
   }
 
 
-  /** 单次调用流水落 llm_calls。失败的调用也写（它同样花了 token），任务级汇总里只算成功的。 */
+  /** 单次调用流水落 llm_calls。保留失败尝试。只用成功项统计产出，所有返回用量的尝试都计费。 */
   private writeCalls(s: RunState) {
     if (!s.calls.length) return Promise.resolve();
     const dt = chDate(new Date());

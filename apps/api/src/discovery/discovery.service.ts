@@ -15,10 +15,11 @@ const allowedChannel = (k: SearchChannel, p: DiscoveryPolicy) => p.channels.incl
 
 type Seed = { ref: string; origin: string; path: string; work: string; venue: string; locale: string; gap: string };
 type Window = { day: string; version: number; end: string; task: string; policy: DiscoveryPolicy; paths: SearchPath[] };
-type Plan = { paths: SearchSpec[]; model: string; seq?: number; rejected: number; catalog: string[]; task: string };
+type Plan = { paths: SearchSpec[]; model: string; seq?: number; rejected: number; catalog: string[]; task: string; expand: string[] };
 const Recommendations = z.object({
   paths: z.array(SearchSpec.nullable().catch(null)).max(16),
   discover: z.array(z.string().trim().max(120)).max(3).default([]),
+  expand: z.array(z.string().max(6)).max(16).default([]),
 });
 
 /** 只复盘客观的公开工作、检索缺口和取证结果。没有展示排序或用户操作的输入口。 */
@@ -106,7 +107,8 @@ export class DiscoveryService {
       unique.set(pathKey(spec), spec);
       if (unique.size === (kind === 'search_plan' ? 14 : 8)) break;
     }
-    const data = { paths: [...unique.values()], model: result.usage.model, seq: result.seq,
+    const expand = seeds.filter((s) => s.venue && (result.value.expand ?? []).includes(s.ref)).map((s) => s.origin);
+    const data = { paths: [...unique.values()], expand, model: result.usage.model, seq: result.seq,
       rejected: result.value.paths.length - unique.size, catalog, task: w.task };
     await this.store.setState('discovery_' + kind, w.day, data);
     return data;
@@ -235,10 +237,10 @@ export class DiscoveryService {
       if (prior.success && parsePath(prior.data) && !history.has(pathKey(prior.data)) &&
         allowed(prior.data, w.policy)) menu.push(prior.data);
     }
-    // 对新发现的版块保留完整任务语义，不把 client 等单个泛词当成新场景。
+    // 只把 Astra 明确选中的新社区变成后续试抓，程序绑定父任务和已见公开目标。
     for (const s of seeds) {
       const parent = history.get(s.path);
-      if (!parent || !s.venue) continue;
+      if (!parent || !s.venue || !reflection.expand.includes(s.origin)) continue;
       const channel = parent.channel === 'forums' && s.venue.includes('.') ? 'semantic' : parent.channel === 'x_groups' ? 'x_community' : ['reddit','sft_reddit','forums','semantic','web','comments'].includes(parent.channel) ? 'subreddit' : null;
       if (!channel) continue;
       const { term, language, market, sort, days, exact, question, stop } = parent;

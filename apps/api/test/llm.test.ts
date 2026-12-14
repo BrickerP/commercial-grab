@@ -336,3 +336,10 @@ describe('两档模型', () => {
     } finally { globalThis.fetch = realFetch; }
   });
 });
+
+test('商机链已指定 Astra 时，暂时失败不能静默换决策模型', async () => {
+  const configuration = { ...cfg, MEDO_RADAR_LLM_HEAVY_MODELS: 'gpt-6.3-astra,Kimi K3.1 Pro' } as AppConfig;
+  const { ctx, llm } = stub([httpErr(503),ok],configuration);
+  await inRun(ctx, () => llm.object(Schema, 'system', 'facts', { tier: 'heavy', task: 'buyer_action' }));
+  expect(hits(llm)).toEqual(['gpt-6.3-astra','gpt-6.3-astra']);
+});

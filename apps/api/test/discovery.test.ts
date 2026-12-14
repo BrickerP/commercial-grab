@@ -93,7 +93,11 @@ test('三次独立业务日从公开信号生成下一版、实际请求且同�
   const { StoreService } = await import('../src/mentions/store.service');
   const { StrategyService } = await import('../src/strategy/strategy.service');
   const { ClickHouseService } = await import('../src/clickhouse/clickhouse.service');
-  const fake = new FakeLlm(() => ({ paths: [spec] }));
+  const fake = new FakeLlm((_prompt, user) => {
+    const context = JSON.parse(user);
+    const expand = context.evidence.filter((v: { venue: string }) => v.venue === 'PublicStudio').map((v: { ref: string }) => v.ref);
+    return { paths: [spec], expand };
+  });
   const mod = await coreModule('radar_test_discovery_cycle', fake);
   const db = mod.get(ClickHouseService);
   try {
@@ -116,8 +120,10 @@ test('三次独立业务日从公开信号生成下一版、实际请求且同�
     await svc.search('s2',day(1));
     expect(mock.calls).toHaveLength(2);
     await store.setState('discovery_fact','reddit:t3_ab12',{ venue: 'PublicStudio', source: pathKey(spec), operation: 'monthly client revisions' });
+    await store.setState('discovery_fact','reddit:t3_other',{ venue: 'OtherForum', source: pathKey(spec), operation: 'unrelated event' });
     await svc.review('r2',day(1));
     const first = (await cfg.get()).paths!;
+    expect(first.some((v) => v.target === 'OtherForum')).toBe(false);
     expect(first.find((v) => v.channel === 'subreddit')).toMatchObject({ target: 'PublicStudio', parent: pathKey(spec) });
     await svc.search('s3',day(2));
     const before = mock.calls.length;
@@ -195,6 +201,7 @@ test('无档案的招聘按模型下一步查证，独立生产证据和商务�
     expect(output[0].data.route.url).toBe('https://fixtureorchard.co/contact');
     expect(output[0].leadId).toBeTruthy();
     expect(model.calls.filter((a) => a.opts.task === 'buyer_action').every((v) => v.opts.thinking === 'max')).toBe(true);
+    expect(model.calls.filter((a) => a.opts.task === 'buyer_scan').map((v) => v.opts.thinking)).toContain('off');
   } finally {
     await db.command('DROP DATABASE IF EXISTS radar_test_company_inquiry');
     await mod.close();

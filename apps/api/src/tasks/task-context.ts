@@ -20,16 +20,13 @@ export class TaskContext {
   private readonly als = new AsyncLocalStorage<RunState>();
   run<T>(state: RunState, fn: () => Promise<T>): Promise<T> { return this.als.run(state, fn); }
   current(): RunState | undefined { return this.als.getStore(); }
-  /**
-   * 记一次 LLM 调用。成功与失败都记（失败也花了 token），但只有成功的计入 llm_calls 与任务费用汇总，
-   * 否则重试一次会让「调用次数」和费用凭空翻倍。
-   */
+  /** 成功数与费用分别统计。结构化校验失败也可能已产生计费 token。 */
   addCall(call: LlmCall): void {
     const s = this.als.getStore();
     if (!s) return;
     s.calls.push(call);
-    if (call.outcome === 'error') return;
-    s.tokens_in += call.tokens_in; s.cached_in += call.cached_in; s.tokens_out += call.tokens_out; s.cost_usd += call.cost_usd; s.llm_cost_usd += call.cost_usd; s.llm_calls++;
+    s.tokens_in += call.tokens_in; s.cached_in += call.cached_in; s.tokens_out += call.tokens_out; s.cost_usd += call.cost_usd; s.llm_cost_usd += call.cost_usd;
+    if (call.outcome !== 'error') s.llm_calls++;
   }
   addCost(usd: number): void { const s = this.als.getStore(); if (s) s.cost_usd += usd; }
   /**

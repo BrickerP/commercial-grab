@@ -180,7 +180,10 @@ export class LlmService implements LlmApi {
     const tier = tierOf(opts);
     const rawChain = this.needChain(tier);
     // 评测显式指定了 model 时，只跑那一个模型，不走降级链
-    const chain = opts.model ? [rawChain[0]] : rawChain;
+    const agent = ['search_plan','buyer_action','buyer_review','discovery_review'].includes(opts.task ?? '');
+    const astra = agent && rawChain.find((p) => p.model.toLowerCase() === 'gpt-6.3-astra');
+    // 启用了 Astra 的商机链不得在一次观察内悄悄切换决策模型。其余任务沿用各自的模型策略。
+    const chain = opts.model ? [rawChain[0]] : astra ? [astra] : rawChain;
     const sha = createHash('sha1').update(system).digest('hex').slice(0, 8);
 
     return this.limiter.run(tier, async () => {
