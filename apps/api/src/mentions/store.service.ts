@@ -2,7 +2,7 @@
 import { Injectable } from '@nestjs/common';
 import type { DatasetId } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
-import { chDate, esc } from '../common/util';
+import { chDate, esc, sha1 } from '../common/util';
 import { TaskContext } from '../tasks/task-context';
 import { labelRow, mentionKey, mentionRow, type Label, type Mention } from './types';
 
@@ -26,9 +26,26 @@ export class StoreService {
     return out;
   }
 
+  /** 一条原文可由多条路径命中。只保存引用与排名，不能用原文的第一出处替代归因。 */
+  async recordHits(items: { post: Mention; rank: number }[], request?: string): Promise<void> {
+    const at = new Date();
+    const hits = items.filter(({ post }) => post.source_id && post.source_run).map(({ post, rank }) => {
+      const origin = mentionKey(post);
+      const source = post.source_id;
+      const run = post.source_run;
+      const key = sha1(JSON.stringify([request ?? run, source, rank, origin]));
+      return { scope: 'source_hit', key, updated_at: at, value: JSON.stringify({
+        origin, source, run, rank, request: request ?? run, at: at.toISOString(),
+        published: post.published_at.getTime() > 0 ? post.published_at.toISOString() : null,
+      }) };
+    });
+    if (hits.length) await this.db.insert('state', hits);
+  }
+
   /** 返回 [原始条数, 新入库条数]。同 platform+external_id 已存在则跳过。 */
-  async upsertMentions(ms: Mention[]): Promise<[number, number]> {
+  async upsertMentions(ms: Mention[], record = true): Promise<[number, number]> {
     if (!ms.length) return [0, 0];
+    if (record) await this.recordHits(ms.map((post, i) => ({ post, rank: i + 1 })));
     const byPlatform = new Map<string, Mention[]>();
     for (const m of ms) byPlatform.set(m.platform, [...(byPlatform.get(m.platform) ?? []), m]);
     const rows: Row[] = [];
@@ -53,7 +70,7 @@ export class StoreService {
    */
   async recordUsage(u: { provider: string; source: string; brand: string; records: number; newRecords: number; runId: string; costUsd: number; dataset: DatasetId | ''; sourceId?: string; tokens?: [number, number] }): Promise<void> {
     const tokens = u.tokens ?? [0, 0];
-    await this.db.insert('usage', [{ dt: chDate(new Date()), provider: u.provider, source: u.source, brand: u.brand, records: u.records, new_records: u.newRecords, cost_usd: Math.round(u.costUsd * 1e5) / 1e5,
+    await this.db.insert('usage', [{ dt: chDate(new Date()), provider: u.provider, source: u.source, brand: u.brand, records: u.records, new_records: u.newRecords, cost_usd: Math.round(u.costUsd * 1e8) / 1e8,
       run_id: u.runId, source_id: u.sourceId ?? '', tokens_in: tokens[0], tokens_out: tokens[1], dataset: u.dataset }]);
     if (u.provider !== 'llm') this.ctx.addCost(u.costUsd);
   }
@@ -64,7 +81,7 @@ export class StoreService {
     let where = `toYYYYMM(dt) = ${ym}`;
     if (opts.provider) where += ` AND provider = '${esc(opts.provider)}'`;
     if (opts.dataset) where += ` AND dataset = '${esc(opts.dataset)}'`;
-    const rows = await this.db.query<{ s: number | string | null }>(`SELECT sum(cost_usd) AS s FROM ${this.d}.usage WHERE ${where}`);
+    const rows = await this.db.query<{ s: number | string | null }>(`SELECT sum(cost_usd) AS s FROM ${this.d}.usage FINAL WHERE ${where}`);
     return rows.length ? Number(rows[0].s ?? 0) : 0;
   }
 
@@ -72,7 +89,7 @@ export class StoreService {
   async daySpend(provider: string, dataset: DatasetId, exceptBrand = ''): Promise<number> {
     const not = exceptBrand ? ` AND brand != '${esc(exceptBrand)}'` : '';
     const by = provider ? ` AND provider = '${esc(provider)}'` : '';   // provider 给空串：这个数据集各计费方合计
-    const rows = await this.db.query<{ s: number | string | null }>(`SELECT sum(cost_usd) AS s FROM ${this.d}.usage WHERE dt = today()${by} AND dataset = '${esc(dataset)}'${not}`);
+    const rows = await this.db.query<{ s: number | string | null }>(`SELECT sum(cost_usd) AS s FROM ${this.d}.usage FINAL WHERE dt = today()${by} AND dataset = '${esc(dataset)}'${not}`);
     return rows.length ? Number(rows[0].s ?? 0) : 0;
   }
 

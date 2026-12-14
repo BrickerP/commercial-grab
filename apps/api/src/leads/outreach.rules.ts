@@ -15,7 +15,9 @@ export const ScanBatch = z.object({
   items: z.array(z.object({
     id: string(12), kind: z.enum(OPPORTUNITY_KINDS), organization: string(180).default(''),
     request: string(600).default(''), reason: string(320),
-  })),
+    operation: string(300).default(''), constraint: string(220).default(''), scale: string(180).default(''),
+    current: string(220).default(''), gap: string(220).default(''), trigger: string(220).default(''),
+  }).catch({ id: '', kind: 'exclude', organization: '', request: '', reason: '', operation: '', constraint: '', scale: '', current: '', gap: '', trigger: '' })),
 });
 export type Scan = z.infer<typeof ScanBatch>['items'][number];
 export const ReviewBatch = z.object({
@@ -25,6 +27,8 @@ export const ReviewBatch = z.object({
     existingId: string(80).default(''), direct: z.boolean(), blocked: string(300).default(''),
     who: string(140), region: string(60).default(''), headline: string(130), context: string(450),
     angle: string(240), unknown: string(240), deadline: string(10).default(''), trigger: string(600),
+    hypothesis: string(300).optional(), experiment: string(250).optional(), exit: string(200).optional(),
+    intentQuote: string(300).optional(),
     route: string(12), opening: string(1250), openingZh: string(900), capabilityIds: z.array(string(120)).max(6),
     facts: z.array(z.object({
       ref: string(12), quote: string(600), fact: string(260),
@@ -87,7 +91,8 @@ export function publicUrl(value: string): URL | undefined {
 }
 
 export function jobOnly(m: Material): boolean {
-  return m.platform === 'jobs' || m.kind === '招聘' || hiring.test(normalizeForPrefilter(m.title));
+  const title = normalizeForPrefilter(m.title).replace(/\b(?:instead of|without|avoid(?:ing)?|rather than|before|cost of|not)\s+hiring\b/gi, '');
+  return m.platform === 'jobs' || m.kind === '招聘' || hiring.test(title);
 }
 
 export function articleText(m: Material): string {
@@ -98,16 +103,14 @@ export function articleText(m: Material): string {
 export function discoveryPriority(m: Material): number {
   const text = normalizeForPrefilter(articleText(m));
   if (!publicUrl(m.url) || text.length < 14 || closed.test(text) || seller.test(text)) return 0;
-  if (['changelog', 'feed', 'producthunt'].includes(m.platform) || ['official', 'ad', '官方广告', '广告', '引用'].includes(m.kind)) return 0;
-  if (!surface.test(text)) return 0;
+  const context = surface.test(text);
+  // 词表只调阅读顺序，业务活动即使没有询价或产品名也能进入事实提取。
   const buyer = ask.test(text) || (m.platform === 'web' && directLink(m) === 'project');
   const capacity = scale.test(text);
-  if (jobOnly(m)) return capacity && /(?:\d+\s*(?:video|creative|ad |sku|clips?|language|条|支|本)|locali[sz]ation|multilingual|automation|at scale|per week|per day|批量|多语|每周|量産|毎週)/i.test(text) ? 1 : 0;
-  if (!buyer && !capacity) return 0;
   const firsthand = firstParty.test(text);
   const asking = question.test(text);
   const specific = /pricing|alternative|quotation|rfp|paid trial|替代|見積|orcamento|presupuesto/i.test(text);
-  return Number(buyer) * 2 + Number(capacity) + Number(asking) * 3 + Number(firsthand) * 3 + Number(specific && (asking || firsthand)) * 2;
+  return 1 + Number(context) + Number(buyer) * 2 + Number(capacity) + Number(asking) * 3 + Number(firsthand) * 3 + Number(specific && (asking || firsthand)) * 2;
 }
 
 export function directLink(m: Material): ContactRoute['kind'] | undefined {
@@ -177,11 +180,25 @@ export function validateOpportunity(p: Proposal, input: ReviewInput): Approved |
     if (f.role !== 'identity' && !events.some((prev) => sameOrigin(prev, m))) events.push(m);
     facts.push({ fact: f.fact, quote: f.quote, url: m.url, publishedAt: m.publishedAt, fetchedAt: m.fetchedAt });
   }
-  if (!request || !events.includes(primary)) return '缺少可核实的需求证据';
+  if (!events.includes(primary)) return '缺少原始业务事件';
+  if (p.intentQuote && (!p.direct || !includesQuote(primary, p.intentQuote))) return '采购意向缺少本人原话';
   const quotes = new Set(p.facts.filter((f) => f.role !== 'identity').map((f) => normalProof(f.quote)));
   if (quotes.size < 2 || !p.facts.some((f) => f.role === 'operation' || f.role === 'constraint')) return '缺少具体处境或限制';
   const direct = p.direct && !jobOnly(primary) && p.facts.some((f) => f.ref === primary.ref && f.role === 'request');
-  if (!direct && events.length < 2) return '间接需求缺少独立佐证';
+  if (p.direct && (!direct || !request)) return '缺少可核实的需求证据';
+  if (!direct) {
+    if (events.length < 2 || !primary.publishedAt) return '间接需求缺少独立佐证';
+    if (!p.hypothesis?.trim() || !p.experiment?.trim() || !p.exit?.trim()) return '间接机会缺少验证问题或退出条件';
+    if (input.lead?.kind !== 'company' || !input.lead.domain || input.lead.contact_permission !== '商务联系') return '未核实合作主体';
+    const host = publicUrl(route.source)?.hostname.replace(/^www\./, '');
+    if (!host || (host !== input.lead.domain && !host.endsWith('.' + input.lead.domain))) return '商务入口与主体不符';
+    const support = p.facts.filter((f) => f.role === 'constraint' || f.role === 'operation');
+    if (!support.some((f) => f.ref === primary.ref) || !support.some((f) => {
+      const m = input.materials.find((x) => x.ref === f.ref)!;
+      return !sameOrigin(primary, m) && !jobOnly(m) && !['商务联系页','资料','LinkedIn 资料','目录','引用','搜索摘要'].includes(m.kind)
+        && !support.some((a) => a.ref === primary.ref && normalProof(a.quote) === normalProof(f.quote));
+    })) return '缺少独立业务事实';
+  }
   if (route.kind === 'reply' || route.kind === 'project') {
     if (!direct || route.url !== primary.url || route.kind !== directLink(primary)) return '原帖与渠道不符';
   }
@@ -192,7 +209,8 @@ export function validateOpportunity(p: Proposal, input: ReviewInput): Approved |
   const supported = new Set(corpus.match(/\d+(?:\.\d+)?/g) ?? []);
   if (numbers.some((n) => !supported.has(n))) return '使用了证据之外的数字';
   if (/(?:https?:\/\/|[\w.+-]+@[\w.-]+|(?:\+\d{1,3}[\s.-]?)?\d[\d -]{8,}\d|\[(?:name|company|姓名|公司)\])/i.test(words)) return '展示文本包含链接、私人联系信息或占位符';
-  const date = primary.publishedAt || primary.fetchedAt;
+  if (!primary.publishedAt) return '尚未核实事件日期';
+  const date = primary.publishedAt;
   const freshness = Date.parse(date) + ACTIVE_DAYS * DAY;
   const deadline = p.deadline ? Date.parse(p.deadline + 'T23:59:59Z') : freshness;
   if (!Number.isFinite(deadline) || !Number.isFinite(freshness) || Math.min(deadline, freshness) <= input.now.getTime()) return '已过期或日期无效';

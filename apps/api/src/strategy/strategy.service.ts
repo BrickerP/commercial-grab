@@ -2,7 +2,7 @@
 // 提案（proposals）：复盘 Agent 或人提出的改动，批准时通过 applyChanges 落成新版本。
 // 提案一律等管理员批准才落地，复盘 Agent 和系统任务都只能提。
 import { Inject, Injectable } from '@nestjs/common';
-import { DATASET_IDS, isDatasetId, TRACKS, TRACK_LABEL, PROMPT_FILES, isTrack, DEFAULT_TRACK, PRODUCT_TIERS, PRODUCT_TIER_LABEL, PROMPT_NAMES, SOURCE_SCHEDULES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type DatasetId, type Change, type Product, type Proposal, type Source, type SourceSchedule, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
+import { DiscoveryPolicy, type SearchPath, DATASET_IDS, isDatasetId, TRACKS, TRACK_LABEL, PROMPT_FILES, isTrack, DEFAULT_TRACK, PRODUCT_TIERS, PRODUCT_TIER_LABEL, PROMPT_NAMES, SOURCE_SCHEDULES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type DatasetId, type Change, type Product, type Proposal, type Source, type SourceSchedule, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -105,7 +105,7 @@ export class StrategyService {
       await this.initOnce;
       return s;
     }
-    const s: Strategy = { products: got.products.map(withTracks), sources: withDatasetDefaults(got.sources), budget: knownBudget(got.budget), prompts: got.prompts ?? {}, lessons: Array.isArray(got.lessons) ? got.lessons : [] };
+    const s: Strategy = { paths: got.paths ?? [], discovery: DiscoveryPolicy.parse(got.discovery ?? {}), products: got.products.map(withTracks), sources: withDatasetDefaults(got.sources), budget: knownBudget(got.budget), prompts: got.prompts ?? {}, lessons: Array.isArray(got.lessons) ? got.lessons : [] };
     this.cache = { at: Date.now(), s };
     return s;
   }
@@ -156,6 +156,7 @@ export class StrategyService {
 
   // ---------- 写 ----------
   private validate(key: StrategyKey, value: unknown): unknown {
+    if (key === 'discovery') return DiscoveryPolicy.parse(value);
     if (key === 'products') {
       const v = z.array(ProductSchema).parse(Array.isArray(value) ? value.map(fillTrack) : value).map(withTracks);
       if (new Set(v.map((p) => p.name)).size !== v.length) throw new Error('产品 slug 重复');
@@ -238,6 +239,25 @@ export class StrategyService {
     this.cache = undefined;
     return version;
   }
+  /** 版本和快照必须同读，不能在不同请求中拼接。 */
+  async pinned(): Promise<{ version: number; strategy: Strategy }> {
+    const version = await this.currentVersion();
+    if (!version) { await this.get(); return this.pinned(); }
+    const strategy = await this.snapshot(version);
+    return { version, strategy: { ...strategy, sources: withDatasetDefaults(strategy.sources),
+      budget: knownBudget(strategy.budget), discovery: DiscoveryPolicy.parse(strategy.discovery ?? {}) } };
+  }
+
+  async publishPaths(expected: number, paths: SearchPath[], day: string): Promise<number> {
+    return this.serial('version', async () => {
+      const { version, strategy } = await this.pinned();
+      if (version !== expected) throw new Error('当天策略已变化，需按最新授权重新比较');
+      const ids = new Set(paths.map((p) => p.id));
+      if (ids.size !== paths.length || strategy.paths?.some((p) => !ids.has(p.id))) throw new Error('检索历史路径不能丢失');
+      return this.insertVersion({ ...strategy, paths }, 'system:discovery', '商机检索范围 ' + day, ['discovery']);
+    });
+  }
+
   async set(key: StrategyKey, value: unknown, by: string, reason = ''): Promise<number> {
     return this.writeAll(by, async () => ({ next: { ...(await this.get()), [key]: this.validate(key, value) } as Strategy, keys: [key], reason: reason || `修改 ${key}` }));
   }
@@ -289,7 +309,11 @@ export class StrategyService {
     const keys = new Set<StrategyKey>();
     for (const c of changes) {
       keys.add(c.key);
-      if (c.key === 'budget') {
+      if (c.key === 'discovery') {
+        if (c.op !== 'add' || c.field !== 'channels') throw new Error('复盘只可提议新增登记渠道');
+        const policy = DiscoveryPolicy.parse(next.discovery ?? {});
+        next.discovery = DiscoveryPolicy.parse({ ...policy, channels: [...new Set([...policy.channels, c.value])] });
+      } else if (c.key === 'budget') {
         if (!c.field) throw new Error('budget 改动需要 field');
         if (!Object.hasOwn(DEFAULT_BUDGET, c.field)) throw new Error(`预算里没有 ${c.field}`);
         next.budget[c.field] = Number(c.value);
@@ -416,6 +440,7 @@ function newId(type: string): string {
  * 复盘回喂「最近提过什么」按它在库里筛，不用先取一大批再在代码里滤。
  */
 export function proposalDataset(changes: Change[], sources: Source[]): DatasetId {
+  if (changes.some((c) => c.key === 'discovery')) return 'leads';
   const dsOf = new Map(sources.map((x) => [x.id, x.dataset]));
   for (const c of changes) {
     if (c.key !== 'sources') continue;
