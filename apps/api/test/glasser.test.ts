@@ -105,6 +105,39 @@ describe('Glasser 客户端与服务商链', () => {
     expect(await readCapped(new Response('{"ok":1}'), 100)).toBe('{"ok":1}');
   });
 
+  test('MrScraper 渲染页的短期文件只向公网匿名下载，失败保留费用并隐藏签名', async () => {
+    const html = '<main><h1>Wizstar help</h1></main>';
+    const downloads: RequestInit[] = [];
+    const read = (link: string, body: () => Response, endpoint = '/scrape/html') => {
+      const fetcher = (async (url: string, init: RequestInit = {}) => {
+        if (url.endsWith('/v1/run')) return Response.json({
+          provider: 'mrscraper', endpoint, status: 'COMPLETED', providerResponse: { httpStatus: 200 },
+          output: { data: { download_link: link, content_type: 'application/json' } }, cost: { value: 0.001 },
+        });
+        downloads.push(init);
+        return body();
+      }) as unknown as typeof fetch;
+      return new GlasserClient('k', fetcher, async () => ['93.184.216.34']).run('mrscraper', endpoint, {});
+    };
+    const link = 'https://files.example.com/page?signature=example';
+    expect((await read(link, () => Response.json({ html }))).output).toEqual({ html });
+    expect((await read(link, () => new Response(html))).output).toEqual({ html });
+    expect(downloads[0].redirect).toBe('error');
+    expect(new Headers(downloads[0].headers).has('authorization')).toBe(false);
+    expect(new Headers(downloads[0].headers).has('cookie')).toBe(false);
+    for (const url of ['http://files.example.com/x', 'https://127.0.0.1/x', 'https://user:pw@files.example.com/x']) {
+      expect(await read(url, () => Response.json({ html }))).toMatchObject({ output: null, charge: 0.001 });
+    }
+    await read(link, () => Response.json({ html }), '/gpt/web-search');
+    expect(downloads).toHaveLength(2);
+    const oversize = () => new Response('{}', { headers: { 'content-length': String(FILE_MAX_BYTES + 1) } });
+    for (const body of [oversize, () => { throw new Error(link); }]) {
+      const failed = await read(link, body);
+      expect(failed).toMatchObject({ output: null, charge: 0.001 });
+      expect(failed.error).not.toContain('signature');
+    }
+  });
+
   test('AnyAPI 的两层包装拆到 data；ScrapeCreators 原样', () => {
     expect(unwrap(anyapi({ posts: [1] }))).toEqual({ posts: [1] });
     expect(unwrap({ posts: [2], success: true })).toEqual({ posts: [2], success: true });

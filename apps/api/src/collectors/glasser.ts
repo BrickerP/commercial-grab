@@ -88,23 +88,33 @@ export class GlasserClient implements GlasserApi {
     throw new GlasserError(`Monid ${r.status}: ${String(d.message ?? d.error ?? text).slice(0, 200)}`);
   }
   /**
-   * 大输出不内联：按 responseFile 的链接取回，放回 output。取不回来时 output 仍为 null，runOk 会判失败。
-   * 链接来自服务商返回，按不可信处理：Monid 自己的域名带 Key、不跟重定向（跟了 Key 会被带到别处）；
-   * 其他链接（预签名的存储地址）只收 https、不带 Key、不跟重定向，域名解析到内网 / 回环 / 元数据地址的拒绝；响应体限 FILE_MAX_BYTES。
+   * Monid 大响应走 responseFile，MrScraper 渲染页也会直接返回短期下载链接。
+   * 只有 Monid 自己的 responseFile 可带 Key。外部地址仅收公网 HTTPS，不跟跳转，限制响应大小。
    */
   private async withFile(run: GlasserRun): Promise<GlasserRun> {
-    if (run.output !== null || !run.responseFile || run.status !== 'COMPLETED') return run;
+    if (run.status !== 'COMPLETED') return run;
+    const file = run.output === null ? run.responseFile : undefined;
+    const link = run.provider === 'mrscraper' && run.endpoint === '/scrape/html' && runOk(run)
+      ? unwrap(run.output).download_link : undefined;
+    if (!file && typeof link !== 'string') return run;
     try {
-      const url = new URL(run.responseFile, BASE);
-      const own = url.origin === new URL(BASE).origin;
+      const url = file ? new URL(file, BASE) : new URL(link);
+      const own = Boolean(file) && url.origin === new URL(BASE).origin;
+      if (url.username || url.password) throw new Error('下载地址不能带凭据');
       if (!own) {
         if (url.protocol !== 'https:') throw new Error('外部链接只收 https');
         await assertPublicUrl(url.toString(), this.resolve);
       }
       const r = await this.fetcher(url.toString(), { headers: own ? this.headers() : { 'User-Agent': UA, Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(120_000) });
-      if (!r.ok) return { ...run, error: `取回大输出失败 ${r.status}` };
-      return { ...run, output: JSON.parse(await readCapped(r, FILE_MAX_BYTES)) };
-    } catch (e) { return { ...run, error: `取回大输出失败：${(e as Error).message}`.slice(0, 200) }; }
+      if (!r.ok) return { ...run, output: null, error: `取回大输出失败 ${r.status}` };
+      const text = await readCapped(r, FILE_MAX_BYTES);
+      const output = !file && text.trimStart().startsWith('<') ? { html: text } : JSON.parse(text);
+      return { ...run, output };
+    } catch (e) {
+      // 下载失败时底层异常可能包含签名地址，禁止写入信源状态或任务日志。
+      const error = file ? `取回大输出失败：${(e as Error).message}`.slice(0, 200) : '取回 MrScraper 页面文件失败';
+      return { ...run, output: null, error };
+    }
   }
   private async poll(id: string): Promise<GlasserRun> {
     if (!id) throw new GlasserError('Monid 202 没有返回 Run id');
