@@ -345,3 +345,29 @@ test('商机链已指定 Astra 时，暂时失败不能静默换决策模型', a
   await inRun(ctx, () => llm.object(Schema, 'system', 'facts', { tier: 'heavy', task: 'buyer_action' }));
   expect(hits(llm)).toEqual(['gpt-6.3-astra','gpt-6.3-astra']);
 });
+
+test('模型池返回并发满载时遵守 Retry-After 并限制同一模型恢复阶段的并行重试', async () => {
+  const { capacityDelay } = await import('../src/llm/llm.service');
+  const full = Object.assign(new Error('sub-pool at safe physical concurrency capacity, retry after 15s'),{statusCode:503});
+  expect(capacityDelay(full,0)).toBe(15000);
+  expect(capacityDelay(Object.assign(new Error('invalid'),{statusCode:401,responseHeaders:{'Retry-After':'45'}}),0)).toBeNull();
+  expect(capacityDelay(Object.assign(httpErr(503),{responseHeaders:{'Retry-After':'90'}}),0)).toBe(90000);
+  expect(capacityDelay(httpErr(503),0)).toBeNull();
+  const { llm } = stub([full,ok,ok,ok],heavyCfg);
+  let clock = 0;
+  llm.now = () => clock;
+  let resume!: () => void;
+  const paused = new Promise<void>((resolve) => { resume = resolve; });
+  const waits: number[] = [];
+  llm.sleep = async (delay) => { waits.push(delay); await paused; clock += delay; };
+  const first = llm.object(Schema,'s','first',{tier:'heavy'});
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const second = llm.object(Schema,'s','second',{tier:'heavy'});
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(llm.seen).toHaveLength(1);
+  resume();
+  await Promise.all([first,second]);
+  expect(waits).toHaveLength(1);
+  expect(waits[0]).toBeGreaterThanOrEqual(30000);
+  expect(llm.seen).toHaveLength(3);
+});

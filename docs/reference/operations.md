@@ -25,7 +25,9 @@ status: active
 
 授权仅由管理员通过 `PUT /api/admin/strategy` 的 `discovery` 项维护。`channels` 限定已登记的只读合同，`disabled` 支持渠道、路径编号或目标。默认没有获准渠道，`dailyCalls`、`dailyUsd` 和 `exploratoryCalls` 均为零。只有明确授权才可将采集金额上限设为 `-1`。该取值不改变数据集预算、供应商限额、站点权限、单次付费合同、每主体取证次数和等待时限。新合同、额外权限或扩大预算必须独立审批。不得将一次隔离试验的权限复制到生产。
 
-管理员从 `GET /api/admin/discovery?day=YYYY-MM-DD` 查看检索轮。`discovery_intent`、`discovery_run`、`discovery_page` 分别记请求意图、供应商编号和结果，同一请求复用原回执。只查原编号，缺金额或回执时禁止重新付费。`source_hit` 保留各次命中的原始位置。`discovery_candidate` 和 `discovery_result` 记录提议及执行状态。`discovery_extract`、`discovery_action`、`discovery_decision` 记录事实、动作与决策，按 `attempt` 和步骤序号回查。`discovery_incomplete` 标明未完成项。`outreach_events` 的旧版项目、核验和跟进仍按原编号回放。旧库中未记录的第二出处不可补造。
+遇到 HTTP 429 或网关明确说明并发容量耗尽的 5xx，同进程的同模型共享退避。遵守供应商返回的等待时间，先串行探测，连续两次成功后恢复策略并发。多个本地进程可能使用同一模型池，不能把每个隔离库的并发上限相加当作上游容量。跨版本观察优先顺序运行，分别记录系统拒绝、模型缺失用量与采集回执。
+
+管理员从 `GET /api/admin/discovery?day=YYYY-MM-DD` 查看检索轮。`discovery_intent`、`discovery_run`、`discovery_page` 分别记请求意图、供应商编号和结果，同一请求复用原回执。只查原编号，缺金额或回执时禁止重新付费。`source_hit` 保留各次命中的原始位置。`discovery_candidate` 和 `discovery_result` 记录提议及执行状态。`llm_calls` 按任务和序号追加。调用没有返回用量时保留 `usage_not_reported`，已知费用合计不能代替全部实收。`discovery_extract`、`discovery_action`、`discovery_decision` 记录事实、动作与决策，按 `attempt` 和步骤序号回查。`discovery_incomplete` 标明未完成项。`outreach_events` 的旧版项目、核验和跟进仍按原编号回放。旧库中未记录的第二出处不可补造。
 
 ### 隔离观察
 

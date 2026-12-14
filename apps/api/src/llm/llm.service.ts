@@ -10,7 +10,7 @@ import { generateObject, NoObjectGeneratedError } from 'ai';
 import { z } from 'zod';
 import { APP_CONFIG, type AppConfig } from '../config/config';
 import { TaskContext } from '../tasks/task-context';
-import { TierConcurrencyLimiter } from './concurrency';
+import { TierConcurrencyLimiter, TierSemaphore } from './concurrency';
 import { defaultPriceForModel, isDeepSeekModel, shouldFallbackOn } from './heavy-chain';
 import { buildProviderChains, type LlmEffort, type LlmProvider } from './providers';
 
@@ -113,6 +113,20 @@ export function backoffMs(kind: LlmErrKind, attempt: number, tier: ModelTier): n
   return Math.min(8000, 1000 * 2 ** attempt);
 }
 
+/** 某些网关用 503 表达并发满载。只识别明确的等待指示，不能据此重试鉴权错误。 */
+export function capacityDelay(err: unknown, now: number): number | null {
+  const kind = classifyErr(err);
+  if (kind !== 'rate_limit' && kind !== 'server') return null;
+  const e = err as { message?: string; responseHeaders?: Record<string,string> };
+  const header = Object.entries(e.responseHeaders ?? {}).find(([key]) => key.toLowerCase() === 'retry-after')?.[1]?.trim();
+  const raw = String(e.message ?? '');
+  const seconds = raw.match(/\bretry[\s-]+after\s+(\d{1,6})\s*(?:s(?:ec(?:ond)?s?)?)\b/i)?.[1];
+  if (header && /^\d{1,6}$/.test(header)) return Number(header) * 1000;
+  if (header && Number.isFinite(Date.parse(header))) return Math.max(0,Date.parse(header)-now);
+  if (seconds) return Number(seconds)*1000;
+  return kind === 'rate_limit' || /concurrency capacity|no eligible accounts available/i.test(raw) ? 0 : null;
+}
+
 export function isPeak(at: Date): boolean {
   const d = at.getUTCDay(), h = at.getUTCHours();
   return d >= 1 && d <= 5 && ((h >= 1 && h < 4) || (h >= 6 && h < 10));
@@ -125,6 +139,7 @@ export class LlmService implements LlmApi {
   private readonly heavyChain: LlmProvider[];
   /** 进程内按模型档并发信号量：默认快档 4、重活档 2，可按策略预算动态同步。 */
   readonly limiter = new TierConcurrencyLimiter();
+  private readonly cooling = new Map<string,{ until: number; stable: number; gate: TierSemaphore }>();
   prices: Record<ModelTier, LlmPrice> = { fast: { ...DEFAULT_PRICES.fast }, heavy: { ...DEFAULT_PRICES.heavy } };
   sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
   now = (): number => Date.now();
@@ -176,6 +191,37 @@ export class LlmService implements LlmApi {
     throw new Error('没有可用的模型服务：MEDO_RADAR_LLM_API_KEY 或 MEDO_RADAR_LLM_ENDPOINT 没配');
   }
 
+  /** 同模型共用冷却时间。先串行放行，连续两次成功后才恢复策略并发。 */
+  private async request(id: string, tier: ModelTier, attempt: number, send: () => Promise<GenResult>) {
+    const entry = this.cooling.get(id);
+    const run = async () => {
+      if (entry) {
+        let observed = 0;
+        while (entry.until > observed) {
+          observed = entry.until;
+          const delay = observed - this.now();
+          if (delay > 0) await this.sleep(delay);
+        }
+      }
+      try {
+        const response = await send();
+        if (entry && this.cooling.get(id) === entry && ++entry.stable >= 2) this.cooling.delete(id);
+        return response;
+      } catch (error) {
+        const retry = capacityDelay(error,this.now());
+        if (retry !== null) {
+          const state = this.cooling.get(id) ?? { until:0,stable:0,gate:new TierSemaphore(1) };
+          const delay = Math.max(retry,backoffMs('rate_limit',attempt,tier)) + 200 + Math.floor(Math.random()*800);
+          state.until = Math.max(state.until,this.now() + delay);
+          state.stable = 0;
+          this.cooling.set(id,state);
+        } else if (entry) entry.stable = 0;
+        throw error;
+      }
+    };
+    return entry ? entry.gate.run(run) : run();
+  }
+
   async object<T>(schema: z.ZodType<T>, system: string, user: string, opts: LlmOpts = {}): Promise<LlmResult<T>> {
     const tier = tierOf(opts);
     const rawChain = this.needChain(tier);
@@ -203,13 +249,13 @@ export class LlmService implements LlmApi {
           const rec = (outcome: LlmCall['outcome'], usage: TokenUsage | undefined, warnings?: unknown[], error = '') =>
             this.record({ outcome, id, tier, effort: th.level, attempt, sha, usage, t0, at, task: opts.task, warnings, error, lessonIds: opts.lessonIds });
           try {
-            const r = await this.generate({
+            const r = await this.request(id, tier, attempt, () => this.generate({
               model: p.languageModel(id), schema, system, prompt,
               ...(effort === 'off' ? { temperature: opts.temperature ?? 0.1 } : {}),
               maxOutputTokens: opts.maxOutputTokens ?? 8000, maxRetries: 0,
               abortSignal: AbortSignal.timeout(opts.timeoutMs ?? (effort === 'off' ? 300_000 : 600_000)),
               providerOptions: th.providerOptions,
-            });
+            }));
             return { value: r.object as T, usage: rec('ok', r.usage, r.warnings), seq: this.ctx.current()?.calls.length };
           } catch (e) {
             lastErr = e;
@@ -241,7 +287,7 @@ export class LlmService implements LlmApi {
             if (kind === 'schema' && effort !== 'off' && (!(NoObjectGeneratedError.isInstance(e) && e.text) || (NoObjectGeneratedError.isInstance(e) && e.finishReason === 'length'))) {
               effort = 'off';
             }
-            if (kind === 'rate_limit' || kind === 'server' || kind === 'network') {
+            if (capacityDelay(e,this.now()) === null && (kind === 'server' || kind === 'network')) {
               await this.sleep(backoffMs(kind, attempt, tier) + Math.floor(Math.random() * 300));
             }
           }
