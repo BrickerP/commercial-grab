@@ -6,7 +6,7 @@ import { EFFORT_MID, LlmService } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { isSuppressed, normDomain, normName, suppressSetOf, urlHash } from './lead-rules';
 import { LeadStore } from './lead.store';
-import { BuyerResearch } from './outreach.research';
+import { BuyerResearch, needsPostCheck, postMatches, postReceipt } from './outreach.research';
 import {
   ACTIVE_DAYS, unavailableSql, ReviewBatch, ScanBatch, articleText, compactText, discoveryPriority, includesQuote, jobOnly,
   hasBusinessTask, normalProof, publicUrl, subjectKey, validateOpportunity,
@@ -197,13 +197,19 @@ export class OutreachService {
       verdicts = review.value.opportunities.map((p) => validateOpportunity(p, basis));
     }
     const reasons = new Set<string>();
+    const check = needsPostCheck(m) && verdicts.some((v) => typeof v !== 'string' && v.route.kind === 'reply')
+      ? await this.research.checkPost(m) : undefined;
     for (const accepted of verdicts) {
       if (typeof accepted === 'string') { reasons.add(accepted); continue; }
+      if (check && accepted.route.kind === 'reply') {
+        if (!postMatches(accepted, check)) { reasons.add('原帖已失效或引文已变更'); continue; }
+        accepted.route.verifiedAt = check.at;
+      }
       const p = accepted.proposal;
       const id = opportunityId(c.subject, accepted, m, previous(), review.value.opportunities.filter((o) => o.topic === p.topic).length === 1);
       if (acceptedIds.has(id)) continue;
       const trace = {
-        input: materials, original: m, policies, scan, decision: review.value.decision, checks, runId: ctx.runId, version: ctx.version,
+        input: materials, original: m, postCheck: check ? postReceipt(check) : undefined, policies, scan, decision: review.value.decision, checks, runId: ctx.runId, version: ctx.version,
         model: review.usage.model, prompt: PROMPT_FILES.buyer_review, promptHash: sha1(ctx.review).slice(0, 8),
         scanModel, scanHash: sha1(ctx.scan).slice(0, 8), capabilityIds: p.capabilityIds, scanSeq, reviewSeq: review.seq,
         capabilities: ctx.capabilities.filter((cap) => p.capabilityIds.includes(cap.capability_id)).map((cap) => ({
@@ -222,6 +228,29 @@ export class OutreachService {
     return result(acceptedIds.size ? '已核实' : [...reasons].join('、') || review.value.decision || '保留观察', true);
   }
 
+  /** 在常规采集轮每天重查一次未处理的原帖。原文变化时撤下，不再花钱让模型解释失效证据。 */
+  private async refreshPosts(ctx: Context) {
+    const stats = { checked: 0, withdrawn: 0, failed: 0 };
+    for (const item of ctx.existing) {
+      const m = item.data.trace.input[0];
+      if (item.withdrawn || ['skipped', 'won'].includes(item.stage) || item.data.route.kind !== 'reply'
+        || !needsPostCheck(m) || Date.parse(item.data.expiresAt) <= Date.now()
+        || Date.parse(item.data.trace.postCheck?.at ?? '') > Date.now() - 86400_000) continue;
+      try {
+        const check = await this.research.checkPost(m);
+        const reason = postMatches(item.data, check) ? '' : '原帖已失效或引文已变更';
+        await this.store.recordCheck(item.id, item.origin, ctx.runId, reason, postReceipt(check));
+        stats.checked++;
+        if (reason) { item.withdrawn = true; stats.withdrawn++; }
+      } catch (err) {
+        // 上游故障与作者撤回分开处理，保留上次核对时间，下一轮再查。
+        stats.failed++;
+        this.log.warn(`原帖核对暂未完成 ${(err as Error).name}`);
+      }
+    }
+    return stats;
+  }
+
   async run(runId: string, params: Record<string, unknown> = {}) {
     const days = Math.max(1, Math.min(ACTIVE_DAYS, Math.trunc(Number(params.days) || ACTIVE_DAYS)));
     const limit = Math.max(1, Math.min(500, Math.trunc(Number(params.limit) || 100)));
@@ -236,7 +265,8 @@ export class OutreachService {
       throw new Error('单条复核需填写完整的 platform:external_id');
     }
     const { pending, inspected } = await this.candidates(days, ctx, params.origin);
-    const stats = { inspected, pending: pending.length, screened: 0, researched: 0, qualified: 0, errors: 0,
+    const refresh = params.origin ? undefined : await this.refreshPosts(ctx);
+    const stats = { inspected, refresh, pending: pending.length, screened: 0, researched: 0, qualified: 0, errors: 0,
       reasons: {} as Record<string, number>, remaining: pending.length };
     const selected = pending.slice(0, limit);
     const failures: string[] = [];
@@ -270,7 +300,7 @@ export class OutreachService {
           const reviewed = await decision;
           for (const prior of ctx.existing) {
             if (prior.origin === reviewed.id && !prior.withdrawn && !reviewed.accepted.has(prior.id)) {
-              await this.store.withdraw(prior.id, reviewed.id, runId, reviewed.outcome);
+              await this.store.recordCheck(prior.id, reviewed.id, runId, reviewed.outcome);
               prior.withdrawn = true;
             }
           }

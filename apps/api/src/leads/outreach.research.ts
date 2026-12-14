@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { LeadEvidence } from '@medo-radar/shared';
 import { load } from 'cheerio';
-import { GlasserService, runOk } from '../collectors/glasser';
+import { GlasserService, runOk, unwrap } from '../collectors/glasser';
 import { monidEndpoint, monidInput } from '../collectors/monid';
 import { StoreService } from '../mentions/store.service';
 import { PurseService } from '../sources/purse.service';
@@ -10,7 +10,7 @@ import { parseDate, sha1 } from '../common/util';
 import { extractDiscoveredCompanyLinks, parseCompanyWebsiteHtml } from './lead-enrich.service';
 import { normDomain, normName, normalizeUrl, urlHash } from './lead-rules';
 import {
-  ACTIVE_DAYS, compactText, directLink, jobOnly, publicUrl, type ContactCandidate, type Material, type RouteOption,
+  ACTIVE_DAYS, compactText, directLink, includesQuote, jobOnly, publicUrl, type Approved, type ContactCandidate, type Material, type RouteOption,
 } from './outreach.rules';
 
 const BUSINESS_INBOX = /^(?:info|contact|hello|business|biz|partnerships?|partners?|inquir(?:ies|y)|sales|marketing|media|commercial|office|team|cooperation|collab|contato|ventas|comercial|lienhe|kinhdoanh)@/i;
@@ -27,12 +27,52 @@ async function readPage(url: string) {
   return { html: await readCapped(response, 1_500_000), url: response.url || url };
 }
 
+export type PostCheck = { at: string; run: string; endpoint: string; bodyHash: string; post: Material | null };
+export type PostReceipt = Omit<PostCheck, 'post'>;
+export const postReceipt = ({ at, run, endpoint, bodyHash }: PostCheck): PostReceipt => ({ at, run, endpoint, bodyHash });
+export const needsPostCheck = (m: Material) => m.platform === 'reddit' || m.platform === 'x';
+
+export function postMatches(approved: Approved, check: PostCheck) {
+  const current = check.post;
+  return current !== null && includesQuote(current, approved.proposal.trigger)
+    && approved.proposal.facts.filter((f) => f.ref === current.ref).every((f) => includesQuote(current, f.quote));
+}
+
 export type InvestigationSources = { materials: Material[]; routes: RouteOption[]; checks: string[] };
 
 @Injectable()
 export class BuyerResearch {
   constructor(private readonly glasser: GlasserService, private readonly purse: PurseService, private readonly store: StoreService) {}
   fetchPage = readPage;
+
+  /** 只对已通过业务审核的原帖做详情查询。评论还在不能证明原文还在。 */
+  async checkPost(m: Material): Promise<PostCheck> {
+    if (!needsPostCheck(m) || directLink(m) !== 'reply') throw new Error('不能核验这个渠道');
+    const reddit = m.platform === 'reddit';
+    const endpoint = reddit ? '/reddit.post' : '/twitter.tweet';
+    const ceiling = reddit ? 0.0012 : 0.00049;
+    const release = await this.purse.reserve('leads', ceiling);
+    try {
+      const r = await this.glasser.client().run('anyapi', endpoint, { url: m.url, max_cost_usd: ceiling });
+      const result = unwrap(r.output);
+      const raw = result.post ?? result.tweet ?? result;
+      const id = String(raw.id ?? '').replace(/^t3_/, '');
+      const same = id && id === m.origin.replace(/^(?:reddit:(?:t3_)?|x:)/, '');
+      await this.store.recordUsage({ provider: 'glasser', source: 'monid:anyapi' + endpoint, brand: '',
+        records: Number(Boolean(same)), newRecords: 0, runId: 'post:' + r.id, sourceId: m.sourceId, dataset: 'leads', costUsd: r.charge });
+      if (!runOk(r) || (!same && result.reason !== 'not_found')) throw new Error('暂时无法核对原帖');
+      const title = compactText(String(raw.title ?? ''));
+      const text = compactText(String(raw.body ?? raw.selftext ?? raw.text ?? ''));
+      const gone = !same || (!text && Boolean(m.text)) || ['[removed]', '[deleted]'].includes(text)
+        || ['[deleted]', '[removed]'].includes(raw.author) || raw.removedByCategory || raw.isRemoved
+        || raw.isLocked || raw.isArchived || raw.locked || raw.archived || raw.repliesDisabled;
+      if (reddit && !gone && (typeof (raw.isLocked ?? raw.locked) !== 'boolean'
+        || typeof (raw.isArchived ?? raw.archived) !== 'boolean')) throw new Error('原帖未返回回复状态');
+      const at = new Date().toISOString();
+      return { at, run: r.id, endpoint, bodyHash: sha1(title + ' ' + text),
+        post: gone ? null : { ...m, title, text, fetchedAt: at } };
+    } finally { release(); }
+  }
 
   /** 仅补已获商务联系许可的企业，搜索摘要不能成为联系依据。 */
   private async discover(candidate: ContactCandidate, checks: string[]) {

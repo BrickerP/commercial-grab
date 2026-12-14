@@ -1,12 +1,12 @@
 import type { INestApplication } from '@nestjs/common';
 import type { Capability, ContactOpportunity } from '@medo-radar/shared';
 import request from 'supertest';
-import { apiApp, FakeLlm, login, memberCookie } from './helpers';
+import { apiApp, FakeGlasser, FakeLlm, login, memberCookie } from './helpers';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { LeadStore } from '../src/leads/lead.store';
 import { urlHash } from '../src/leads/lead-rules';
 import { blankLead } from '../src/leads/lead-judge.service';
-import { BuyerResearch } from '../src/leads/outreach.research';
+import { BuyerResearch, postMatches, postReceipt } from '../src/leads/outreach.research';
 import { OutreachService } from '../src/leads/outreach.service';
 import { OutreachStore } from '../src/leads/outreach.store';
 import { directLink, discoveryPriority, hasBusinessTask, hasCommercialContext, publicUrl, validateOpportunity, type Material, type Proposal, type ReviewInput } from '../src/leads/outreach.rules';
@@ -14,7 +14,7 @@ import { REDDIT_CLOSED, fromRedditPost, redditPostsFrom } from '../src/mentions/
 import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
 import { PipelineService } from '../src/tasks/pipeline.service';
-import { GlasserClient, runOk } from '../src/collectors/glasser';
+import { GlasserClient, GlasserService, runOk } from '../src/collectors/glasser';
 
 const post = 'We have 90 videos but no product video on our listing. Any suggestions for making a demo?';
 const url = 'https://www.reddit.com/r/TikTokshop/comments/abc/need_help/';
@@ -92,9 +92,10 @@ test('保留平台给出的锁帖、归档与移除状态', () => {
     { id: '123', subreddit: 'shop', selftext: post, locked: true },
     { id: '124', subreddit: 'shop', selftext: post, archived: true },
     { id: '125', subreddit: 'shop', selftext: '[removed]' },
+    { id: '126', subreddit: 'shop', body: post, isLocked: true, isArchived: true },
   ] });
   const rows = posts.map((p) => JSON.parse(fromRedditPost(p, '', 'shop').raw));
-  expect(rows).toMatchObject([{ locked: true }, { archived: true }, { is_removed: true }]);
+  expect(rows).toMatchObject([{ locked: true }, { archived: true }, { is_removed: true }, { locked: true, archived: true }]);
 });
 
 test('只把服务商明确返回的空搜帖视为零结果，其他 404 仍报错', async () => {
@@ -127,6 +128,8 @@ describe('联系人从原文到人工跟进', () => {
   let admin: string, sales: string, product: string, other: string;
   const http = () => request(app.getHttpServer());
   const dbName = 'radar_test_contact_desk';
+  const activePost = { id: 'abc', title: original.title, body: post, isLocked: false, isArchived: false };
+  const details = new FakeGlasser(() => ({ data: activePost }));
   const llm = new FakeLlm((_system, user) => {
     const data = JSON.parse(user);
     if (Array.isArray(data)) return { items: data.map((r: { id: string }) => ({ id: r.id, kind: 'pain', request: post, reason: '求助' })) };
@@ -135,6 +138,7 @@ describe('联系人从原文到人工跟进', () => {
   });
   beforeAll(async () => {
     app = await apiApp(dbName, llm);
+    app.get(GlasserService).override = details;
     admin = await login(app);
     sales = await memberCookie(app, admin, 'seller@example.com', 'sales');
     other = await memberCookie(app, admin, 'seller2@example.com', 'sales');
@@ -160,6 +164,8 @@ describe('联系人从原文到人工跟进', () => {
     expect((await app.get(OutreachService).run('again')).screened).toBe(0);
     const cards: ContactOpportunity[] = (await http().get('/api/outreach').set('Cookie', sales).expect(200)).body.items;
     expect(cards).toHaveLength(2);
+    expect(details.calls).toHaveLength(1);
+    expect(details.calls[0]).toMatchObject({ provider: 'anyapi', endpoint: '/reddit.post', input: { url } });
     const [card, second] = cards;
     expect(card.route?.url).toEqual(url);
     expect(card).not.toHaveProperty('trace');
@@ -190,9 +196,23 @@ describe('联系人从原文到人工跟进', () => {
     await set('demo', paused.revision).expect(200);
     expect(await app.get(OutreachStore).performance()).toMatchObject([{ demos: 1, won: 0, skipped: 0 }]);
     const outreach = app.get(OutreachStore);
-    await outreach.withdraw(second.id, 'reddit:other', 'new-evidence', '另一条原文');
+    await outreach.recordCheck(second.id, 'reddit:other', 'new-evidence', '另一条原文');
     expect((await outreach.inbox({ email: 'seller@example.com', role: 'sales' })).items).toHaveLength(2);
-    await outreach.withdraw(second.id, 'reddit:abc', 'new-evidence', '需求已撤回');
+    const research = app.get(BuyerResearch);
+    const stored = (await outreach.all()).find((v) => v.id === second.id)!;
+    const fresh = await research.checkPost(original);
+    expect(postMatches(stored.data, fresh)).toBe(true);
+    await outreach.recordCheck(second.id, 'reddit:abc', 'verified', '', postReceipt(fresh));
+    expect((await outreach.proof(second.id)).verifiedAt).toBe(fresh.at);
+    details.handler = () => ({ data: { ...activePost, body: 'A different description' } });
+    expect(postMatches(stored.data, await research.checkPost(original))).toBe(false);
+    for (const change of [{ body: '[removed]' }, { isLocked: true }, { isArchived: true }]) {
+      details.handler = () => ({ data: { ...activePost, ...change } });
+      expect((await research.checkPost(original)).post).toBeNull();
+    }
+    details.handler = () => ({ data: { comments: [{ id: 'abc' }] } });
+    await expect(research.checkPost(original)).rejects.toThrow('暂时无法核对原帖');
+    await outreach.recordCheck(second.id, 'reddit:abc', 'new-evidence', '需求已撤回');
     await http().get(`/api/outreach/${second.id}/proof`).set('Cookie', sales).expect(404);
     const events = await outreach.trace(second.id);
     expect(events.at(-1)).toMatchObject({ action: 'withdraw', snapshot: { reason: '需求已撤回' } });

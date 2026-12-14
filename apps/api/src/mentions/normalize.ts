@@ -76,10 +76,10 @@ export function redditPostsFrom(data: Raw): RedditPost[] {
     const sub = String(r.subreddit ?? '');
     const url = String(r.url ?? '');
     const isSelf = /reddit\.com\/r\/[^/]+\/comments\//.test(url);
-    return { id, title: String(r.title ?? ''), text: String(r.selftext ?? ''), author: String(r.author ?? ''), subreddit: sub,
+    return { id, title: String(r.title ?? ''), text: String(r.selftext ?? r.body ?? ''), author: String(r.author ?? ''), subreddit: sub,
       url: isSelf ? url : permalinkUrl(r.permalink, sub, id), link: isSelf ? '' : url,
-      locked: r.locked === true, archived: r.archived === true, removed: Boolean(r.removed_by_category || r.removedByCategory || r.is_removed === true
-        || ['[deleted]', '[removed]'].includes(r.selftext) || r.author === '[deleted]'),
+      locked: r.locked === true || r.isLocked === true, archived: r.archived === true || r.isArchived === true, removed: Boolean(r.removed_by_category || r.removedByCategory || r.is_removed === true || r.isRemoved === true
+        || ['[deleted]', '[removed]'].includes(r.selftext ?? r.body) || r.author === '[deleted]'),
       createdAt: fromUnix(r.createdUtc ?? r.created_utc ?? r.created), score: toInt(r.score ?? r.ups), comments: toInt(r.numComments ?? r.num_comments) };
   }).filter((p) => /^[a-z0-9]+$/.test(p.id));
 }
@@ -92,7 +92,7 @@ export function redditCommentsFrom(data: Raw, postId: string): RedditComment[] {
       const id = bare(c.id ?? c.name);
       const body = String(c.body ?? '');
       if (/^[a-z0-9]+$/.test(id) && body && body !== '[deleted]' && body !== '[removed]') {
-        out.push({ id, locked: c.locked === true || data.locked === true, archived: c.archived === true || data.archived === true, postId: bare(postId), text: body, author: String(c.author ?? ''), url: String(c.url ?? ''), createdAt: fromUnix(c.createdUtc ?? c.created_utc), score: toInt(c.score ?? c.ups) });
+        out.push({ id, locked: c.locked === true || c.isLocked === true || data.locked === true || data.isLocked === true, archived: c.archived === true || c.isArchived === true || data.archived === true || data.isArchived === true, postId: bare(postId), text: body, author: String(c.author ?? ''), url: String(c.url ?? ''), createdAt: fromUnix(c.createdUtc ?? c.created_utc), score: toInt(c.score ?? c.ups) });
       }
       walk(c.replies?.items);
     }

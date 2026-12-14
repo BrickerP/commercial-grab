@@ -4,12 +4,14 @@ import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc, newRunId, parseDate, sha1 } from '../common/util';
 import type { MemberCtx } from '../http/roles';
 import { LeadStore } from './lead.store';
+import type { PostReceipt } from './outreach.research';
 import { isSuppressed, normName, suppressSetOf, urlHash } from './lead-rules';
 import { hasCommercialContext, unavailableSql, type Approved, type Material, type Scan } from './outreach.rules';
 
 export type Investigation = {
   input: Material[];
   original: Material;
+  postCheck?: PostReceipt;
   policies: { policy_id: string; market: string; platform: string; statement: string; risk: string; conflict: boolean;
     verified_at: string | null; source_url: string }[];
   scan: Scan;
@@ -29,7 +31,7 @@ export type Investigation = {
 };
 export type Recommendation = Approved & { trace: Investigation };
 type EventRow = Row & {
-  opportunity_id: string; revision: string; at: string; action: 'review' | 'withdraw' | OutreachStage;
+  opportunity_id: string; revision: string; at: string; action: 'review' | 'withdraw' | 'verify' | OutreachStage;
   actor: string; lead_id: string; source_id: string; subject: string; origin: string; snapshot: string;
 };
 export type StoredOpportunity = {
@@ -52,6 +54,12 @@ function replay(rows: EventRow[]): StoredOpportunity[] {
         id: r.opportunity_id, subject: r.subject, leadId: r.lead_id, sourceId: r.source_id, origin: r.origin,
         data, stage: old?.stage ?? 'new', owner: old?.owner ?? '', revision: r.revision, updatedAt: at, history: old?.history ?? [],
       });
+    } else if (r.action === 'verify') {
+      if (old) {
+        const check: PostReceipt = JSON.parse(r.snapshot).postCheck;
+        old.data.trace.postCheck = check;
+        old.data.route.verifiedAt = check.at;
+      }
     } else if (r.action === 'withdraw') {
       if (old) {
         old.withdrawn = true;
@@ -174,14 +182,16 @@ export class OutreachStore {
     });
   }
 
-  /** 撤回只作用于当前版本的原文，不能撤回其他来源刚刚补强过的项目。 */
-  async withdraw(id: string, origin: string, runId: string, reason: string) {
+  /** 核对记录关联实际调用，保留原始推荐和人工进度，不能影响别的来源刚补强的项目。 */
+  async recordCheck(id: string, origin: string, runId: string, reason: string, postCheck?: PostReceipt) {
     await this.write(async () => {
       const prior = replay(await this.rows(id))[0];
       if (!prior || prior.origin !== origin || prior.withdrawn) return;
+      const action = reason ? 'withdraw' : 'verify';
+      if (!reason && !postCheck) throw new Error('核对记录缺少出处');
       await this.db.insert('outreach_events', [{
-        opportunity_id: id, revision: newRunId('withdraw'), at: this.stamp(), action: 'withdraw', actor: 'system',
-        lead_id: prior.leadId, source_id: prior.sourceId, subject: prior.subject, origin, snapshot: JSON.stringify({ runId, reason }),
+        opportunity_id: id, revision: newRunId(action), at: this.stamp(), action, actor: 'system',
+        lead_id: prior.leadId, source_id: prior.sourceId, subject: prior.subject, origin, snapshot: JSON.stringify({ runId, reason, postCheck }),
       }]);
     });
   }
