@@ -197,3 +197,47 @@ test('无档案的招聘按模型下一步查证，独立生产证据和商务�
     await mod.close();
   }
 });
+
+
+test('历史采集冻结发布时间，跨四页断点续抓。常规增量不改变历史位置', async () => {
+  const { coreModule, FakeGlasser } = await import('./helpers');
+  const { RedditService, postSteps } = await import('../src/collectors/reddit.service');
+  const { StrategyService, SourceSchema } = await import('../src/strategy/strategy.service');
+  const { ClickHouseService } = await import('../src/clickhouse/clickhouse.service');
+  const mod = await coreModule('radar_test_history_month');
+  const db = mod.get(ClickHouseService);
+  try {
+    const cfg = mod.get(StrategyService);
+    const source = SourceSchema.parse({ id: 'test_public', type: 'reddit_subreddit', dataset: 'leads', name: 'Public examples',
+      params: { subreddit: 'public_examples' }, cap: 20 });
+    const broad = { ...source, type: 'reddit_keyword' as const, params: { keyword: 'catalog updates' } };
+    expect(postSteps(broad)[0].input.query).toBe('catalog updates');
+    await cfg.set('sources', [source], 'admin');
+    const service = mod.get(RedditService);
+    const api = new FakeGlasser((_p,_e,input) => {
+      const i = Number(input.cursor ?? 1);
+      const createdUtc = Math.floor(now.getTime() / 1000) - [0,1,6,13,20,27,31][i] * 86400;
+      return { data: { posts: [{ id: 'z' + i, subreddit: 'public_examples', selftext: 'weekly product education', createdUtc }],
+        nextCursor: String(i + 1) } };
+    });
+    const run = async () => (await service.runPosts([source], api, now, 30) as any).sources[source.id];
+    expect(await run()).toMatchObject({ page: 4, stop: 'page_cap', gap: true, thisRun: 4 });
+    await service.runPosts([source], new FakeGlasser(() => ({ data: { posts: [] } })), now);
+    const final = await run();
+    expect(final).toMatchObject({ page: 6, stop: 'boundary', gap: false, valid: 5, thisRun: 2 });
+    expect(api.calls[4].input).toMatchObject({ cursor: '5' });
+    expect((await run()).thisRun).toBe(0);
+    expect(api.calls).toHaveLength(6);
+  } finally {
+    await db.command('DROP DATABASE IF EXISTS radar_test_history_month');
+    await mod.close();
+  }
+});
+
+test('边界必须由可识别、按时间排序的帖子证明', async () => {
+  const { boundary } = await import('../src/collectors/reddit-history.service');
+  expect(boundary([2000, 3000, 900],1000,0)).toBe(false);
+  expect(boundary([3000, 900],1000,1)).toBe(false);
+  expect(boundary([],1000,0)).toBe(false);
+  expect(boundary([3000, 900],1000,0)).toBe(true);
+});

@@ -13,6 +13,7 @@ import { GlasserService } from './collectors/glasser';
 import { BackfillService } from './collectors/backfill.service';
 import { FreeSourcesService } from './collectors/free-sources.service';
 import { MonidCollectService } from './collectors/monid.service';
+import { RedditHistory } from './collectors/reddit-history.service';
 import { RedditService } from './collectors/reddit.service';
 import { XService } from './collectors/x.service';
 import { AppConfigModule } from './config/config.module';
@@ -51,7 +52,7 @@ import { TopicsService } from './topics/topics.service';
 import { WeeklyService } from './weekly/weekly.service';
 
 export const CORE_PROVIDERS = [TaskContext, StrategyService, StoreService, AnalyticsService, LlmService, LabelingService, TopicsService, DigestService, AnnotationReplayService, LessonsService, ReviewService,
-  GlasserService, XService, FreeSourcesService, RedditService, MonidCollectService, BackfillService, SourceStateService, TasksService, PipelineService, SessionService, FeedbackService, EvalService, WeeklyService,
+  GlasserService, XService, FreeSourcesService, RedditService, RedditHistory, MonidCollectService, BackfillService, SourceStateService, TasksService, PipelineService, SessionService, FeedbackService, EvalService, WeeklyService,
   ApiKeysService, RequestLogService, V1Service, SqlService, DatasetOverviewService, PurseService, AdsStore, AdsService, MemberGuard, BackupService, ...LEADS_PROVIDERS, ...INTEL_PROVIDERS, ...AUTH_PROVIDERS];
 
 const scheduler = loadConfig().MEDO_RADAR_SCHEDULER && process.env.NODE_ENV !== 'test';
