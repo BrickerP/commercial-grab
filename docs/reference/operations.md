@@ -19,6 +19,30 @@ status: active
 - 登录后从 `GET /api/outreach` 取项目 ID。`GET /api/outreach/:id/proof` 返回原话和出处。管理员核查用 `GET /api/outreach/:id/trace` 对照 `runId`、`scanSeq`、`reviewSeq` 与 `llm_calls` 的 `run_id`、`seq`。只在内部查看记录，避免在日志或外部渠道输出原文、账号或凭据。
 - 发布后核对登录首页、手机窄屏、复制原文、过期拦截和跟进回读。人工操作测试只使用隔离项目，线上检查保持只读。
 
+### 商机主链和只读核对
+
+北京时间每日采集轮调用 `PipelineService.discover`。检索任务读取策略快照。首次获准启用时，Astra 以官方确认的能力和公开目录为起点提交初始范围，采集进程读取新版本再执行。之后每日复盘依据实际回执和独立调查结果生成下一轮的路径。社区轮续查未决项并补齐失败的日任务。单条补证、合并与修复历史草稿仍走明确的人工入口。常规任务不会再对同一输入执行第二次档案分级。
+
+授权仅由管理员通过 `PUT /api/admin/strategy` 的 `discovery` 项维护。`channels` 限定已登记的只读合同，`disabled` 支持渠道、路径编号或目标。默认没有获准渠道，`dailyCalls`、`dailyUsd` 和 `exploratoryCalls` 均为零。只有明确授权才可将采集金额上限设为 `-1`。该取值不改变数据集预算、供应商限额、站点权限、单次付费合同、每主体取证次数和等待时限。新合同、额外权限或扩大预算必须独立审批。不得将一次隔离试验的权限复制到生产。
+
+管理员从 `GET /api/admin/discovery?day=YYYY-MM-DD` 查看检索轮。`discovery_intent`、`discovery_run`、`discovery_page` 分别记请求意图、供应商编号和结果，同一请求复用原回执。只查原编号，缺金额或回执时禁止重新付费。`source_hit` 保留各次命中的原始位置。`discovery_candidate` 和 `discovery_result` 记录提议及执行状态。`discovery_extract`、`discovery_action`、`discovery_decision` 记录事实、动作与决策，按 `attempt` 和步骤序号回查。`discovery_incomplete` 标明未完成项。`outreach_events` 的旧版项目、核验和跟进仍按原编号回放。旧库中未记录的第二出处不可补造。
+
+### 隔离观察
+
+使用 GitHub Actions 的 `wizstar-radar` 产物，核对归档摘要、`COMMIT`、预合并提交的父提交及文件树。准备独立的本机 ClickHouse，绑定回环地址并验证容器 ID、端口、凭据和挂载。库名使用 `autonomy_` 前缀并关闭 HTTP 调度。仅在新库应用 DDL、初始化官方基线及用户批准的采集合同。隔离验证不启用原有采集任务，正式服务的既有来源原样保留。
+
+在试验前从历史库、已见过的试验、人工校准样本和回归记录生成本地 JSON。`keys` 存原始 ID 和规范化链接，`hosts` 存原主体域名，`actors` 存账号，`names` 存规范化组织名，`subjects` 存历史主体键，`texts` 存规范化正文的前 450 个字符，`communities` 存已知社区。各项只存原值的 SHA-256 小写十六进制摘要。摘要只用于验收排重，不用作检索或资格筛选。不得上传基线、私密配置、原文详情或客户清单。
+
+从已解压的 `apps/api` 进入。下面的短观察只用于查验实际调用链。
+
+```sh
+node dist/cli.js observe "$BASELINE" --days 2
+```
+
+观察命令复用北京时间调度、失败退避、`discovery_search`、`outreach` 和 `discovery_review`。不指定检索词、企业、社区或原帖。中途服务重启只能用相同版本、相同策略、相同基线和相同观察期恢复。`observation` 的 `seal` 保存开跑版本与随机种子，`closed` 保存收尾指标和跨轮请求链。不得用短观察替代连续七个完整自然日的验收。正式观察排除启动日和最后一个未满日，需要足够时间覆盖真实再激活与重启。版本或授权改变的观察批次单列。
+
+按可联系主体去重，再对全量新增主体随机盲评。没有评阅记录时意愿为未知。来源独有贡献仅指本轮同时观测到的检索范围，未做等成本对照时不能外推为超过原系统。直接求助、间接商机、独立企业、互证率和新路径独有贡献分列。禁止以发帖量、搜索成功或模型意向代替真实联系意愿。
+
 ### Wizstar 商机版本的数据保护与隔离恢复规程
 
 适用范围为本机 ClickHouse 与 GitHub Actions 产物。以下是切换前的操作要求，提交代码不代表执行了备份、恢复、回填或切换。使用运维角色在本机操作，备份、校验清单及恢复库不上传到仓库或外部模型。

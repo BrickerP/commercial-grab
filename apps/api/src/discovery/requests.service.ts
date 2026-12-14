@@ -176,7 +176,7 @@ export class DiscoveryRequests {
       const added = freshOrigins.length;
       const missingDate = parsed.items.length - dated.length;
       const oldest = dated.length ? new Date(Math.min(...dated.map((m) => m.post.published_at.getTime()))).toISOString() : '';
-      const outcome = !runOk(run) ? 'unavailable' : !parsed.raw ? 'empty' :
+      const outcome = !runOk(run) ? 'unavailable' : !parsed.recognized ? 'unparsed' : !parsed.raw ? 'empty' :
         !parsed.items.length && !parsed.hints.length ? 'unparsed' : !dated.length && missingDate ? 'undated' : 'ok';
       const out: PageReceipt = {
         id, path, run: run.id, rank: page, issued: true, version, day, amount: run.charge,

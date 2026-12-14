@@ -3,7 +3,7 @@ import { DiscoveryPolicy, SEARCH_CHANNELS, type SearchChannel, type SearchPath, 
 import { z } from 'zod';
 import { esc, sha1 } from '../common/util';
 import { EFFORT_MID, LlmService } from '../llm/llm.service';
-import { crossSource, type Decision, type Trial } from './evaluation';
+import { comparisons, crossSource, type Decision, type Trial } from './evaluation';
 import { LeadStore } from '../leads/lead.store';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
@@ -71,6 +71,8 @@ export class DiscoveryService {
     const capabilities = (await this.leads.capabilities()).filter((v) => v.status === '官方确认' && !v.conflict)
       .map((v) => ({ name: publicSnippet(v.name, 90), statement: publicSnippet(v.statement, 200), limits: publicSnippet(v.limits, 100) }));
     const channels = SEARCH_CHANNELS.map((k) => ({ channel: k, directory: !!CONTRACTS[k].directory,
+      alreadySampled: w.paths.some((p) => p.channel === k && !!p.last),
+      estimatedMax: CONTRACTS[k].maxUsd,
       observed: catalog.includes(CONTRACTS[k].provider + CONTRACTS[k].endpoint), permitted: allowedChannel(k, w.policy) }));
     const pinned = await this.strategy.snapshot(w.version);
     const result = await this.llm.object(Recommendations, pinned.prompts?.[kind] || this.strategy.promptDefault(kind), JSON.stringify({
@@ -78,7 +80,7 @@ export class DiscoveryService {
       outcomes: trials.map(({ path, hits, fresh, stage, error }) => ({ ref: path, hits, fresh,
         stage: ['ok','empty','undated','unavailable','unparsed'].includes(stage) ? stage : 'blocked', error: !!error })),
       coverage: w.paths.slice(-60).map(({ id, channel, language, market, status }) => ({ ref: id, channel, language, market, status })),
-    }), { task: kind, tier: 'heavy', thinking: EFFORT_MID, maxOutputTokens: 6500 });
+    }), { task: kind, tier: 'heavy', thinking: EFFORT_MID, maxOutputTokens: 10000 });
     // 目录调用没有运行权限。新端点只能作为合同候选留在后台。
     for (const idea of result.value.discover ?? []) {
       if (!/^[\p{L}\p{M} -]{4,120}$/u.test(idea)) continue;
@@ -102,7 +104,7 @@ export class DiscoveryService {
       if (seed) spec.parent = seed.origin;
       if (spec.question !== publicSnippet(spec.question, 240) || spec.stop !== publicSnippet(spec.stop, 200)) continue;
       unique.set(pathKey(spec), spec);
-      if (unique.size === 8) break;
+      if (unique.size === (kind === 'search_plan' ? 14 : 8)) break;
     }
     const data = { paths: [...unique.values()], model: result.usage.model, seq: result.seq,
       rejected: result.value.paths.length - unique.size, catalog, task: w.task };
@@ -278,7 +280,9 @@ export class DiscoveryService {
       version = await this.strategy.publishPaths(current.version, [...nextScope.values()], day);
     }
     const decisions = await this.decisions(day);
-    const summary = { day, version, crossSource: crossSource(decisions),
+    const paired = comparisons(w.paths, receipts, decisions);
+    await this.store.setState('discovery_comparisons', day, paired);
+    const summary = { day, version, paired: paired.length, crossSource: crossSource(decisions),
       investigations: decisions.filter((d) => d.checked).length, qualified: new Set(decisions.flatMap((d) => d.opportunities)).size, frozen: w.version, added, candidates: menu.length, task, tried: trials.length,
       requests: receipts.length, amount: receipts.reduce((sum, r) => sum + r.amount, 0), model: reflection.model };
     await this.store.setState('discovery_complete', day, summary);
@@ -296,6 +300,7 @@ export class DiscoveryService {
     const prefix = day + ':';
     return { complete: await this.store.getState('discovery_complete', day, null),
       crossSource: crossSource(await this.decisions(day)),
+      comparisons: await this.store.getState('discovery_comparisons', day, []),
       discovered: await this.api.read('discovery_directory', prefix),
       contracts: await this.api.read('discovery_capability', prefix),
       reused: await this.api.read('discovery_reuse', prefix),

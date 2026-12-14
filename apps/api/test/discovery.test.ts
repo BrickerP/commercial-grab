@@ -288,7 +288,7 @@ test('回滚策略不会重新授权已禁用的路径，补证遇到人工更�
 });
 
 test('核对独立主体和新路径贡献，历史命中和多来源重复不能计入独有增量', async () => {
-  const { digest, evaluate, pathProof, crossSource } = await import('../src/discovery/evaluation');
+  const { digest, evaluate, pathProof, crossSource, comparisons } = await import('../src/discovery/evaluation');
   const row = (id: string, subject: string, origin: string, sourceId: string) => ({ id, subject, origin, sourceId, revision: id,
     data: { proposal: { who: 'Business', direct: false }, trace: { scan: { organization: '' },
       original: { title: 'Workflow', text: 'Current operating detail', url: 'https://jobs.example.org/' + id, author: '' } } },
@@ -312,6 +312,11 @@ test('核对独立主体和新路径贡献，历史命中和多来源重复不�
   expect(proof).toHaveLength(1);
   expect(proof[0]).toMatchObject({ trigger: 'r1', request: 'r2', run: 'receipt2' });
   expect(crossSource([]).ratio).toBeNull();
+  const second = { ...paths[0], exact: !paths[0].exact, id: 'alternative' };
+  const pair = [requests[1], { ...requests[1], id: 'r3', path: 'alternative', run: 'alt' }];
+  expect(comparisons([...paths,second],pair,[])).toMatchObject([{ parameter: 'exact', overlap: 1, comparable: true }]);
+  expect(comparisons([...paths,second],[pair[0],{ ...pair[1],run: pair[0].run }],[])).toEqual([]);
+  expect(comparisons([...paths,second],[pair[0],{ ...pair[1],upper: 'different' }],[])).toEqual([]);
   const result = evaluate(rows, base, 'fixed', proof, [], hits, true);
   expect(result).toMatchObject({ eligible: 4, uniqueSubjects: 3, priorSubjects: 1, freshSubjects: 2, indirect: 3, uniqueToLearnedScope: 1, willingness: null });
   expect(result.sample).toHaveLength(2);
@@ -353,4 +358,12 @@ test('免费索引缺发布时间时核对原帖，进程恢复只回读原回�
     await db.command('DROP DATABASE IF EXISTS radar_test_public_receipt');
     await mod.close();
   }
+});
+
+test('招聘精确匹配真的改变请求，未知响应不能算零结果', () => {
+  const job = { ...spec, channel: 'jobs' as const };
+  expect(searchInput(job,now).query).toBe(spec.term);
+  expect(searchInput({ ...job, exact: true },now).query).toBe('"' + spec.term + '"');
+  expect(parsePage(job,{ rows: [] },'r','s','',now).recognized).toBe(true);
+  expect(parsePage(job,{ message: 'temporary issue' },'r','s','',now).recognized).toBe(false);
 });

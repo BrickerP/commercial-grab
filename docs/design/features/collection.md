@@ -10,6 +10,12 @@ status: active
 
 信息源的**定义**（类型、参数、归属产品、启用与否）在带版本的策略里（`docs/design/features/strategy.md`）；**运行状态**（健康、质量、额度）在 `source_stats` 表，每天早上由 `source_state` 任务重算，不产生策略版本。代码在 `apps/api/src/collectors/` 与 `apps/api/src/sources/`。
 
+## 商机检索与历史回采
+
+`DiscoveryService` 在日常采集后读取带版本的路径。策略中的 `sources` 保留原有来源。`paths` 只由服务端在授权内追加或调整频率。搜索、调查和周治理各有自己的调用范围，销售偏好不参与这三项操作。运行记录及隔离验收见[运维说明](../../reference/operations.md)。
+
+`RedditHistory` 按发布时间固定区间，记录页首请求、回执、真实下一页游标和最早时间。一次最多四页，继续同一时间段时利用原断点。空页、游标停滞、时间未知、乱序或预算不足都不能证明已覆盖。只有跨过左边界且无未知日期才标记完整。遇到撤文、锁帖和归档时保留状态，避免旧入口重新出现。该覆盖结论仅限实际取到的分页流。X 和普通 Monid 来源仍以各自支持的分页及窗口为准。
+
 ## 信息源类型
 
 | 类型 | 走哪里 | 费用 | 说明 |
@@ -17,7 +23,7 @@ status: active
 | `feed` | 直连 | 免费 | RSS / Atom：官方博客、GitHub releases、Newsletter、媒体、播客与 YouTube 频道（只取标题与简介）、Google News 关键词订阅、Product Hunt AI 类目、GitHub Trending、Hacker News 首页高分 |
 | `changelog` | 直连；Wizstar 官网经 Monid | 直连免费；Monid 按次 | 名单内产品的官方更新页、博客和 GitHub releases。Wizstar 公开官网与 sitemap 用 `mrscraper /scrape/html`，保留原信源 ID 与变更比对，计入产品情报预算。打标时算官方来源 |
 | `hn_query` | Algolia | 免费 | Hacker News 关键词搜索 |
-| `reddit_subreddit` / `reddit_keyword` | Monid | 按次 | 社区按最新排序抓帖子，关键词按精确短语搜近一周；只收 3 天内，每源每轮的新帖上限是源上的 `cap`（没设时用 `POSTS_NEW_PER_RUN`，`apps/api/src/collectors/reddit.service.ts`）。评论只抓近 3 天、已判有用（或还没打标但所在社区挂了产品）、发出 6 小时以上、至少 3 条评论的帖子，每天最多 `reddit_comment_posts_per_day` 个 |
+| `reddit_subreddit` / `reddit_keyword` | Monid | 按次 | 日常增量只收近三天，线索默认宽泛匹配，产品情报默认精确匹配。可按来源显式指定 `match`。历史回采从独立空游标按实际发布时间翻页。产品情报的日常评论任务保留原筛选，独立商机调查还能直接检索评论并核实本人后续 |
 | `x_account` | Monid | 按次 | 官号时间线，从最新一页往回翻到上次抓到的那条；只收本人原创与自己的串推，置顶不算。自家产品的官号每小时抓 |
 | `x_search` | Monid | 按次 | 关键词搜索（最新优先，每页 20 条），只给自家品牌与应用生成赛道的直接竞品 |
 | `x_account`（博主） | Monid | 按次 | 行业博主的个人账号：id 以 `x_blogger-` 开头、参数 `kind = blogger`，名单是 `apps/api/src/strategy/defaults.ts` 的 `BLOGGERS`（2026-11 第一批）与 `BLOGGERS_2`（2026-12-08 第二批，各家产品与模型的负责人、一线工程师和长期写实测的开发者）。帖子是个人观点，不算官方来源；预算分配器不对他们降频停抓；第一次抓回看 7 天。周报的「博主观点」读的就是这批人 |

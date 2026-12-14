@@ -6,7 +6,7 @@ status: draft
 
 # Wizstar 商机发现与自主调查架构
 
-**设计提案，待评审。** 适用于 GitHub `BrickerP/commercial-grab` 的 Wizstar 实例。产品约束见 [Wizstar 雷达 PRD](wizstar-radar-prd.md)「自主商机发现的产品目标」。下文区分已发布行为与拟议行为。合入文档不启用任何任务、端点或策略。
+**候选实现，待评审。** 适用于 GitHub `BrickerP/commercial-grab` 的 Wizstar 实例。产品约束见 [Wizstar 雷达 PRD](wizstar-radar-prd.md)「自主商机发现的产品目标」。下文区分已发布行为与拟议行为。合入文档不启用任何任务、端点或策略。
 
 ## 成功是什么
 
@@ -172,7 +172,7 @@ Astra 每轮只选择一个最有信息价值的动作。依据是这个动作�
 
 ## 评审与验收
 
-以下为拟议验收，尚无完整自动检查。已有联系人功能回归见 `apps/api/test/outreach.test.ts`。新增测试应覆盖从定时与手工入口到真实下一轮请求、工作台和审计回读的整条链。
+工作台回归见 `apps/api/test/outreach.test.ts`。按日检索、历史翻页、独立核实、人工锁与归因回归见 `apps/api/test/discovery.test.ts`。模拟回执只验证代码行为。连续运行、真实独立客户和盲评意愿仍须另行验证，详见[隔离观察步骤](../../reference/operations.md)。
 
 | 评审项 | 最低可复现实验 |
 | --- | --- |

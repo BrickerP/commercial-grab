@@ -97,7 +97,7 @@ export function searchInput(p: SearchSpec, end: Date, cursor = ''): Record<strin
     case 'x_community': return { community_id: p.target };
     case 'linkedin_groups': return { query: t, page: Number(cursor || 1), ...cap };
     case 'linkedin': return { query: q, date_posted: when, ...next };
-    case 'jobs': return { query: t, location: p.market, posted: timeframe, with_description: true, timeout: 90 };
+    case 'jobs': return { query: q, location: p.market, posted: timeframe, with_description: true, timeout: 90 };
     case 'projects': return { query: t, route: 'everyinfra', limit: 10, sort: p.sort === 'new' ? 'newest' : 'relevance', ...cap };
     case 'forums': return { q, gl: p.market.toLowerCase(), hl: p.language, start_date: min.replaceAll('-',''),
       end_date: max.replaceAll('-',''), start: Number(cursor || 0) };
@@ -111,15 +111,16 @@ export function searchInput(p: SearchSpec, end: Date, cursor = ''): Record<strin
 export type SourceHint = { name: string; id: string; url: string; channel: SearchChannel };
 type Raw = Record<string, any>;
 export type SearchPage = {
-  items: { post: Mention; rank: number }[]; hints: SourceHint[]; raw: number; cursor: string;
+  items: { post: Mention; rank: number }[]; hints: SourceHint[]; raw: number; cursor: string; recognized: boolean;
 };
 export function parsePage(p: SearchSpec, output: unknown, run: string, source: string, cursor: string, now: Date): SearchPage {
   const data = unwrap(output);
   const root = output as Raw;
-  const list: Raw[] = ([root?.rows, data.posts, data.comments, data.tweets, data.items, data.jobs, data.results, data.organic_results]
-    .find(Array.isArray) ?? []);
+  const collection = [root?.rows, data.posts, data.comments, data.tweets, data.items, data.jobs, data.results, data.organic_results]
+    .find(Array.isArray);
+  const list: Raw[] = collection ?? [];
   const next = data.nextCursor ?? data.cursor ?? data.after ?? data.next_page_token;
-  const result: SearchPage = { items: [], hints: [], raw: list.length, cursor: typeof next === 'string' ? next : '' };
+  const result: SearchPage = { recognized: !!collection || root?.found === false && root.reason === 'not_found', items: [], hints: [], raw: list.length, cursor: typeof next === 'string' ? next : '' };
   if (p.channel === 'linkedin_groups' && data.page < data.totalPages) result.cursor = String(Number(data.page) + 1);
   if (p.channel === 'forums' && data.serpapi_pagination?.next && list.length) result.cursor = String(Number(cursor || 0) + list.length);
   for (const [i, row] of list.entries()) {
