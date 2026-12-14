@@ -18,7 +18,8 @@ export type { LlmEffort } from './providers';
 
 export const EFFORT_MID: LlmEffort = 'max';
 export type LlmUsage = { model: string; tokens_in: number; cached_in: number; tokens_out: number; reasoning_out: number; cost_usd: number; ms: number };
-export type LlmResult<T> = { value: T; usage: LlmUsage };
+/** seq 与 llm_calls 的任务内序号一致，便于逐条核对证据使用的实际模型。 */
+export type LlmResult<T> = { value: T; usage: LlmUsage; seq?: number };
 export type LlmPrice = { in_per_1m: number; out_per_1m: number; cache_in_per_1m: number };
 
 export const DEFAULT_PRICES: Record<ModelTier, LlmPrice> = {
@@ -206,14 +207,14 @@ export class LlmService implements LlmApi {
               abortSignal: AbortSignal.timeout(opts.timeoutMs ?? (effort === 'off' ? 300_000 : 600_000)),
               providerOptions: th.providerOptions,
             });
-            return { value: r.object as T, usage: rec('ok', r.usage, r.warnings) };
+            return { value: r.object as T, usage: rec('ok', r.usage, r.warnings), seq: this.ctx.current()?.calls.length };
           } catch (e) {
             lastErr = e;
             const kind = classifyErr(e);
             if (kind === 'schema' && NoObjectGeneratedError.isInstance(e) && e.text) {
               try {
                 const parsed = schema.safeParse(extractJson(e.text));
-                if (parsed.success) return { value: parsed.data, usage: rec('ok_loose', e.usage) };
+                if (parsed.success) return { value: parsed.data, usage: rec('ok_loose', e.usage), seq: this.ctx.current()?.calls.length };
                 lastErr = new Error(`输出不合 schema: ${parsed.error.issues.slice(0, 3).map((x) => `${x.path.join('.')}: ${x.message}`).join('; ')}`);
               } catch (e2) { lastErr = e2; }
             }

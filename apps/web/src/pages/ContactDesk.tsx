@@ -10,14 +10,11 @@ import { useAuth } from '../lib/auth';
 
 const inboxKey = ['outreach'];
 const day = (iso: string) => new Date(iso).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric', timeZone: 'Asia/Shanghai' });
-const stages: Record<OutreachStage, OutreachStage[]> = {
-  new: ['contacted', 'skipped'], contacted: ['replied', 'demo', 'won', 'skipped'],
-  replied: ['demo', 'won', 'skipped'], demo: ['won', 'skipped'], won: ['demo'], skipped: ['new'],
-};
 const actionLabel = (current: OutreachStage, next: OutreachStage) => {
-  if (next === 'new') return '恢复推荐';
-  if (current === 'won') return '撤销成交';
+  if (next === 'new') return current === 'skipped' ? '恢复推荐' : '撤销联系';
+  if (current === 'won' || current === 'skipped') return '恢复到「' + STAGE_LABEL[next] + '」';
   if (next === 'skipped') return current === 'new' ? '跳过' : '结束跟进';
+  if (next === 'contacted' && current !== 'new' || current === 'demo' && next === 'replied') return '退回「' + STAGE_LABEL[next] + '」';
   return STAGE_LABEL[next];
 };
 
@@ -125,16 +122,24 @@ function Opportunity({ item, move, pending, proof }: {
         {!finished && <>
           <p>{item.context}</p>
           <p className="desk-angle">{item.angle}</p>
-          {link && <Opening item={item} />}
+          {link && item.mine && <Opening item={item} />}
         </>}
       </div>
       <footer className="desk-actions">
-        {write && stages[item.stage].map((next) =>
+        {write && (isNew || finished ? item.next.map((next) =>
           <button key={next} className={next === 'skipped' ? 'desk-skip' : 'desk-status'} type="button"
-            disabled={pending || (next === 'new' && !link)} onClick={() => move(item, next)}>{actionLabel(item.stage, next)}</button>)}
+            disabled={pending} onClick={() => move(item, next)}>{actionLabel(item.stage, next)}</button>) :
+          <select className="desk-status" aria-label="更新进度" disabled={pending} value=""
+            onChange={(event) => {
+              const next = item.next.find((stage) => stage === event.target.value);
+              if (next) move(item, next);
+            }}>
+            <option value="" disabled>更新进度</option>
+            {item.next.map((next) => <option key={next} value={next}>{actionLabel(item.stage, next)}</option>)}
+          </select>)}
         {!item.mine && <span className="text-sm text-fg-secondary">团队成员正在跟进</span>}
         {!link && <span className="ml-auto text-sm text-fg-secondary">需求已过期</span>}
-        {!finished && link && <a className="desk-contact" href={link.url} target={link.kind === 'email' ? undefined : '_blank'}
+        {!finished && item.mine && link && <a className="desk-contact" href={link.url} target={link.kind === 'email' ? undefined : '_blank'}
           rel="noreferrer" onClick={(event) => {
             if (Date.parse(item.expiresAt) <= Date.now()) { event.preventDefault(); window.location.reload(); }
           }}>
@@ -156,11 +161,9 @@ export function ContactDesk() {
   const mutation = useMutation({
     mutationFn: ({ item, next }: { item: ContactOpportunity; next: OutreachStage }) => api.progress(item.id, item.revision, next),
     onSuccess: (result, { item }) => {
-      const changed = { ...item, stage: result.stage, revision: result.revision };
+      const changed = { ...item, ...result };
       qc.setQueryData<ContactInbox>(inboxKey, (old) => old && { items: old.items.map((i) => i.id === item.id ? changed : i) });
-      const reversible = (item.stage === 'new' && ['contacted', 'skipped'].includes(result.stage)) ||
-        (item.stage === 'contacted' && result.stage === 'replied') || (item.stage === 'replied' && result.stage === 'demo') ||
-        (item.stage === 'demo' && result.stage === 'won');
+      const reversible = result.next.includes(item.stage);
       setNotice({ text: '已更新为「' + STAGE_LABEL[result.stage] + '」',
         undo: reversible ? () => mutation.mutate({ item: changed, next: item.stage }) : undefined });
     },
@@ -188,8 +191,9 @@ export function ContactDesk() {
         <button type="button" aria-current={!following ? 'page' : undefined} onClick={() => setParams({})}>值得联系 <span>{fresh.length}</span></button>
         <button type="button" aria-current={following ? 'page' : undefined} onClick={() => setParams({ view: 'following' })}>跟进中 <span>{active.length}</span></button>
       </nav>
-      {query.isLoading ? <Loading /> : query.error ? <ErrorBox error={query.error} /> : (
+      {query.isLoading ? <Loading /> : query.error && !query.data ? <ErrorBox error={query.error} /> : (
         <>
+          {query.error && <ErrorBox error={query.error} />}
           {list.length ? list.map(render) : <div className="desk-empty">
             <h2>{following ? '暂时没有跟进中的联系' : '暂时没有新的联系机会'}</h2>
             <p>{following ? '标记「已联系」后，可以在这里继续跟进。' : '有值得联系的新需求时，会自动出现在这里。'}</p>

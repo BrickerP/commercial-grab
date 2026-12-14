@@ -62,8 +62,8 @@ export function fromXPost(p: XPost, brand: string, keyword: string, kind = 'ment
 }
 
 // ---------- Glasser：Reddit ----------
-export type RedditPost = { id: string; title: string; text: string; author: string; subreddit: string; url: string; link: string; createdAt: Date | null; score: number; comments: number };
-export type RedditComment = { id: string; postId: string; text: string; author: string; url: string; createdAt: Date | null; score: number };
+export type RedditPost = { locked?: boolean; archived?: boolean; removed?: boolean; id: string; title: string; text: string; author: string; subreddit: string; url: string; link: string; createdAt: Date | null; score: number; comments: number };
+export type RedditComment = { locked?: boolean; archived?: boolean; id: string; postId: string; text: string; author: string; url: string; createdAt: Date | null; score: number };
 const bare = (id: unknown) => String(id ?? '').replace(/^t[13]_/, '');
 const permalinkUrl = (p: unknown, sub: string, id: string) => (p ? `https://www.reddit.com${String(p)}` : `https://www.reddit.com/r/${sub}/comments/${id}/`);
 
@@ -77,6 +77,7 @@ export function redditPostsFrom(data: Raw): RedditPost[] {
     const isSelf = /reddit\.com\/r\/[^/]+\/comments\//.test(url);
     return { id, title: String(r.title ?? ''), text: String(r.selftext ?? ''), author: String(r.author ?? ''), subreddit: sub,
       url: isSelf ? url : permalinkUrl(r.permalink, sub, id), link: isSelf ? '' : url,
+      locked: r.locked === true, archived: r.archived === true, removed: Boolean(r.removed_by_category || r.removedByCategory || r.is_removed),
       createdAt: fromUnix(r.createdUtc ?? r.created_utc ?? r.created), score: toInt(r.score ?? r.ups), comments: toInt(r.numComments ?? r.num_comments) };
   }).filter((p) => /^[a-z0-9]+$/.test(p.id));
 }
@@ -89,7 +90,7 @@ export function redditCommentsFrom(data: Raw, postId: string): RedditComment[] {
       const id = bare(c.id ?? c.name);
       const body = String(c.body ?? '');
       if (/^[a-z0-9]+$/.test(id) && body && body !== '[deleted]' && body !== '[removed]') {
-        out.push({ id, postId: bare(postId), text: body, author: String(c.author ?? ''), url: String(c.url ?? ''), createdAt: fromUnix(c.createdUtc ?? c.created_utc), score: toInt(c.score ?? c.ups) });
+        out.push({ id, locked: c.locked === true || data.locked === true, archived: c.archived === true || data.archived === true, postId: bare(postId), text: body, author: String(c.author ?? ''), url: String(c.url ?? ''), createdAt: fromUnix(c.createdUtc ?? c.created_utc), score: toInt(c.score ?? c.ups) });
       }
       walk(c.replies?.items);
     }
@@ -103,14 +104,14 @@ export function fromRedditPost(p: RedditPost, brand: string, keyword: string, ru
   return mention({
     platform: 'reddit', external_id: `t3_${p.id}`, kind: 'longform', brand_hint: brand, keyword, source_id: sourceId, author: clip(p.author, 200), title: clip(p.title, 500),
     text: clip(p.text, 20000), url: p.url, community: clip(p.subreddit, 200), metrics: { upvotes: p.score, comments: p.comments },
-    published_at: p.createdAt ?? new Date(), raw: js({ via: 'glasser', id: p.id, link: p.link }), source_run: run,
+    published_at: p.createdAt ?? new Date(), raw: js({ via: 'glasser', id: p.id, link: p.link, locked: p.locked, archived: p.archived, is_removed: p.removed }), source_run: run,
   });
 }
 export function fromRedditComment(c: RedditComment, community: string, brand: string, run = '', sourceId = ''): Mention {
   return mention({
     platform: 'reddit_comment', external_id: c.id, kind: 'longform', brand_hint: brand, source_id: sourceId, author: clip(c.author, 200), text: clip(c.text, 20000),
     url: c.url || `https://www.reddit.com/r/${community}/comments/${c.postId}/comment/${c.id}/`, community: clip(community, 200), metrics: { upvotes: c.score },
-    parent_id: c.postId, published_at: c.createdAt ?? new Date(), raw: js({ via: 'glasser', id: c.id }), source_run: run,
+    parent_id: c.postId, published_at: c.createdAt ?? new Date(), raw: js({ via: 'glasser', id: c.id, locked: c.locked, archived: c.archived }), source_run: run,
   });
 }
 

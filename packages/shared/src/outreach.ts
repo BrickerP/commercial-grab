@@ -45,6 +45,7 @@ export type ContactOpportunity = {
   stage: OutreachStage;
   updatedAt: string;
   mine: boolean;
+  next: OutreachStage[];
 };
 export type ContactExplanation = {
   evidence: ContactProof[];

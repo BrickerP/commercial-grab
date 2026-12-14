@@ -5,10 +5,13 @@ import { esc, newRunId, parseDate, sha1 } from '../common/util';
 import type { MemberCtx } from '../http/roles';
 import { LeadStore } from './lead.store';
 import { isSuppressed, normName, suppressSetOf, urlHash } from './lead-rules';
-import { stageChanges, type Approved, type Material, type Scan } from './outreach.rules';
+import type { Approved, Material, Scan } from './outreach.rules';
 
 export type Investigation = {
   input: Material[];
+  original: Material;
+  policies: { policy_id: string; market: string; platform: string; statement: string; risk: string; conflict: boolean;
+    verified_at: string | null; source_url: string }[];
   scan: Scan;
   decision: string;
   checks: string[];
@@ -18,6 +21,9 @@ export type Investigation = {
   prompt: string;
   promptHash: string;
   capabilityIds: string[];
+  capabilities: { id: string; name: string; source: string; verified: string | null; statement: string; limits: string }[];
+  reviewSeq?: number;
+  scanSeq?: number;
   scanModel: string;
   scanHash: string;
 };
@@ -48,7 +54,7 @@ function replay(rows: EventRow[]): StoredOpportunity[] {
       });
     } else if (old) {
       old.stage = r.action;
-      old.owner = r.action === 'new' ? '' : r.actor;
+      old.owner = r.action === 'new' ? '' : old.owner || r.actor;
       old.revision = r.revision;
       old.updatedAt = at;
       old.history.push({ at, stage: r.action });
@@ -57,12 +63,35 @@ function replay(rows: EventRow[]): StoredOpportunity[] {
   return [...items.values()];
 }
 
+const forward: Record<OutreachStage, OutreachStage[]> = {
+  new: ['contacted', 'skipped'], contacted: ['replied', 'demo', 'won', 'skipped'],
+  replied: ['demo', 'won', 'skipped'], demo: ['won', 'skipped'], won: [], skipped: [],
+};
+
+// 回退只回到实际走过的阶段，撤销的记录留在审计里但不进入反馈统计。
+function progress(item: StoredOpportunity) {
+  const stages: OutreachStage[] = ['new'];
+  for (const event of item.history) {
+    const prior = stages.indexOf(event.stage);
+    if (prior < 0) stages.push(event.stage);
+    else stages.splice(prior + 1);
+  }
+  return stages;
+}
+
+function nextStages(item: StoredOpportunity) {
+  const previous = progress(item).at(-2);
+  const next = [...forward[item.stage]];
+  if (previous && (previous !== 'new' || Date.parse(item.data.expiresAt) > Date.now())) next.push(previous);
+  return next;
+}
+
 function outcomes(items: StoredOpportunity[]) {
   const result = new Map<string, Outcomes>();
   for (const item of items) {
     const value = result.get(item.sourceId) ?? emptyOutcomes();
     value.shown++;
-    const stages = new Set(item.history.map((h) => h.stage));
+    const stages = new Set(progress(item));
     if (stages.has('contacted')) value.contacted++;
     if (stages.has('replied')) value.replied++;
     if (stages.has('demo')) value.demos++;
@@ -81,12 +110,15 @@ function priority(item: StoredOpportunity, stats?: Outcomes) {
   return value + (stats.replied + 2 * stats.demos + 3 * stats.won - stats.skipped) / (6 * (stats.shown + 5));
 }
 
-export function opportunityId(subject: string, data: Approved, original: Material, previous: StoredOpportunity[]): string {
+export function opportunityId(subject: string, data: Approved, original: Material, previous: StoredOpportunity[], singleTopic = true): string {
   const p = data.proposal;
+  const sameSource = previous.filter((x) => (x.origin === original.origin ||
+    urlHash(x.data.trace.input[0].url) === urlHash(original.url)) && x.data.proposal.topic === p.topic);
+  const exact = sameSource.find((x) => normName(x.data.proposal.project) === normName(p.project));
+  if (exact) return exact.id;
+  if (singleTopic && sameSource.length === 1) return sameSource[0].id;
   const candidates = previous.filter((x) => x.subject === subject && x.data.proposal.topic === p.topic);
-  const sameSource = candidates.find((x) => x.origin === original.origin && normName(x.data.proposal.project) === normName(p.project));
-  if (sameSource) return sameSource.id;
-  const linked = candidates.find((x) => x.id === p.existingId);
+  const linked = [...candidates, ...sameSource].find((x) => x.id === p.existingId);
   if (linked) return linked.id;
   // 转载正文相同的项目去重；相同公司和赛道本身不构成合并理由。
   const repost = candidates.find((x) => x.data.trace.input[0].independentKey === original.independentKey);
@@ -161,12 +193,12 @@ export class OutreachStore {
     const items = await this.visible();
     const stats = outcomes(items);
     items.sort((a, b) => priority(b, stats.get(b.sourceId)) - priority(a, stats.get(a.sourceId))
-      || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+      || b.data.expiresAt.localeCompare(a.data.expiresAt) || a.id.localeCompare(b.id));
     return { items: items.map((row): ContactOpportunity => {
       const p = row.data.proposal;
       const expired = Date.parse(row.data.expiresAt) <= Date.now();
       return {
-        id: row.id, revision: row.revision, stage: row.stage, mine: !row.owner || row.owner === member.email || member.role === 'admin',
+        id: row.id, revision: row.revision, stage: row.stage, next: nextStages(row), mine: !row.owner || row.owner === member.email || member.role === 'admin',
         who: p.who, region: p.region, headline: p.headline, context: p.context, angle: p.angle,
         opening: expired ? '' : p.opening, openingZh: expired ? '' : p.openingZh, route: expired ? null : row.data.route,
         postedAt: row.data.trace.input[0].publishedAt, expiresAt: row.data.expiresAt, updatedAt: row.updatedAt,
@@ -185,15 +217,17 @@ export class OutreachStore {
       const item = (await this.visible(id))[0];
       if (!item) throw new NotFoundException('这条需求已撤回或不存在');
       if (item.owner && item.owner !== member.email && member.role !== 'admin') throw new ForbiddenException('其他成员已在跟进');
-      if (item.stage === stage) return { stage, revision: item.revision };
-      if (revision !== item.revision || !stageChanges[item.stage].includes(stage)) throw new ConflictException('进度已变更，请刷新后重试');
+      if (item.stage === stage) return { stage, revision: item.revision, next: nextStages(item) };
       if (stage === 'new' && Date.parse(item.data.expiresAt) <= Date.now()) throw new ConflictException('这条需求已过期');
+      if (revision !== item.revision || !nextStages(item).includes(stage)) throw new ConflictException('进度已变更，请刷新后重试');
       const next = newRunId('contact');
       await this.db.insert('outreach_events', [{
         opportunity_id: id, revision: next, at: this.stamp(), action: stage, actor: member.email,
         lead_id: item.leadId, source_id: item.sourceId, subject: item.subject, origin: item.origin, snapshot: '',
       }]);
-      return { stage, revision: next };
+      item.history.push({ stage, at: new Date().toISOString() });
+      item.stage = stage;
+      return { stage, revision: next, next: nextStages(item) };
     });
   }
 
@@ -205,6 +239,9 @@ export class OutreachStore {
       const matched = items.filter((x) => x.sourceId === sourceId);
       return { source_id: sourceId, query: matched[0].data.trace.input[0].query, ...s,
         accounts: new Set(matched.map((x) => x.subject)).size,
+        by_kind: [...new Set(matched.map((x) => x.data.proposal.kind))].map((kind) => ({
+          kind, ...outcomes(matched.filter((x) => x.data.proposal.kind === kind)).get(sourceId),
+        })),
         reply_rate: s.contacted ? s.replied / s.contacted : null };
     });
   }

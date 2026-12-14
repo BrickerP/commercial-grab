@@ -56,8 +56,8 @@ export function applyLeadEventsState(lead: Lead, events: readonly LeadEvent[]): 
         next.invalid_note = '';
       }
     } else if (ev.action === 'suppress') {
-      if (ev.to_status === 'suppressed' || ev.note.includes('屏蔽')) next.suppressed = true;
-      else if (ev.to_status === 'unsuppressed' || ev.note.includes('取消屏蔽')) next.suppressed = false;
+      if (ev.to_status === 'unsuppressed' || ev.note.startsWith('取消屏蔽')) next.suppressed = false;
+      else if (ev.to_status === 'suppressed' || ev.note.startsWith('屏蔽')) next.suppressed = true;
     }
   }
   return next;

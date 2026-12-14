@@ -30,7 +30,8 @@ const proposal: Proposal = {
   angle: '先问哪条素材已取得复用授权。', unknown: '素材是否获准复用？', existingId: '',
   deadline: '', route: 'r1', trigger: 'Any suggestions for making a demo?',
   opening: 'I work with Wizstar. Could one of your 90 videos be used on the listing?', openingZh: '已有素材中有可用于商品页的吗？',
-  facts: [{ ref: 'm1', role: 'request', quote: post, fact: '店主在征求商品演示建议。' }], capabilityIds: ['catalog'],
+  facts: [{ ref: 'm1', role: 'request', quote: 'Any suggestions for making a demo?', fact: '店主在征求商品演示建议。' },
+    { ref: 'm1', role: 'operation', quote: post, fact: '已有 90 条视频。' }], capabilityIds: ['catalog'],
 };
 const input: ReviewInput = {
   materials: [original], now, subject: 'owner', routes: [{ ref: 'r1', kind: 'reply', url, source: url, verifiedAt: now.toISOString() }],
@@ -53,7 +54,8 @@ test('有效需求要有原话、时效、核实渠道和能力，转载不能�
   expect(validateOpportunity(proposal, input)).toMatchObject({ route: { url } });
   for (const p of [{ ...proposal, direct: false }, { ...proposal, blocked: '禁止外部 AI' }, { ...proposal, deadline: '2020-01-01' },
     { ...proposal, route: 'imaginary' }, { ...proposal, trigger: 'made up quote' }, { ...proposal, capabilityIds: ['not-confirmed'] },
-    { ...proposal, headline: '预算 2000 美元' }, { ...proposal, kind: 'service' as const }]) {
+    { ...proposal, headline: '预算 2000 美元' }, { ...proposal, facts: [proposal.facts[0]] },
+    { ...proposal, opening: 'Are you interested?' }, { ...proposal, headline: '已有 9 条视频' }, { ...proposal, kind: 'service' as const }]) {
     expect(typeof validateOpportunity(p, input)).toBe('string');
   }
   expect(typeof validateOpportunity(proposal, { ...input, materials: [{ ...original, kind: '招聘' }] })).toBe('string');
@@ -63,7 +65,7 @@ test('有效需求要有原话、时效、核实渠道和能力，转载不能�
 });
 
 test('企业调查验证邮箱和表单，排除目录、个人邮箱及无表单的首页', async () => {
-  const research = new BuyerResearch();
+  const research = new BuyerResearch(...[{}, {}, {}] as ConstructorParameters<typeof BuyerResearch>);
   const lead = { ...blankLead('l', now.toISOString()), name: 'Acme', kind: 'company' as const, domain: 'acme.co', contact_permission: '商务联系' as const };
   research.fetchPage = async (target) => ({ url: target, html: target.includes('contact')
     ? '<body>Write to the partnerships team at sales@acme.co or person@gmail.com<form><input><textarea></textarea></form></body>'
@@ -122,7 +124,7 @@ describe('联系人从原文到人工跟进', () => {
     expect(card.route?.url).toEqual(url);
     expect(card).not.toHaveProperty('trace');
     const proof = (await http().get(`/api/outreach/${card.id}/proof`).set('Cookie', sales).expect(200)).body;
-    expect(proof.evidence[0]).toMatchObject({ url, quote: post });
+    expect(proof.evidence[0]).toMatchObject({ url, quote: proposal.trigger });
     await http().get(`/api/outreach/${card.id}/trace`).set('Cookie', sales).expect(403);
     const trace = (await http().get(`/api/outreach/${card.id}/trace`).set('Cookie', admin).expect(200)).body;
     expect(trace[0].snapshot.trace.input[0]).toMatchObject({ query: 'item', run: 'collect-example', sourceId: 'buyer-source' });
@@ -141,6 +143,12 @@ describe('联系人从原文到人工跟进', () => {
     expect(feed.find((c) => c.id === card.id)?.stage).toEqual('won');
     expect(feed.find((c) => c.id === second.id)?.stage).toEqual('new');
     expect(await app.get(OutreachStore).performance()).toMatchObject([{ shown: 2, contacted: 1, replied: 1, demos: 1, won: 1 }]);
+    const back = (await set('demo', won.revision).expect(200)).body;
+    const paused = (await set('skipped', back.revision).expect(200)).body;
+    expect(paused.next).toEqual(['demo']);
+    await set('new', paused.revision).expect(409);
+    await set('demo', paused.revision).expect(200);
+    expect(await app.get(OutreachStore).performance()).toMatchObject([{ demos: 1, won: 0, skipped: 0 }]);
     await app.get(LeadStore).saveEvidence([{ lead_id: 'hidden', kind: '帖子', url, url_hash: urlHash(url), mention_id: '', signal: '', source_label: '', excerpt: '', language: '', observed_at: null, added_by: '', irrelevant: true, updated_at: now.toISOString(), title: '' }]);
     expect((await http().get('/api/outreach').set('Cookie', sales)).body.items).toHaveLength(0);
   });

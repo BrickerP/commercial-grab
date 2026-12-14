@@ -1,4 +1,4 @@
-import type { Capability, ContactProof, ContactRoute, Lead, OutreachStage } from '@medo-radar/shared';
+import type { Capability, ContactProof, ContactRoute, Lead } from '@medo-radar/shared';
 import { z } from 'zod';
 import { isIP } from 'node:net';
 import { isPrivateAddress } from '../common/safe-fetch';
@@ -56,9 +56,12 @@ export const compactText = (s: string) => s.normalize('NFKC').replace(/\s+/gu, '
 const surface = /(?:video|vídeo|film|clips?|reels?|livestream|live (?:shopping|selling|host|commerce)|tiktok|ugc\b|avatar|dubb|voice.?over|lip.?sync|subtitle|locali[sz]|creative (?:team|testing|production|variation|asset)|ad (?:variation|creative|fatigue)|kiosk|wayfinding|concierge|guided tour|receptionist|product listing|virtual (?:host|presenter|assistant|agent)|shopee|lazada|heygen|synthesia|tavus|wizstar|creatify|veo\b|kling\b|runway|dublagem|doblaje|anuncios|criativos|配音|改版|短剧|短劇|广告|廣告|视频|数字人|虛擬|數位人|商品图|圖生|影片|直播|導覽|讲解|口播|字幕|動画|映像|吹き替え|接客|アバター|ไลฟ์|วิดีโอ|โฆษณา|ผู้ช่วย|phim|quang cao|ban hang|san pham|jualan|siaran langsung|iklan|pelatihan)/iu;
 const ask = /(?:\b(?:looking for|looking to|can (?:anyone|somebody)|does anyone|which tools?|how (?:can|do|to)|any (?:ideas|tips|suggestions|advice)|recommend(?:ations?)?|help|seeking|switch(?:ing)? (?:from|to)|alternative(?:s)?|replac(?:e|ing)|need(?:ing)?|require(?:d|ments?)?|quotation|rfp|rfq|tender|request for|vendor|paid trial|white.?label|pricing|budget|per minute|too expensive|not converting|no sales?|can.t|struggl\w*|having (?:issues?|trouble)|frustrat\w*|desperat\w*|bottleneck|workaround|our team|we (?:produce|run|create|make|have|manage|currently)|we.re (?:an?|building)|butuh|cari|mencari|perlu|tim (?:doi tac|don vi|nha cung cap)|can thue|can tim|can tu van|xin hoi|moi thau|buscamos|necesito|solicitud|presupuesto|alternativa|precisamos|procuro|procuramos|orcamento|contratacao)\b|推荐|推薦|替代|切换|尋找|寻找|採購|采购|求助|请问|請問|需求|招标|報價|报价|切り替え|乗り換え|探して|募集|相談|見積|導入|検討|困って|必要|หาเอเจนซี่|ต้องการ|แนะนำ|หาผู้|กำลังหา|จัดซื้อ)/iu;
 const scale = /(?:\d+\s*(?:videos?|creatives?|skus?|ads|clips?|versions?|reels?|languages?|markets?|brands?|hours?|分钟|分|条|條|套|支|本|か国)|(?:per |every |each |\/)(?:week|month|day|sku|video|hour)|monthly|weekly|at scale|bulk|high.volume|variants?|versions? of|multi.?lingual|new market|agency|creative production|integrat(?:ion|e)|API\b|n8n|每[天周月日]|批量|多语|多語|日産|量産|毎[日月週]|每款|por semana|por mes|por dia|moi ngay|moi tuan|hang tuan|per hari|ต่อวัน)/iu;
+// 购买者自述和正在求助的措辞优先于只提报价、工具名的新闻和清单。
+const firstParty = /(?:\b(?:my|our|i|we|i'm|we're|kami|saya|kita|meu|minha|nosso|nossa|eu|nuestro|nuestra|mi|minh|ben minh|chung toi|toi|em can|our team)\b|我們|我们|我司|团队|團隊|弊社|当社|自社|探して|หมู่เรา|ของเรา|กำลังหา)/iu;
+const question = /(?:[?？]|looking (?:for|to)|need help|any recommendations|who can|can anyone|request for (?:proposals?|quotation)|tìm đối tác|tim doi tac|butuh (?:bantuan|saran|vendor)|procuramos|buscamos|求助|请问|請問|求推荐|徵求|募集|見積|探して|相談|ขอคำแนะนำ)/iu;
 const hiring = /(?:\b(?:hiring|vacan(?:cy|cies)|job opening|apply now|lowongan|recruiting|tuyen dung|vagas|recrutamento)\b|招聘|徵才|招募|求人|採用情報|รับสมัคร)/iu;
 const closed = /(?:applications? (?:are )?closed|no longer accepting|position (?:is )?filled|project (?:is )?(?:closed|cancelled)|no (?:generative )?ai (?:tools|allowed)|do not (?:contact|use (?:any )?ai)|ai (?:is )?(?:not allowed|prohibited)|已截标|已结束|已結束|禁止使用.{0,5}(?:ai|生成式)|募集終了|生成ai.{0,8}(?:禁止|不可)|proibido (?:usar )?ia)/iu;
-const seller = /(?:^|\s)(?:i will (?:create|make|edit)|i offer|my services|for hire|available for work|use (?:my|our) (?:promo|referral)|join my course|dm me for (?:a )?free|接单中|承接各类|我司提供)/iu;
+const seller = /(?:^|\s)(?:i will (?:create|make|edit)|i offer|my services|for hire|available for work|use (?:my|our) (?:promo|referral)|use (?:code|coupon)|affiliate disclosure|sponsored post|join my course|dm me for (?:a )?free|接单中|承接各类|我司提供)/iu;
 
 export function publicUrl(value: string): URL | undefined {
   const url = parseBusinessUrl(value);
@@ -86,7 +89,10 @@ export function discoveryPriority(m: Material): number {
   const capacity = scale.test(text);
   if (jobOnly(m)) return capacity && /(?:\d+\s*(?:video|creative|ad |sku|clips?|language|条|支|本)|locali[sz]ation|multilingual|automation|at scale|per week|per day|批量|多语|每周|量産|毎週)/i.test(text) ? 1 : 0;
   if (!buyer && !capacity) return 0;
-  return (buyer ? 4 : 0) + (capacity ? 2 : 0) + (/pricing|alternative|quotation|rfp|paid trial|替代|見積|orcamento|presupuesto/i.test(text) ? 2 : 0);
+  const firsthand = firstParty.test(text);
+  const asking = question.test(text);
+  const specific = /pricing|alternative|quotation|rfp|paid trial|替代|見積|orcamento|presupuesto/i.test(text);
+  return Number(buyer) * 2 + Number(capacity) + Number(asking) * 3 + Number(firsthand) * 3 + Number(specific && (asking || firsthand)) * 2;
 }
 
 export function directLink(m: Material): ContactRoute['kind'] | undefined {
@@ -134,7 +140,9 @@ export function validateOpportunity(p: Proposal, input: ReviewInput): Approved |
   if (closed.test(articleText(primary)) || seller.test(articleText(primary))) return '需求已结束、受限或来自卖方';
   if (!route || input.lead?.suppressed || input.lead?.status === '无效') return '缺少允许的联系入口';
   if (input.lead?.contact_permission === '仅观察' || input.lead?.locked_fields.includes('intent') && input.lead.intent === '低') return '尊重人工判断';
-  if (!p.who || !p.project || !p.headline || !p.context || !p.angle || !p.unknown || !p.opening || !p.openingZh) return '关键信息不足';
+  if (route.kind !== 'reply' && route.kind !== 'project' && input.lead?.contact_permission !== '商务联系') return '没有商务联系许可';
+  if (!p.who || /^(?:未知|匿名用户|待确认|待判定|unknown|n\/a)$/i.test(p.who) || !p.project || !p.headline || !p.context || !p.angle || !p.unknown || !p.opening || !p.openingZh) return '关键信息不足';
+  if (p.opening.length > 450 || !/wizstar/i.test(p.opening)) return '开场白过长或没有说明身份';
   if (!includesQuote(primary, p.trigger)) return '时间或需求触发点缺少原话';
   if (!p.capabilityIds.length || !p.capabilityIds.every((id) => input.capabilities.some((c) => c.capability_id === id && !c.conflict && c.status === '官方确认'))) return '产品能力未核实';
   const facts: ContactProof[] = [];
@@ -143,21 +151,24 @@ export function validateOpportunity(p: Proposal, input: ReviewInput): Approved |
   for (const f of p.facts) {
     const m = input.materials.find((item) => item.ref === f.ref);
     if (!m || !publicUrl(m.url) || !f.fact.trim() || !includesQuote(m, f.quote)) return '引文与原文不符';
-    if (f.role === 'request' && !jobOnly(m) && !['官网', 'LinkedIn 资料', '社媒主页', '资料', '广告'].includes(m.kind)) request = true;
+    if (f.role === 'request' && !jobOnly(m) && !['官网', '商务联系页', '客户案例', 'LinkedIn 资料', '社媒主页', '资料', '广告', 'official', 'ad', '引用'].includes(m.kind)) request = true;
     if (f.role !== 'identity' && !events.some((prev) => sameOrigin(prev, m))) events.push(m);
     facts.push({ fact: f.fact, quote: f.quote, url: m.url, publishedAt: m.publishedAt, fetchedAt: m.fetchedAt });
   }
   if (!request || !events.includes(primary)) return '缺少可核实的需求证据';
+  const quotes = new Set(p.facts.filter((f) => f.role !== 'identity').map((f) => normalProof(f.quote)));
+  if (quotes.size < 2) return '缺少具体处境或限制';
   const direct = p.direct && !jobOnly(primary) && p.facts.some((f) => f.ref === primary.ref && f.role === 'request');
   if (!direct && events.length < 2) return '间接需求缺少独立佐证';
   if (route.kind === 'reply' || route.kind === 'project') {
     if (!direct || route.url !== primary.url || route.kind !== directLink(primary)) return '原帖与渠道不符';
   }
   if (p.kind === 'partner' && !direct && !input.lead?.domain) return '未核实合作主体';
-  const words = [p.headline, p.context, p.angle, p.opening, p.openingZh, ...p.facts.map((f) => f.fact)].join(' ');
+  const words = [p.who, p.region, p.headline, p.context, p.angle, p.opening, p.openingZh, ...p.facts.map((f) => f.fact)].join(' ');
   const corpus = [...p.facts.map((f) => f.quote), p.trigger, primary.author].join(' ').replace(/[,，]/g, '');
   const numbers = words.replace(/[,，]/g, '').match(/\d+(?:\.\d+)?/g) ?? [];
-  if (numbers.some((n) => !corpus.includes(n))) return '使用了证据之外的数字';
+  const supported = new Set(corpus.match(/\d+(?:\.\d+)?/g) ?? []);
+  if (numbers.some((n) => !supported.has(n))) return '使用了证据之外的数字';
   if (/(?:https?:\/\/|[\w.+-]+@[\w.-]+|(?:\+\d{1,3}[\s.-]?)?\d[\d -]{8,}\d|\[(?:name|company|姓名|公司)\])/i.test(words)) return '展示文本包含链接、私人联系信息或占位符';
   const date = primary.publishedAt || primary.fetchedAt;
   const freshness = Date.parse(date) + ACTIVE_DAYS * DAY;
@@ -167,9 +178,3 @@ export function validateOpportunity(p: Proposal, input: ReviewInput): Approved |
   const { kind, url, source, verifiedAt } = route;
   return { proposal: p, evidence: facts, route: { kind, url, source, verifiedAt }, expiresAt: new Date(Math.min(freshness, deadline)).toISOString() };
 }
-
-export const stageChanges: Record<OutreachStage, OutreachStage[]> = {
-  new: ['contacted', 'skipped'], contacted: ['replied', 'demo', 'won', 'skipped', 'new'],
-  replied: ['demo', 'won', 'skipped', 'contacted'], demo: ['won', 'skipped', 'replied'],
-  won: ['demo'], skipped: ['new'],
-};

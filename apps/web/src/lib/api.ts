@@ -59,7 +59,7 @@ export const api = {
   inbox: () => call<ContactInbox>('/api/outreach'),
   proof: (key: string) => call<ContactExplanation>(`/api/outreach/${id(key)}/proof`),
   progress: (key: string, revision: string, stage: OutreachStage) =>
-    post<{ revision: string; stage: OutreachStage }>(`/api/outreach/${id(key)}/stage`, { revision, stage }),
+    post<{ revision: string; stage: OutreachStage; next: OutreachStage[] }>(`/api/outreach/${id(key)}/stage`, { revision, stage }),
   login: (user: string, password: string) => post<{ ok: boolean; user: string; role: Role }>('/api/admin/login', { user, password }),
   logout: () => post<{ ok: boolean }>('/api/admin/logout'),
   changePassword: (old_password: string, new_password: string) => post<{ ok: boolean }>('/api/admin/password', { old_password, new_password }),

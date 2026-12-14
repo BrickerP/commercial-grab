@@ -1,12 +1,16 @@
 import { Injectable } from '@nestjs/common';
 import type { LeadEvidence } from '@medo-radar/shared';
 import { load } from 'cheerio';
+import { GlasserService, runOk } from '../collectors/glasser';
+import { monidEndpoint, monidInput } from '../collectors/monid';
+import { StoreService } from '../mentions/store.service';
+import { PurseService } from '../sources/purse.service';
 import { readCapped, safeFetch } from '../common/safe-fetch';
 import { parseDate, sha1 } from '../common/util';
-import { parseCompanyWebsiteHtml } from './lead-enrich.service';
-import { normDomain, normalizeUrl, urlHash } from './lead-rules';
+import { extractDiscoveredCompanyLinks, parseCompanyWebsiteHtml } from './lead-enrich.service';
+import { normDomain, normName, normalizeUrl, urlHash } from './lead-rules';
 import {
-  compactText, directLink, jobOnly, publicUrl, type ContactCandidate, type Material, type RouteOption,
+  ACTIVE_DAYS, compactText, directLink, jobOnly, publicUrl, type ContactCandidate, type Material, type RouteOption,
 } from './outreach.rules';
 
 const BUSINESS_INBOX = /^(?:info|contact|hello|business|biz|partnerships?|partners?|inquir(?:ies|y)|sales|marketing|media|commercial|office|team|cooperation|collab|contato|ventas|comercial|lienhe|kinhdoanh)@/i;
@@ -27,7 +31,31 @@ export type InvestigationSources = { materials: Material[]; routes: RouteOption[
 
 @Injectable()
 export class BuyerResearch {
+  constructor(private readonly glasser: GlasserService, private readonly purse: PurseService, private readonly store: StoreService) {}
   fetchPage = readPage;
+
+  /** 仅补已获商务联系许可的企业，搜索摘要不能成为联系依据。 */
+  private async discover(candidate: ContactCandidate, checks: string[]) {
+    const lead = candidate.lead;
+    const spec = monidEndpoint('litescrape', '/google/search');
+    if (!spec || !lead || normName(lead.name).length < 4) return '';
+    const q = `"${lead.name.replace(/"/g, '').slice(0, 120)}" ${lead.country} official website`;
+    try {
+      const api = this.glasser.client();
+      const release = await this.purse.reserve('leads', spec.price);
+      try {
+        const hit = await api.run(spec.provider, spec.endpoint, monidInput(spec, { q }));
+        const found = runOk(hit) ? extractDiscoveredCompanyLinks(hit.output).domain : '';
+        await this.store.recordUsage({ provider: 'glasser', source: 'monid:litescrape/google/search', brand: '', records: Number(Boolean(found)),
+          newRecords: 0, runId: 'buyer:' + hit.id, costUsd: hit.charge, sourceId: candidate.primary.sourceId, dataset: 'leads' });
+        checks.push(`企业检索 ${q}（${hit.id}）${found || '无可核实域名'}`);
+        return found;
+      } finally { release(); }
+    } catch (e) {
+      checks.push('企业检索未完成 ' + (e as Error).name);
+      return '';
+    }
+  }
 
   async investigate(candidate: ContactCandidate, related: Material[], evidence: LeadEvidence[], now: Date): Promise<InvestigationSources> {
     const { primary, lead } = candidate;
@@ -72,19 +100,25 @@ export class BuyerResearch {
     }
 
     // 相同公开账号或同一企业档案的其他独立事件，保留原渠道、原始时间和查询词。
-    for (const m of related.slice(0, 4)) addMaterial(m);
+    const recent = related.filter((m) => Date.parse(m.publishedAt ?? m.fetchedAt) > now.getTime() - ACTIVE_DAYS * 86400000);
+    for (const m of recent.filter((m) => m.kind !== '广告').slice(0, 3)) addMaterial(m);
+    const ad = recent.find((m) => m.kind === '广告');
+    if (ad) addMaterial(ad);
     for (const e of evidence) {
       if (e.irrelevant || !e.excerpt || e.mention_id || e.added_by === 'system:search') continue;
+      if (!e.added_by && !e.observed_at) continue;
       addMaterial({
         ref: '', url: e.url, title: e.title, text: e.excerpt, author: '', language: e.language,
         sourceId: '', run: '', query: '', platform: 'company', kind: e.kind,
         origin: e.lead_id + ':' + e.url_hash, independentKey: urlHash(e.url),
-        publishedAt: null, fetchedAt: parseDate(e.updated_at).toISOString(),
+        publishedAt: null, fetchedAt: parseDate(e.observed_at || e.updated_at).toISOString(),
       });
     }
 
-    const domain = normDomain(lead?.domain ?? '');
-    if (!lead || lead.kind !== 'company' || !domain || lead.contact_permission !== '商务联系' || link === 'project') return result;
+    if (!lead || lead.kind !== 'company' || lead.contact_permission !== '商务联系' || link === 'project') return result;
+    const known = normDomain(lead.domain);
+    const domain = known || await this.discover(candidate, result.checks);
+    if (!domain) return result;
     const root = `https://${domain}/`;
     const onSite = (value: string) => {
       const url = publicUrl(value);
@@ -92,6 +126,7 @@ export class BuyerResearch {
     };
     const discovered = new Set<string>();
     const paths = new Set<string>();
+    let confirmed = Boolean(known);
     const inspect = async (requested: string, kind: string) => {
       if (!onSite(requested) || discovered.has(normalizeUrl(requested))) return;
       discovered.add(normalizeUrl(requested));
@@ -104,6 +139,11 @@ export class BuyerResearch {
         $('script,style,nav,header,footer,noscript,svg').remove();
         const text = compactText($('main').first().text() || $('body').text()).slice(0, 1800);
         if (text.length < 25) throw new Error('空页面');
+        if (!confirmed) {
+          const name = normName(lead.name);
+          confirmed = normName(parsed.title).includes(name) && normName(text).includes(name);
+          if (!confirmed) throw new Error('站点未证实公司身份');
+        }
         result.checks.push(`已读取 ${kind} ${url}`);
         addMaterial({
           ref: '', url, title: parsed.title, text, author: lead.name, language: '', publishedAt: null, fetchedAt: verifiedAt,
@@ -138,6 +178,7 @@ export class BuyerResearch {
       } catch { result.checks.push(`未核实 ${kind} ${requested}`); }
     };
     await inspect(root, '官网');
+    if (!confirmed) return result;
     for (const c of lead.business_contacts) if (onSite(c.url) && contactPage.test(c.url)) paths.add(c.url);
     const targets = [...paths].filter((u) => !discovered.has(normalizeUrl(u)));
     const contacts = targets.filter((u) => contactPage.test(new URL(u).pathname)).slice(0, 2);
