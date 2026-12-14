@@ -10,9 +10,6 @@ import { applyLeadEventsState } from './lead-state';
 const JSON_COLS = ['wizstar_support', 'policy_risk', 'business_contacts'] as const;
 const parseJson = (v: unknown): unknown[] => { try { const x = JSON.parse(String(v || '[]')); return Array.isArray(x) ? x : []; } catch { return []; } };
 const list = (ids: readonly string[]) => ids.map((x) => `'${esc(x)}'`).join(',');
-/** 判过的内容记在 state 表的这个 scope 下，值里带提示词版本：换版后重判 */
-export const JUDGED_SCOPE = 'lead_judge';
-
 export function toLead(r: Row): Lead {
   const o = { ...r } as Record<string, unknown>;
   for (const c of JSON_COLS) o[c] = parseJson(r[c]);
@@ -215,13 +212,4 @@ export class LeadStore {
     try { return (await this.db.query(`SELECT * FROM ${this.d}.platform_policies FINAL`)).map((r) => ({ ...(r as unknown as PlatformPolicy), conflict: Number(r.conflict) === 1 })); } catch { return []; }
   }
 
-  /** 已用 promptVersion 判过的内容 id（platform:external_id） */
-  judgedKeysSql(promptVersion: string): string {
-    return `(SELECT key FROM ${this.d}.state WHERE scope = '${JUDGED_SCOPE}' GROUP BY key HAVING JSONExtractString(argMax(value, updated_at), 'pv') = '${esc(promptVersion)}')`;
-  }
-  async markJudged(entries: { mention_id: string; lead_id: string }[], promptVersion: string): Promise<void> {
-    if (!entries.length) return;
-    const at = new Date();
-    await this.db.insert('state', entries.map((e) => ({ scope: JUDGED_SCOPE, key: e.mention_id, value: JSON.stringify({ pv: promptVersion, lead_id: e.lead_id }), updated_at: at })));
-  }
 }

@@ -83,8 +83,9 @@ export class DiscoveryService {
     for (const idea of result.value.discover ?? []) {
       if (!/^[\p{L}\p{M} -]{4,120}$/u.test(idea)) continue;
       const options = await this.api.catalog(idea);
+      const inspected = await this.api.inspectCandidates(w.day, options);
       await this.store.setState('discovery_directory', w.day + ':' + sha1(idea), {
-        query: idea, version: w.version, options, task: w.task, seq: result.seq,
+        query: idea, version: w.version, options, inspected, task: w.task, seq: result.seq,
       });
       for (const entry of options) if (!catalog.includes(entry)) catalog.push(entry);
     }
@@ -130,6 +131,7 @@ export class DiscoveryService {
   }
 
   async search(task: string, now = new Date()) {
+    await this.store.setState('discovery_started', bjDate(now), { task });
     await this.prepare(task, now);
     const w = await this.freeze(task, now);
     const plan = await this.propose('search_plan', w, await this.seeds([]), []);
@@ -210,7 +212,12 @@ export class DiscoveryService {
       const score = await this.outcome(t, pages);
       const probe = previous.status === 'paused' || previous.status === 'cooldown';
       const next = advance(probe ? { ...previous, status: 'probe' } : previous, score, day, w.policy);
-      if (!score.issued) continue;
+      if (!score.issued && t.stage !== 'shared') continue;
+      if (t.stage === 'shared') {
+        next.reason = '相同请求已结算，保留辅助路径并降频';
+        next.status = 'cooldown'; next.next = later(day,w.policy.retryDays); next.last = day;
+        score.reason = '共享请求';
+      }
       history.set(next.id, next);
       await this.store.setState('discovery_result', day + ':' + next.id, { task, version: w.version, path: next.id,
         previous: previous.status, probe, status: next.status, next: next.next, score, requests: t.pages });
@@ -218,7 +225,14 @@ export class DiscoveryService {
     const seeds = await this.seeds(receipts);
     const plan = await this.store.getState<Plan | null>('discovery_search_plan', day, null);
     const reflection = await this.propose('discovery_review', { ...w, task }, seeds, trials);
+    const retained = await this.store.db.query<{ value: string }>(`SELECT value FROM ${this.store.d}.state FINAL
+      WHERE scope='discovery_candidate' AND key < '${esc(day)}:' ORDER BY key DESC`);
     const menu = [...(plan?.paths ?? []), ...reflection.paths];
+    for (const row of retained) {
+      const prior = SearchSpec.strip().safeParse(JSON.parse(row.value).candidate);
+      if (prior.success && parsePath(prior.data) && !history.has(pathKey(prior.data)) &&
+        allowed(prior.data, w.policy)) menu.push(prior.data);
+    }
     // 对新发现的版块保留完整任务语义，不把 client 等单个泛词当成新场景。
     for (const s of seeds) {
       const parent = history.get(s.path);
@@ -283,6 +297,7 @@ export class DiscoveryService {
     return { complete: await this.store.getState('discovery_complete', day, null),
       crossSource: crossSource(await this.decisions(day)),
       discovered: await this.api.read('discovery_directory', prefix),
+      contracts: await this.api.read('discovery_capability', prefix),
       reused: await this.api.read('discovery_reuse', prefix),
       paths: await this.api.read('discovery_result', prefix), attempts: await this.api.read('discovery_trial', prefix),
       proposals: await this.api.read('discovery_candidate', prefix), requests: await this.api.read('discovery_page', prefix),

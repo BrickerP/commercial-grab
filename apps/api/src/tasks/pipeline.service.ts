@@ -107,7 +107,7 @@ export class PipelineService {
     const day = bjDate(cutoff);
     const out: StepOut = {};
     const pending = !await this.store.getState('discovery_complete', day, false) &&
-      (!resume || (!this.tasks.isRunning('pipe_daily') && await this.store.getState('discovery_window', day, false)));
+      (!resume || (!this.tasks.isRunning('pipe_daily') && await this.store.getState('discovery_started', day, false)));
     if (pending && !await this.store.getState('discovery_searched', day, false)) {
       out.search = await this.step('discovery_search', trigger, { day }, (id) => this.discovery.search(id, cutoff));
     }

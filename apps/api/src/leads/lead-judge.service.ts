@@ -1,27 +1,20 @@
-// 线索判定：快模型首判，需要草稿的由重活模型复核并生成建联草稿；之后合并去重。
-// 候选是近几天打过标且相关的内容里：线索信源的全部内容，加上产品情报里信号为 LEAD_SIGNAL_TYPES 的内容。
-// 一条内容先按「一条一项」首判出是谁；落到已有档案上的，再按「一个档案一项」带上全部证据重判一次；需要草稿的再复核。
-import { Injectable, Logger, Optional } from '@nestjs/common';
+// 历史档案的人工补证重判、合并与草稿修复。定时商机发现和合作判断只由 OutreachService 执行。
+import { Injectable, Logger } from '@nestjs/common';
 import { z } from 'zod';
 import {
   CONTACT_PERMISSIONS, EVIDENCE_KINDS, EVIDENCE_SIGNALS, LEAD_INVALID, LEAD_KINDS, ORG_TYPES, PROMPT_FILES, SOURCE_LABELS, USER_TYPES, needsDraft,
   type Capability, type Lead, type LeadEvidence, type ModelTier, type PlatformPolicy,
 } from '@medo-radar/shared';
-import { AnalyticsService } from '../analytics/analytics.service';
 import type { Row } from '../clickhouse/clickhouse.service';
 import { esc } from '../common/util';
 import { EFFORT_MID, LlmService, type LlmOpts } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
 import {
-  LEAD_SIGNAL_TYPES, LEAD_TRACKS, applyFloor, asLevel, canonPlatform, computePolicyRisk, computeSupport, draftChannelFor, isIntentEvidence, isSuppressed, keepLocked, mergeKeys, normDomain, normName,
-  normProfileUrl, planMerges, sanitizeContacts, suppressSetOf, uniq, urlHash, type SuppressSet,
+  LEAD_TRACKS, applyFloor, asLevel, canonPlatform, computePolicyRisk, computeSupport, draftChannelFor, isIntentEvidence, keepLocked, mergeKeys, normDomain, normName,
+  normProfileUrl, planMerges, sanitizeContacts, uniq,
 } from './lead-rules';
-import { GlasserService } from '../collectors/glasser';
 import { formatLessonsSection, selectLessons, type Lesson } from '../lessons/lessons.rules';
-import { ENRICH_DEFAULT_CAP, LeadEnrichService } from './lead-enrich.service';
 import { LeadStore } from './lead.store';
-
-export type LeadJudgeResult = { candidates: number; judged: number; enriched?: number; rechecked: number; merged: number; cost: number };
 
 const str = (n: number) => z.string().catch('').transform((s) => s.trim().slice(0, n));
 const strs = (n: number) => z.array(z.string()).catch([]).transform((a) => a.map((s) => s.trim()).filter(Boolean).slice(0, n));
@@ -48,16 +41,13 @@ export const JudgeItemSchema = z.object({
 export const JudgeBatchSchema = z.object({ items: z.array(JudgeItemSchema) });
 export type JudgeItem = z.infer<typeof JudgeItemSchema>;
 
-/** 一次首判送几条内容、一次重判送几个档案；复核一个档案一次调用 */
-const MENTION_BATCH = 8;
-const LEAD_BATCH = 4;
 const MAX_MATERIALS = 20;
 const TEXT_CHARS = 1500;
 
 type Src = { url: string; url_hash: string; mention_id: string; observed_at: string | null; title: string; language: string };
 type Material = { id: string; platform: string; url: string; author: string; title: string; text: string; published_at: string; lang: string; hint?: Record<string, string> };
-type Work = { lead: Lead; before: Lead | null; evidence: Map<string, LeadEvidence>; dirty: Set<string>; rejudge: boolean };
-type Ctx = { system: string; lessons: Lesson[]; lessonsVersion: number; caps: Capability[]; confirmed: Set<string>; policies: PlatformPolicy[]; sup: SuppressSet; index: Map<string, string>; leads: Map<string, Lead> };
+type Work = { lead: Lead; before: Lead | null; evidence: Map<string, LeadEvidence>; dirty: Set<string> };
+type Ctx = { system: string; lessons: Lesson[]; lessonsVersion: number; caps: Capability[]; confirmed: Set<string>; policies: PlatformPolicy[]; index: Map<string, string>; leads: Map<string, Lead> };
 type DraftFields = Pick<Lead, 'draft' | 'draft_zh' | 'draft_channel' | 'draft_at' | 'draft_evidence_ids'>;
 
 const DRAFT_CAPABILITY_RULE = '\n建联草稿：draft_capability_ids 只填当前「官方确认」清单里实际引用的 id。禁止填未确认、宣传、平台政策或其他材料的 id。没有可引用能力时，写基于对方公开需求的交流邀约，不提任何 Wizstar 的产品能力、支持范围、数字或效果，draft_capability_ids 填 []。必须写原文、中文释义和依据。';
@@ -79,7 +69,6 @@ const NEUTRAL_DRAFTS: Readonly<Record<string, string>> = {
 const nowCh = () => new Date().toISOString().slice(0, 23).replace('T', ' ');
 const iso2 = (s: string) => (/^[a-z]{2}$/i.test(s.trim()) ? s.trim().toUpperCase() : '');
 const oneOf = (v: string, list: readonly string[], d = '') => (list.includes(v) ? v : d);
-const maxStr = (a: string, b: string) => (a > b ? a : b);
 
 const hasDraft = (lead: Lead) => Boolean(lead.draft.trim() && lead.draft_zh.trim() && lead.draft_evidence_ids.length && lead.draft_channel
   && draftChannelFor(lead.contact_permission, lead.draft_channel) === lead.draft_channel);
@@ -115,76 +104,8 @@ export const evidenceId = (e: Pick<LeadEvidence, 'lead_id' | 'url_hash'>) => `${
 @Injectable()
 export class LeadJudgeService {
   private readonly log = new Logger(LeadJudgeService.name);
-  constructor(private readonly store: LeadStore, private readonly llm: LlmService, private readonly strategy: StrategyService, private readonly analytics: AnalyticsService, @Optional() private readonly enricher?: LeadEnrichService, @Optional() private readonly glasser?: GlasserService) {}
+  constructor(private readonly store: LeadStore, private readonly llm: LlmService, private readonly strategy: StrategyService) {}
   get promptVersion(): string { return PROMPT_FILES.lead_judge; }
-
-  /** days：只看最近几天打过标的内容；回灌时给大一些 */
-  async run(opts: { runId: string; days?: number; limit?: number }): Promise<LeadJudgeResult> {
-    const res: LeadJudgeResult = { candidates: 0, judged: 0, enriched: 0, rechecked: 0, merged: 0, cost: 0 };
-    const rows = await this.candidates(opts.days ?? 2, opts.limit ?? 200);
-    res.candidates = rows.length;
-    if (rows.length) {
-      const ctx = await this.context();
-      // 串行批次走 2 并发（LlmService 内部由 fast=4 / heavy=2 信号量限流，避免重复建档由最后的 mergeDuplicates 兜底）
-      const batches: Row[][] = [];
-      for (let i = 0; i < rows.length; i += MENTION_BATCH) batches.push(rows.slice(i, i + MENTION_BATCH));
-      for (let i = 0; i < batches.length; i += 2) {
-        const part = await Promise.all(batches.slice(i, i + 2).map((b) => this.judgeMentions(b, ctx)));
-        for (const r of part) {
-          res.judged += r.judged; res.enriched = (res.enriched ?? 0) + r.enriched; res.rechecked += r.rechecked; res.cost += r.cost;
-        }
-      }
-    }
-    res.merged = await this.mergeDuplicates();
-    res.cost = Math.round(res.cost * 1e5) / 1e5;
-    return res;
-  }
-
-  /** 对尚未补过资料（或超 7 天冷却期）的存量活跃 B 端/高意向档案批量补资料并重判复核。 */
-  async enrichPending(limit = ENRICH_DEFAULT_CAP): Promise<{ checked: number; enriched: number; rechecked: number; cost: number }> {
-    if (!this.enricher) return { checked: 0, enriched: 0, rechecked: 0, cost: 0 };
-    const ctx = await this.context();
-    const score = (l: Lead) => (l.user_type === 'b2b' ? 10 : 0) + (l.fit === '高' ? 5 : 0) + (l.intent === '高' ? 4 : 0) + (l.queue === 'nurture' ? 3 : 0);
-    const active = [...ctx.leads.values()]
-      .filter((l) => (l.domain || l.profile_urls.length || (l.name && l.name.trim().length >= 2)) && (l.user_type === 'b2b' || l.intent === '高'))
-      .sort((a, b) => score(b) - score(a) || b.last_signal_at.localeCompare(a.last_signal_at));
-    const evMap = await this.store.eventsFor(active.map((l) => l.lead_id));
-    let checked = 0, enriched = 0, rechecked = 0, cost = 0;
-    const api = (() => { try { return this.glasser?.client(); } catch { return undefined; } })();
-    // 并发补资料（每次 4 个档案并行查网站/Monid 与重判，LLM 调用受全局 fast=4/heavy=2 信号量限流）
-    const todo = active.slice(0, limit * 2);
-    const runOne = async (lead: Lead) => {
-      const w = await this.loadWork(lead);
-      const events = evMap.get(lead.lead_id) ?? [];
-      const r = await this.enricher!.enrichLead({ lead: w.lead, existingEvidence: [...w.evidence.values()], events, api });
-      if (r.skipped_cooldown || !r.steps_attempted.length) return { checked: 0, enriched: 0, rechecked: 0, cost: 0 };
-      let c = r.charge_usd, rc = 0;
-      if (r.discovered_domain && !w.lead.domain) w.lead.domain = r.discovered_domain;
-      if (r.discovered_profile_urls.length) w.lead.profile_urls = uniq([...w.lead.profile_urls, ...r.discovered_profile_urls]);
-      if (!r.evidence_added.length && !r.contacts_found.length && !r.discovered_domain && !r.discovered_profile_urls.length) {
-        await this.store.addEvents([{ lead_id: w.lead.lead_id, action: 'enrich', from_status: w.lead.status, to_status: w.lead.status, invalid_reason: '', note: `补查 ${r.steps_attempted.join('、')}（无新增）`, actor: 'system' }]);
-        return { checked: 1, enriched: 0, rechecked: 0, cost: c };
-      }
-      for (const e of r.evidence_added) { w.evidence.set(e.url_hash, e); w.dirty.add(e.url_hash); }
-      if (r.contacts_found.length) {
-        const existing = new Set(w.lead.business_contacts.map((x) => x.value.toLowerCase()));
-        w.lead.business_contacts = [...w.lead.business_contacts, ...r.contacts_found.filter((x) => !existing.has(x.value.toLowerCase()))];
-      }
-      await this.store.addEvents([{ lead_id: w.lead.lead_id, action: 'enrich', from_status: w.lead.status, to_status: w.lead.status, invalid_reason: '', note: `补查 ${r.steps_attempted.join('、')}（+${r.evidence_added.length} 证据）`, actor: 'system' }]);
-      c += await this.judgeLeads([w], ctx, 'fast');
-      if (needsDraft(w.lead)) {
-        c += await this.judgeLeads([w], ctx, 'heavy');
-        if (w.lead.judged_by.startsWith('heavy:')) rc++;
-      }
-      await this.persist([w]);
-      return { checked: 1, enriched: 1, rechecked: rc, cost: c };
-    };
-    for (let i = 0; i < todo.length && checked < limit; i += 4) {
-      const part = await Promise.all(todo.slice(i, i + 4).map(runOne));
-      for (const x of part) { checked += x.checked; enriched += x.enriched; rechecked += x.rechecked; cost += x.cost; }
-    }
-    return { checked, enriched, rechecked, cost: Math.round(cost * 1e5) / 1e5 };
-  }
 
   /** 只补优先档案缺失的草稿，保留判定、人工标注和销售状态。 */
   async backfillMissingDrafts(limit = 25): Promise<{ checked: number; generated: number; remaining: number; cost: number }> {
@@ -217,31 +138,11 @@ export class LeadJudgeService {
     lead.queue = queueWithDraft(lead, previousQueue);
   }
 
-  /** 候选内容：线索信源（招聘、LinkedIn 帖子、主页、名录等）抓到的全部内容（不要求产品情报打标判 relevant=1，避免招真人主播被当作无关过滤），加上产品情报里打标相关且命中线索信号的内容。 */
-  async candidates(days: number, limit: number): Promise<Row[]> {
-    const leadSources = (await this.strategy.sources('leads', false)).map((s) => `'${esc(s.id)}'`);
-    const signals = LEAD_SIGNAL_TYPES.map((s) => `'${esc(s)}'`).join(',');
-    const d = this.store.d;
-    const isLeadSrc = leadSources.length ? `m.source_id IN (${leadSources.join(',')})` : '0';
-    return this.store.db.query(`
-      SELECT m.platform AS platform, m.external_id AS external_id, m.url AS url, m.author AS author, m.title AS title, m.text AS text, m.lang AS lang, m.community AS community,
-             m.source_id AS source_id, m.published_at AS published_at, coalesce(v.signal_type, '') AS signal_type, coalesce(v.summary_zh, '') AS summary_zh, coalesce(v.source_role, '') AS source_role
-      FROM ${d}.mentions AS m FINAL
-      LEFT JOIN ${this.analytics.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
-      WHERE (
-          (${isLeadSrc} AND m.fetched_at >= now() - INTERVAL ${Math.max(1, Math.trunc(days))} DAY)
-          OR (v.relevant = 1 AND v.judged_at >= now() - INTERVAL ${Math.max(1, Math.trunc(days))} DAY AND v.signal_type IN (${signals}))
-        )
-        AND concat(m.platform, ':', m.external_id) NOT IN ${this.store.judgedKeysSql(this.promptVersion)}
-      ORDER BY (${isLeadSrc}) DESC, m.published_at DESC
-      LIMIT ${Math.max(1, Math.trunc(limit))}`);
-  }
-
   private async context(): Promise<Ctx> {
     const [caps, policies, all, lessons, lessonsVersion] = await Promise.all([
       this.store.capabilities(), this.store.policies(), this.store.leads(), this.strategy.lessons(), this.strategy.currentVersion(),
     ]);
-    const confirmed = caps.filter((c) => c.status === '官方确认');
+    const confirmed = caps.filter((c) => c.status === '官方确认' && !c.conflict);
     const capLines = confirmed.length
       ? confirmed.map((c) => `- [${c.capability_id}] ${c.domain}｜${c.name}：${c.statement}${c.limits ? `（限制：${c.limits}）` : ''}${c.languages?.length ? `（语言：${c.languages.join('、')}）` : ''}`).join('\n')
       : '（能力基线暂无官方确认条目：草稿里不提任何具体能力，只说明来意并邀请交流）';
@@ -249,7 +150,7 @@ export class LeadJudgeService {
     const active = all.filter((l) => !l.suppressed && !l.merged_into);
     const index = new Map<string, string>();
     for (const l of active) for (const k of mergeKeys(l)) if (!index.has(k)) index.set(k, l.lead_id);
-    return { system, lessons, lessonsVersion, caps, confirmed: new Set(confirmed.map((c) => c.capability_id)), policies, sup: suppressSetOf(all), index, leads: new Map(active.map((l) => [l.lead_id, l])) };
+    return { system, lessons, lessonsVersion, caps, confirmed: new Set(confirmed.map((c) => c.capability_id)), policies, index, leads: new Map(active.map((l) => [l.lead_id, l])) };
   }
 
   private async call(
@@ -269,96 +170,11 @@ export class LeadJudgeService {
     return { items: out, model: r.usage.model, cost: r.usage.cost_usd };
   }
 
-  /** 一批内容：首判 → 落到档案（新建或并入）→ 已有档案带全部证据重判 → 需要草稿的复核 → 写库 */
-  private async judgeMentions(rows: Row[], ctx: Ctx): Promise<{ judged: number; enriched: number; rechecked: number; cost: number }> {
-    const key = (r: Row) => `${r.platform}:${r.external_id}`;
-    const judged: { mention_id: string; lead_id: string }[] = [];
-    const pre = rows.filter((r) => {
-      if (!isSuppressed({ urls: [String(r.url ?? '')] }, ctx.sup)) return true;
-      judged.push({ mention_id: key(r), lead_id: '' });
-      return false;
-    });
-    let cost = 0;
-    const works = new Map<string, Work>();
-    if (pre.length) {
-      const refs = new Map<string, Src>(pre.map((r, k) => [`e${k + 1}`, srcOfMention(r)]));
-      const res = await this.call(ctx, 'judge', pre.map((r, k) => ({ id: `c${k + 1}`, materials: [materialOfMention(r, `e${k + 1}`)] })), 'fast', { source_id: String(pre[0]?.source_id ?? ''), platform: String(pre[0]?.platform ?? ''), language: String(pre[0]?.lang ?? ''), text: pre.map((r) => `${r.title ?? ''} ${String(r.text ?? '').slice(0, 150)}`).join(' ') });
-      cost += res.cost;
-      for (const [k, r] of pre.entries()) {
-        const out = res.items.get(`c${k + 1}`);
-        if (!out) continue;   // 模型漏了这条：不记已判，下一轮再送
-        if (!out.is_lead) { judged.push({ mention_id: key(r), lead_id: '' }); continue; }
-        const domain = normDomain(out.domain), profiles = uniq(out.profile_urls.map(normProfileUrl).filter(Boolean));
-        if (isSuppressed({ domain, profile_urls: profiles, urls: [String(r.url ?? '')] }, ctx.sup)) { judged.push({ mention_id: key(r), lead_id: '' }); continue; }
-        const ident = { kind: out.kind, domain, profile_urls: profiles, name: out.name, country: iso2(out.country) };
-        const existing = mergeKeys(ident).map((x) => ctx.index.get(x)).find(Boolean);
-        let w: Work;
-        if (existing) {
-          w = works.get(existing) ?? await this.loadWork(ctx.leads.get(existing) ?? (await this.store.lead(existing))!);
-          w.rejudge = true;
-          works.set(existing, w);
-          this.applyEvidence(w, out, refs);
-        } else {
-          const at = String(r.published_at ?? nowCh());
-          w = { lead: blankLead(newLeadId(), at), before: null, evidence: new Map(), dirty: new Set(), rejudge: false };
-          works.set(w.lead.lead_id, w);
-          this.applyOutput(w, out, refs, ctx, 'fast', res.model);
-          for (const x of mergeKeys(w.lead)) if (!ctx.index.has(x)) ctx.index.set(x, w.lead.lead_id);
-          ctx.leads.set(w.lead.lead_id, w.lead);
-        }
-        const src = refs.get(`e${k + 1}`)!;
-        if (!w.evidence.has(src.url_hash)) {
-          w.evidence.set(src.url_hash, { lead_id: w.lead.lead_id, url: src.url, url_hash: src.url_hash, mention_id: src.mention_id, observed_at: src.observed_at, title: '', signal: '', kind: '帖子',
-            source_label: sourceLabelOf(String(r.source_role ?? '')), excerpt: String(r.text ?? '').slice(0, 300), language: src.language, added_by: '', irrelevant: false, updated_at: '' });
-          w.dirty.add(src.url_hash);
-        }
-        w.lead.last_signal_at = maxStr(w.lead.last_signal_at, String(r.published_at ?? ''));
-        judged.push({ mention_id: key(r), lead_id: w.lead.lead_id });
-      }
-    }
-    const list = [...works.values()];
-    // 新档案/新增证据当轮补资料（7 天冷却防循环；官网/LinkedIn/Shopee/TikTok/公司基础信息）
-    let enriched = 0;
-    if (this.enricher && list.length) {
-      const api = (() => { try { return this.glasser?.client(); } catch { return undefined; } })();
-      const evMap = await this.store.eventsFor(list.map((w) => w.lead.lead_id));
-      for (const w of list) {
-        if (!w.lead.domain && !w.lead.profile_urls.length && !(w.lead.name && w.lead.name.trim().length >= 2 && (w.lead.user_type === 'b2b' || w.lead.intent === '高'))) continue;
-        const r = await this.enricher.enrichLead({ lead: w.lead, existingEvidence: [...w.evidence.values()], events: evMap.get(w.lead.lead_id) ?? [], api });
-        if (r.skipped_cooldown || !r.steps_attempted.length) continue;
-        cost += r.charge_usd;
-        if (r.discovered_domain && !w.lead.domain) w.lead.domain = r.discovered_domain;
-        if (r.discovered_profile_urls.length) w.lead.profile_urls = uniq([...w.lead.profile_urls, ...r.discovered_profile_urls]);
-        if (r.evidence_added.length || r.contacts_found.length || r.discovered_domain || r.discovered_profile_urls.length) {
-          for (const e of r.evidence_added) { w.evidence.set(e.url_hash, e); w.dirty.add(e.url_hash); }
-          if (r.contacts_found.length) {
-            const have = new Set(w.lead.business_contacts.map((c) => c.value.toLowerCase()));
-            w.lead.business_contacts = [...w.lead.business_contacts, ...r.contacts_found.filter((c) => !have.has(c.value.toLowerCase()))];
-          }
-          w.rejudge = true;
-          enriched++;
-          await this.store.addEvents([{ lead_id: w.lead.lead_id, action: 'enrich', from_status: w.lead.status, to_status: w.lead.status, invalid_reason: '', note: `当轮补查 ${r.steps_attempted.join('、')}（+${r.evidence_added.length} 证据）`, actor: 'system' }]);
-        }
-      }
-    }
-    const rejudge = list.filter((w) => w.rejudge);
-    for (let i = 0; i < rejudge.length; i += LEAD_BATCH) cost += await this.judgeLeads(rejudge.slice(i, i + LEAD_BATCH), ctx, 'fast');
-    let rechecked = 0;
-    for (const w of list) {
-      if (!needsDraft(w.lead)) continue;
-      cost += await this.judgeLeads([w], ctx, 'heavy');
-      if (w.lead.judged_by.startsWith('heavy:')) rechecked++;
-    }
-    await this.persist(list);
-    await this.store.markJudged(judged, this.promptVersion);
-    for (const w of list) ctx.leads.set(w.lead.lead_id, w.lead);
-    return { judged: judged.filter((j) => j.lead_id).length, enriched, rechecked, cost };
-  }
-
   /** 对一个档案立刻重判一次（人工补充来源后）：快模型带全部证据重判，需要草稿的复核 */
   async rejudgeLead(leadId: string): Promise<Lead> {
     const lead = await this.store.lead(leadId);
     if (!lead) throw new Error(`没有档案 ${leadId}`);
+    if (lead.suppressed || lead.merged_into || lead.status === LEAD_INVALID) throw new Error('档案不可重判');
     const ctx = await this.context();
     const w = await this.loadWork(lead);
     await this.judgeLeads([w], ctx, 'fast');
@@ -369,7 +185,7 @@ export class LeadJudgeService {
 
   private async loadWork(lead: Lead): Promise<Work> {
     const ev = await this.store.evidence([lead.lead_id]);
-    return { lead, before: lead, evidence: new Map(ev.map((e) => [e.url_hash, e])), dirty: new Set(), rejudge: false };
+    return { lead, before: lead, evidence: new Map(ev.map((e) => [e.url_hash, e])), dirty: new Set() };
   }
 
   /** 每个档案带当前判断、锁定字段和有效证据，草稿引用的材料 id 和重新判定用同一份映射。 */
@@ -486,7 +302,6 @@ export class LeadJudgeService {
       track, tracks: uniq([track, ...tracks].filter(Boolean)), platforms: uniq(out.platforms.map(canonPlatform)), markets: uniq(out.markets.map(iso2).filter(Boolean)),
       scene: out.scene, target_role: out.target_role, current_tools: uniq(out.current_tools), pain_points: uniq(out.pain_points),
       fit: out.fit, intent: out.intent, reachability: out.reachability, contact_permission: out.contact_permission,
-      // 保留代码侧补资料抓到的合规公开商务联系方式（官网邮箱/合作入口/企业公开账号），再合并模型提取的
       // 保留代码侧补资料抓到的合规公开商务联系方式；若仍为空但已有 LinkedIn 企业主页，则把它补充为「企业公开账号」
       business_contacts: (() => {
         const merged = sanitizeContacts([...prev.business_contacts, ...out.business_contacts]);
@@ -554,7 +369,7 @@ export class LeadJudgeService {
       return listEv;
     });
     await this.store.addEvents(events);
-    for (const w of ws) { w.before = w.lead; w.dirty.clear(); w.rejudge = false; }
+    for (const w of ws) { w.before = w.lead; w.dirty.clear(); }
   }
 
   /** 自动合并：同域名、同主页链接、公司同名同国家的档案并到最早那条 */
@@ -599,11 +414,6 @@ export class LeadJudgeService {
   }
 }
 
-function srcOfMention(r: Row): Src {
-  const id = `${r.platform}:${r.external_id}`;
-  const url = String(r.url ?? '');
-  return { url, url_hash: urlHash(url || id), mention_id: id, observed_at: r.published_at ? String(r.published_at) : null, title: '', language: String(r.lang ?? '') };
-}
 function materialOfMention(r: Row, id: string): Material {
   const hint: Record<string, string> = {};
   for (const k of ['signal_type', 'summary_zh', 'source_role', 'community'] as const) if (r[k]) hint[k] = String(r[k]);

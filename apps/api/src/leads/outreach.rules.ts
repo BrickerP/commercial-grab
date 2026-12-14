@@ -44,7 +44,7 @@ export type Material = {
   platform: string; kind: string; origin: string; independentKey: string;
 };
 export type ContactCandidate = {
-  primary: Material; score: number; lead?: Lead; subject: string;
+  primary: Material; score: number; lead?: Lead; subject: string; nameMatch?: boolean;
 };
 export type RouteOption = ContactRoute & { ref: string };
 export type ReviewInput = {
@@ -102,7 +102,7 @@ export function articleText(m: Material): string {
 /** 对所有原文独立找需求。这里的分数只控制先调查谁，不允许靠分数上屏。 */
 export function discoveryPriority(m: Material): number {
   const text = normalizeForPrefilter(articleText(m));
-  if (!publicUrl(m.url) || text.length < 14 || closed.test(text) || seller.test(text)) return 0;
+  if (!publicUrl(m.url) || text.length < 6 || closed.test(text) || (seller.test(text) && !ask.test(text) && !['招聘','广告','采购'].includes(m.kind))) return 0;
   const context = surface.test(text);
   // 词表只调阅读顺序，业务活动即使没有询价或产品名也能进入事实提取。
   const buyer = ask.test(text) || (m.platform === 'web' && directLink(m) === 'project');

@@ -41,6 +41,34 @@ export class DiscoveryRequests {
       .map(({ provider, endpoint }) => `${provider}${endpoint}`).filter((key) => /^[a-z0-9/._-]{3,150}$/i.test(key));
   }
 
+  /** 只检查目录元数据。没有匹配执行合同的新端点不能作为 run 的输入。 */
+  async inspectCandidates(day: string, entries: string[]) {
+    const api = this.glasser.client();
+    if (!api.inspect) return [];
+    const mapped = new Set(Object.values(CONTRACTS).map((c) => c.provider + c.endpoint));
+    const candidates = entries.filter((id) => !mapped.has(id) &&
+      /^[a-z0-9_.-]+\/[a-z0-9/._-]+$/i.test(id) && /search|forum|group|hiring|jobs|advertis|communit|tender|project/i.test(id));
+    const records: string[] = [];
+    for (const id of candidates.slice(0, 3)) {
+      const key = day + ':' + sha1(id);
+      if (await this.store.getState('discovery_capability', key, false)) continue;
+      const at = id.indexOf('/'), provider = id.slice(0,at), endpoint = id.slice(at);
+      try {
+        const d = await api.inspect(provider,endpoint);
+        if (d.provider !== provider || d.endpoint !== endpoint) continue;
+        const result = { provider, endpoint, day, price: d.price?.amount, billing: d.price?.type,
+          unavailable: Boolean(d.outage || d.metrics?.status === 'outage'),
+          input: Object.fromEntries(Object.entries(d.input ?? {}).map(([where, fields]) =>
+            [where,{ keys: Object.keys(fields.properties ?? {}), required: fields.required ?? [] }])), status: 'needs_contract' };
+        await this.store.setState('discovery_capability', key, result);
+        records.push(id);
+      } catch {
+        await this.store.setState('discovery_capability',key,{ provider, endpoint, day, status: 'inspect_failed' });
+      }
+    }
+    return records;
+  }
+
   private async quota(p: DiscoveryPolicy, intent: Intent) {
     const prefix = intent.day + ':';
     const costs = await this.read<Intent>('discovery_intent', prefix);

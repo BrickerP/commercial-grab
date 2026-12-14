@@ -186,6 +186,7 @@ export class OutreachService {
     const org = name;
     if (!c.lead && org.length >= 3) {
       c.lead = ctx.profiles.get(org);
+      c.nameMatch = Boolean(c.lead);
       c.subject = subjectKey(m, c.lead);
     }
     if (c.lead?.suppressed || c.lead?.status === '无效' ||
@@ -223,6 +224,7 @@ export class OutreachService {
         origin: m.origin, entity: investigated.domain, anchor: scan.request, support: investigated.support, task: ctx.runId,
       });
     }
+    if (c.nameMatch && !confirmed && routes.some((r) => ['email','form'].includes(r.kind))) return result('同名主体仍待核实', true);
     if (materials[0].kind === '搜索摘要') return result('尚未核实首发原文', true);
     if (investigated.outcome !== 'decide') return result(investigated.reason || '待查', true);
     if (!routes.length) return result('没有核实到联系入口', true);

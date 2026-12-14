@@ -19,6 +19,8 @@ import type { ActionStep } from './outreach.store';
 const Action = z.object({
   action: z.enum(['identify','search','visit','contact','thread','decide','wait','stop']),
   query: z.string().max(110).default(''), ref: z.string().max(14).default(''),
+  channel: z.enum(['web','semantic']).optional(), market: z.string().regex(/^[A-Z]{2}$/).optional(),
+  language: z.string().regex(/^[a-z]{2,3}$/).optional(),
   question: z.string().max(240).default(''), reason: z.string().min(1).max(260),
   hypothesis: z.string().max(260).default(''), against: z.string().max(260).default(''),
   retryDays: z.number().int().min(1).max(30).default(3),
@@ -26,7 +28,7 @@ const Action = z.object({
 }).strict();
 type Directive = z.infer<typeof Action>;
 type Target = { ref: string; url: string; label: string; request: string };
-type RecordStep = ActionStep & { hypothesis: string; against: string; reason: string; task: string };
+type RecordStep = ActionStep & { target?: string; channel?: SearchChannel; hypothesis: string; against: string; reason: string; task: string };
 type Dossier = InvestigationSources & {
   actions: RecordStep[]; pages: Target[]; domain: string; company: string;
   support?: { ref: string; url: string; quote: string; at: string; origin: string };
@@ -66,21 +68,23 @@ export class BuyerInquiry {
 
   private async propose(d: Dossier, scan: Scan, ctx: CaseContext, primary: Material, left: number) {
     const options = ['decide','wait','stop'];
+    const offered = d.pages.filter((p) => !d.actions.some((a) => a.target === p.ref));
+    const searchChannels = ctx.policy.channels.filter((ch) => ['web','semantic'].includes(ch) && !ctx.policy.disabled.includes(ch));
     const usable = ctx.capabilities.map((v) => ({ name: publicSnippet(v.name, 80),
       scope: publicSnippet(v.statement, 140), limits: publicSnippet(v.limits, 100) }));
     if (d.company && left > 0) {
-      if (ctx.policy.channels.includes('web') || ctx.policy.channels.includes('semantic')) options.push('identify','search');
-      if (d.pages.length) options.push('visit','contact');
+      if (searchChannels.length) options.push('identify','search');
+      if (offered.length && searchChannels.length) options.push('visit','contact');
     }
-    if (left > 0 && ['reddit','reddit_comment'].includes(primary.platform) && ctx.policy.channels.includes('thread')) options.push('thread');
+    if (left > 0 && !d.actions.some((a) => a.action === 'thread') && ['reddit','reddit_comment'].includes(primary.platform) && ctx.policy.channels.includes('thread')) options.push('thread');
     const publicData = {
-      options, left, capabilities: usable, company: publicSnippet(d.company, 120), source: scan.kind, operation: publicSnippet(scan.operation),
+      options, left, searchChannels, capabilities: usable, company: publicSnippet(d.company, 120), source: scan.kind, operation: publicSnippet(scan.operation),
       constraints: publicSnippet(scan.constraint), current: publicSnippet(scan.current), gap: publicSnippet(scan.gap),
       facts: d.materials.map((m) => ({ ref: m.ref, title: publicSnippet(m.title), text: publicSnippet(m.text, 1250),
         kind: m.kind, published: m.publishedAt, self: Boolean(primary.author && primary.author === m.author) })),
-      pages: d.pages.map(({ ref, label }) => ({ ref, label })),
+      pages: offered.map(({ ref, label }) => ({ ref, label })),
       channels: d.routes.map((r) => r.kind),
-      history: d.actions.map((s) => ({ action: s.action, question: publicSnippet(s.question, 150), result: publicSnippet(s.result), refs: s.refs })),
+      history: d.actions.map((s) => ({ action: s.action, target: s.target, channel: s.channel, question: publicSnippet(s.question, 150), result: publicSnippet(s.result), refs: s.refs })),
     };
     const response = await this.llm.object(Action, ctx.action, JSON.stringify(publicData),
       { task: 'buyer_action', tier: 'heavy', thinking: EFFORT_MID, maxOutputTokens: 3600, timeoutMs: Math.min(120000, ctx.policy.maxSeconds * 1000) });
@@ -93,6 +97,7 @@ export class BuyerInquiry {
       if (!['web','semantic'].some((ch) => ctx.policy.channels.includes(ch as SearchChannel) &&
         latest.channels.includes(ch as SearchChannel) && !latest.disabled.includes(ch))) return '网页访问未获准';
       const t = d.pages.find((p) => p.ref === a.ref);
+      step.target = a.ref;
       if (!t || (a.action === 'contact' && !contactTag.test(t.label + ' ' + t.url))) return '没有可核对的页面编号';
       if (latest.disabled.includes(normDomain(t.url))) return '该站点已停用';
       if (!await this.permitted(c, normDomain(t.url), t.url, d.company)) {
@@ -122,11 +127,12 @@ export class BuyerInquiry {
       return page.verified ? '已核实主体网页及其中的业务事实，合宜入口数 ' + page.routes.length : '第三方页面，仅供核实事件';
     }
     const thread = a.action === 'thread';
-    const channel: SearchChannel = thread ? 'thread' : ctx.policy.channels.includes('web') ? 'web' : 'semantic';
+    const channel: SearchChannel = thread ? 'thread' : a.channel ?? (ctx.policy.channels.includes('web') && !latest.disabled.includes('web') ? 'web' : 'semantic');
+    step.channel = channel;
     const target = thread ? new URL(c.primary.url).pathname.match(/\/comments\/([a-z0-9]+)/i)?.[1] : '';
     const term = thread ? 'post comments' : [d.company, a.action === 'identify' ? 'official website' : publicSnippet(a.query, 70)].join(' ');
-    const spec = parsePath({ channel, target, term, language: /^[a-z]{2}$/.test(c.primary.language) ? c.primary.language : 'en',
-      market: /^[A-Z]{2}$/.test(c.lead?.country ?? '') ? c.lead!.country : 'US', sort: 'relevance', days: 30, pages: 1,
+    const spec = parsePath({ channel, target, term, language: a.language ?? (/^[a-z]{2}$/.test(c.primary.language) ? c.primary.language : 'en'),
+      market: a.market ?? (/^[A-Z]{2}$/.test(c.lead?.country ?? '') ? c.lead!.country : 'US'), sort: 'relevance', days: 30, pages: 1,
       question: a.question || '核实业务事实', stop: '没有新事实', parent: c.primary.sourceId });
     if (!spec || !d.company && !thread || !ctx.policy.channels.includes(channel)) return '没有获准的检索操作';
     const result = await this.search.page({ spec, version: ctx.version, end: now, day: bjDate(now), page: 1, cursor: '',
@@ -161,11 +167,11 @@ export class BuyerInquiry {
     const now = new Date();
     const checkpoint = await this.store.getState<{ dossier: Dossier; signatures: string[]; reads: number } | null>('discovery_progress', key, null);
     const d: Dossier = checkpoint?.dossier ?? { ...await this.research.investigate(c, related, evidence, now),
-      company: c.lead?.kind === 'company' ? c.lead.name : businessName(c.primary, scan), domain: c.lead?.domain ?? '',
+      company: c.lead?.kind === 'company' ? c.lead.name : businessName(c.primary, scan), domain: c.nameMatch ? '' : c.lead?.domain ?? '',
       actions: [], pages: [], reason: '', outcome: 'wait', retryAt: retry(), temporary: false };
     if (d.reason) return d;
     if (d.company && !checkpoint) {
-      const domain = d.domain || c.primary.companyDomain || '';
+      const domain = d.domain || c.primary.companyDomain || c.lead?.domain || '';
       if (domain) this.target(d, 'https://' + domain + '/', '企业首页');
       if (c.primary.platform === 'web') this.target(d, c.primary.url, '初始页面 ' + c.primary.title);
       for (const info of c.lead?.business_contacts ?? []) this.target(d, info.url, '合作入口 ' + info.kind);
@@ -184,7 +190,7 @@ export class BuyerInquiry {
       const step: RecordStep = { action: a.action, question: a.question, reason: a.reason, result: '', hypothesis: a.hypothesis,
         against: a.against, refs: [], task: ctx.runId, model: plan.model, seq: plan.seq };
       const signature = a.action === 'contact' || a.action === 'visit' ? 'visit:' + a.ref :
-        [a.action, a.action === 'search' ? a.query.trim().toLowerCase() : ''].join('|');
+        [a.action, a.channel ?? '', a.action === 'search' ? a.query.trim().toLowerCase() : ''].join('|');
       if (!plan.available || seen.has(signature) || i === policy.maxActions && !['decide','wait','stop'].includes(a.action)) {
         d.reason = '动作不可执行、重复或超出本次深度'; step.result = d.reason;
       } else if (a.action === 'decide' || a.action === 'wait' || a.action === 'stop') {
