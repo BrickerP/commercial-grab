@@ -67,6 +67,13 @@ export function extractDiscoveredCompanyLinks(output: unknown): { domain: string
   return { domain, websiteUrl, linkedinUrl, linkedinSlug, snippet: snippets.slice(0, 3).join(' | ').slice(0, 600) };
 }
 
+/** 取证和表单验证共用同一组公开部门入口。只识别导航线索，不据此推断联系许可。 */
+export function isBusinessSection(value: string) {
+  let decoded = value;
+  try { decoded = decodeURIComponent(value); } catch { return false; }
+  return /contact|kontakt|partner|business|collab|inquir|enquir|cooperat|lien-he|liên hệ|hubungi|kerja.sama|contato|parceri|fale.conosco|alianzas|聯絡|洽談|連携|相談|聯繫|合作|联系|商务|協業|提案|お問い合わせ|問合せ|ติดต่อ|พันธมิตร|제휴|문의/iu.test(decoded);
+}
+
 /** 从企业官网 HTML 里抽取页面标题、摘要片段、公开商务邮箱、合作页面链接与官网附带的 LinkedIn 公司链接。 */
 export function parseCompanyWebsiteHtml(html: string, siteUrl: string): {
   title: string;
@@ -107,7 +114,7 @@ export function parseCompanyWebsiteHtml(html: string, siteUrl: string): {
     anchors.push(abs);
     const target = `${decodeURIComponent(url.pathname)}${url.search}`;
     if (contactPageUrls.length >= 4 || contactPageUrls.includes(abs)) continue;
-    if (!/(contact|partner|business|collab|inquiry|cooperation|lien-he|hubungi|ติดต่อ)/i.test(target)
+    if (!isBusinessSection(target)
       || /(login|sign.?in|sign.?up|register|customer_service|help-helpser)/i.test(target)) continue;
     rawContacts.push({ kind: '合作入口', value: abs, url: abs });
     contactPageUrls.push(abs);

@@ -120,7 +120,10 @@ export function parsePage(p: SearchSpec, output: unknown, run: string, source: s
     .find(Array.isArray);
   const list: Raw[] = collection ?? [];
   const next = data.nextCursor ?? data.cursor ?? data.after ?? data.next_page_token;
-  const result: SearchPage = { recognized: !!collection || root?.found === false && root.reason === 'not_found', items: [], hints: [], raw: list.length, cursor: typeof next === 'string' ? next : '' };
+  // SerpApi 的论坛索引在空结果时可省略 organic_results，仍然按次收费。
+  const noForum = p.channel === 'forums' && data.search_information?.organic_results_state === 'Fully empty' &&
+    /not returned any results|hasn.t returned any results|did not match any documents|no results/i.test(String(data.error ?? ''));
+  const result: SearchPage = { recognized: !!collection || noForum || root?.found === false && root.reason === 'not_found', items: [], hints: [], raw: list.length, cursor: typeof next === 'string' ? next : '' };
   if (p.channel === 'linkedin_groups' && data.page < data.totalPages) result.cursor = String(Number(data.page) + 1);
   if (p.channel === 'forums' && data.serpapi_pagination?.next && list.length) result.cursor = String(Number(cursor || 0) + list.length);
   for (const [i, row] of list.entries()) {

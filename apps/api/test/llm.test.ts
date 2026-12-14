@@ -65,6 +65,8 @@ test('429 退避后重试同一个模型，不换模型', async () => {
   // 两次失败也各留一条流水，但不计进任务的调用数
   expect(r.state.calls.map((c) => c.outcome)).toEqual(['error', 'error', 'ok']);
   expect(r.state.calls[0].error).toMatch(/^rate_limit: /);
+  expect(r.state.calls[0].warnings).toContain('usage_not_reported');
+  expect(r.state.calls[2].warnings).not.toContain('usage_not_reported');
   expect(r.state.llm_calls).toBe(1);
 });
 

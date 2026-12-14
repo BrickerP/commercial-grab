@@ -68,7 +68,10 @@ export class DiscoveryService {
     const previous = await this.store.getState<string[]>('discovery_catalog', w.day, []);
     const query = kind === 'search_plan' ? 'search public community posts forums jobs projects and business events' :
       'search public discussions product launches trade directories and partnership announcements';
-    const catalog = [...new Set([...previous, ...await this.api.catalog(query)])];
+    const key = w.day + ':' + kind;
+    const savedCatalog = await this.store.getState<string[] | null>('discovery_catalog_input', key, null);
+    const catalog = savedCatalog ?? [...new Set([...previous, ...await this.api.catalog(query)])];
+    if (!savedCatalog) await this.store.setState('discovery_catalog_input', key, catalog);
     const capabilities = (await this.leads.capabilities()).filter((v) => v.status === '官方确认' && !v.conflict)
       .map((v) => ({ name: publicSnippet(v.name, 90), statement: publicSnippet(v.statement, 200), limits: publicSnippet(v.limits, 100) }));
     const channels = SEARCH_CHANNELS.map((k) => ({ channel: k, directory: !!CONTRACTS[k].directory,
@@ -76,19 +79,33 @@ export class DiscoveryService {
       estimatedMax: CONTRACTS[k].maxUsd,
       observed: catalog.includes(CONTRACTS[k].provider + CONTRACTS[k].endpoint), permitted: allowedChannel(k, w.policy) }));
     const pinned = await this.strategy.snapshot(w.version);
-    const result = await this.llm.object(Recommendations, pinned.prompts?.[kind] || this.strategy.promptDefault(kind), JSON.stringify({
+    type Draft = { value: z.infer<typeof Recommendations>; usage: { model: string }; seq?: number; seeds: Seed[]; task: string };
+    const generated = await this.store.getState<Draft | null>('discovery_plan_call', key, null);
+    if (generated) seeds = generated.seeds;
+    if (!generated) await this.store.setState('discovery_phase', key + ':planning', { task: w.task, at: new Date().toISOString(), version: w.version });
+    const result = generated ?? await this.llm.object(Recommendations, pinned.prompts?.[kind] || this.strategy.promptDefault(kind), JSON.stringify({
       date: w.day, capabilities, channels, evidence: seeds.map(({ ref, work, locale, gap, venue }) => ({ ref, work, locale, gap, venue })),
       outcomes: trials.map(({ path, hits, fresh, stage, error }) => ({ ref: path, hits, fresh,
         stage: ['ok','empty','undated','unavailable','unparsed'].includes(stage) ? stage : 'blocked', error: !!error })),
       coverage: w.paths.slice(-60).map(({ id, channel, language, market, status }) => ({ ref: id, channel, language, market, status })),
     }), { task: kind, tier: 'heavy', thinking: EFFORT_MID, maxOutputTokens: 10000 });
+    if (!generated) await this.store.setState('discovery_plan_call', key, {
+      value: result.value, usage: { model: result.usage.model }, seq: result.seq, seeds, task: w.task,
+    } satisfies Draft);
+    const author = generated?.task ?? w.task;
     // 目录调用没有运行权限。新端点只能作为合同候选留在后台。
     for (const idea of result.value.discover ?? []) {
       if (!/^[\p{L}\p{M} -]{4,120}$/u.test(idea)) continue;
+      const ideaKey = w.day + ':' + sha1(idea);
+      const done = await this.store.getState<{ options: string[] } | null>('discovery_directory', ideaKey, null);
+      if (done) {
+        for (const entry of done.options) if (!catalog.includes(entry)) catalog.push(entry);
+        continue;
+      }
       const options = await this.api.catalog(idea);
       const inspected = await this.api.inspectCandidates(w.day, options);
-      await this.store.setState('discovery_directory', w.day + ':' + sha1(idea), {
-        query: idea, version: w.version, options, inspected, task: w.task, seq: result.seq,
+      await this.store.setState('discovery_directory', ideaKey, {
+        query: idea, version: w.version, options, inspected, task: author, seq: result.seq,
       });
       for (const entry of options) if (!catalog.includes(entry)) catalog.push(entry);
     }
@@ -109,7 +126,7 @@ export class DiscoveryService {
     }
     const expand = seeds.filter((s) => s.venue && (result.value.expand ?? []).includes(s.ref)).map((s) => s.origin);
     const data = { paths: [...unique.values()], expand, model: result.usage.model, seq: result.seq,
-      rejected: result.value.paths.length - unique.size, catalog, task: w.task };
+      rejected: result.value.paths.length - unique.size, catalog, task: author };
     await this.store.setState('discovery_' + kind, w.day, data);
     return data;
   }

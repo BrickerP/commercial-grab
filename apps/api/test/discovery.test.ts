@@ -96,7 +96,7 @@ test('三次独立业务日从公开信号生成下一版、实际请求且同�
   const fake = new FakeLlm((_prompt, user) => {
     const context = JSON.parse(user);
     const expand = context.evidence.filter((v: { venue: string }) => v.venue === 'PublicStudio').map((v: { ref: string }) => v.ref);
-    return { paths: [spec], expand };
+    return { paths: [spec], expand, discover: ['search regional business posts'] };
   });
   const mod = await coreModule('radar_test_discovery_cycle', fake);
   const db = mod.get(ClickHouseService);
@@ -104,14 +104,23 @@ test('三次独立业务日从公开信号生成下一版、实际请求且同�
     const svc = mod.get(DiscoveryService), cfg = mod.get(StrategyService), store = mod.get(StoreService);
     const mock = new FakeGlasser(() => ({ data: { posts: [{ id: 'ab12', subreddit: 'PublicStudio', title: 'Editing for our clients',
       selftext: 'Can a small team revise every version before the monthly delivery?', createdUtc: Math.floor(now.getTime()/1000) }] } }), 0.0003);
+    let interrupted = false;
     mod.get(GlasserService).override = Object.assign(mock, {
-      discover: async () => [],
+      discover: async (query: string) => {
+        if (!interrupted && query === 'search regional business posts') {
+          interrupted = true;
+          throw new Error('catalog interrupted');
+        }
+        return [];
+      },
       inspect: async (provider: string, endpoint: string) => ({ provider, endpoint, price: { type: 'PER_UNIT_MATRIX', amount: { value: 0.0003, currency: 'USD' } },
         input: { body: { properties: { subreddit: {}, query: {}, timeframe: {}, sort: {}, max_cost_usd: {} } } } }),
     });
     await cfg.set('discovery', { channels: ['reddit','subreddit'], dailyCalls: 8, dailyUsd: 0.1, exploratoryCalls: 5 }, 'admin');
     const day = (i: number) => new Date(now.getTime()+i*86400000);
-    await svc.search('s1',day(0));
+    await expect(svc.search('s1',day(0))).rejects.toThrow('catalog interrupted');
+    await svc.search('s1-resume',day(0));
+    expect(fake.calls.filter((x) => x.opts.task === 'search_plan')).toHaveLength(1);
     expect(mock.calls).toHaveLength(1);
     const firstVersion = await cfg.currentVersion();
     expect(firstVersion).toBeGreaterThan(2);
@@ -441,4 +450,29 @@ test('对已知评论核对正文摘要和父帖状态，撤下锁帖，缺楼�
   locked = true;
   expect((await inquiry.verifyPost(primary,ctx)).post).toBeNull();
   await expect(inquiry.verifyPost({ ...primary, origin: 'reddit_comment:missing' },ctx)).rejects.toThrow('暂无法核实');
+});
+
+test('论坛明确空结果与限流或未知结构分开，不能靠 200 断言成功', () => {
+  const forums = { ...spec, channel: 'forums' as const };
+  const empty = { search_information: { organic_results_state: 'Fully empty' }, error: "Google hasn't returned any results for this query." };
+  expect(parsePage(forums, empty, 'run', 'path','', now)).toMatchObject({ raw: 0, recognized: true });
+  expect(parsePage(forums, { ...empty, error: 'credential invalid' }, 'run','path','',now).recognized).toBe(false);
+  expect(parsePage(forums, { error: empty.error }, 'run','path','',now).recognized).toBe(false);
+});
+
+test('当地语言商务链接只打开实际合作表单，拒联和订单必填场景仍然拦截', async () => {
+  const { BuyerResearch } = await import('../src/leads/outreach.research');
+  const { isBusinessSection } = await import('../src/leads/lead-enrich.service');
+  const research = new BuyerResearch(...[{}, {}, {}] as ConstructorParameters<typeof BuyerResearch>);
+  const domain = 'example-workshop.org';
+  const url = new URL('/ติดต่อ', 'https://' + domain).toString();
+  expect(isBusinessSection(url)).toBe(true);
+  const check = (fields: string) => {
+    research.fetchPage = async (u) => ({ url: u, html: '<html><title>Workshop</title><body>Workshop พันธมิตร ความร่วมมือ'
+      + '<form><input name="name"><textarea name="message"></textarea>' + fields + '<button>ส่ง</button></form></body></html>' });
+    return research.inspect(url,'Workshop',domain,now);
+  };
+  expect((await check('')).routes[0]?.kind).toBe('form');
+  expect((await check('เลขที่คำสั่งซื้อ<input name="order_id" required>')).routes).toEqual([]);
+  expect((await check('ไม่รับเสนอขาย')).routes).toEqual([]);
 });

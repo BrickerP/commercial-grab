@@ -115,9 +115,12 @@ export class ObserveCommand extends CommandRunner {
     if (order.some((o) => [...o].sort().join() !== cohort.map((r) => r.id).sort().join()) ||
       digest(JSON.stringify({ paths, decisions, trials, hits, ids: cohort.map((r) => r.id).sort() })) !== frozen) throw new Error('偏好影响了封存结果');
     const financial = await this.store.db.query(`SELECT provider,count() AS calls,sum(cost_usd) AS usd FROM ${this.store.d}.usage FINAL GROUP BY provider`);
-    const result = { ended: new Date().toISOString(), version, total, boots, probes, complete, metrics, financial, proof,
+    const missingUsage = await this.store.db.query<{ n: number }>(`SELECT count() AS n FROM ${this.store.d}.llm_calls
+      WHERE position(warnings, 'usage_not_reported') > 0`);
+    const unknownModelCalls = Number(missingUsage[0]?.n ?? 0);
+    const result = { ended: new Date().toISOString(), version, total, boots, probes, complete, metrics, financial, unknownModelCalls, proof,
       eligibleHash: frozen, rankingHashes: order.map((r) => digest(JSON.stringify(r))) };
     await this.store.setState('observation','closed',result);
-    console.log(JSON.stringify({ total, boots, probes, complete, ...metrics, financial, proofCount: proof.length }));
+    console.log(JSON.stringify({ total, boots, probes, complete, ...metrics, financial, unknownModelCalls, proofCount: proof.length }));
   }
 }

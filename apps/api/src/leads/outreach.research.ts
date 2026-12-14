@@ -7,15 +7,14 @@ import { StoreService } from '../mentions/store.service';
 import { PurseService } from '../sources/purse.service';
 import { readCapped, safeFetch } from '../common/safe-fetch';
 import { parseDate, sha1 } from '../common/util';
-import { parseCompanyWebsiteHtml } from './lead-enrich.service';
+import { isBusinessSection, parseCompanyWebsiteHtml } from './lead-enrich.service';
 import { normDomain, normName, normalizeUrl, urlHash } from './lead-rules';
 import {
   ACTIVE_DAYS, compactText, directLink, includesQuote, jobOnly, publicUrl, type Approved, type ContactCandidate, type Material, type RouteOption,
 } from './outreach.rules';
 
-const BUSINESS_INBOX = /^(?:info|contact|hello|business|biz|partnerships?|partners?|inquir(?:ies|y)|sales|marketing|media|commercial|office|team|cooperation|collab|contato|ventas|comercial|lienhe|kinhdoanh)@/i;
-const SITE_SECTION = /(?:integration|developers?|releases?|services?|about|news|products?|case[-_ ]?stud|customer.stor|portfolio|careers?|our-work|partnerships?|clients?|success.stor|projects?|solutions?|casos-de|事例|導入実績|採用|顧客|案例|招聘)/iu;
-const contactPage = /(?:contact|inquir|partner|business|lien-he|hubungi|contato|contacto|お問い合わせ|合作|联系|聯絡)/iu;
+const BUSINESS_INBOX = /^(?:info|contact|hello|business|biz|bizdev|businessdevelopment|partnerships?|partners?|inquir(?:ies|y)|sales|marketing|media|commercial|office|team|cooperation|collab|contato|ventas|comercial|lienhe|kinhdoanh)@/i;
+const SITE_SECTION = /(?:integration|developers?|releases?|services?|about|news|products?|case[-_ ]?stud|customer.stor|portfolio|careers?|serviços|servicios|estudos.de.caso|บริการ|ผลงาน|layanan|ソリューション|제작|서비스|our-work|partnerships?|clients?|success.stor|projects?|solutions?|casos-de|事例|導入実績|採用|顧客|案例|招聘)/iu;
 
 /** 受控读取公开 HTML；验证实际落地站点，限定体积和时限。 */
 async function readPage(url: string) {
@@ -202,7 +201,7 @@ export class BuyerResearch {
     $('a[href]').each((_, a) => {
       const href = $(a).attr('href') ?? '';
       const label = compactText($(a).text()).slice(0, 100);
-      if (!SITE_SECTION.test(href + ' ' + label) && !contactPage.test(href + ' ' + label)) return;
+      if (!SITE_SECTION.test(href + ' ' + label) && !isBusinessSection(href + ' ' + label)) return;
       try {
         const to = new URL(href, url);
         to.hash = ''; to.search = '';
@@ -211,18 +210,18 @@ export class BuyerResearch {
         }
       } catch { /* 格式错误的链接不入候选。 */ }
     });
-    const noPitch = /no solicit|not accept.{0,35}(?:proposal|sales)|do not (?:send|contact).{0,40}(?:sales|proposal)|営業.{0,25}(?:ご遠慮|お断り|勧誘)|禁止推销|谢绝推销/iu.test(full);
-    const purpose = /business (?:inquir|enquir)|partnership|technology partner|business development|collaborat|general (?:contact|inquir|enquir)|向けのご提案|当社へのご提案|協業|パートナーシップ|商务|合作|業務提携|liên hệ hợp tác|parcerias|alianzas/iu;
-    const restricted = /customer (?:support|care)|order (?:number|status)|returns? and refunds|monthly ad spend|apply for|submit (?:your )?resume|track your order|careers only|注文番号|ご購入金額|採用応募|求职|售后|退换货/iu;
+    const noPitch = /no solicit|not accept.{0,35}(?:proposal|sales)|do not (?:send|contact).{0,40}(?:sales|proposal)|営業.{0,25}(?:ご遠慮|お断り|勧誘)|禁止推销|谢绝推销|ไม่รับ.{0,24}(?:โฆษณา|เสนอขาย)|não (?:aceitamos|envie).{0,30}(?:publicidade|propostas)|no (?:aceptamos|enviar).{0,30}(?:comerciales|publicidad)|영업.{0,12}금지/iu.test(full);
+    const purpose = /business (?:inquir|enquir)|partnership|technology partner|business development|collaborat|general (?:contact|inquir|enquir)|向けのご提案|当社へのご提案|協業|パートナーシップ|商务|合作|業務提携|liên hệ hợp tác|parcerias|propostas comerciais|alianzas|propuestas comerciales|合作伙伴|提案受付|พันธมิตร|ความร่วมมือ|kerja.sama|kemitraan|제휴|상담 제안/iu;
+    const restricted = /customer (?:support|care)|order (?:number|status)|returns? and refunds|monthly ad spend|apply for|submit (?:your )?resume|track your order|careers only|注文番号|ご購入金額|採用応募|求职|售后|退换货|order_id|résumé|job.?application|เลขที่คำสั่งซื้อ|สมัครงาน|ลูกค้าสัมพันธ์|número do pedido|vaga de emprego|nomor pesanan|lamaran kerja|주문번호|채용 지원/iu;
     const routes: RouteOption[] = [];
     const add = (kind: RouteOption['kind'], href: string) => routes.push({ ref: '', kind, url: href, source: url, verifiedAt: now.toISOString() });
     if (verified && !noPitch) {
       for (const c of parsed.contacts) {
         if (c.kind !== '商务邮箱' || !BUSINESS_INBOX.test(c.value) || !c.value.toLowerCase().endsWith('@' + domain)) continue;
-        if (/^(?:business|biz|partnerships?|partners?|commercial|cooperation|collab)@/i.test(c.value) ||
+        if (/^(?:business|biz|bizdev|businessdevelopment|partnerships?|partners?|commercial|cooperation|collab)@/i.test(c.value) ||
           (purpose.test(full) && !restricted.test(full))) add('email', 'mailto:' + c.value);
       }
-      if (contactPage.test(new URL(url).pathname)) {
+      if (isBusinessSection(new URL(url).pathname)) {
         for (const node of $('form').toArray()) {
           const f = $(node);
           const shape = compactText(f.text() + ' ' + f.find('input,select,textarea').map((_, el) =>
@@ -235,7 +234,7 @@ export class BuyerResearch {
     $('nav,header,footer,form').remove();
     const text = redactText(compactText($('main').first().text() || $('body').text() || full)).slice(0, 2600);
     if (!verified && !textMatch) throw new Error('页面没有主体证据');
-    const kind = contactPage.test(new URL(url).pathname) ? '商务联系页' :
+    const kind = isBusinessSection(new URL(url).pathname) ? '商务联系页' :
       /career|job|採用|招聘/i.test(url) ? '招聘' : requested.pathname === '/' ? '官网' : '业务资料';
     const material: Material = { ref: '', url, title: redactText(parsed.title), text, author: name, language: '',
       publishedAt: published?.toISOString() ?? null, fetchedAt: now.toISOString(), sourceId: '', run: '', platform: 'company',

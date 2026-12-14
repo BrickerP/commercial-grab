@@ -8,7 +8,7 @@ import { EFFORT_MID, LlmService } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { StoreService } from '../mentions/store.service';
 import { bjDate } from '../tasks/schedule';
-import { extractDiscoveredCompanyLinks } from './lead-enrich.service';
+import { extractDiscoveredCompanyLinks, isBusinessSection } from './lead-enrich.service';
 import { blankLead } from './lead-judge.service';
 import { isSuppressed, normDomain, normName, normalizeUrl, suppressSetOf, urlHash } from './lead-rules';
 import { LeadStore } from './lead.store';
@@ -36,7 +36,6 @@ type Dossier = InvestigationSources & {
 };
 export type CaseContext = { runId: string; version: number; action: string; policy: DiscoveryPolicy; capabilities: Capability[] };
 const retry = (days = 3) => new Date(Date.now() + days * 86400000).toISOString();
-const contactTag = /contact|inquir|partner|business|提案|協業|商务|合作|聯絡|lien-he|hubungi|contato|contacto/iu;
 export function businessName(primary: Material, scan: Scan) {
   const org = publicSnippet(scan.organization, 120);
   const employer = primary.platform === 'jobs' || primary.kind === '广告' ? primary.author : '';
@@ -98,7 +97,7 @@ export class BuyerInquiry {
         latest.channels.includes(ch as SearchChannel) && !latest.disabled.includes(ch))) return '网页访问未获准';
       const t = d.pages.find((p) => p.ref === a.ref);
       step.target = a.ref;
-      if (!t || (a.action === 'contact' && !contactTag.test(t.label + ' ' + t.url))) return '没有可核对的页面编号';
+      if (!t || (a.action === 'contact' && !isBusinessSection(t.label + ' ' + t.url))) return '没有可核对的页面编号';
       if (latest.disabled.includes(normDomain(t.url))) return '该站点已停用';
       if (!await this.permitted(c, normDomain(t.url), t.url, d.company)) {
         d.outcome = 'stop'; d.reason = '主体已限制联系'; return d.reason;
@@ -154,13 +153,15 @@ export class BuyerInquiry {
       return '核对同一讨论中的本人补充 ' + step.refs.length + ' 条';
     }
     const key = normName(d.company);
+    const before = d.pages.length;
     for (const m of found) {
       const { domain } = extractDiscoveredCompanyLinks({ results: [{ link: m.url, snippet: m.text, title: m.title }] });
       if (!domain || !key || !normName(m.title + ' ' + m.text + ' ' + domain.split('.')[0]).includes(key)) continue;
       this.target(d, 'https://' + domain + '/', m.title + ' 企业首页', result.id);
       this.target(d, m.url, m.title + ' ' + m.text.slice(0, 45), result.id);
     }
-    return '取得可回访入口 ' + d.pages.length + ' 个，搜索摘要不作证据';
+    return d.pages.length === before ? '没有新的可回访入口，已有页面仍可核验' :
+      '新取得可回访入口 ' + (d.pages.length - before) + ' 个，搜索摘要不作证据';
   }
 
   async investigate(c: ContactCandidate, scan: Scan, related: Material[], evidence: LeadEvidence[], ctx: CaseContext, key: string): Promise<Dossier> {

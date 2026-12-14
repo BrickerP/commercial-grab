@@ -257,7 +257,10 @@ export class LlmService implements LlmApi {
     const usage = c.usage;
     const tokens_in = usage?.inputTokens ?? 0, tokens_out = usage?.outputTokens ?? 0, cached_in = cachedIn(usage);
     const u: LlmUsage = { model: c.id, tokens_in, cached_in, tokens_out, reasoning_out: reasoningOut(usage), cost_usd: this.cost(tokens_in, tokens_out, cached_in, c.at, c.tier, c.id), ms: Date.now() - c.t0 };
-    this.ctx.addCall({ ...u, task: c.task ?? '', effort: c.effort, attempt: c.attempt, outcome: c.outcome, prompt_sha: c.sha, warnings: warnLine(c.warnings), error: c.error ?? '', lesson_ids: c.lessonIds ?? [] });
+    const unknown = !Number.isFinite(usage?.inputTokens) || !Number.isFinite(usage?.outputTokens);
+    const warnings = [unknown ? 'usage_not_reported' : '', warnLine(c.warnings)].filter(Boolean).join(' | ');
+    this.ctx.addCall({ ...u, task: c.task ?? '', effort: c.effort, attempt: c.attempt, outcome: c.outcome,
+      prompt_sha: c.sha, warnings, error: c.error ?? '', lesson_ids: c.lessonIds ?? [] });
     return u;
   }
 }
