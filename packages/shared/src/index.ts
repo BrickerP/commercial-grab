@@ -90,7 +90,7 @@ export const TASK_DATASET: Record<TaskKind, DatasetId | ''> = {
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
   enrich: 'enrich_v6', cluster: 'cluster_v5', consolidate: 'consolidate_v4', merge_check: 'merge_check_v2', digest: 'digest_v8', weekly: 'weekly_v4', review: 'review_v11', audit: 'audit_v2',
   lead_judge: 'lead_judge_v1', cards: 'cards_v1', suggest: 'suggest_v1', capability_diff: 'capability_diff_v1', lessons: 'lessons_v1', buyer_scan: 'buyer_scan_v3', buyer_review: 'buyer_review_v2',
-  search_plan: 'search_plan_v2', buyer_action: 'buyer_action_v2', discovery_review: 'discovery_review_v2',
+  search_plan: 'search_plan_v2', buyer_action: 'buyer_action_v3', discovery_review: 'discovery_review_v2',
 };
 /** 打标标签上记的版本，同时充当重洗游标：换 enrich 文件即触发全量重新打标。 */
 export const PROMPT_VERSION = PROMPT_FILES.enrich;
@@ -303,9 +303,12 @@ export function decodeEntities(s: string): string {
 export const LoginSchema = z.object({ user: z.string().trim().min(1).max(100).refine((u) => !u.includes('|'), '账号不能包含 |'), password: z.string().min(1).max(200) });
 /** website 是给机器人的陷阱字段：真人看不到，填了就当垃圾丢掉 */
 export const FeedbackDecisionSchema = z.object({ feedback_id: z.string().min(1).max(64), status: z.enum(['adopted', 'dismissed', 'pending']), note: z.string().max(500).default('') });
-export const StrategyPutSchema = z.object({ key: z.enum(STRATEGY_KEYS), value: z.unknown(), reason: z.string().max(500).default(''),
-  expectedVersion: z.number().int().positive(),
-});
+const versionedEdit = { reason: z.string().max(500).default(''), expectedVersion: z.number().int().positive() };
+export const StrategyPutSchema = z.discriminatedUnion('key', [
+  z.strictObject({ ...versionedEdit, key:z.enum(['budget','discovery']), value:z.record(z.string(),z.unknown()) }),
+  z.strictObject({ ...versionedEdit, key:z.enum(['products','sources']), op:z.enum(['add','update']), value:z.record(z.string(),z.unknown()) }),
+]);
+export type StrategyEdit = z.infer<typeof StrategyPutSchema>;
 export const StrategyRollbackSchema = z.object({ version: z.number().int().positive(), reason: z.string().max(500).default('') });
 export const OverrideSchema = z.object({ platform: z.string().min(1), external_id: z.string().min(1), field: z.enum(LABEL_OVERRIDE_FIELDS), value: z.string() });
 export const TopicUpdateSchema = z.object({

@@ -85,6 +85,17 @@ export function observationSlot(now: Date, review: DailyReview, steps: ObservedS
   return latest && latest >= target ? latest : target;
 }
 
+/** 短诊断可以在开跑前约定最后派发时刻，不缩短正式观察，不改变正常业务时段。 */
+export function diagnosticDeadline(start: Date, days: number, until?: string) {
+  if (until === undefined) return Infinity;
+  const end = Date.parse(until);
+  if (days > 2 || !Number.isFinite(end) || end <= start.getTime() ||
+      bjDayStart(new Date(end)).getTime() !== bjDayStart(start).getTime() + (days - 1) * 86400000) {
+    throw new Error('只有一至两天的隔离诊断可预约最后业务日的派发截止时刻');
+  }
+  return end;
+}
+
 /** 开始日、末日以及这些日期上才出现的更新，不能进入正式盲评。 */
 export function fullBusinessDays(start: Date, days: number) {
   const midnight = bjDayStart(start).getTime();

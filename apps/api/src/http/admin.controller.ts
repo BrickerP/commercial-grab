@@ -1,6 +1,6 @@
 // /api/admin/* 管理接口（策略、提案、任务、费用、标签与话题），只给管理员；登录与成员在 auth/auth.controller.ts。
 import { BadRequestException, Body, Controller, ConflictException, Get, HttpCode, NotFoundException, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
-import { FeedbackDecisionSchema, OverrideSchema, ProposalDecisionSchema, RunTaskSchema, TASK_KINDS, SourceTestSchema, StrategyPutSchema, StrategyRollbackSchema, TopicUpdateSchema, type Change, type Source, type TaskKind, type StrategyKey } from '@medo-radar/shared';
+import { FeedbackDecisionSchema, OverrideSchema, ProposalDecisionSchema, RunTaskSchema, TASK_KINDS, SourceTestSchema, StrategyPutSchema, StrategyRollbackSchema, TopicUpdateSchema, type Change, type Source, type TaskKind, type StrategyEdit } from '@medo-radar/shared';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { ClickHouseService } from '../clickhouse/clickhouse.service';
 import { FeedbackService } from '../feedback/feedback.service';
@@ -30,8 +30,14 @@ export class AdminController {
 
   // ---------- 策略 ----------
   @Put('strategy')
-  async putStrategy(@Body(new ZodPipe(StrategyPutSchema)) body: { key: StrategyKey; value: unknown; reason: string; expectedVersion: number }, @CurrentMember() { email: user }: MemberCtx) {
+  async putStrategy(@Body(new ZodPipe(StrategyPutSchema)) body: StrategyEdit, @CurrentMember() { email: user }: MemberCtx) {
     try {
+      if ('op' in body) {
+        const { key, value, op, expectedVersion, reason } = body;
+        const id = key === 'sources' ? value.id : value.name;
+        if (typeof id !== 'string' || !id.trim()) throw new BadRequestException('缺少信息源或产品的标识');
+        return { ok:true, version:await this.strategy.applyChanges([{ key, value, op, id }],user,reason,expectedVersion) };
+      }
       return { ok:true, version:await this.strategy.set(body.key, body.value, user, body.reason,body.expectedVersion) };
     } catch (e) {
       if (e instanceof ConflictException) throw e;

@@ -275,9 +275,9 @@ export class WeeklyService {
   // ---------- 生成 ----------
   private async write(data: WeeklyData): Promise<{ title: string; headline: string; body_html: string; markdown: string; notes: string[] }> {
     const system = await this.strategy.prompt('weekly');
-    // 个人操作记录留作本地核对，不交给外部模型生成按人排行榜。
+    // 只提供汇总和脱敏公开片段。按人记录、人工评语和内部策略内容全部留在本地。
     const user = JSON.stringify(data,(key,value) => {
-      if (['by_person','created_by','decided_by','url','urls'].includes(key)) return undefined;
+      if (['by_person','created_by','decided_by','url','urls','title','reason','reasons','invalid_reasons'].includes(key)) return undefined;
       return typeof value === 'string' && !['start','end'].includes(key) ? publicSnippet(value) : value;
     });
     let r = await this.llm.object(WeeklySchema, system, user, { maxOutputTokens: 32000, task: 'weekly', thinking: EFFORT_MID });

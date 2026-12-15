@@ -42,7 +42,7 @@ function Editor({ snapshot, close, saved }: { snapshot: Snapshot; close: () => v
   const [savedError, setSavedError] = useState('');
   const qc = useQueryClient();
   const save = useMutation({
-    mutationFn: (value: DiscoveryPolicy) => api.putStrategy('discovery', value, '调整自主检索渠道与额度', version),
+    mutationFn: (value: DiscoveryPolicy) => api.putStrategy({key:'discovery',value,reason:'调整自主检索渠道与额度',expectedVersion:version}),
     onSuccess: (r) => saved(r.version),
   });
   const conflict = save.error instanceof ApiError && save.error.status === 409;

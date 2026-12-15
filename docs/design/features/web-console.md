@@ -16,7 +16,7 @@ status: active
 | 产品情报 `/intel` | 评审建议与产品信号，核对引用、卡点和用户话题，查看竞品动态、产品档案、新品及广告。选定竞品时直接查阅相关原文 | `GET /api/cards/:id`、`GET /api/suggestions/:id` 按对象回读，缺失引用单列。话题详情、合并、评审和原因留在当前页。新品标记仅记录评审结论 |
 | 档案核查 `/profiles` | 核对公司、团队、个人和待归类对象的业务事实、时间线、关联证据与重复项。按权限纠错、补证、合并、屏蔽或撤销无效标记 | `GET /api/leads`、`GET /api/leads/:id`、`POST /api/leads/:id/validity`、`POST /api/leads/merge`、`POST /api/leads/:id/suppress`。历史领取和状态保留，不能从档案推进项目。暂时无效可以撤销，屏蔽仅允许管理员填写原因并明确确认，屏蔽后隐藏并禁止推荐，无解除开关 |
 | 原文证据 `/evidence` | 统一查询原文、档案证据和人工补充，按来源、时间、平台、产品、信号及关键词筛选，展开原文、查看归属并纠偏 | `GET /api/evidence` 分页读取，`POST /api/evidence` 给明确的档案补充公开材料，`POST /api/annotations` 记录纠偏。保存证据与重判结果分别显示 |
-| 采集与判断 `/discovery` | 核对信源及最近结果、跟踪产品、判断规则和版本记录。管理员能试抓、核对变更影响、处理提案与历史反馈、回滚 | `GET /api/strategy`、`GET /api/strategy/versions/:v`，管理员使用策略预演、审批和试抓接口。试抓可能产生费用，详见 [试抓与归属](collection.md#试抓与归属) |
+| 采集与判断 `/discovery` | 核对信源及最近结果、跟踪产品、判断规则和版本记录。管理员能试抓、核对变更影响、处理提案与历史反馈、回滚 | `GET /api/strategy`、`GET /api/strategy/versions/:v`，管理员使用策略预演、审批和试抓接口。信源和产品只提交当前项，版本冲突时重新核对。试抓可能产生费用，详见 [试抓与归属](collection.md#试抓与归属) |
 | 能力与政策 `/standards` | 分别核对 Wizstar 能力与平台政策的适用条件、出处和冲突，原地维护并处理变更建议 | `/api/capabilities`、`/api/policies`、`/api/change-proposals` |
 | 运行与费用 `/operations` | 区分运行中、待续、报错和已完成，查看分项积压和按日检索审计。手工触发后按运行编号回读结果。费用、额度、缺少用量的请求和预算在同页核对 | `/api/admin/tasks`、`/api/admin/discovery`、`/api/admin/usage`、`/api/admin/budget-status` |
 | 访问管理 `/access` | 搜索、维护成员与角色，重置密码。发放和吊销对外密钥，核对权限、限额和使用情况 | `/api/admin/members`、`/api/admin/api-keys`。密钥原文仅创建时可见 |

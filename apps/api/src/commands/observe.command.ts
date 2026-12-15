@@ -14,13 +14,13 @@ import { INTERRUPTED_ERROR, bjDate, bjDayStart } from '../tasks/schedule';
 import { needsRunV2, pipelineV2Spec } from '../tasks/schedule-v2';
 import { TasksService } from '../tasks/tasks.service';
 import {
-  fullBusinessDays, observationLedger, observationSlot, receiptCheck, windowCohort,
+  diagnosticDeadline, fullBusinessDays, observationLedger, observationSlot, receiptCheck, windowCohort,
   type DailyReview, type Delivery, type ObservedStep, type PriorDecision, type Publication,
 } from './observation';
 
 const hashes = z.array(z.string().regex(/^[a-f0-9]{64}$/));
 const Baseline = z.object({ keys: hashes, texts: hashes, actors: hashes, names: hashes, subjects: hashes, hosts: hashes, communities: hashes }).strict();
-type Seal = { version: string; policy: string; baseline: string; started: string; seed: string; days: number };
+type Seal = { version: string; policy: string; baseline: string; started: string; seed: string; days: number; until?: string };
 
 /** 只在独立的全新验证库里运行。时间取真实北京时间，调用的商机主链与 daily 完全相同。 */
 @Command({ name: 'observe', arguments: '<baseline>', description: '封存排重基线，在隔离库连续观察商机主链。短观察只作诊断。' })
@@ -32,6 +32,9 @@ export class ObserveCommand extends CommandRunner {
   @Option({ flags: '--days <n>', description: '跨越的北京业务日数，包含首次启动日和末日' })
   days(s: string) { return z.coerce.number().int().min(1).max(90).parse(s); }
 
+  @Option({ flags: '--until <iso>', description: '可选，短诊断最后派发时间，须带时区并在启动前封存' })
+  until(s: string) { return new Date(z.iso.datetime({ offset:true }).parse(s)).toISOString(); }
+
   private async identity() {
     const v = (await this.strategy.pinned()).strategy;
     if (v.sources.some((s) => s.enabled)) throw new Error('隔离验证库不运行常规采集');
@@ -42,7 +45,7 @@ export class ObserveCommand extends CommandRunner {
     return digest(JSON.stringify({ policy, models }));
   }
 
-  private async observeDays(start: number, days: number, version: string, policy: string) {
+  private async observeDays(start: number, days: number, version: string, policy: string, deadline = Infinity) {
     const spec = pipelineV2Spec('daily'), community = pipelineV2Spec('community');
     await this.pipeline.syncLlmPrice();
     // 复盘先落库，外层任务随后写成功。中断在这两次写入之间，只能按真实复盘补齐标记。
@@ -58,7 +61,7 @@ export class ObserveCommand extends CommandRunner {
       const now = new Date();
       const midnight = bjDayStart(now);
       const index = Math.floor((midnight.getTime() - start) / 86400000);
-      if (index >= days) break;
+      if (index >= days || now.getTime() >= deadline) break;
       if (policy !== await this.identity()) throw new Error('观察时策略变更，停止混合计量');
       const day = bjDate(now);
       const report = await this.store.getState<DailyReview | null>('discovery_complete',day,null);
@@ -68,7 +71,7 @@ export class ObserveCommand extends CommandRunner {
         if (runs.some((r) => r.status === 'done')) throw new Error('当日任务已完成但缺少真实复盘，不能重造结果');
         if (needsRunV2(spec,now,runs)) {
           const result = await this.tasks.run(spec.kind,'observation',{ day,version },async (state) => {
-            const run = await this.pipeline.discover('observation',now);
+            const run = await this.pipeline.discover('observation',now,false,deadline);
             const saved = await this.store.getState<DailyReview | null>('discovery_complete',day,null);
             if (!saved || saved.day !== day || !saved.closedAt) throw new Error('未封存当日商机复盘');
             if (Array.isArray(run.incomplete) && run.incomplete.some((k) => k !== 'outreach' || !saved.recovery)) {
@@ -98,6 +101,7 @@ export class ObserveCommand extends CommandRunner {
         await this.pipeline.sleep(Math.max(1,midnight.getTime() + 86400000 - Date.now()));
         continue;
       }
+      if (slot.getTime() >= deadline) break;
       if (slot > now) {
         await this.pipeline.sleep(Math.max(1,slot.getTime()-Date.now()));
         continue;
@@ -118,7 +122,7 @@ export class ObserveCommand extends CommandRunner {
         continue;
       }
       await this.tasks.run(community.kind,'observation',{ day,slot:slot.toISOString() },async (state) => {
-        const outcome = await this.pipeline.discover('observation',now,true);
+        const outcome = await this.pipeline.discover('observation',now,true,deadline);
         const incomplete = Array.isArray(outcome.incomplete) ? outcome.incomplete.map(String) : [];
         const step: ObservedStep = { day,run:state.runId,at:now.toISOString(),incomplete };
         await this.store.setState('observation_followup',day + ':' + slot.toISOString(),step);
@@ -127,7 +131,7 @@ export class ObserveCommand extends CommandRunner {
     }
   }
 
-  async run([file]: string[], options: { days?: number }) {
+  async run([file]: string[], options: { days?: number; until?: string }) {
     if (!/^autonomy_[a-z0-9_]+$/.test(this.store.d) || process.env.MEDO_CH_HOST !== '127.0.0.1' ||
         process.env.MEDO_RADAR_SCHEDULER !== '0' || process.env.MEDO_CH_PORT === '18125') throw new Error('只能连接隔离验证库');
     const version = readFileSync(join(process.cwd(), '../../COMMIT'), 'utf8').trim();
@@ -138,8 +142,10 @@ export class ObserveCommand extends CommandRunner {
     const policy = await this.identity();
     const days = options.days ?? 2;
     let seal = await this.store.getState<Seal | null>('observation', 'seal', null);
+    const started = seal?.started ?? new Date().toISOString();
+    const deadline = diagnosticDeadline(new Date(started),days,options.until);
     if (seal) {
-      if (seal.version !== version || seal.policy !== policy || digest(bytes) !== seal.baseline || seal.days !== days) {
+      if (seal.until !== options.until || seal.version !== version || seal.policy !== policy || digest(bytes) !== seal.baseline || seal.days !== days) {
         throw new Error('版本、策略、观察期或基线已改变，原观察期保持封存');
       }
       if (await this.store.getState('observation', 'closed', false)) throw new Error('已结束的观察不能再次运行');
@@ -148,14 +154,14 @@ export class ObserveCommand extends CommandRunner {
         + (SELECT count() FROM ${this.store.d}.leads) + (SELECT count() FROM ${this.store.d}.outreach_events)
         + (SELECT count() FROM ${this.store.d}.state FINAL WHERE scope != 'seed') AS n`);
       if (Number(counts[0]?.n) || (await this.strategy.get()).paths?.length) throw new Error('验证必须从空库启动');
-      seal = { started: new Date().toISOString(), seed: randomBytes(32).toString('hex'), policy, days, version, baseline: digest(bytes) };
+      seal = { started, until:options.until, seed: randomBytes(32).toString('hex'), policy, days, version, baseline: digest(bytes) };
       await this.store.setState('observation', 'seal', seal);
     }
     const start = bjDayStart(new Date(seal.started)).getTime();
     const stamp = new Date();
     await this.tasks.sweepInterrupted(stamp);
     await this.store.setState('observation_boot', stamp.toISOString(), { version, at: stamp.toISOString() });
-    await this.observeDays(start,days,version,policy);
+    await this.observeDays(start,days,version,policy,deadline);
     if (policy !== await this.identity()) throw new Error('观察期策略不一致');
     const paths = (await this.strategy.pinned()).strategy.paths ?? [];
     const trials = await this.api.read<Trial>('discovery_trial','');
@@ -240,7 +246,7 @@ export class ObserveCommand extends CommandRunner {
        FROM ${this.store.d}.llm_calls FINAL GROUP BY 1,2,3,4 ORDER BY 1,2,3,4`);
     const unknownModelCalls = usage.reduce((n,r) => n + Number(r.unreported),0);
     const mode = fullDays.size < 7 ? 'diagnostic' : 'prospective';
-    const result = { ended: new Date().toISOString(), version, total, followups: followups.length, partialDays, boots:boots.length,
+    const result = { ended: new Date().toISOString(), until:seal.until, version, total, followups: followups.length, partialDays, boots:boots.length,
       mode, fullDays:[...fullDays], missingDays, missedTrials, manual, rebooted, probes, windowProbes, complete, metrics, diagnostic,
       financial, unknownModelCalls, usage, ledger, queues, drained, proof,
       eligibleHash: frozen, rankingHashes: order.map((r) => digest(JSON.stringify(r))) };

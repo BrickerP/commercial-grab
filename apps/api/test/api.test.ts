@@ -513,17 +513,34 @@ test('探索授权只由管理员按当前版本确认，同时保存只有一�
 });
 
 
-test('预算及名单整包保存必须绑定版本，旧页面不能撤销刚收紧的额度', async () => {
+test('单条信源或产品与预算必须绑定同版，名单再大也不整包回传或重置已收紧的额度', async () => {
   const read = async () => (await request(srv()).get('/api/strategy').set('Cookie',cookie).expect(200)).body;
   const initial = await read();
-  const save = (key: string, value: unknown, expectedVersion?: number) =>
-    request(srv()).put('/api/admin/strategy').set('Cookie',cookie).send({ key, value, expectedVersion });
-  for (const key of ['budget', 'sources', 'products']) await save(key, initial[key]).expect(400);
+  const save = (key: string, value: unknown, expectedVersion?: number, op?: string) =>
+    request(srv()).put('/api/admin/strategy').set('Cookie',cookie).send({ key, value, expectedVersion, op });
+  expect(Buffer.byteLength(JSON.stringify(initial.sources))).toBeGreaterThan(100 * 1024);
+  await save('budget', initial.budget).expect(400);
+  for (const key of ['sources', 'products']) {
+    await save(key, initial[key][0],undefined,'update').expect(400);
+    await save(key,[initial[key][0]],initial.version,'update').expect(400);
+    await save(key,initial[key][0],initial.version,'remove').expect(400);
+  }
   const cap = { ...initial.budget, leads_daily_usd: 0.25 };
   await save('budget', cap, initial.version).expect(200);
   await save('budget', { ...initial.budget, leads_daily_usd: -1, label_concurrency: 4 }, initial.version).expect(409);
-  for (const key of ['sources', 'products']) await save(key, initial[key], initial.version).expect(409);
+  for (const key of ['sources', 'products']) await save(key, initial[key][0], initial.version, 'update').expect(409);
   const fresh = await read();
   expect(fresh.version).toBe(initial.version + 1);
   expect(fresh.budget).toEqual(cap);
+  const source = { ...fresh.sources[0], note:'只改一条来源' };
+  const saved = await save('sources',source,fresh.version,'update').expect(200);
+  const product = { ...fresh.products[0], note:'单独核查产品' };
+  await save('products',product,saved.body.version,'update').expect(200);
+  const after = await read();
+  expect(after.sources).toEqual([source,...fresh.sources.slice(1)]);
+  expect(after.products).toEqual([product,...fresh.products.slice(1)]);
+  expect(after.budget).toEqual(cap);
+  await save('sources',source,after.version,'add').expect(400);
+  await save('sources',{...source,id:'new-sample-source'},after.version,'add').expect(200);
+  expect((await read()).sources).toHaveLength(after.sources.length+1);
 });

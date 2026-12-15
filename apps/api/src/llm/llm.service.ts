@@ -260,7 +260,7 @@ export class LlmService implements LlmApi {
       const maxAttempts = labelChain ? 1 : hasNext || investigation || longPlan ? 2 : MAX_ATTEMPTS;
       // MiniMax 的 off 会由网关适配为 low。重活任务与显式指定模型的评测不受影响。
       let effort: LlmEffort = labelChain && ci > 0 ? 'off' : effortOf(opts);
-      const prompt = p.schemaInPrompt ? `${system}\n\n---\n输入数据：\n${user}${schemaPrompt(schema)}` : user;
+      let prompt = p.schemaInPrompt ? `${system}\n\n---\n输入数据：\n${user}${schemaPrompt(schema)}` : user;
 
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         let dispatched = false;
@@ -291,7 +291,7 @@ export class LlmService implements LlmApi {
           lastErr = e;
           const kind = classifyErr(e);
           const filtered = NoObjectGeneratedError.isInstance(e) && e.finishReason === 'content-filter';
-          if (!longPlan && !filtered && kind === 'schema' && NoObjectGeneratedError.isInstance(e) && e.text) {
+          if (!agent && !filtered && kind === 'schema' && NoObjectGeneratedError.isInstance(e) && e.text) {
             try {
               const parsed = schema.safeParse(extractJson(e.text));
               if (parsed.success) return { value: parsed.data, usage: rec('ok_loose', e.usage), seq: this.ctx.current()?.calls.length };
@@ -321,7 +321,10 @@ export class LlmService implements LlmApi {
             break;
           }
           if (attempt === maxAttempts) throw (lastErr instanceof Error ? lastErr : new Error(String(lastErr)));
-          if (!longPlan && kind === 'schema' && effort !== 'off' && (!(NoObjectGeneratedError.isInstance(e) && e.text) || (NoObjectGeneratedError.isInstance(e) && e.finishReason === 'length'))) {
+          if (agent && kind === 'schema') {
+            // 只对结构不符追加一次字段约束。不得补全被截断的动作，也不把失败原文再次拼入指令。
+            prompt = user + '\n严格按下列结构重写。只返回一个完整对象，字段不得超长、增补或改名。' + schemaPrompt(schema);
+          } else if (!longPlan && kind === 'schema' && effort !== 'off' && (!(NoObjectGeneratedError.isInstance(e) && e.text) || (NoObjectGeneratedError.isInstance(e) && e.finishReason === 'length'))) {
             effort = 'off';
           }
           if (capacityDelay(e,this.now()) === null && (kind === 'server' || kind === 'network')) {

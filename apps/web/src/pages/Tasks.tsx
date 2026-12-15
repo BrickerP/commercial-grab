@@ -397,9 +397,9 @@ function BudgetEditor({ snapshot, onClose }: { snapshot: BudgetSnapshot; onClose
   const [reason, setReason] = useState('');
   const changes = Object.keys(draft).filter((k) => Number(draft[k]) !== original[k]);
   const save = useMutation({
-    mutationFn: () => api.putStrategy('budget', {
+    mutationFn: () => api.putStrategy({ key:'budget', value:{
       ...original, ...Object.fromEntries(changes.map((key) => [key, Number(draft[key])])),
-    }, reason.trim(), version),
+    }, reason:reason.trim(), expectedVersion:version }),
     onError: (e) => {
       if (e instanceof ApiError && e.status === 409) void qc.invalidateQueries({ queryKey: ['strategy'] });
     },

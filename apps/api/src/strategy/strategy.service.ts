@@ -227,8 +227,12 @@ export class StrategyService {
     return p;
   }
   /** 读当前策略、算出新策略、写入新版本，三步都在同一把锁里，避免并发改不同键时后写的覆盖先写的。 */
-  private writeAll(by: string, build: () => Promise<{ next: Strategy; keys: readonly StrategyKey[]; reason: string }>): Promise<number> {
+  private writeAll(by: string, build: () => Promise<{ next: Strategy; keys: readonly StrategyKey[]; reason: string }>,
+    expectedVersion?: number): Promise<number> {
     return this.serial('version', async () => {
+      if (expectedVersion !== undefined && await this.currentVersion() !== expectedVersion) {
+        throw new ConflictException('策略已更新，请关闭编辑框，核对最新内容后再保存');
+      }
       const { next, keys, reason } = await build();
       return this.insertVersion(next, by, reason, keys);
     });
@@ -261,12 +265,9 @@ export class StrategyService {
 
   async set(key: StrategyKey, value: unknown, by: string, reason = '', expectedVersion?: number): Promise<number> {
     return this.writeAll(by, async () => {
-      if (expectedVersion !== undefined && await this.currentVersion() !== expectedVersion) {
-        throw new ConflictException('策略已更新，请重新核对当前授权和变更');
-      }
       return { next: { ...(await this.get()), [key]: this.validate(key,value) } as Strategy,
         keys: [key], reason: reason || `修改 ${key}` };
-    });
+    },expectedVersion);
   }
   async setMany(patch: Partial<Strategy>, by: string, reason: string): Promise<number> {
     const keys = STRATEGY_KEYS.filter((k) => patch[k] !== undefined);
@@ -396,8 +397,8 @@ export class StrategyService {
     for (const k of keys) (next as any)[k] = this.validate(k, next[k]);
     return { next, keys: [...keys] };
   }
-  async applyChanges(changes: Change[], by: string, reason: string): Promise<number> {
-    return this.writeAll(by, async () => ({ ...(await this.preview(changes)), reason }));
+  async applyChanges(changes: Change[], by: string, reason: string, expectedVersion?: number): Promise<number> {
+    return this.writeAll(by, async () => ({ ...(await this.preview(changes)), reason }),expectedVersion);
   }
 
   // ---------- 提案 ----------

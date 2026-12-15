@@ -11,8 +11,8 @@ import { ExtLink } from '../components/wiz';
 import { api, type StrategyView } from '../lib/api';
 import { fmtDateTime, trackName } from '../lib/format';
 
-function ProductEditor({ original, onClose, onDone }: {
-  original?: Product; onClose: () => void; onDone: (v: number) => void;
+function ProductEditor({ original, version, onClose, onDone }: {
+  original?: Product; version: number; onClose: () => void; onDone: (v: number) => void;
 }) {
   const [p, set] = useState<Product>(() => original ?? {
     name: '', label: '', enabled: true, tier: 'extended', is_own: false, aliases: [], track: DEFAULT_TRACK,
@@ -20,7 +20,7 @@ function ProductEditor({ original, onClose, onDone }: {
   });
   const [aliases, setAliases] = useState(p.aliases.join('、'));
   const [reason, setReason] = useState('');
-  const save = useStrategyEdit('products', onDone);
+  const save = useStrategyEdit('products', version, onDone);
   const next = { ...p, aliases: [...new Set(aliases.split(/[,，、]/).map((s) => s.trim()).filter(Boolean))] };
   return (
     <Modal title={original ? `编辑 ${original.label}` : '添加跟踪产品'} onClose={onClose}>
@@ -97,7 +97,7 @@ function Products({ s, admin }: { s: StrategyView; admin: boolean }) {
           {admin && <button type="button" className="btn-secondary" aria-label={`编辑 ${p.label}`} onClick={() => setEdit(p)}>编辑</button>}
         </li>)}
       </ul> : <Empty text="没有匹配的产品" />}
-      {admin && edit !== undefined && <ProductEditor original={edit ?? undefined} onClose={() => setEdit(undefined)}
+      {admin && edit !== undefined && <ProductEditor original={edit ?? undefined} version={s.version} onClose={() => setEdit(undefined)}
         onDone={(v) => { setEdit(undefined); setVersion(v); }} />}
     </div>
   );

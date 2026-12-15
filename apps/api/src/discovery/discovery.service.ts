@@ -140,8 +140,8 @@ export class DiscoveryService {
     if (initial.length) await this.strategy.publishPaths(version, [...w.paths, ...initial], day);
   }
 
-  async search(task: string, now = new Date()) {
-    const deadlineMs = bjAt(new Date(),24).getTime();
+  async search(task: string, now = new Date(), until = Infinity) {
+    const deadlineMs = Math.min(bjAt(new Date(),24).getTime(),until);
     await this.store.setState('discovery_started', bjDate(now), { task });
     await this.prepare(task, now, deadlineMs);
     const w = await this.freeze(task, now);
@@ -151,8 +151,8 @@ export class DiscoveryService {
   }
 
   /** 日复盘完成后的下一次社区轮，用新版本试抓有出处的新路径。当天不再规划或复盘。 */
-  async followup(task: string, now: Date) {
-    const deadlineMs = bjAt(new Date(),24).getTime();
+  async followup(task: string, now: Date, until = Infinity) {
+    const deadlineMs = Math.min(bjAt(new Date(),24).getTime(),until);
     const day = bjDate(now);
     const report = await this.store.getState<Followup | null>('discovery_complete', day, null);
     if (!report?.trialAt || Date.parse(report.trialAt) > now.getTime() || !report.ready.length ||
@@ -237,8 +237,8 @@ export class DiscoveryService {
       hits: t.hits, fresh: t.fresh, subjects, reason, failed, pending: t.pending };
   }
 
-  async review(task: string, now = new Date(), recovery = '') {
-    const deadlineMs = bjAt(new Date(),24).getTime();
+  async review(task: string, now = new Date(), recovery = '', until = Infinity) {
+    const deadlineMs = Math.min(bjAt(new Date(),24).getTime(),until);
     const day = bjDate(now);
     const done = await this.store.getState<{ version: number } | null>('discovery_complete', day, null);
     if (done) return { ...done, day, replay: true };

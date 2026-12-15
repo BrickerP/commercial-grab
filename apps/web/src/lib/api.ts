@@ -1,5 +1,5 @@
 // Wizstar 雷达 前端数据层：所有请求走同源 /api，带 cookie，全部要成员登录。类型与枚举来自 @medo-radar/shared。
-import type { ContactExplanation, DailyEdition, OutreachStage, BudgetStatus, Feedback, Strategy, DiscoveryPolicy, SearchChannel } from '@medo-radar/shared';
+import type { ContactExplanation, DailyEdition, OutreachStage, BudgetStatus, Feedback, Strategy, StrategyEdit, DiscoveryPolicy, SearchChannel } from '@medo-radar/shared';
 export type { BudgetStatus, Feedback };
 import type { Annotation, ApiKeyView, ApiScope, AuditReport, Budget, Capability, ChangeProposal, Change, DatasetId, EvidenceItem, IntelCard, Profile as Lead, LeadDetailView, LeadEvidence, LeadListView, Member, MeView, Mention, PlatformPolicy, Product, ProductTier, Proposal, Role, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Suggestion, Task, Topic, Track, WeeklyDoc, WeeklyMeta, FreshnessView, WizBriefItem } from '@medo-radar/shared';
 export type { Annotation, AuditReport, Budget, Capability, ChangeProposal, Change, DatasetId, EvidenceItem, IntelCard, Lead, LeadDetailView, LeadEvidence, LeadListView, Member, MeView, Mention, PlatformPolicy, Product, ProductTier, Proposal, Role, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Suggestion, Task, Topic, Track, WeeklyDoc, WeeklyMeta, WizBriefItem };
@@ -125,7 +125,7 @@ export const api = {
   task: (runId: string) => call<Task>(`/api/admin/tasks/${id(runId)}`),
   previewStrategy: (changes: Change[]) => post<{ next: Strategy; keys: string[] }>('/api/admin/strategy/preview', { changes }),
   tasks: (p: { limit?: number; kind?: string } = {}) => call<{ items: Task[]; running: string[] }>(`/api/admin/tasks?${qs(p)}`),
-  putStrategy: (key: string, value: unknown, reason: string, expectedVersion: number) => call<{ ok: boolean; version: number }>('/api/admin/strategy', { method: 'PUT', body: JSON.stringify({ key, value, reason, expectedVersion }) }),
+  putStrategy: (edit: StrategyEdit) => call<{ ok: boolean; version: number }>('/api/admin/strategy', { method: 'PUT', body: JSON.stringify(edit) }),
   rollback: (version: number, reason = '') => post<{ ok: boolean; version: number }>('/api/admin/strategy/rollback', { version, reason }),
   sourceTest: (source: Pick<Source,'type'|'dataset'|'params'|'cap'|'product'|'language'>) => post<{ items: Partial<Mention>[]; costUsd: number }>('/api/admin/source-test', { source }),
   createProposal: (b: { title: string; reason?: string; evidence?: string; changes: Change[] }) => post<{ ok: boolean; proposal_id: string }>('/api/admin/proposals', b),

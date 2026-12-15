@@ -140,6 +140,7 @@ describe('周报生成与历史版本', () => {
     expect(call.user).not.toContain('bob@x.com');
     expect(call.user).not.toMatch(/name-not-for-model|Acme|test_handle|clips@example\.org|https?:\/\//);
     expect(call.user).toContain('录制商品介绍');
+    expect(call.user).not.toMatch(/用户反复提到口播成本|个人主播的建联门槛调高|不是目标用户|by_person|invalid_reasons/);
     const doc = (await weekly.get('w-2026-11-09'))!;
     expect(doc).toMatchObject({ kind: 'weekly', period_start: '2026-11-09', period_end: '2026-11-15', version: 1, built_by: 'system' });
     expect(doc.body_html).toContain('https://x.com/alias/status/one');

@@ -141,3 +141,18 @@ test.each(['buyer_action','buyer_review','search_plan','buyer_scan'])('%s 收到
   expect(state.calls[0].error).not.toMatch(/private response marker|给出检索计划/);
   expect(state.calls[0].warnings).toContain('usage_not_reported');
 });
+
+test('调查不接受被截断的动作，第二次必须补全输出约束并沿用同一模型', async () => {
+  let first = true;
+  const { run, sent, state } = scenario(() => {
+    if (!first) return jsonReply();
+    first = false;
+    return Response.json({ object:'chat.completion', choices:[{ index:0, message:{role:'assistant',
+      content:text.slice(0,-2)}, finish_reason:'length' }], usage });
+  });
+  expect((await run('buyer_action')).value).toEqual(plan);
+  expect(sent).toHaveLength(2);
+  expect(sent.every((r) => r.model === astra && r.reasoning_effort === 'low')).toBe(true);
+  expect(JSON.stringify(sent[1].messages)).toContain('字段不得超长、增补或改名');
+  expect(state.calls.map((v) => v.outcome)).toEqual(['error','ok']);
+});

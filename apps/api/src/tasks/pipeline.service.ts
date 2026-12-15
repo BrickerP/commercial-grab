@@ -103,7 +103,7 @@ export class PipelineService {
   }
 
   /** 商机单独留任务与断点。隔离执行也使用这段生产入口，不跑产品报表或另一套选案逻辑。 */
-  async discover(trigger: string, cutoff = new Date(), resume = false): Promise<StepOut> {
+  async discover(trigger: string, cutoff = new Date(), resume = false, until = Infinity): Promise<StepOut> {
     await this.outreach.start();
     const day = bjDate(cutoff);
     const out: StepOut = {};
@@ -111,25 +111,25 @@ export class PipelineService {
     const pending = !complete &&
       (!resume || (!this.tasks.isRunning('pipe_daily') && await this.store.getState('discovery_started', day, false)));
     if (pending && !await this.store.getState('discovery_searched', day, false)) {
-      out.search = await this.step('discovery_search', trigger, { day }, (id) => this.discovery.search(id, cutoff));
+      out.search = await this.step('discovery_search', trigger, { day }, (id) => this.discovery.search(id, cutoff, until));
     } else if (resume && complete?.trialAt && Date.parse(complete.trialAt) <= cutoff.getTime() &&
       !await this.store.getState('discovery_tested', day, false)) {
       out.search = await this.step('discovery_search', trigger, { day, followup: true },
-        (id) => this.discovery.followup(id, cutoff));
+        (id) => this.discovery.followup(id, cutoff, until));
     }
     const judged = await this.step('outreach', trigger, { day }, (runId) => {
       // 用真实启动时刻分配时间，给下一轮采集留出切换机会。恢复仍使用原有任务、策略及调查额度。
       const start = new Date();
-      const deadline = Math.min(...(['daily','community'] as const)
+      const deadline = Math.min(until,...(['daily','community'] as const)
         .map((name) => nextSlotV2(pipelineV2Spec(name), start).getTime()));
       return this.outreach.run(runId, {}, day, { deadline, sleep: this.sleep });
     });
     out.outreach = judged;
     const incomplete = (s: unknown) => isErr(s) || Number((s as { incomplete?: number } | undefined)?.incomplete) > 0;
-    if (pending && !incomplete(out.search) && !('error' in judged)) {
+    if (pending && Date.now() < until && !incomplete(out.search) && !('error' in judged)) {
       // 复盘只读已落库的决策。未完成键仍然显式上报，并由后续社区轮续查。
       const recovery = judged.recovery;
-      out.discovery = await this.step('discovery_review', trigger, { day, recovery }, (id) => this.discovery.review(id, cutoff, recovery));
+      out.discovery = await this.step('discovery_review', trigger, { day, recovery }, (id) => this.discovery.review(id, cutoff, recovery, until));
     }
     out.incomplete = ['search','outreach','discovery'].filter((k) => incomplete(out[k]));
     return out;

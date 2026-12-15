@@ -1,6 +1,6 @@
 import { ObserveCommand } from '../src/commands/observe.command';
 import {
-  fullBusinessDays, observationLedger, observationSlot, receiptCheck, windowCohort, type DailyReview, type ObservedStep,
+  diagnosticDeadline, fullBusinessDays, observationLedger, observationSlot, receiptCheck, windowCohort, type DailyReview, type ObservedStep,
 } from '../src/commands/observation';
 import { OutreachService } from '../src/leads/outreach.service';
 import type { StoredOpportunity } from '../src/leads/outreach.store';
@@ -14,6 +14,16 @@ const at = (time: string) => new Date(day + 'T' + time + ':00+08:00');
 const review: DailyReview = { day, task:'daily-review', recovery:'retry', closedAt:at('00:21').toISOString() };
 const step = (time: string, incomplete: string[] = ['outreach']): ObservedStep =>
   ({ day, at:at(time).toISOString(), run:'round-' + time, incomplete });
+
+test('短诊断可提前封存截止，不允许跨错日期或缩短正式验收', () => {
+  const start = at('12:00');
+  expect(diagnosticDeadline(start,1,at('15:00').toISOString())).toBe(at('15:00').getTime());
+  expect(diagnosticDeadline(start,9)).toBe(Infinity);
+  expect(() => diagnosticDeadline(start,1,'invalid')).toThrow();
+  expect(() => diagnosticDeadline(start,9,'2026-01-10T15:00:00+08:00')).toThrow();
+  expect(() => diagnosticDeadline(start,1,at('10:00').toISOString())).toThrow();
+  expect(() => diagnosticDeadline(start,2,at('15:00').toISOString())).toThrow();
+});
 
 test('社区轮只在真实调度点续查。没有新路径也能清积压，跨过多个时段不伪造缺失轮次', () => {
   expect(observationSlot(at('00:34'),review,[])).toEqual(at('01:00'));
@@ -60,7 +70,9 @@ test('复盘已成功、父任务标记丢失时按真实回执续跑，不重�
     const deps = [store,{ pinned:async () => ({strategy}) },api,pipeline,tasks,{},{}] as unknown as ConstructorParameters<typeof ObserveCommand>;
     const cmd = new ObserveCommand(...deps);
     const policy = await cmd['identity']();
-    const go = () => cmd['observeDays'](bjDayStart(at('00:00')).getTime(),1,'fixed',policy);
+    const go = (deadline = Infinity) => cmd['observeDays'](bjDayStart(at('00:00')).getTime(),1,'fixed',policy,deadline);
+    await go(at('06:59').getTime());
+    expect(slots).toEqual([at('01:15').toISOString()]);
     await go();
     expect(states.get('observation_day:'+day)).toMatchObject({day,review:'daily-review',recovery:'retry'});
     await go();

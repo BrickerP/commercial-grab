@@ -74,7 +74,7 @@ function SourceEditor({ original, strategy, onClose, onDone }: {
     enabled: true, product: '', cap: 10, schedule: 'daily', note: '', added_by: '', added_at: new Date().toISOString().slice(0, 10),
   });
   const [reason, setReason] = useState('');
-  const mut = useStrategyEdit('sources', onDone);
+  const mut = useStrategyEdit('sources', strategy.version, onDone);
   const qc = useQueryClient();
   const param = (key: string, value: string) => set({ ...r, params: { ...r.params, [key]: value } });
   const entry = singleField[r.type];
