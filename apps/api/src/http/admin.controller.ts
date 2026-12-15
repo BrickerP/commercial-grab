@@ -30,7 +30,7 @@ export class AdminController {
 
   // ---------- 策略 ----------
   @Put('strategy')
-  async putStrategy(@Body(new ZodPipe(StrategyPutSchema)) body: { key: StrategyKey; value: unknown; reason: string; expectedVersion?: number }, @CurrentMember() { email: user }: MemberCtx) {
+  async putStrategy(@Body(new ZodPipe(StrategyPutSchema)) body: { key: StrategyKey; value: unknown; reason: string; expectedVersion: number }, @CurrentMember() { email: user }: MemberCtx) {
     try {
       return { ok:true, version:await this.strategy.set(body.key, body.value, user, body.reason,body.expectedVersion) };
     } catch (e) {

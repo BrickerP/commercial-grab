@@ -131,3 +131,13 @@ test.each([
   expect(state.calls).toHaveLength(1);
   expect(state.calls[0].warnings).toContain('usage_not_reported');
 });
+
+test.each(['buyer_action','buyer_review','search_plan','buyer_scan'])('%s 收到 400 后不原样重发，拒绝日志不带请求和上游正文', async (task) => {
+  const { run, sent, state } = scenario(() => Response.json({error:{message:'private response marker',code:400}},{status:400}));
+  await expect(run(task)).rejects.toMatchObject({statusCode:400});
+  expect(sent).toHaveLength(1);
+  expect(state.calls).toHaveLength(1);
+  expect(state.calls[0].error).toMatch(/^rejected: HTTP 400 .*KiB，([a-f0-9]{16})/);
+  expect(state.calls[0].error).not.toMatch(/private response marker|给出检索计划/);
+  expect(state.calls[0].warnings).toContain('usage_not_reported');
+});

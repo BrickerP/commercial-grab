@@ -2,7 +2,7 @@
 type Run = { input?: string; kind: string; status: string; output: string; error: string };
 type Counts = {
   pending?: number; selected?: number; screened?: number; unselected?: number; deferred?: number; remaining?: number;
-  researched?: number; qualified?: number; evidenceOnly?: number; errors?: number; reused?: number; resumed?: number;
+  researched?: number; rejected?: number; restrictedSupplemental?: number; qualified?: number; evidenceOnly?: number; errors?: number; reused?: number; resumed?: number;
 };
 
 type Scope = 'incremental' | 'history' | 'backfill' | 'origin';
@@ -135,7 +135,7 @@ export function outreachScope(t: Run): Scope | 'legacy' | 'window' | 'unknown' |
   if (input.scope === 'backfill' || output?.scope === 'backfill') return 'backfill';
   if (input.scope === 'history' || output?.scope === 'history') return 'history';
   if ((input.scope && input.scope !== 'incremental') || (output?.scope && output.scope !== 'incremental')) return 'unknown';
-  if (input.days || input.source || input.source_id || input.source_ids) return 'window';
+  if (input.days || input.dataset || input.source || input.source_id || input.source_ids) return 'window';
   if (input.scope === 'incremental' || output?.scope === 'incremental' || t.status === 'running') return 'incremental';
   return 'legacy';
 }
@@ -174,8 +174,15 @@ export function historyReviewRequest(days: string, limit: string, confirmed: boo
 export function queueSummary(items: Run[]) {
   const last = items.find(isQueueRun);
   const current = last && taskResult(last.output);
-  if (!last || last.error || last.status !== 'done' || !current || current.error || typeof current.remaining !== 'number'
+  if (!last || !current || current.error || typeof current.remaining !== 'number'
     || !Number.isSafeInteger(current.remaining) || current.remaining < 0) return null;
+  if (last.status === 'failed') {
+    // 只有已落下分项且账目相符的失败快照可报告余额；空响应不能还原为零。
+    const a = current.queue?.primary?.remaining, b = current.queue?.supplemental?.remaining;
+    if (!current.remaining || current.incomplete !== current.remaining ||
+        typeof a !== 'number' || typeof b !== 'number' || !Number.isSafeInteger(a) || !Number.isSafeInteger(b)
+        || a < 0 || b < 0 || a + b !== current.remaining || current.pending !== current.remaining || current.screened !== 0) return null;
+  } else if (last.error || last.status !== 'done') return null;
   return current;
 }
 

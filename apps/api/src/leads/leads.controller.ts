@@ -29,7 +29,7 @@ export class LeadsController {
 
   @Post('leads/:id/suppress') @HttpCode(200) @RequirePermission('admin')
   async suppress(@Param('id') id: string, @Body(new ZodPipe(LeadSuppressBody)) b: z.infer<typeof LeadSuppressBody>, @CurrentMember() m: MemberCtx) {
-    await this.leads.suppress(id, b.suppressed, b.note, m);
+    await this.leads.suppress(id, b.note, m);
     return { ok: true };
   }
 

@@ -121,9 +121,9 @@ test('strategy read, put, rollback, source stats', async () => {
   expect(s.versions.map((v: any) => v.version)).toEqual([2, 1]);
   expect(s.source_stats['reddit_subreddit-023']).toMatchObject({ records: 100, new_records: 90, labeled: 1, relevant: 1, useful: 1 });
   expect((await request(srv()).put('/api/admin/strategy').send({ key: 'budget', value: {} })).status).toBe(401);
-  expect((await request(srv()).put('/api/admin/strategy').set('Cookie', cookie).send({ key: 'evil', value: 1 })).status).toBe(400);
-  expect((await request(srv()).put('/api/admin/strategy').set('Cookie', cookie).send({ key: 'sources', value: [{ id: 'bad', type: 'feed', name: 'x', params: {} }] })).status).toBe(400);
-  const put = await request(srv()).put('/api/admin/strategy').set('Cookie', cookie).send({ key: 'budget', value: { ...s.budget, monthly_cap_usd: 99 }, reason: '试' });
+  expect((await request(srv()).put('/api/admin/strategy').set('Cookie', cookie).send({ key: 'evil', value: 1, expectedVersion: s.version })).status).toBe(400);
+  expect((await request(srv()).put('/api/admin/strategy').set('Cookie', cookie).send({ key: 'sources', expectedVersion: s.version, value: [{ id: 'bad', type: 'feed', name: 'x', params: {} }] })).status).toBe(400);
+  const put = await request(srv()).put('/api/admin/strategy').set('Cookie', cookie).send({ key: 'budget', value: { ...s.budget, monthly_cap_usd: 99 }, reason: '试', expectedVersion:s.version });
   expect(put.body).toEqual({ ok: true, version: 3 });
   expect((await request(srv()).get('/api/admin/usage').set('Cookie', cookie)).body.budget.monthly_cap_usd).toBe(99);
   expect((await request(srv()).get('/api/strategy/versions/2').set('Cookie', cookie)).body.budget.monthly_cap_usd).toBe(45);
@@ -380,7 +380,9 @@ test('source stats surface sources that are failing right now', async () => {
 });
 
 test('members see who changed what: strategy versions keep the actor email', async () => {
-  await request(srv()).put('/api/admin/strategy').set('Cookie', cookie).send({ key: 'budget', value: { monthly_cap_usd: 301 }, reason: 'mask test' });
+  const { version, budget } = (await request(srv()).get('/api/strategy').set('Cookie', cookie)).body;
+  await request(srv()).put('/api/admin/strategy').set('Cookie', cookie)
+    .send({ key: 'budget', value: { ...budget, monthly_cap_usd: 301 }, reason: 'mask test', expectedVersion:version }).expect(200);
   expect((await request(srv()).get('/api/strategy').set('Cookie', viewer)).body.versions[0].created_by).toBe(ADMIN);
 });
 
@@ -508,4 +510,20 @@ test('探索授权只由管理员按当前版本确认，同时保存只有一�
   const updated = (await read(cookie)).body;
   expect(updated.version).toBe(current.version+1);
   expect(updated.discovery).toMatchObject({channels:['sft_reddit'],dailyUsd:0});
+});
+
+
+test('预算及名单整包保存必须绑定版本，旧页面不能撤销刚收紧的额度', async () => {
+  const read = async () => (await request(srv()).get('/api/strategy').set('Cookie',cookie).expect(200)).body;
+  const initial = await read();
+  const save = (key: string, value: unknown, expectedVersion?: number) =>
+    request(srv()).put('/api/admin/strategy').set('Cookie',cookie).send({ key, value, expectedVersion });
+  for (const key of ['budget', 'sources', 'products']) await save(key, initial[key]).expect(400);
+  const cap = { ...initial.budget, leads_daily_usd: 0.25 };
+  await save('budget', cap, initial.version).expect(200);
+  await save('budget', { ...initial.budget, leads_daily_usd: -1, label_concurrency: 4 }, initial.version).expect(409);
+  for (const key of ['sources', 'products']) await save(key, initial[key], initial.version).expect(409);
+  const fresh = await read();
+  expect(fresh.version).toBe(initial.version + 1);
+  expect(fresh.budget).toEqual(cap);
 });

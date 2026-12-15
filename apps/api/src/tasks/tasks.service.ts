@@ -6,7 +6,7 @@ import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { chDate, chDateTime, esc, newRunId } from '../common/util';
 import { StoreService } from '../mentions/store.service';
 import { INTERRUPTED_ERROR, type TaskRun } from './schedule';
-import { TaskContext, newRunState, type RunState } from './task-context';
+import { IncompleteTask, TaskContext, newRunState, type RunState } from './task-context';
 
 export class TaskBusyError extends Error { constructor(kind: string) { super(`任务 ${kind} 正在运行`); } }
 
@@ -68,7 +68,8 @@ export class TasksService {
         const msg = `${(e as Error).name}: ${String((e as Error).message).slice(0, 1000)}`;
         if (state.calls.length) await this.store.recordUsage(llmUsage(kind, state)).catch(() => undefined);
         await checkpoint().catch(() => undefined);
-        await this.write(state, 'failed', trigger, input, null, msg, started, new Date()).catch(() => undefined);
+        const output = e instanceof IncompleteTask ? withWarnings(e.output, state) : null;
+        await this.write(state, 'failed', trigger, input, output, msg, started, new Date()).catch(() => undefined);
         throw e;
       } finally {
         // 模型费已经记进 usage（成功、失败两条路径都在上面记过），这时才放掉打标先占的预算

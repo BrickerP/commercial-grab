@@ -1,6 +1,6 @@
 // 周报：每周一 09:00（北京时间，每日简报之后）写上一周（周一到周日）的周报：一周趋势、团队采纳、线索转化、标注带来的改法。
 // 结构化数据由 SQL 算，正文由模型（重活档，weekly 提示词）写成 HTML 和一份 Markdown，清理后存 weekly_reports；
-// 同一份周报重新生成或人改稿都是新版本，页面读最新版。Markdown 给数字员工推送与归档（GET /api/digest/weekly）。
+// 周报重新生成会追加新版本，默认读取最新版。Markdown 给数字员工推送与归档（GET /api/digest/weekly）。
 import { CARD_KINDS, LEAD_INVALID, OUTREACH_STAGES, STAGE_LABEL, type OutreachStage, type WeeklyDoc, type WeeklyKind, type WeeklyMeta } from '@medo-radar/shared';
 import { Injectable, Logger } from '@nestjs/common';
 import { z } from 'zod';
@@ -8,7 +8,7 @@ import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { chDateTime, esc } from '../common/util';
 import { EFFORT_MID, LlmService } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
-import { BJ_OFFSET_MS, bjDate, bjDayStart, bjWeekday } from '../tasks/schedule';
+import { bjDate, bjDayStart, bjWeekday } from '../tasks/schedule';
 import { sanitizeWeeklyHtml, sanitizeMarkdownLinks } from './sanitize';
 import { confirmedProgress } from '../leads/outreach.store';
 import { DigestService } from '../digest/digest.service';
@@ -167,11 +167,11 @@ export class WeeklyService {
       version: Number(r.version), built_at: String(r.built_at), built_by: String(r.built_by), note: String(r.note) };
   }
   /** 每个 doc_id 的最新版（不含正文），按统计截止日倒序。 */
-  async list(limit = 100): Promise<WeeklyMeta[]> {
+  async list(limit?: number): Promise<WeeklyMeta[]> {
     const rows = await this.db.query<Row>(`SELECT doc_id, kind, period_start, period_end, title, headline, version, built_at, built_by, note
       FROM ${this.d}.weekly_reports ORDER BY version DESC LIMIT 1 BY doc_id`);
     rows.sort((x, y) => String(y.period_end).localeCompare(String(x.period_end)) || String(y.doc_id).localeCompare(String(x.doc_id)));
-    rows.length = Math.min(rows.length, Math.trunc(limit));
+    if (limit !== undefined) rows.length = Math.min(rows.length, Math.max(0, Math.trunc(limit)));
     return rows.map((r) => this.rowToMeta(r));
   }
   async get(docId: string, version?: number): Promise<(WeeklyDoc & { markdown: string; data: string }) | undefined> {
@@ -336,17 +336,5 @@ export class WeeklyService {
   /** 刚过去那一周的周报（给数字员工；那一周还没出就是 undefined，不拿更早的凑）。 */
   async latestWeek(now = new Date()): Promise<(WeeklyDoc & { markdown: string; data: string }) | undefined> {
     return this.get(weekDocId(weekRange(now).start));
-  }
-
-  // ---------- 改稿 ----------
-  /** 管理员改稿：正文走同一套清理（链接只要是 http(s) 就行，改稿人可以加新链接），存成新版本；Markdown 版沿用上一版。 */
-  async saveEdit(docId: string, input: { body_html: string; title?: string; headline?: string; note: string }, by: string): Promise<WeeklyMeta> {
-    const cur = await this.get(docId);
-    if (!cur) throw new Error('没有这份周报');
-    const clean = sanitizeWeeklyHtml(input.body_html);
-    if (clean.html.length < 20) throw new Error('正文清理后是空的');
-    const start = new Date(`${cur.period_start}T00:00:00Z`).getTime() - BJ_OFFSET_MS;
-    return this.save(docId, cur.kind, { start: new Date(start), end: new Date(new Date(`${cur.period_end}T00:00:00Z`).getTime() - BJ_OFFSET_MS + DAY) },
-      { title: input.title ?? cur.title, headline: input.headline ?? cur.headline, body_html: clean.html, markdown: cur.markdown }, JSON.parse(cur.data || '{}'), input.note || '改稿', by);
   }
 }

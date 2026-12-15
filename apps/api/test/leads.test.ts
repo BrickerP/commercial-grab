@@ -139,8 +139,18 @@ it('判定 → 复核 → 历史档案 → 标记和撤销无效 → 标注锁�
   const lib = (await request(srv()).get('/api/evidence?days=3').set('Cookie', sales)).body.items;
   expect(lib.find((e: { id: string }) => e.id === 'reddit:m1')).toMatchObject({ origin: 'mention', lead_id: id, source_label: '用户自述' });
 
-  // 屏蔽：只有管理员能做；之后同域名的内容不再建档
-  expect((await request(srv()).post(`/api/leads/${id}/suppress`).set('Cookie', admin).send({ note: '本人要求' })).body).toEqual({ ok: true });
+  // 屏蔽与可撤销无效是两种操作。旧布尔开关既不能解除禁联，也不能被剥掉后误当作屏蔽请求。
+  const block = (body: object) => request(srv()).post(`/api/leads/${id}/suppress`).set('Cookie', admin).send(body);
+  await request(srv()).post(`/api/leads/${id}/suppress`).set('Cookie', sales).send({ note: '本人要求' }).expect(403);
+  await block({ note: '   ' }).expect(400);
+  await block({ suppressed: false, note: '错误操作' }).expect(400);
+  expect((await app.get(LeadStore).lead(id))?.suppressed).toBe(false);
+  expect((await block({ note: '  本人要求  ' }).expect(200)).body).toEqual({ ok: true });
+  await block({ suppressed: false, note: '请求解除' }).expect(400);
+  await mark({invalid:false}).expect(400);
+  expect((await app.get(LeadStore).events(id)).filter((e) => e.action === 'suppress')).toMatchObject([
+    { actor:'admin@x.com', note:'屏蔽：本人要求', to_status:'suppressed' },
+  ]);
   expect((await request(srv()).get('/api/leads').set('Cookie', sales)).body.total).toBe(0);
   await request(srv()).get(`/api/leads/${id}`).set('Cookie', sales).expect(404);
   await request(srv()).post('/api/annotations').set('Cookie', sales)
@@ -249,4 +259,20 @@ it('拒收未确认能力的草稿并重写，补跑只补活跃优先档案的�
   } finally {
     llm.handler = original;
   }
+});
+
+
+it('历史取消记录仍按时间生效，后续明确禁联不会被旧档案副本重新开启', async () => {
+  const store = app.get(LeadStore);
+  const id = 'ld_prior_suppression';
+  const lead = blankLead(id, '2026-12-01 00:00:00.000');
+  await store.saveLeads([{ ...lead, suppressed:true }]);
+  const base = { lead_id:id, actor:'admin@x.com', action:'suppress', from_status:lead.status, to_status:lead.status, invalid_reason:'' };
+  await store.addEvents([{ ...base, note:'屏蔽：历史记录' }, { ...base, note:'取消屏蔽：历史记录' }]);
+  expect((await store.lead(id))?.suppressed).toBe(false);
+  await request(srv()).post(`/api/leads/${id}/suppress`).set('Cookie',admin).send({note:'对方要求停止联系'}).expect(200);
+  await store.saveLeads([lead]);
+  expect((await store.lead(id))?.suppressed).toBe(true);
+  expect((await store.events(id)).map((e) => e.note)).toEqual(['屏蔽：历史记录','取消屏蔽：历史记录','屏蔽：对方要求停止联系']);
+  await request(srv()).get(`/api/leads/${id}`).set('Cookie',admin).expect(404);
 });

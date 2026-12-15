@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { auditCounts, countIssues, historyReviewBounds, historyReviewRequest, historySummary, isQueueRun, outreachScope, queueSummary, taskResult, taskState, taskSummary, type BudgetDatasetStatus, type TaskKind } from '@medo-radar/shared';
 import { useState } from 'react';
 import { Empty, ErrorBox, Loading, Modal, Select } from '../components/ui';
-import { api, TASK_LABEL, SOURCE_TYPE_LABEL, type Task, type UsageView } from '../lib/api';
+import { api, ApiError, type StrategyView, TASK_LABEL, SOURCE_TYPE_LABEL, type Task, type UsageView } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDateTime, fmtDuration, fmtPrice } from '../lib/format';
 
@@ -169,10 +169,11 @@ function Queue({ rows, onRun, onHistory, busy }: { rows: Task[]; onRun: () => vo
           <h2>{current ? current.remaining ? `${mode}还剩 ${current.remaining} 项` : `${mode}剩余 0 项`
             : last ? '最近一次增量调查未能确认剩余量' : '近期尚无增量调查结果'}</h2>
           {current && <p>
+            {last?.status === 'failed' && '本次调查失败。'}
             {typeof current.screened === 'number' && `本轮已处理 ${current.screened} 项。`}
             {Boolean(current.evidenceOnly) && `其中 ${current.evidenceOnly} 项只作背景佐证。`}
             {delta !== null && (delta === 0 ? '剩余量与上轮持平。' : `待处理量比上轮${delta > 0 ? '增加' : '减少'} ${Math.abs(delta)} 项。`)}
-            {current.pause && `因${current.pause}暂停。`}
+            {current.pause && `${current.pause}。`}
           </p>}
           {current?.queue && <p>
             原始材料待处理 {current.queue.primary?.remaining ?? '未知'} 项，补证待处理 {current.queue.supplemental?.remaining ?? '未知'} 项。
@@ -261,6 +262,8 @@ function TaskLine({ t, busy, onRun }: { t: Task; busy: boolean; onRun: () => voi
             {t.tokens_in + t.tokens_out > 0 && ` · 已报告 ${(t.tokens_in + t.tokens_out).toLocaleString()} 个模型词元`}</p>
           {t.kind === 'outreach' && output && <>
             {typeof output.unselected === 'number' && <p>尚未选入 {output.unselected} 项，已选待续 {output.deferred ?? 0} 项，报错 {countIssues(output.errors)} 项。</p>}
+            {Boolean(output.rejected) && <p>报错中有 {output.rejected} 项的请求被模型服务拒绝。本轮未原样重发，材料保留待查。</p>}
+            {Boolean(output.restrictedSupplemental) && <p>另有 {output.restrictedSupplemental} 条补证只供本案核验。未授权自动开展独立调查。</p>}
             {typeof output.reused === 'number' && <p>复用已提取的材料 {output.reused} 项，本轮尝试恢复 {output.resumed ?? 0} 项。{typeof output.resolvedOnRetry === 'number' && `其中 ${output.resolvedOnRetry} 项已处理。`}</p>}
             {typeof output.evidenceOnly === 'number' && <p>其中 {output.evidenceOnly} 项只作背景佐证。</p>}
           </>}
@@ -385,7 +388,10 @@ const rates: Record<string, string> = {
 const fields = { ...daily, ...throughput, ...rates };
 const labelCap = (n: number, zeroUnlimited: boolean) => n === -1 || (!n && zeroUnlimited) ? '不限' : fmtPrice(n);
 
-function BudgetEditor({ original, onClose }: { original: UsageView['budget']; onClose: () => void }) {
+type BudgetSnapshot = Pick<StrategyView, 'budget' | 'version'>;
+
+function BudgetEditor({ snapshot, onClose }: { snapshot: BudgetSnapshot; onClose: () => void }) {
+  const { budget:original, version } = snapshot;
   const qc = useQueryClient();
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [reason, setReason] = useState('');
@@ -393,12 +399,16 @@ function BudgetEditor({ original, onClose }: { original: UsageView['budget']; on
   const save = useMutation({
     mutationFn: () => api.putStrategy('budget', {
       ...original, ...Object.fromEntries(changes.map((key) => [key, Number(draft[key])])),
-    }, reason.trim()),
+    }, reason.trim(), version),
+    onError: (e) => {
+      if (e instanceof ApiError && e.status === 409) void qc.invalidateQueries({ queryKey: ['strategy'] });
+    },
     onSuccess: () => {
       for (const k of ['usage', 'budget-status', 'strategy']) void qc.invalidateQueries({ queryKey: [k] });
       onClose();
     },
   });
+  const conflict = save.error instanceof ApiError && save.error.status === 409;
   function inputs(group: Record<string, string>) {
     return (
       <div className="manage-fields my-3">
@@ -415,8 +425,8 @@ function BudgetEditor({ original, onClose }: { original: UsageView['budget']; on
   const invalid = Object.values(draft).some((value) => !value.trim() || (Number(value) < 0 && Number(value) !== -1));
   return (
     <Modal title="调整预算与处理能力" onClose={onClose}>
-      <form className="manage-dialog grid gap-3" onSubmit={(e) => { e.preventDefault(); if (changes.length && !invalid && !save.isPending) save.mutate(); }}>
-        <p className="text-sm text-fg-secondary">金额以美元计。上限填 −1 表示不限。月上限填 0 表示不限。线索或产品建议的日预算填 0 会停止付费采集。</p>
+      <form className="manage-dialog grid gap-3" onSubmit={(e) => { e.preventDefault(); if (changes.length && !invalid && !save.isPending && !conflict) save.mutate(); }}>
+        <p className="text-sm text-fg-secondary">按第 {version} 版编辑，金额以美元计。上限填 −1 表示不限。月上限填 0 表示不限。线索或产品建议的日预算填 0 会停止付费采集。</p>
         {inputs(daily)}
         <details>
           <summary>处理能力与采集量</summary>
@@ -433,10 +443,10 @@ function BudgetEditor({ original, onClose }: { original: UsageView['budget']; on
         </div>}
         <input className="input" aria-label="改动原因" placeholder="改动原因（选填）" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} />
         {invalid && <p role="alert" className="text-sm text-danger">请填入完整数值，负数只支持用 −1 表示不限。</p>}
-        {save.error && <p role="alert" className="text-sm text-danger">{save.error.message}</p>}
+        {save.error && <p role="alert" className="text-sm text-danger">{conflict ? '策略已更新，本次修改未保存。请关闭后重新核对最新预算。' : save.error.message}</p>}
         <div className="manage-actions">
-          <button type="submit" className="btn-filled" disabled={!changes.length || invalid || save.isPending}>保存为新版本</button>
-          <button type="button" className="btn-ghost" onClick={onClose}>取消</button>
+          <button type="submit" className="btn-filled" disabled={!changes.length || invalid || save.isPending || conflict}>保存为新版本</button>
+          <button type="button" className="btn-ghost" onClick={onClose}>{conflict ? '关闭' : '取消'}</button>
         </div>
       </form>
     </Modal>
@@ -478,7 +488,7 @@ function totals(usage: UsageView) {
 }
 
 function Costs() {
-  const [edit, setEdit] = useState(false);
+  const [edit, setEdit] = useState<BudgetSnapshot | null>(null);
   const usage = useQuery({ queryKey: ['usage'], queryFn: api.usage });
   const caps = useQuery({ queryKey: ['budget-status'], queryFn: api.budgetStatus });
   const strategy = useQuery({ queryKey: ['strategy'], queryFn: api.strategy });
@@ -497,13 +507,17 @@ function Costs() {
           <small>{u.missing_calls > 0 && <span className="text-warning">{u.missing_calls} 次模型调用未报告用量，已从估算中排除。</span>}实际费用以服务商账单为准。</small>
           {balance != null && <p>Monid 余额 {fmtPrice(balance)}{balance < u.budget.glasser_low_balance_usd &&
             <span className="text-warning"> · 低于提醒线</span>}</p>}
-          {strategy.error && <p>暂时无法读取采集账户余额。</p>}
+          {strategy.error && <p>暂时无法读取最新账户和预算，刷新后再试。</p>}
         </div>
         <div className="manage-actions">
           <button type="button" className="btn-secondary" disabled={usage.isFetching || caps.isFetching} onClick={() => {
             void usage.refetch(); void caps.refetch(); void strategy.refetch();
           }}>刷新</button>
-          <button type="button" className="btn-filled" onClick={() => setEdit(true)}>调整预算</button>
+          <button type="button" className="btn-filled" disabled={strategy.isFetching || !!strategy.error || !strategy.data?.version}
+            onClick={() => {
+              const s = strategy.data;
+              if (s?.version) setEdit({ budget: s.budget, version: s.version });
+            }}>调整预算</button>
         </div>
       </div>
       <section>
@@ -521,7 +535,7 @@ function Costs() {
         </ul>
         {!u.total_cost && <p className="manage-meta">本月暂无已记录费用。</p>}
       </details>
-      {edit && <BudgetEditor original={u.budget} onClose={() => setEdit(false)} />}
+      {edit && <BudgetEditor snapshot={edit} onClose={() => setEdit(null)} />}
     </div>
   );
 }

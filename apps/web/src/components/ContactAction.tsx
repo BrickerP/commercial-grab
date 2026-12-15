@@ -5,9 +5,11 @@ import { useEffect, useRef, useState } from 'react';
 import { Drawer } from './Drawer';
 import { ErrorBox, Loading } from './ui';
 import { api } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { day } from '../lib/format';
 
 export function Evidence({ item, close }: { item: ContactOpportunity; close: () => void }) {
+  const { can } = useAuth();
   const query = useQuery({ queryKey: ['outreach-proof', item.id, item.revision], queryFn: () => api.proof(item.id) });
   const data = query.data;
   const groups = new Map<string, ContactProof[]>();
@@ -39,7 +41,7 @@ export function Evidence({ item, close }: { item: ContactOpportunity; close: () 
             </section>
           );
         })}
-        {data && item.route && !sharedRoute && <section>
+        {data && item.mine && item.route && !sharedRoute && <section>
           <h3>联系入口</h3>
           <a className="brief-link break-all" href={item.route.source} target="_blank" rel="noreferrer">
             {item.route.kind === 'email' ? item.route.url.slice(7) : CONTACT_LABEL[item.route.kind]} <ArrowUpRight size={14} />
@@ -55,6 +57,11 @@ export function Evidence({ item, close }: { item: ContactOpportunity; close: () 
           <h3>跟进记录</h3>
           {data.history.map((e, i) => <p key={i} className="mt-2 text-sm text-fg-secondary">{day(e.at)}　{STAGE_LABEL[e.stage]}</p>)}
         </section>}
+        {data && can('admin') && <details className="text-sm">
+          <summary>管理员核查</summary>
+          <p className="my-2 text-fg-secondary">记录包括来源、调查步骤、判断依据与历次人工变更。仅供内部核查。</p>
+          <a className="brief-link" download={`radar-${item.id}.json`} href={`/api/brief/contacts/${encodeURIComponent(item.id)}/trace`}>下载完整核查记录</a>
+        </details>}
       </div>
     </Drawer>
   );

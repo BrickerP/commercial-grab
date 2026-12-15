@@ -230,6 +230,11 @@ describe('联系人从原文到人工跟进', () => {
     await set('contacted', card.revision, product).expect(403);
     const contacted = (await set('contacted', card.revision).expect(200)).body;
     await set('replied', contacted.revision, other).expect(403);
+    const others = (await http().get('/api/brief').set('Cookie', other).expect(200)).body.items as ContactOpportunity[];
+    expect(others.find((c) => c.id === card.id)).toMatchObject({ mine:false, next:[], opening:'', openingZh:'', route:null });
+    expect(others.find((c) => c.id === second.id)?.route).toBeTruthy();
+    const self = (await http().get('/api/brief').set('Cookie', sales).expect(200)).body.items as ContactOpportunity[];
+    expect(self.find((c) => c.id === card.id)?.route?.url).toEqual(url);
     await set('demo', card.revision).expect(409);
     const replied = (await set('replied', contacted.revision).expect(200)).body;
     const demo = (await set('demo', replied.revision).expect(200)).body;

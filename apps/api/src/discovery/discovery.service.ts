@@ -3,7 +3,7 @@ import { DiscoveryPolicy, SEARCH_CHANNELS, type SearchChannel, type SearchPath, 
 import { z } from 'zod';
 import { esc, sha1 } from '../common/util';
 import { DispatchDeadline } from '../common/dispatch-deadline';
-import { EFFORT_MID, LlmService } from '../llm/llm.service';
+import { LlmService } from '../llm/llm.service';
 import { comparisons, crossSource, type Decision, type Trial } from './evaluation';
 import { LeadStore } from '../leads/lead.store';
 import { StoreService } from '../mentions/store.service';
@@ -89,7 +89,7 @@ export class DiscoveryService {
         verifiedActivity, distinctSubjects, read, pending, undated, truncated }) => ({
         ref: byPath.get(path), hits, fresh, publishers, identified, verifiedActivity, distinctSubjects, read, pending, undated, truncated,
         stage: ['ok','empty','undated','unavailable','unparsed'].includes(stage) ? stage : 'blocked', error: !!error })),
-    }), { task: kind, tier: 'heavy', thinking: EFFORT_MID, maxOutputTokens: 10000, deadlineMs });
+    }), { task: kind, tier: 'heavy', maxOutputTokens: 10000, deadlineMs });
     if (!generated) await this.store.setState('discovery_plan_call', key, {
       value: result.value, usage: { model: result.usage.model }, seq: result.seq, seeds, paths: [...byPath], task: w.task,
     } satisfies Draft);

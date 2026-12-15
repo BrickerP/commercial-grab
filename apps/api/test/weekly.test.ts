@@ -41,7 +41,7 @@ describe('周报统计范围', () => {
   });
 });
 
-describe('周报生成与改稿', () => {
+describe('周报生成与历史版本', () => {
   let mod: TestingModule;
   let weekly: WeeklyService, db: ClickHouseService;
   const good = () => ({
@@ -167,15 +167,12 @@ describe('周报生成与改稿', () => {
     expect(await weekly.build({ weekStart: '2026-01-05' })).toMatchObject({ skipped: 'no data' });
   });
 
-  test('改稿：存成新版本、旧版本留着、正文同样清理、Markdown 沿用上一版；不存在的周报报错', async () => {
-    const meta = await weekly.saveEdit('w-2026-11-09', { body_html: '<section class="wk-sec"><h2>一周趋势</h2><p onclick="x()">改过的正文，加一个<a href="https://new.example/a">新链接</a>，足够长的一段文字。</p></section>', headline: '改过的一句话', note: '重写趋势' }, 'zhangbaolin');
-    expect(meta).toMatchObject({ version: 3, built_by: 'zhangbaolin', note: '重写趋势', headline: '改过的一句话', period_start: '2026-11-09', period_end: '2026-11-15' });
-    const latest = (await weekly.get('w-2026-11-09'))!;
-    expect(latest.body_html).toContain('改过的正文');
-    expect(latest.body_html).toContain('https://new.example/a');   // 改稿人可以加链接
-    expect(latest.body_html).not.toContain('onclick');
-    expect(latest.markdown).toContain('https://x.com/alias/status/one');
-    expect((await weekly.get('w-2026-11-09', 1))!.body_html).toContain('Acme 直播间');
-    await expect(weekly.saveEdit('w-2099-01-05', { body_html: '<p>x</p>'.repeat(10), note: '' }, 'u')).rejects.toThrow('没有这份周报');
+  test('读取原先版本保留原文、生成者及独立快照；不存在的历史版本不显示为新版', async () => {
+    const [first,second] = await Promise.all([weekly.get('w-2026-11-09',1),weekly.get('w-2026-11-09',2)]);
+    expect(first).toMatchObject({version:1,built_by:'system'});
+    expect(second).toMatchObject({version:2,built_by:'u'});
+    expect(first?.body_html).toContain('Acme 直播间');
+    expect(first?.markdown).toContain('https://x.com/alias/status/one');
+    expect(await weekly.get('w-2026-11-09',3)).toBeUndefined();
   });
 });

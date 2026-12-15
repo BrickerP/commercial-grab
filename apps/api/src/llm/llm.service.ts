@@ -94,12 +94,13 @@ export function extractJson(text: string): unknown {
   }
 }
 
-export type LlmErrKind = 'schema' | 'timeout' | 'network' | 'auth' | 'rate_limit' | 'server' | 'other';
+export type LlmErrKind = 'schema' | 'timeout' | 'network' | 'auth' | 'rejected' | 'rate_limit' | 'server' | 'other';
 export function classifyErr(e: unknown): LlmErrKind {
   if (NoObjectGeneratedError.isInstance(e)) return 'schema';
   const err = e as { name?: string; message?: string; statusCode?: number; status?: number };
   const status = err?.statusCode ?? err?.status;
   if (status === 401 || status === 402 || status === 403) return 'auth';
+  if (status === 400 || status === 413 || status === 422) return 'rejected';
   if (status === 408) return 'timeout';
   if (status === 429) return 'rate_limit';
   if (typeof status === 'number' && status >= 500) return 'server';
@@ -297,7 +298,15 @@ export class LlmService implements LlmApi {
               lastErr = new Error(`输出不合 schema: ${parsed.error.issues.slice(0, 3).map((x) => `${x.path.join('.')}: ${x.message}`).join('; ')}`);
             } catch (e2) { lastErr = e2; }
           }
-          const status = (e as { statusCode?: number })?.statusCode;
+          const status = (e as { statusCode?: number })?.statusCode ?? (e as { status?: number })?.status;
+          if (kind === 'rejected') {
+            // 确定被拒的请求原样重发会占用容量。仅保留指纹和输入大小，不复制网关响应或业务材料。
+            const fingerprint = createHash('sha256').update(JSON.stringify([id,th.level,system,prompt])).digest('hex').slice(0,16);
+            const size = Math.ceil((Buffer.byteLength(system) + Buffer.byteLength(prompt)) / 1024);
+            const message = `HTTP ${status} 请求被上游拒绝（${size} KiB，${fingerprint}）`;
+            rec('error', (e as { usage?: TokenUsage }).usage, undefined, 'rejected: ' + message);
+            throw Object.assign(new Error(message),{statusCode:status});
+          }
           const reason = Number.isInteger(status) ? 'HTTP ' + status + ' ' : '';
           rec('error', (e as { usage?: TokenUsage }).usage, undefined, `${kind}: ${reason}${String((lastErr as Error)?.message ?? lastErr).slice(0, 280)}`);
           if (kind === 'auth') throw (lastErr instanceof Error ? lastErr : new Error(String(lastErr)));

@@ -20,16 +20,16 @@ status: active
 
 ## 周报
 
-- 日报内选择周报即可切换历史期、查看正文、下载自包含 HTML 或保存长图。管理员可从当前期发起重新生成。周一 09:00 到期，等待正在执行的日报，统计上周一 00:00 至本周一 00:00。历史汇总与按周报告分开。
+- 日报内选择周报即可切换历史期、查看正文、下载自包含 HTML 或保存长图。管理员可对按周一开始的周报从最新版发起重新生成。页面按返回的任务编号核对所选期次和版本，失败、跳过、未取得回执均不作为生成成功。周一 09:00 到期，等待正在执行的日报，统计上周一 00:00 至本周一 00:00。历史汇总与按周报告分开。
 - 一周趋势和真实跟进分列。`project_progress` 取 `outreach_events` 的人工确认，按各周末重放已联系、有回复、约 Demo、成交。每个项目的同一阶段只算一次，撤销不计进度，跨周回退不重复计入当周，也不推算跳过的阶段。历史档案的 `conversion` 单列，不与项目转化相加。HTML 和 Markdown 使用同一份项目对比。
-- 网页正文来自 `weekly_reports`。每次改稿写入新版本，列表显示最新版本。入库前清理 HTML、脚本、事件、链接与引文，Markdown 链接也只能来自允许的来源。实现见 `apps/api/src/weekly/sanitize.ts`，展示样式见 `packages/shared/src/weekly.ts`。
-- 成员接口为 `GET /api/weekly` 和 `GET /api/weekly/:id`。改稿、查看原始输入和历史版本限管理员。生成操作使用 `weekly_report` 任务。
+- 网页正文来自 `weekly_reports`。重新生成时追加新版本，列表显示最新版本。切换期次时默认查看所选期次的最新版。入库前清理 HTML、脚本、事件、链接与引文，Markdown 链接也只能来自允许的来源。实现见 `apps/api/src/weekly/sanitize.ts`，展示样式见 `packages/shared/src/weekly.ts`。
+- 成员通过 `GET /api/weekly` 与 `GET /api/weekly/:id` 获取各期及当期正文，通过 `GET /api/weekly/:id/download` 下载服务端生成的 HTML。管理员可用 `GET /api/admin/weekly/:id/versions` 查看版本列表，正文和下载接口均可按 `version` 参数读取相同的历史版本，普通成员只读最新版。原始模型输入留在存档，管理页面不下发。
 
 ## 分发
 
 `GET /api/digest/latest` 只取当天快照的 Markdown 和重点，`GET /api/digest/weekly` 只读最近应出的周报。两者要求不带代理痕迹的本机回环连接，或有效的 `x-digest-token`。令牌未配置时只允许前者。它们不读取日报实时联系人列表和私人跟进信息。缺少当期内容时返回空字段。
 
-如流与 KU 的分发由独立调用方控制。Wizstar 的生成、阅读和内部状态操作都不向潜在客户发消息。原 MeDo 的 `tools/radar-dist` 通过外部数据接口工作，使用范围见 `tools/README.md`。
+如流与 KU 的分发由独立调用方控制。Wizstar 的生成、阅读和内部状态操作都不向潜在客户发消息。原 MeDo 的 `tools/radar-dist` 通过外部数据接口工作，使用范围见 `tools/README.md`。阅读链接使用 `/?period=week&doc=…`，预算提醒使用 `/operations?view=costs`。
 
 ## 决策记录
 

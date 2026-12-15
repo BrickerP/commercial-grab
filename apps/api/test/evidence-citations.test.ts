@@ -98,7 +98,7 @@ test('档案按真实 lead_id 关联当前项目，不使用同名或已变化�
   expect(items.find((r) => r.lead_id==='sameName')?.citations).toBeUndefined();
   expect((await get('/api/leads/main')).body.lead.citations).toMatchObject([{headline}]);
   expect((await get('/api/leads?q='+encodeURIComponent(quote))).body.total).toBe(1);
-  await request(app.getHttpServer()).post('/api/leads/main/suppress').send({suppressed:true,note:'测试禁联'}).set('Cookie',cookie).expect(200);
+  await request(app.getHttpServer()).post('/api/leads/main/suppress').send({note:'测试禁联'}).set('Cookie',cookie).expect(200);
   expect(await read('projects',quote)).toHaveLength(0);
   expect((await get('/api/leads?q='+encodeURIComponent(quote))).body.total).toBe(0);
 });

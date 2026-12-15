@@ -107,7 +107,7 @@ function Project({ item, choose, pending }: { item: ContactOpportunity; choose: 
             {item.next.map((next) => <option key={next} value={next}>{changeText({item,next})}</option>)}
           </select>)}
         {!item.mine && <span className="text-sm text-fg-secondary">已有团队成员跟进</span>}
-        {!valid && !closed && <span className="text-sm text-fg-secondary">联系入口已失效</span>}
+        {item.mine && !valid && !closed && <span className="text-sm text-fg-secondary">联系入口已失效</span>}
       </div>
       {proof && <Evidence item={item} close={() => setProof(false)} />}
     </article>

@@ -5,7 +5,7 @@ import { chDateTime, sha1 } from '../common/util';
 import { DispatchDeadline, timeLeft } from '../common/dispatch-deadline';
 import { DiscoveryRequests, SearchBlocked } from '../discovery/requests.service';
 import { parsePath, publicSnippet } from '../discovery/paths';
-import { EFFORT_MID, LlmService } from '../llm/llm.service';
+import { LlmService } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { StoreService } from '../mentions/store.service';
 import { bjDate } from '../tasks/schedule';
@@ -16,6 +16,7 @@ import { LeadStore } from './lead.store';
 import { BuyerResearch, canReadOriginal, trackSiteFailure, type SiteState, type InvestigationSources, type PostCheck } from './outreach.research';
 import { articleText, includesQuote, jobOnly, sameOrigin, publicUrl, subjectKey, type ContactCandidate, type Material, type Scan } from './outreach.rules';
 import type { ActionStep } from './outreach.store';
+import type { Intake } from './outreach.queue';
 
 const Action = z.object({
   action: z.enum(['source','identify','search','visit','contact','thread','decide','wait','stop']),
@@ -43,6 +44,7 @@ type Dossier = InvestigationSources & {
   outcome: 'decide' | 'wait' | 'stop'; reason: string; retryAt: string; temporary: boolean;
 };
 export type CaseContext = {
+  intake?: Pick<Intake,'scope'>;
   runId: string; version: number; action: string; policy: DiscoveryPolicy; capabilities: Capability[];
   sealedSearch?: boolean;
   deadlineMs?: number;
@@ -152,7 +154,7 @@ export class BuyerInquiry {
         question: publicSnippet(s.question, 150), result: publicSnippet(s.result), refs: s.refs })),
     };
     const response = await this.llm.object(Action, ctx.action, JSON.stringify(publicData),
-      { task: 'buyer_action', tier: 'heavy', thinking: EFFORT_MID, maxOutputTokens: 3600, timeoutMs: 120000, deadlineMs: ctx.deadlineMs });
+      { task: 'buyer_action', tier: 'heavy', maxOutputTokens: 3600, timeoutMs: 120000, deadlineMs: ctx.deadlineMs });
     const directive = response.value;
     const chosen = offered.slice(0,25).find((p) => p.ref === directive.ref);
     const permittedRef = directive.action === 'contact' ? chosen?.contact === true :
@@ -267,7 +269,7 @@ export class BuyerInquiry {
     step.query = spec.term;
     const result = await this.search.page({ spec, version: ctx.version, end: now, day: bjDate(now), page: 1, cursor: '',
       type: 'inquiry', task: ctx.runId, subject: normName(d.company) || c.subject, parentAttempt: attempt,
-      parentFollowup: !!c.followup, deadlineMs: ctx.deadlineMs });
+      parentFollowup: !!c.followup, deadlineMs: ctx.deadlineMs, intakeScope: ctx.intake?.scope });
     step.request = result.id;
     step.reused = !result.issued;
     if (result.outcome === 'unavailable') { d.temporary = true; return '来源暂时不可用'; }
@@ -379,7 +381,7 @@ export class BuyerInquiry {
     if (!spec) throw new Error('讨论编号无效');
     const page = await this.search.page({ spec, version: ctx.version, end: new Date(), day: ctx.day,
       page: 1, cursor: '', type: 'inquiry', task: ctx.runId, subject: subjectKey(m),
-      parentAttempt: 'verify:' + sha1(m.origin), parentFollowup: true, deadlineMs: ctx.deadlineMs });
+      parentAttempt: 'verify:' + sha1(m.origin), parentFollowup: true, deadlineMs: ctx.deadlineMs, intakeScope: ctx.intake?.scope });
     const item = page.comments?.[m.origin];
     if (!item || item.hash !== sha1(m.text.normalize('NFKC').replace(/\s+/gu,' ').trim())) throw new Error('目标评论暂无法核实');
     const root = await this.research.checkPost({ ...m, platform: 'reddit', origin: 'reddit:t3_' + parent[1],

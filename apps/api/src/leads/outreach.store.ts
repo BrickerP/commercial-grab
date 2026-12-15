@@ -146,18 +146,20 @@ function outcomes(items: StoredOpportunity[]) {
 }
 
 /** 排序输入只来自已核实的项目。结果只能是原 ID 的一个排列。 */
-export type DisplayWeights = { production: number; recurring: number; pressure: number; integration: number };
-const preference: DisplayWeights = { production: 2, recurring: 2, pressure: 2, integration: 2 };
+export type DisplayWeights = { production: number; recurring: number; pressure: number; integration: number; agency: number };
+const preference: DisplayWeights = { production: 2, recurring: 2, pressure: 2, integration: 2, agency: 1 };
 export function displayOrder(items: readonly StoredOpportunity[], weights: DisplayWeights = preference): StoredOpportunity[] {
   const value = (item: StoredOpportunity) => {
     const text = item.data.proposal.facts.filter((f) => f.role !== 'identity').map((f) => f.quote).join(' ');
+    // 机构经营事实只是额外排序信号。没有行业标签的项目仍然完整显示。
+    const agency = /\bmcn\b|\b(?:creative|media|advertising|marketing|ad|production) agenc(?:y|ies)\b|\b(?:video|production|creative) (?:studio|house|company)\b|広告代理店|映像制作会社|广告代理|廣告代理|视频制作公司|製作工作室|ag[eê]ncia (?:de publicidade|criativa)|agencia de publicidad/iu.test(text);
     const production = /video|footage|scripts?|edit(?:ors?|ing)|shoot|制作|制片|剪辑|口播|拍摄|収録|動画|sản xuất|produção|producción/iu.test(text);
     const recurring = /weekly|every (?:week|day|month)|per (?:sku|week|month|client)|ongoing|variants?|multiple (?:markets|clients)|批量|反复|每[周月天]|継続|毎[週月]|月.{0,6}本|mensual|semanal|minggu|hàng tuần/iu.test(text);
     const pressure = /cost|bottleneck|expense|budget|hours|rework|redo|deadline|turnaround|revision|slow|返工|工时|成本|纳期|納期|费用|工数|orçamento|biaya|chi phí|\d+\+?\s*(?:videos|ads|clips|versions|条|本)/iu.test(text);
     const integrated = /integrat|connect|embed|plug.?in|接入|嵌入|連携|tích hợp|integrasi/iu.test(text) &&
       /\b(?:api|sdk|pms|lms|kiosk|widget)\b|web chat|端末|终端|组件/iu.test(text);
     return Number(production) * weights.production + Number(recurring) * weights.recurring +
-      Number(pressure) * weights.pressure + Number(integrated) * weights.integration;
+      Number(pressure) * weights.pressure + Number(integrated) * weights.integration + Number(agency) * weights.agency;
   };
   return [...items].sort((a, b) => value(b) - value(a) || a.data.expiresAt.localeCompare(b.data.expiresAt) || a.id.localeCompare(b.id));
 }
@@ -296,12 +298,13 @@ export class OutreachStore {
     const items = displayOrder(frozen);
     return { items: items.map((row): ContactOpportunity => {
       const p = row.data.proposal;
-      const expired = unavailable(row);
+      const mine = !row.owner || row.owner === member.email || member.role === 'admin';
+      const actionable = mine && !unavailable(row);
       return {
-        id: row.id, revision: row.revision, stage: row.stage, next: nextStages(row), mine: !row.owner || row.owner === member.email || member.role === 'admin',
+        id: row.id, revision: row.revision, stage: row.stage, next: mine ? nextStages(row) : [], mine,
         who: p.who, region: p.region, headline: p.headline, context: p.context, angle: p.angle,
         direct: p.direct, hypothesis: !p.direct && safePlan(p,row.data.trace.capabilities ?? []) ? p.hypothesis ?? '' : '',
-        opening: expired ? '' : p.opening, openingZh: expired ? '' : p.openingZh, route: expired ? null : row.data.route,
+        opening: actionable ? p.opening : '', openingZh: actionable ? p.openingZh : '', route: actionable ? row.data.route : null,
         postedAt: row.data.trace.input[0].publishedAt, collectedAt: row.data.trace.input[0].fetchedAt, expiresAt: row.data.expiresAt, updatedAt: row.updatedAt,
       };
     }) };

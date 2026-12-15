@@ -36,7 +36,14 @@ function Validity({ l, close }: { l: Lead; close: () => void }) {
   const invalid = l.status === LEAD_INVALID;
   const mark = useProfileAction((b: { invalid:boolean; invalid_reason?:string; invalid_note?:string }) =>
     api.leadValidity(l.lead_id,b), () => setConfirm(null));
-  const hide = useProfileAction((note:string) => api.suppressLead(l.lead_id,{suppressed:!l.suppressed,note}),close);
+  const [note, setNote] = useState('');
+  const hide = useProfileAction((why: string) => api.suppressLead(l.lead_id, why), close);
+  function cancelHide() {
+    if (hide.isPending) return;
+    setConfirm(null);
+    setNote('');
+    hide.reset();
+  }
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
@@ -44,7 +51,7 @@ function Validity({ l, close }: { l: Lead; close: () => void }) {
           {invalid ? '撤销无效标记' : '标为无效'}
         </button>}
         {can('admin') && <button type="button" className="btn-ghost btn-sm text-danger" onClick={() => setConfirm('suppress')}>
-          {l.suppressed ? '取消屏蔽' : '屏蔽主体'}
+          永久屏蔽主体
         </button>}
       </div>
       {confirm === 'validity' && (invalid
@@ -55,9 +62,23 @@ function Validity({ l, close }: { l: Lead; close: () => void }) {
         : <ReasonDialog title="这份档案为什么无效？" reasons={INVALID_REASONS} requireNote={(v) => v === '其他'}
             pending={mark.isPending} error={mark.error} onClose={() => setConfirm(null)}
             onSubmit={(reason,note) => mark.mutate({invalid:true,invalid_reason:reason,invalid_note:note})} />)}
-      {confirm === 'suppress' && <ReasonDialog title={l.suppressed ? '取消对该主体的屏蔽' : '屏蔽该主体及关联官网和主页'}
-        requireNote={() => true} pending={hide.isPending} error={hide.error}
-        onClose={() => setConfirm(null)} onSubmit={(_,note) => hide.mutate(note)} />}
+      {confirm === 'suppress' && <Modal title="永久屏蔽这个主体？" onClose={cancelHide}>
+        <div className="record-copy grid gap-4">
+          <p className="font-semibold">{nameOf(l)}{l.domain && l.domain !== nameOf(l) && ' · ' + l.domain}</p>
+          <p className="text-sm leading-relaxed">屏蔽后，档案会隐藏，该主体及关联官网、主页不再进入推荐。历史和操作记录保留，不能撤销屏蔽。</p>
+          {!invalid && <p className="text-sm text-fg-secondary">如果只是暂时不合适，请取消并使用可撤销的「标为无效」。</p>}
+          <label className="grid gap-2 text-sm">屏蔽原因（必填）
+            <textarea className="textarea min-h-24 font-sans" maxLength={500} value={note} required
+              onChange={(e) => setNote(e.target.value)} disabled={hide.isPending} />
+          </label>
+          {hide.error && <p role="alert" className="text-sm text-danger">{errText(hide.error)}</p>}
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" className="btn-ghost" disabled={hide.isPending} onClick={cancelHide}>取消</button>
+            <button type="button" className="btn-filled bg-danger" disabled={!note.trim() || hide.isPending}
+              onClick={() => hide.mutate(note.trim())}>确认永久屏蔽</button>
+          </div>
+        </div>
+      </Modal>}
     </>
   );
 }
@@ -132,7 +153,7 @@ function Duplicates({ l, items, onOpen, write }: { l: Lead; items:Lead[]; onOpen
 export function LeadPanel({ id, onClose, onOpen }: { id:string; onClose:() => void; onOpen:Open }) {
   const { can } = useAuth();
   const q = useQuery({ queryKey:['lead',id], queryFn:() => api.lead(id) });
-  if (!q.data) return <Drawer title="核查档案" onClose={onClose}><div className="px-5 sm:px-6">{q.error ? <ErrorBox error={q.error} /> : <Loading lines={6} />}</div></Drawer>;
+  if (q.error || !q.data) return <Drawer title="核查档案" onClose={onClose}><div className="px-5 sm:px-6">{q.error ? <ErrorBox error={q.error} /> : <Loading lines={6} />}</div></Drawer>;
   const { lead:l, evidence, events, annotations, people, duplicates } = q.data;
   const active = !l.suppressed && !l.merged_into && l.status !== LEAD_INVALID;
   const write = can('lead_write') && active;
@@ -180,7 +201,6 @@ export function LeadPanel({ id, onClose, onOpen }: { id:string; onClose:() => vo
             {l.last_signal_at && <span>最近信号 {timeAgo(l.last_signal_at)}</span>}
           </div>
           {l.merged_into && <button type="button" className="text-left text-fg-link" onClick={() => onOpen('lead',l.merged_into)}>已归并，查看保留的档案</button>}
-          {l.suppressed && <p className="text-sm text-danger">主体已屏蔽，关联官网和主页不再参与发现。</p>}
           {l.status === LEAD_INVALID && <p className="text-sm text-danger">已标无效 · {[l.invalid_reason,l.invalid_note].filter(Boolean).join(' · ')}</p>}
           {!l.merged_into && <Validity l={l} close={onClose} />}
         </div>

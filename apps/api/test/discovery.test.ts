@@ -4,6 +4,8 @@ import { advance, allowed, checkCatalog, CONTRACTS, parsePage, parsePath, pathKe
 import { directLink, discoveryPriority, jobOnly, type Material } from '../src/leads/outreach.rules';
 import { displayOrder, type StoredOpportunity } from '../src/leads/outreach.store';
 import { expiredBackups } from '../src/tasks/backup.service';
+import { effortOf } from '../src/llm/llm.service';
+import { DispatchDeadline } from '../src/common/dispatch-deadline';
 
 const now = new Date('2026-12-14T08:00:00Z');
 const spec = SearchSpec.parse({ channel: 'reddit', term: 'product demonstrations', language: 'en', market: 'GB',
@@ -73,11 +75,13 @@ test('非空展示集可切换偏好，个人与企业适用同一种事实加�
   const list = [card('a','Choosing a tool'), card('b','I edit videos weekly for my shop'), card('c','A partner integration with our SDK')];
   const copy = JSON.stringify(list);
   for (const weight of [0, 1, -1]) {
-    const ordered = displayOrder(list, { production: weight, recurring: weight, pressure: weight, integration: weight });
+    const ordered = displayOrder(list, { production: weight, recurring: weight, pressure: weight, integration: weight, agency: weight });
     expect(ordered.map((x) => x.id).sort()).toEqual(['a','b','c']);
     expect(JSON.stringify(list)).toEqual(copy);
   }
   expect(displayOrder(list)[0].id).toBe('b');
+  const producer = card('d','Our creative agency supplies several clients.');
+  expect(displayOrder([list[0],producer,list[1]]).map((x) => x.id)).toEqual(['b','d','a']);
 });
 
 test('备份轮转只匹配每日归档，不匹配切换前永久恢复点', () => {
@@ -154,7 +158,7 @@ test('三次独立业务日从公开信号生成下一版、实际请求且同�
 });
 
 
-test('无档案的招聘按模型下一步查证，独立生产证据和商务入口可交付间接项目', async () => {
+test.each([false,true])('无档案招聘取得独立证据可交付间接项目；建档后复核中断 %s，已完成动作不重买', async (interruptReview) => {
   const { coreModule, FakeGlasser, FakeLlm } = await import('./helpers');
   const { BuyerResearch } = await import('../src/leads/outreach.research');
   const { OutreachService } = await import('../src/leads/outreach.service');
@@ -166,15 +170,18 @@ test('无档案的招聘按模型下一步查证，独立生产证据和商务�
   const { StrategyService } = await import('../src/strategy/strategy.service');
   const org = 'Fixture Orchard', hiring = 'We need an editor for social campaigns.';
   const workflow = 'Our producers re-record training modules for every new client.';
-  let interruption = true;
+  let interruption = true, hold = interruptReview;
   const model = new FakeLlm((_sys, user) => {
     const input = JSON.parse(user);
-    if (Array.isArray(input)) return { items: input.map((r) => ({ id: r.id, kind: 'watch', organization: org, request: hiring, reason: '核实制作流程' })) };
+    if (Array.isArray(input)) return { items: input.map((r) => r.supplement ?
+      { id: r.id, kind: 'watch', request: r.text, evidenceOnly:true, reason: '本案背景' } :
+      { id: r.id, kind: 'watch', organization: org, request: hiring, reason: '核实制作流程' }) };
     if (input.options) {
       if (input.history.length === 1 && interruption) { interruption = false; throw new Error('simulated timeout'); }
       const action = ['identify','visit','contact','decide'][input.history.length];
       return { action, ref: action === 'visit' ? 'p1' : action === 'contact' ? 'p2' : '', reason: '确认入口与版本工作' };
     }
+    if (hold) { hold = false; throw new DispatchDeadline(); }
     return { decision: '可询问', opportunities: [{
       kind: 'partner', direct: false, topic: 'presenter', project: '培训更新', route: 'r1', who: org,
       headline: '团队在招募制作人员', context: '按客户重复制作培训内容', angle: '问改稿后需不需要重录', unknown: '讲师许可',
@@ -206,16 +213,24 @@ test('无档案的招聘按模型下一步查证，独立生产证据和商务�
     await mod.get(StoreService).upsertMentions([mention({ platform: 'jobs', external_id: 'job1', source_id: 'new-board',
       source_run: 'source-run', url: 'https://example.org/jobs/job1', author: org, text: hiring, title: 'Editor', kind: '招聘',
       published_at: new Date(Date.now() - 86400000) })]);
-    const stats = await mod.get(OutreachService).run('isolated-inquiry');
-    expect(stats).toMatchObject({ qualified: 1, researched: 1, resumed: 1, incomplete: 0 });
+    const run = (id: string) => mod.get(OutreachService).run(id,{},undefined,{ deadline:Date.now()+60_000,sleep:async () => {} });
+    const first = await run('isolated-inquiry');
+    expect(first).toMatchObject({ resumed:1, evidenceOnly:1, queue:{supplemental:{arrived:1,screened:1}} });
+    if (interruptReview) {
+      expect(first).toMatchObject({ deadlineHeld:1,remaining:1,qualified:0 });
+      expect(await mod.get(OutreachStore).all()).toHaveLength(0);
+    }
+    const stats = interruptReview ? await run('resume-after-attach') : first;
+    expect(stats).toMatchObject({ qualified: 1, researched: 1, incomplete: 0 });
     expect(api.calls).toHaveLength(1);
-    expect(api.calls).toHaveLength(1);
+    expect(model.calls.filter((a) => a.opts.task === 'buyer_action')).toHaveLength(5);
+    expect(model.calls.filter((a) => a.opts.task === 'buyer_review')).toHaveLength(interruptReview ? 2 : 1);
     const output = await mod.get(OutreachStore).all();
     expect(output[0].data.proposal.direct).toBe(false);
     expect(output[0].data.trace.actions?.map((a) => a.action)).toEqual(['identify','visit','contact','decide']);
     expect(output[0].data.route.url).toBe('https://fixtureorchard.co/contact');
     expect(output[0].leadId).toBeTruthy();
-    expect(model.calls.filter((a) => a.opts.task === 'buyer_action').every((v) => v.opts.thinking === 'max')).toBe(true);
+    expect(model.calls.filter((a) => a.opts.task === 'buyer_action').every((v) => effortOf(v.opts) === 'low')).toBe(true);
     expect(model.calls.filter((a) => a.opts.task === 'buyer_scan').map((v) => v.opts.thinking)).toContain('off');
   } finally {
     await db.command('DROP DATABASE IF EXISTS radar_test_company_inquiry');

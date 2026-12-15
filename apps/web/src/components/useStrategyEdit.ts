@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { api, type Product, type Source } from '../lib/api';
+import { api, ApiError, type Product, type Source } from '../lib/api';
 
 const id = (row: Product | Source) => 'id' in row ? row.id : row.name;
 
@@ -21,7 +21,10 @@ export function useStrategyEdit(key: 'products' | 'sources', onDone: (version: n
         if (at >= 0) throw new Error('已有同名记录，请修改名称或编辑现有记录。');
         rows.push(next);
       }
-      return api.putStrategy(key, rows, reason.trim() || `${original ? '修改' : '新增'}${key === 'products' ? '跟踪产品' : '信息源'}「${'label' in next ? next.label : next.name}」`);
+      return api.putStrategy(key, rows, reason.trim() || `${original ? '修改' : '新增'}${key === 'products' ? '跟踪产品' : '信息源'}「${'label' in next ? next.label : next.name}」`, current.version);
+    },
+    onError: (e) => {
+      if (e instanceof ApiError && e.status === 409) void qc.invalidateQueries({ queryKey: ['strategy'] });
     },
     onSuccess: ({ version }) => {
       for (const key of ['strategy', 'meta', 'competitors', 'proposals']) void qc.invalidateQueries({ queryKey: [key] });

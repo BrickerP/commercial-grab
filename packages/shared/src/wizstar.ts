@@ -206,7 +206,8 @@ export const LeadValidityBody = z.object({ invalid: z.boolean(), invalid_reason:
   .strict().refine((b) => !b.invalid || Boolean(b.invalid_reason), { message: '改为无效时必须选无效原因' })
   .refine((b) => b.invalid_reason !== '其他' || b.invalid_note.trim().length > 0, { message: '无效原因选「其他」时必须写说明' });
 export const LeadMergeBody = z.object({ keep: z.string().min(1), merge: z.array(z.string().min(1)).min(1) });
-export const LeadSuppressBody = z.object({ suppressed: z.boolean().default(true), note: z.string().max(500).default('') });
+/** 屏蔽是单向禁联。拒绝旧布尔开关，不能把解除请求误当作一次屏蔽。 */
+export const LeadSuppressBody = z.object({ note: z.string().trim().min(1, '请填写屏蔽原因').max(500) }).strict();
 export const AnnotationBody = z.object({
   target_type: z.enum(ANNOTATION_TARGETS), target_id: z.string().min(1), field: z.enum(ANNOTATION_FIELDS),
   human_value: z.string().max(500), note: z.string().max(1000).default(''),

@@ -227,7 +227,7 @@ export class ObserveCommand extends CommandRunner {
     const diagnostic = evaluate(cohort,baseline,seal.seed,proof,decisions,hits,false,publishers);
     const metrics = complete ? evaluate(formal,baseline,seal.seed,fullProof,
       decisions.filter((d) => fullDays.has(d.day)),hits,true,publishers) : diagnostic;
-    const order = [1,0,-1].map((w) => displayOrder(cohort,{ production:w, recurring:w, pressure:w, integration:w }).map((r) => r.id));
+    const order = [1,0,-1].map((w) => displayOrder(cohort,{ production:w, recurring:w, pressure:w, integration:w, agency:w }).map((r) => r.id));
     if (order.some((o) => [...o].sort().join() !== cohort.map((r) => r.id).sort().join()) ||
       digest(JSON.stringify({ paths, decisions, trials, hits, ids: cohort.map((r) => r.id).sort() })) !== frozen) throw new Error('偏好影响了封存结果');
     const financial = await this.store.db.query(`SELECT provider,count() AS calls,sum(cost_usd) AS usd FROM ${this.store.d}.usage FINAL GROUP BY provider`);

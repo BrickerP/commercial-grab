@@ -1,13 +1,14 @@
-// 周报接口：列表与正文成员可读；改稿与历史版本只给管理员。生成走 /api/admin/tasks/run { kind: 'weekly_report' }。
-import { BadRequestException, Body, Controller, Get, NotFoundException, Param, Put, Query, Res, UseGuards } from '@nestjs/common';
-import { WeeklySaveSchema, weeklyDocument, type WeeklyDoc } from '@medo-radar/shared';
+// 周报正文和下载共用同一份可见性判断。重新生成复用 weekly_report 任务，只追加新版本。
+import { BadRequestException, Controller, ForbiddenException, Get, NotFoundException, Param, Query, Res, UseGuards } from '@nestjs/common';
+import { weeklyDocument, type WeeklyDoc } from '@medo-radar/shared';
 import type { Response } from 'express';
 import { WeeklyService } from '../weekly/weekly.service';
 import { CurrentMember, MemberGuard, RequirePermission, type MemberCtx } from './roles';
-import { ZodPipe } from './zod.pipe';
 
-const ID = /^[sw]-\d{4}-\d{2}-\d{2}$/;
-const docId = (id: string) => { if (!ID.test(id)) throw new BadRequestException('doc_id 格式不对'); return id; };
+function docId(id: string) {
+  if (!/^[sw]-\d{4}-\d{2}-\d{2}$/.test(id)) throw new BadRequestException('周报编号格式不正确');
+  return id;
+}
 
 @Controller('api/weekly')
 @UseGuards(MemberGuard)
@@ -15,24 +16,33 @@ export class WeeklyController {
   constructor(private readonly weekly: WeeklyService) {}
 
   @Get()
-  async list() { return { items: await this.weekly.list(100) }; }
+  async list() { return { items: await this.weekly.list() }; }
 
-  @Get(':id')
-  async one(@Param('id') id: string, @Query('version') version?: string): Promise<WeeklyDoc> {
-    const doc = await this.weekly.get(docId(id), version ? Number(version) : undefined);
-    if (!doc) throw new NotFoundException('没有这份周报');
-    const { data: _data, ...rest } = doc;
+  private async read(id: string, member: MemberCtx, version?: string): Promise<WeeklyDoc> {
+    if (version !== undefined) {
+      if (member.role !== 'admin') throw new ForbiddenException('仅管理员可以查看历史版本');
+      if (typeof version !== 'string' || !/^[1-9]\d{0,9}$/.test(version) || Number(version) > 0xffffffff) {
+        throw new BadRequestException('请输入有效的周报版本');
+      }
+    }
+    const doc = await this.weekly.get(docId(id), version === undefined ? undefined : Number(version));
+    if (!doc) throw new NotFoundException('没有这份周报或所选版本');
+    const { data: _data, markdown: _markdown, ...rest } = doc;
     return rest;
   }
 
-  /** 单个自包含的 HTML 文件，样式内联、没有外链。 */
+  @Get(':id')
+  one(@Param('id') id: string, @CurrentMember() member: MemberCtx, @Query('version') version?: string) {
+    return this.read(id, member, version);
+  }
+
   @Get(':id/download')
-  async download(@Param('id') id: string, @Res() res: Response) {
-    const doc = await this.weekly.get(docId(id));
-    if (!doc) throw new NotFoundException('没有这份周报');
-    const name = `MeDo雷达${doc.kind === 'summary' ? '汇总' : '周报'}-${doc.period_start}_${doc.period_end}.html`;
+  async download(@Param('id') id: string, @CurrentMember() member: MemberCtx, @Res() res: Response,
+    @Query('version') version?: string) {
+    const doc = await this.read(id, member, version);
+    const name = `Wizstar雷达${doc.kind === 'summary' ? '汇总' : '周报'}-${doc.period_start}_${doc.period_end}-v${doc.version}.html`;
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="weekly-${doc.period_start}.html"; filename*=UTF-8''${encodeURIComponent(name)}`);
+    res.setHeader('Content-Disposition', `attachment; filename="weekly-${doc.period_start}-v${doc.version}.html"; filename*=UTF-8''${encodeURIComponent(name)}`);
     res.send(weeklyDocument(doc));
   }
 }
@@ -44,18 +54,4 @@ export class WeeklyAdminController {
 
   @Get(':id/versions')
   async versions(@Param('id') id: string) { return { items: await this.weekly.versions(docId(id)) }; }
-
-  /** 生成时喂给模型的结构化数据：改稿时核对事实用。 */
-  @Get(':id/data')
-  async data(@Param('id') id: string) {
-    const doc = await this.weekly.get(docId(id));
-    if (!doc) throw new NotFoundException('没有这份周报');
-    return { doc_id: doc.doc_id, version: doc.version, data: JSON.parse(doc.data || '{}') };
-  }
-
-  /** 改稿：存成新版本，不覆盖旧版本。 */
-  @Put(':id')
-  async save(@Param('id') id: string, @Body(new ZodPipe(WeeklySaveSchema)) body: { body_html: string; title?: string; headline?: string; note: string }, @CurrentMember() m: MemberCtx) {
-    try { return { ok: true, item: await this.weekly.saveEdit(docId(id), body, m.email) }; } catch (e) { throw new BadRequestException((e as Error).message); }
-  }
 }

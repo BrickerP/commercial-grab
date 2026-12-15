@@ -3,6 +3,7 @@ import { type DiscoveryPolicy, type SearchSpec } from '@medo-radar/shared';
 import { GlasserError, runOk, type GlasserRun, GlasserService } from '../collectors/glasser';
 import { esc, sha1 } from '../common/util';
 import { DispatchDeadline, timeLeft } from '../common/dispatch-deadline';
+import type { IntakeScope } from '../leads/outreach.queue';
 import { StoreService } from '../mentions/store.service';
 import { mentionKey, type Mention } from '../mentions/types';
 import { PurseService } from '../sources/purse.service';
@@ -24,7 +25,7 @@ export class SearchBlocked extends Error {}
 type RequestInfo = {
   spec: SearchSpec; version: number; end: Date; day: string; page: number; cursor: string;
   type: Intent['type']; subject?: string; task: string;
-  parentAttempt?: string; parentFollowup?: boolean; deadlineMs?: number;
+  parentAttempt?: string; parentFollowup?: boolean; deadlineMs?: number; intakeScope?: IntakeScope;
 };
 
 /** 只在这一进程内串行发放探索配额。模型拿不到供应商密钥、余额或执行句柄。 */
@@ -122,7 +123,7 @@ export class DiscoveryRequests {
       // 一份回执被不同用途读到时保留用途，不能把补证首次付费重新算作新路径的产出。
       const use = [day,path,page,req.type,req.task,req.parentAttempt].filter(Boolean).join(':');
       await this.store.setState('discovery_reuse', use, { path, request: id, sharedWith: finished.path, type: req.type,
-        version, task: req.task, parentAttempt: req.parentAttempt, parentFollowup: req.parentFollowup });
+        version, task: req.task, parentAttempt: req.parentAttempt, parentFollowup: req.parentFollowup, intakeScope: req.intakeScope });
       return { ...finished, issued: false };
     }
     const api = this.glasser.client();
@@ -157,6 +158,7 @@ export class DiscoveryRequests {
         if (!allowed(spec, current) || !current.dailyCalls || current.dailyUsd !== -1 && c.maxUsd > current.dailyUsd) throw new SearchBlocked('授权已经撤销');
         const intent = { id, owner, provider: c.provider, endpoint: c.endpoint, source: path, day, type: req.type, max: c.maxUsd,
           ...(req.parentAttempt ? { parentAttempt: req.parentAttempt, parentFollowup: !!req.parentFollowup } : {}),
+          ...(req.type === 'inquiry' && req.intakeScope ? { intakeScope: req.intakeScope } : {}),
           task: req.task, version, rank: page, cursorHash: sha1(cursor), at };
         await this.quota(current, intent);
         timeLeft(req.deadlineMs);

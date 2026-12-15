@@ -184,10 +184,12 @@ export class LeadsService {
     return lead;
   }
 
-  async suppress(id: string, suppressed: boolean, note: string, m: MemberCtx): Promise<void> {
-    const lead = await this.mustLead(id);
-    await this.store.saveLeads([{ ...lead, suppressed }]);
-    await this.store.addEvents([{ lead_id: id, action: 'suppress', from_status: lead.status, to_status: lead.status, invalid_reason: '', note: `${suppressed ? '屏蔽' : '取消屏蔽'}${note ? `：${note}` : ''}`, actor: m.email }]);
+  async suppress(id: string, note: string, m: MemberCtx): Promise<void> {
+    const lead = await this.mustActive(id);
+    // 先记录人工禁联，后续的档案重判即使拿到旧副本也不能解除屏蔽。
+    await this.store.addEvents([{ lead_id: id, action: 'suppress', from_status: lead.status, to_status: 'suppressed',
+      invalid_reason: '', note: `屏蔽：${note}`, actor: m.email }]);
+    await this.store.saveLeads([{ ...lead, suppressed: true }]);
   }
 
   // ---------- 标注 ----------
@@ -418,7 +420,7 @@ export class LeadsService {
   /** 补充来源：抓页面标题和正文片段存成证据，再对这条线索立即重判一次 */
   async addEvidence(b: z.infer<typeof EvidenceAddBody>, m: MemberCtx): Promise<{ evidence: LeadEvidence; rejudged: boolean; error?: string }> {
     const lead = await this.editable(b.lead_id);
-    if (isSuppressed({ urls: [b.url] }, suppressSetOf(await this.store.leads('suppressed = 1')))) throw new BadRequestException('这个链接属于已屏蔽的档案');
+    if (isSuppressed({ urls: [b.url] }, suppressSetOf(await this.store.leads()))) throw new BadRequestException('这个链接属于已屏蔽的档案');
     let page: { title: string; text: string };
     try { page = await this.fetcher(b.url); } catch (e) { throw new BadRequestException(`抓不到这个页面：${(e as Error).message}`); }
     if (page.text.length < 30) throw new BadRequestException('页面没有可用的正文，没有入库');

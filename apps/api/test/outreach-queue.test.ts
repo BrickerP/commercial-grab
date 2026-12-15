@@ -1,3 +1,5 @@
+import { queueSummary, taskState } from '@medo-radar/shared';
+import { TasksService } from '../src/tasks/tasks.service';
 import { z } from 'zod';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { GlasserService } from '../src/collectors/glasser';
@@ -241,4 +243,38 @@ test('快筛故障要等在途调查收尾，不得继续派发失败组',async 
   },() => false);
   await expect(job).rejects.toThrow('保存失败');
   expect(finished).toBe(true);
+});
+
+test('拒绝的单步请求同轮不整案重发，失败余额可核对，下轮沿用抽取', async () => {
+  let refused = true;
+  const model = new FakeLlm((_s, raw) => {
+    const data = JSON.parse(raw);
+    if (Array.isArray(data)) return { items:data.map((m) => ({ id:m.id, kind:'watch', request:m.text, reason:'核对交付' })) };
+    if (refused) throw Object.assign(new Error('Upstream rejected the request'), { statusCode:400 });
+    return { action:'wait', reason:'待补证' };
+  });
+  const name = 'radar_test_outreach_rejected';
+  const mod = await coreModule(name, model);
+  const db = mod.get(ClickHouseService);
+  try {
+    await mod.get(IntelJobsService).seedBaseline();
+    const svc = mod.get(OutreachService), tasks = mod.get(TasksService);
+    await svc.start();
+    await mod.get(StoreService).upsertMentions([job(7,'We are preparing regular course updates.')]);
+    const investigate = () => tasks.run('outreach','observation',{},({ runId }) =>
+      svc.run(runId,{},undefined,{ deadline:Date.now()+60_000,sleep:jest.fn(async () => {}) }));
+    await expect(investigate()).rejects.toThrow('未完成');
+    expect(model.calls.filter((r) => r.opts.task === 'buyer_action')).toHaveLength(1);
+    const [failed] = await tasks.list(1,'outreach');
+    expect(taskState(failed)).toBe('失败');
+    expect(queueSummary([failed])).toMatchObject({pending:1,screened:0,rejected:1,errors:1,remaining:1});
+    expect(await mod.get(StoreService).getState('discovery_incomplete',failed.run_id,null)).toMatchObject({rejected:['jobs:job-7']});
+    expect(await mod.get(StoreService).getState('buyer_decision_v2','jobs:job-7',null)).toBeNull();
+    refused = false;
+    expect((await investigate()).output).toMatchObject({pending:1,screened:1,remaining:0,rejected:0,reused:1});
+    expect(model.calls.filter((r) => r.opts.task === 'buyer_scan')).toHaveLength(1);
+  } finally {
+    await db.command('DROP DATABASE IF EXISTS ' + name);
+    await mod.close();
+  }
 });

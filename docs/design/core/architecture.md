@@ -68,7 +68,7 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 | `intel_cards` / `product_suggestions` | 产品信号、建议及评审 |
 | `capabilities` / `platform_policies` / `change_proposals` | 能力与政策基线及其变更建议 |
 | `members` / `annotations` | 成员与人工纠偏 |
-| `weekly_reports` | 周报，每次改稿多一个版本（`docs/design/features/reports.md`「周报」） |
+| `weekly_reports` | 周报，每次成功生成追加一版，保留历史记录（`docs/design/features/reports.md`「周报」） |
 | `strategy_versions` / `proposals` | 策略快照与提案（`docs/design/features/strategy.md`） |
 | `tasks` / `llm_calls` / `usage` | 任务运行、每次模型调用、按来源与数据集的费用 |
 | `source_stats` | 信源运行状态，每天重算 |

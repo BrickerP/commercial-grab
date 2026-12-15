@@ -79,7 +79,7 @@ export const api = {
   leadValidity: (leadId: string, b: { invalid: boolean; invalid_reason?: string; invalid_note?: string }) =>
     post<{ ok: boolean; lead: Lead }>(`/api/leads/${id(leadId)}/validity`, b),
   mergeLeads: (keep: string, merge: string[]) => post<{ ok: boolean; lead: Lead }>('/api/leads/merge', { keep, merge }),
-  suppressLead: (leadId: string, b: { suppressed: boolean; note: string }) => post<{ ok: boolean }>(`/api/leads/${id(leadId)}/suppress`, b),
+  suppressLead: (leadId: string, note: string) => post<{ ok: boolean }>(`/api/leads/${id(leadId)}/suppress`, { note }),
   annotate: (b: AnnotationInput) => post<{ ok: boolean; annotation: Annotation }>('/api/annotations', { note: '', ...b }),
   annotations: (target_type: string, target_id: string) => call<{ items: Annotation[] }>(`/api/annotations?${qs({ target_type, target_id })}`),
   evidence: (p: Record<string, unknown>) => call<{ items: EvidenceItem[] }>(`/api/evidence?${qs(p)}`),
@@ -103,7 +103,8 @@ export const api = {
 
   // 简报与周报
   weekly: () => call<{ items: WeeklyMeta[] }>('/api/weekly'),
-  weeklyDoc: (docId: string) => call<WeeklyDoc>(`/api/weekly/${id(docId)}`),
+  weeklyDoc: (docId: string, version?: number) => call<WeeklyDoc>(`/api/weekly/${id(docId)}${version ? '?version=' + version : ''}`),
+  weeklyVersions: (docId: string) => call<{ items: WeeklyMeta[] }>(`/api/admin/weekly/${id(docId)}/versions`),
 
   // 内容、话题与策略（沿用）
   mentions: (p: Record<string, unknown>) => call<{ items: Mention[] }>(`/api/mentions?${qs(p)}`),
@@ -124,7 +125,7 @@ export const api = {
   task: (runId: string) => call<Task>(`/api/admin/tasks/${id(runId)}`),
   previewStrategy: (changes: Change[]) => post<{ next: Strategy; keys: string[] }>('/api/admin/strategy/preview', { changes }),
   tasks: (p: { limit?: number; kind?: string } = {}) => call<{ items: Task[]; running: string[] }>(`/api/admin/tasks?${qs(p)}`),
-  putStrategy: (key: string, value: unknown, reason = '', expectedVersion?: number) => call<{ ok: boolean; version: number }>('/api/admin/strategy', { method: 'PUT', body: JSON.stringify({ key, value, reason, expectedVersion }) }),
+  putStrategy: (key: string, value: unknown, reason: string, expectedVersion: number) => call<{ ok: boolean; version: number }>('/api/admin/strategy', { method: 'PUT', body: JSON.stringify({ key, value, reason, expectedVersion }) }),
   rollback: (version: number, reason = '') => post<{ ok: boolean; version: number }>('/api/admin/strategy/rollback', { version, reason }),
   sourceTest: (source: Pick<Source,'type'|'dataset'|'params'|'cap'|'product'|'language'>) => post<{ items: Partial<Mention>[]; costUsd: number }>('/api/admin/source-test', { source }),
   createProposal: (b: { title: string; reason?: string; evidence?: string; changes: Change[] }) => post<{ ok: boolean; proposal_id: string }>('/api/admin/proposals', b),
