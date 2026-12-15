@@ -4,6 +4,8 @@ import request from 'supertest';
 import { apiApp, FakeLlm } from './helpers';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { SessionService } from '../src/http/session.service';
+import { IntelStore } from '../src/intel/intel.store';
+import { AnalyticsService } from '../src/analytics/analytics.service';
 import { IntelJobsService } from '../src/intel/intel-jobs.service';
 import { PROMPT_VERSION } from '../src/labeling/labeling.service';
 import { StoreService } from '../src/mentions/store.service';
@@ -176,4 +178,19 @@ test('能力变更建议：批准前基线不变，批准后写新行并记标�
   expect((await request(srv()).post('/api/capabilities').set('Cookie', cookie).send({ capability_id: 'x', basis: '公开资料', domain: '其他', name: 'x', status: '内部确认' })).status).toBe(400);
   const teams = ((await request(srv()).get('/api/capabilities').set('Cookie', cookie)).body.items as { capability_id: string }[]).filter((c) => c.capability_id === 'team_collab');
   expect(teams).toHaveLength(2);
+});
+
+test('同一来源的直接链接和编号均受人工排除限制，删除原文不再凭过期 URL 重现', async () => {
+  const db = app.get(ClickHouseService);
+  const store = app.get(IntelStore);
+  const url = 'https://www.publisher.example/story';
+  const at = new Date();
+  await app.get(StoreService).upsertMentions([mention({platform:'x', external_id:'hidden-story',title:'案例',text:'案例说明',url,published_at:at})]);
+  const ids = ['x:hidden-story','https://publisher.example/story/?src=a','https://public.example/story'];
+  const citations = () => store.citations(ids,app.get(AnalyticsService).labeledViewSql());
+  expect((await citations()).unresolved).toBe(0);
+  await db.insert('label_overrides',[{platform:'x',external_id:'hidden-story',field:'relevant',value:'0',updated_at:new Date()}]);
+  const view = await citations();
+  expect(view.unresolved).toBe(2);
+  expect(view.evidence.map((e) => e.url)).toEqual(['https://public.example/story']);
 });
