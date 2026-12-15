@@ -34,7 +34,7 @@ type Declined = { attempt: string; first: string; actual: string; code:string; n
 type Work = WorkState & { candidate: Candidate; facts?: Extracted; deadlineMs?: number;
   declined?:Declined; first?:string; invalidOutput?:boolean };
 class WaitForNewRequest extends Error {}
-type Round = { deadline: number; sleep: (ms: number) => Promise<void> };
+type Round = { deadline: number; sleep: (ms: number) => Promise<void>; recoveryMins?: readonly number[] };
 type Extracted = { scan: Scan; model: string; seq?: number; task: string;
   resume?: { expected: string; attempt: string } };
 type AdRow = Row & {
@@ -775,10 +775,17 @@ export class OutreachService {
     const resumed: string[] = [];
     const reasons: Record<string, number> = {};
     const deadline = round?.deadline ?? Infinity;
-    let scanErrors = 0, timeouts = 0, denied = false, scanPaused = false;
+    let scanErrors = 0, timeouts = 0, denied = false, scanPaused = false, policyChanged = false;
     let paused = '', capacityProbe = false, waitMs = 0;
+    const checks: {waitMs:number; recovered:boolean}[] = [];
     const expired = () => Date.now() >= deadline;
-    const stopRead = () => denied || expired() || scanPaused || scanErrors >= 3;
+    const stopRead = () => denied || policyChanged || expired() || scanPaused || scanErrors >= 3;
+    const stillAuthorized = async () => {
+      if (await this.strategy.currentVersion() === ctx.version) return true;
+      policyChanged = true;
+      paused = '策略有变，等待下一轮重新核查';
+      return false;
+    };
     const fail = (error: unknown) => {
       const kind = classifyErr(error);
       const delay = capacityDelay(error, Date.now());
@@ -893,20 +900,51 @@ export class OutreachService {
       if (!active.length) return;
       await investigate(active);
       if (paused && round && !capacityProbe && !denied) {
-        // 网关持续拥堵后只给一次有界的串行恢复机会。沿用同一业务日、预算和已完成动作。
+        // 一次短等待后按在途断点复查。进入长退避后不得再重发这个失败项。
         const delay = Math.max(waitMs, 60_000);
-        if (active.some((w) => !w.deadlineHeld && !w.rejectionHeld && !w.rejected && !w.invalidOutput && (!w.outcome || w.outcome === 'error') &&
+        if (!policyChanged && active.some((w) => !w.deadlineHeld && !w.rejectionHeld && !w.rejected && !w.invalidOutput && (!w.outcome || w.outcome === 'error') &&
           Date.now() + delay < (w.deadlineMs ?? deadline))) {
           capacityProbe = true;
           await round.sleep(delay);
+          if (expired() || !await stillAuthorized()) return;
           paused = '';
           timeouts = 0;
+          waitMs = 0;
         }
       }
       if (!denied && !paused && !expired()) {
         const unfinished = active.filter((w) => !w.rejected && !w.invalidOutput && !w.rejectionHeld && !w.deadlineHeld &&
           (w.outcome === 'error' || !w.outcome));
         if (unfinished.length) await investigate(unfinished, true);
+      }
+    };
+
+    // 社区轮之间常有数小时。短恢复失败后，只用已经提取、仍未深查的下一个项目探测。
+    // 跨组共用既有的退避次数。重试不发新采集轮，不得重置已用调查名额。
+    const resumeWaiting = async (rows: Work[]) => {
+      const delays = round?.recoveryMins;
+      if (!round || !delays || scope !== 'incremental' || limit !== undefined) return;
+      const available = (w: Work) => w.facts && !w.outcome && !w.rejectionHeld && !w.deadlineHeld && w.deadlineMs === undefined;
+      while (paused && !denied && !policyChanged && !expired() && checks.length < delays.length &&
+          ctx.investigations.size < ctx.policy.maxInvestigations) {
+        const next = rows.find(available);
+        if (!next) break;
+        const delay = Math.max(waitMs,delays[checks.length] * 60_000);
+        // 至少保留一个完整的单案时限。没有空间就交给下一真实时段。
+        if (Date.now() + delay + ctx.policy.maxSeconds * 1000 >= deadline) break;
+        await round.sleep(delay);
+        if (expired() || !await stillAuthorized()) break;
+        const previous = paused;
+        paused = '';
+        timeouts = waitMs = 0;
+        await investigate([next]);
+        const recovered = next.outcome === 'reviewed' && next.checked === true;
+        checks.push({waitMs:delay,recovered});
+        if (!recovered) {
+          paused ||= previous;
+          continue;
+        }
+        await investigate(rows.filter(available));
       }
     };
 
@@ -918,6 +956,7 @@ export class OutreachService {
     for (;;) {
       const before = ctx.investigations.size;
       await screenAhead(wave, prepare, inspectReady, stopRead);
+      if (paused) await resumeWaiting(wave);
       if (before === ctx.investigations.size && !(before === 0 && (refresh?.checked || refresh?.failed))) break;
       const more = await this.candidates(days, ctx);
       restrictedSupplemental = more.restrictedSupplemental;
@@ -955,7 +994,7 @@ export class OutreachService {
     });
     const output = { inspected, refresh, scope, history, restrictedSupplemental, outsideBatch: pending.length - authorized.length,
       ...counts, reasons, resumed: resumed.length, resolvedOnRetry: restored.length,
-      capacityProbe, recovered: capacityProbe && !paused && restored.length > 0, pause,
+      capacityProbe, recoveryChecks: checks, recovered: !paused && (capacityProbe && restored.length > 0 || checks.some((c) => c.recovered)), pause,
       incomplete: ids.length, recovery: ids.length ? runId : '' };
     if (ids.length && !counts.screened && (denied || paused || counts.errors)) {
       throw new IncompleteTask(`本次需求核验未完成（${ids.length} 条），保留原有游标：${pause}`, output);

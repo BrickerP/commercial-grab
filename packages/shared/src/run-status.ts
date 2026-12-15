@@ -15,6 +15,7 @@ type History = {
 };
 type Result = Omit<Counts, 'errors'> & {
   scope?: Scope; history?: History; resolvedOnRetry?: number;
+  recoveryChecks?: { waitMs:number; recovered:boolean }[];
   queue?: { primary?: Counts; supplemental?: Counts };
   errors?: number | unknown[]; pause?: string; incomplete?: number | unknown[]; llm_warnings?: string[];
   added?: number; attempted?: number; received?: number; labeled?: number; useful?: number; relevant?: number;

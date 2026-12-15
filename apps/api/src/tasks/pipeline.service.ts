@@ -1,6 +1,6 @@
 // 流水线：每条定时流水线是一个外层任务（pipe_*），里面每一步是一条 tasks 记录；一个源、一步挂了不影响其它的。时刻表与补跑见 schedule-v2.ts。
 // daily：每日来源 → 商机检索、调查和复盘 → 产品情报打标与能力建议。
-// community：四轮社区增量 → 续查商机并补齐未完成的日复盘 → 产品情报。
+// community：四轮社区增量 → 商机检索 → 续查商机与产品情报分别执行 → 汇总状态。
 // digest：每日简报 → 质检 → 重算信源状态与额度。weekly、review、backup 各是一步。
 // 每轮采集先问信源状态（sources/source-state.service）：失效的源跳过、付费源按当日额度抓。
 import { COLLECT_DATASETS, PROMPT_VERSION, SOURCE_PROVIDER, type Source, type TaskKind } from '@medo-radar/shared';
@@ -103,7 +103,8 @@ export class PipelineService {
   }
 
   /** 商机单独留任务与断点。隔离执行也使用这段生产入口，不跑产品报表或另一套选案逻辑。 */
-  async discover(trigger: string, cutoff = new Date(), resume = false, until = Infinity): Promise<StepOut> {
+  async discover(trigger: string, cutoff = new Date(), resume = false, until = Infinity,
+    intelligence?: () => Promise<void>): Promise<StepOut> {
     await this.outreach.start();
     const day = bjDate(cutoff);
     const out: StepOut = {};
@@ -117,13 +118,20 @@ export class PipelineService {
       out.search = await this.step('discovery_search', trigger, { day, followup: true },
         (id) => this.discovery.followup(id, cutoff, until));
     }
-    const judged = await this.step('outreach', trigger, { day }, (runId) => {
+    const investigation = this.step('outreach', trigger, { day }, (runId) => {
       // 用真实启动时刻分配时间，给下一轮采集留出切换机会。恢复仍使用原有任务、策略及调查额度。
       const start = new Date();
       const deadline = Math.min(until,...(['daily','community'] as const)
         .map((name) => nextSlotV2(pipelineV2Spec(name), start).getTime()));
-      return this.outreach.run(runId, {}, day, { deadline, sleep: this.sleep });
+      const recoveryMins = resume && complete && (trigger === 'schedule' || trigger === 'observation')
+        ? pipelineV2Spec('community').retryBackoffMins : undefined;
+      return this.outreach.run(runId, {}, day, { deadline, sleep: this.sleep, recoveryMins });
     });
+    // 商机开始等待模型时，不应将已采集产品资料的处理推迟几小时。父任务等两条工作都结束才释放锁。
+    const [lead, product] = await Promise.allSettled([investigation, intelligence?.()]);
+    if (lead.status === 'rejected') throw lead.reason;
+    if (product.status === 'rejected') throw product.reason;
+    const judged = lead.value;
     out.outreach = judged;
     const incomplete = (s: unknown) => isErr(s) || Number((s as { incomplete?: number } | undefined)?.incomplete) > 0;
     if (pending && Date.now() < until && !incomplete(out.search) && !('error' in judged)) {
@@ -158,11 +166,12 @@ export class PipelineService {
         const now = new Date();
         const comments = lastSlotV2(pipelineV2Spec('community'), now)?.getTime() === bjAt(now, 7).getTime();
         out.collect = await this.step('collect_community', trigger, { comments }, async () => this.collectSources((await this.roundSources()).community, { comments }));
-        Object.assign(out, await this.discover(trigger, new Date(), true));
-        out.label = await this.step('label', trigger, {}, () => this.labeling.labelPending());
-        out.cluster = await this.step('cluster', trigger, {}, () => this.topics.clusterPending());
-        out.cards = await this.step('cards', trigger, {}, (runId) => this.intel.cards({ runId }));
-        out.suggest = await this.step('suggest', trigger, {}, (runId) => this.intel.suggest({ runId }));
+        Object.assign(out, await this.discover(trigger, new Date(), true, Infinity, async () => {
+          out.label = await this.step('label', trigger, {}, () => this.labeling.labelPending());
+          out.cluster = await this.step('cluster', trigger, {}, () => this.topics.clusterPending());
+          out.cards = await this.step('cards', trigger, {}, (runId) => this.intel.cards({ runId }));
+          out.suggest = await this.step('suggest', trigger, {}, (runId) => this.intel.suggest({ runId }));
+        }));
         out.source_state = await this.step('source_state', trigger, {}, () => this.sourceState.refresh());
       }, opts);
       case 'digest': return this.pipe(name, trigger, async (out) => {

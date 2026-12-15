@@ -319,3 +319,86 @@ test('跨任务遇到相同的上游拒绝暂停派发，次日可试一次，�
     expect(model.calls.filter((r) => r.opts.task==='buyer_scan')).toHaveLength(1);
   } finally {await db.command('DROP DATABASE IF EXISTS '+name);await mod.close();}
 });
+
+test.each(['recover','deadline','policy'] as const)('短探测未恢复时只在有足够时间和原授权的时段使用新项探测，%s', async (mode) => {
+  const waits:number[] = [], requests:string[] = [];
+  const model=new FakeLlm((_s,raw) => {
+    const data=JSON.parse(raw);
+    if (Array.isArray(data)) return {items:data.map((v)=>({id:v.id,kind:'watch',request:v.text,reason:'核实工作'}))};
+    requests.push(data.facts[0].text);
+    if (waits.length < 3) throw Object.assign(new Error('busy'),{statusCode:429});
+    return {action:'wait',reason:'没有其他核实途径'};
+  });
+  const name='radar_test_probe_later_'+mode;
+  const mod=await coreModule(name,model);
+  const db=mod.get(ClickHouseService);
+  try {
+    await mod.get(IntelJobsService).seedBaseline();
+    const svc=mod.get(OutreachService),strategy=mod.get(StrategyService);
+    await strategy.set('discovery',{maxInvestigations:32},'admin');
+    await svc.start();
+    await mod.get(StoreService).upsertMentions(Array.from({length:32},(_,i)=>job(i,'Contractors edit our lessons on release '+i)));
+    const run = svc.run('recover-'+mode,{},undefined,{
+      deadline:Date.now()+(mode==='deadline'?10:120)*60_000,
+      recoveryMins:[15,30,60],
+      sleep: async (ms:number) => {
+        waits.push(ms);
+        if (mode==='policy' && waits.length===2) await strategy.set('discovery',{ maxInvestigations:1 },'admin');
+      },
+    });
+    if (mode==='recover') {
+      const result=await run;
+      expect(waits).toEqual([60_000,900_000,1800_000]);
+      expect(result).toMatchObject({pending:32,selected:32,recovered:true,capacityProbe:true,
+        recoveryChecks:[{waitMs:900_000,recovered:false},{waitMs:1800_000,recovered:true}]});
+      expect(result.screened).toBeGreaterThan(25);
+      expect(result.remaining+result.screened).toBe(32);
+      expect(result.remaining).toBe(result.errors);
+      expect(new Set(requests).size).toBe(32);
+      expect(requests.length).toBeLessThanOrEqual(34);
+    } else {
+      await expect(run).rejects.toThrow(mode==='deadline'?'模型容量不足':'策略有变');
+      expect(waits).toEqual(mode==='deadline'?[60000]:[60000,900000]);
+      expect(requests.length).toBeLessThanOrEqual(3);
+    }
+    expect(model.calls.filter((v)=>v.opts.task==='buyer_scan')).toHaveLength(4);
+  } finally { await db.command('DROP DATABASE IF EXISTS '+name);await mod.close(); }
+});
+
+test('社区检索结束后产品工作可独立完成，父任务仍等待调查和产品两边收尾',async()=>{
+  const name='radar_test_community_handoff';
+  const mod=await coreModule(name,new FakeLlm(()=>({})));
+  const db=mod.get(ClickHouseService);
+  try {
+    await mod.get(IntelJobsService).seedBaseline();
+    const pipe=mod.get(PipelineService),svc=mod.get(OutreachService);
+    const table=mod.get(StoreService);
+    const now=new Date();
+    const day=new Date(now.getTime()+8*3600_000).toISOString().slice(0,10);
+    await table.setState('discovery_complete',day,{trialAt:''});
+    let release!:()=>void;
+    const gate=new Promise<void>((resolve)=>{release=resolve;});
+    const order:string[]=[];
+    let started!:()=>void;
+    const entered=new Promise<void>((resolve)=>{started=resolve;});
+    const run=svc.run.bind(svc);
+    jest.spyOn(svc,'run').mockImplementation(async (...args)=>{
+      order.push('research');
+      started();
+      expect(args[3]?.recoveryMins).toEqual([15,30,60]);
+      await gate;
+      order.push('resume');
+      return run(...args);
+    });
+    const result=pipe.discover('schedule',now,true,Infinity,async()=>{
+      order.push('product');
+    });
+    await entered;
+    expect(order).toContain('product');
+    expect(order).not.toContain('resume');
+    release();
+    const finished=await result;
+    expect(finished.outreach).toMatchObject({remaining:0});
+    expect(order.indexOf('resume')).toBeGreaterThan(order.indexOf('product'));
+  }finally{await db.command('DROP DATABASE IF EXISTS '+name);await mod.close();}
+});
