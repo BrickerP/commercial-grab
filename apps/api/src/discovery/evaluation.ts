@@ -41,7 +41,7 @@ export function knownBefore(b: Baseline) {
 }
 
 export type RouteProof = { day: string; path: string; parent: string; trigger: string; request: string; run: string;
-  channel: string; received: number; fresh: number; status: string };
+  channel: string; received: number; fresh: number; status: string; first: string[] };
 export function pathProof(paths: SearchPath[], trials: Trial[], pages: PageReceipt[], facts: Map<string, { source: string; anchor: string; venue: string }>) {
   const byPath = new Map(paths.map((p) => [p.id,p]));
   const byId = new Map(pages.map((r) => [r.id,r]));
@@ -63,7 +63,8 @@ export function pathProof(paths: SearchPath[], trials: Trial[], pages: PageRecei
         (origin && r.origins.includes(origin) || r.id === priorHint?.id || p.target && r.hints.some((h) => h.id.toLowerCase() === p.target.toLowerCase())));
       if (!cause) continue;
       proof.push({ day: request.day, path: p.id, parent, trigger: cause.id, request: k, run: request.run,
-        channel: p.channel, received: request.received, fresh: request.added, status: request.outcome });
+        channel: p.channel, received: request.received, fresh: request.added, status: request.outcome,
+        first: request.freshOrigins.map(digest) });
     }
   }
   return proof;
@@ -72,7 +73,7 @@ export function pathProof(paths: SearchPath[], trials: Trial[], pages: PageRecei
 /** 每个主体最多一票。随机种子在试验启动前生成，后来的展示顺序无权改变抽样。 */
 export function evaluate(
   cohort: StoredOpportunity[], historical: Baseline, seed: string, proof: RouteProof[], decisions: Decision[],
-  hits: { origin: string; source: string }[], complete: boolean,
+  hits: { origin: string; source: string; request: string }[], complete: boolean,
   published: { origin: string; platform: string; author: string; kind: string }[] = [],
 ) {
   const known = knownBefore(historical);
@@ -88,10 +89,15 @@ export function evaluate(
   const unidentified = [...subjects.entries()].filter(([who]) => who.startsWith('post:'));
   const fresh = [...subjects.entries()].filter(([who]) => !who.startsWith('post:') && !prior.has(who));
   const via = new Set(proof.map((p) => p.path));
+  // 只认产生首条入库记录的实际请求。路径名相同、补证已见或在另一页重复命中都不能冒领新增。
+  const receipts = new Map(proof.map((p) => [p.request, p]));
+  const firstHit = new Map<string, RouteProof>();
   const all = new Map<string, Set<string>>();
   for (const hit of hits) {
     const set = all.get(hit.origin) ?? new Set<string>();
     set.add(hit.source); all.set(hit.origin,set);
+    const receipt = receipts.get(hit.request);
+    if (receipt?.path === hit.source && receipt.first.includes(digest(hit.origin))) firstHit.set(hit.origin, receipt);
   }
   // 同一主体的其他原文即使尚未通过交付，也能推翻“只有新路径找到”的归因。
   const overlap = new Set<string>();
@@ -117,7 +123,7 @@ export function evaluate(
   const independent = fresh.filter(([subject,rows]) => !overlap.has(subject) && rows.every((r) => {
     if (byPublisher.has(publisher(r.data.trace.original))) return false;
     const sources = all.get(r.origin);
-    return sources?.size && via.has(r.sourceId) && [...sources].every((k) => via.has(k));
+    return sources?.size && firstHit.get(r.origin)?.path === r.sourceId && [...sources].every((k) => via.has(k));
   }));
   const order = (id: string) => digest(seed + '|' + id);
   const sample = fresh.map(([key,rows]) => ({
@@ -129,7 +135,13 @@ export function evaluate(
     freshSubjects: fresh.length, freshCompanies: fresh.filter(([id]) => id.startsWith('web:')).length,
     indirect: fresh.flatMap(([,rows]) => rows).filter((r) => !r.data.proposal.direct).length,
     indirectSubjects: fresh.filter(([,rows]) => rows.some((r) => !r.data.proposal.direct)).length,
-    uniqueToLearnedScope: independent.length, crossSource: crossSource(decisions),
+    uniqueToLearnedScope: independent.length,
+    companiesFromLearnedScope: independent.filter(([subject]) => subject.startsWith('web:')).length,
+    indirectFromLearnedScope: independent.filter(([,rows]) => rows.some((r) => !r.data.proposal.direct)).length,
+    learnedProjects: independent.flatMap(([subject,rows]) => rows.map((r) => ({
+      subject: digest(subject), project: digest(r.id), request: firstHit.get(r.origin)!.request,
+    }))),
+    crossSource: crossSource(decisions),
     sample: complete ? sample.map(({ row }) => ({ id: row.id, revision: row.revision })) : [],
     willingness: null,
   };

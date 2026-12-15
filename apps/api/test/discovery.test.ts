@@ -315,15 +315,15 @@ test('核对独立主体和新路径贡献，历史命中和多来源重复不�
   const rows = [row('a','web:one.org','jobs:100','child'),row('b','web:one.org','jobs:101','child'),
     row('c','web:two.org','jobs:102','child'),row('d','web:known.org','jobs:103','child')];
   const base = { keys: [], subjects: [], texts: [], hosts: [digest('known.org')], actors: [], names: [], communities: [] };
-  const hits = rows.map((r) => ({ origin: r.origin, source: r.sourceId }));
-  hits.push({ origin: 'jobs:102', source: 'original' });
+  const hits = rows.map((r) => ({ origin: r.origin, source: r.sourceId, request: 'r2' }));
+  hits.push({ origin: 'jobs:102', source: 'original', request: 'r0' });
   const paths = [{ ...spec, target: 'Workshop', id: 'child', parent: 'parent' } as SearchPath];
   const receipt = { rank: 1, issued: true, version: 2, amount: 0.001, status: 'charged' as const, outcome: 'ok' as const,
     received: 1, admitted: 1, added: 1, missingDate: 0, oldest: '', lower: '', upper: '', origins: ['reddit:t3_abc'],
     freshOrigins: ['reddit:t3_abc'], hints: [], cursor: '', truncated: false };
   const requests: Parameters<typeof pathProof>[2] = [
     { ...receipt, id: 'r1', day: '2026-12-10', path: 'parent', run: 'receipt1' },
-    { ...receipt, id: 'r2', day: '2026-12-11', path: 'child', run: 'receipt2', received: 5, added: 4 },
+    { ...receipt, id: 'r2', day: '2026-12-11', path: 'child', run: 'receipt2', received: 5, added: 4, freshOrigins: rows.map((r) => r.origin) },
   ];
   const facts = new Map([['reddit:t3_abc',{ source: 'parent', venue: 'Workshop', anchor: 'quote-hash' }]]);
   const proof = pathProof(paths,[{ path: 'child', pages: ['r2'], hits: 5, fresh: 4, stage: 'ok', error: '', cutoff: '' }],
@@ -337,6 +337,10 @@ test('核对独立主体和新路径贡献，历史命中和多来源重复不�
   expect(comparisons([...paths,second],[pair[0],{ ...pair[1],run: pair[0].run }],[])).toEqual([]);
   expect(comparisons([...paths,second],[pair[0],{ ...pair[1],upper: 'different' }],[])).toEqual([]);
   const result = evaluate(rows, base, 'fixed', proof, [], hits, true);
+  expect(result).toMatchObject({ companiesFromLearnedScope: 1, indirectFromLearnedScope: 1 });
+  expect(result.learnedProjects).toHaveLength(2);
+  expect(evaluate(rows,base,'fixed',proof,[],hits.map((h) => ({...h,request:'stale'})),true).uniqueToLearnedScope).toBe(0);
+  expect(evaluate(rows,base,'fixed',[{...proof[0],first:[]}],[],hits,true).uniqueToLearnedScope).toBe(0);
   expect(result).toMatchObject({ eligible: 4, uniqueSubjects: 3, priorSubjects: 1, freshSubjects: 2, indirect: 3, uniqueToLearnedScope: 1, willingness: null });
   expect(result.sample).toHaveLength(2);
   const earlier = { subject:'web:one.org',entity:'web:one.org',origin:'jobs:other',sourceId:'other',
@@ -346,7 +350,7 @@ test('核对独立主体和新路径贡献，历史命中和多来源重复不�
   const knownPublisher = { platform:'jobs', author:'Publisher Example', kind:'招聘', origin:'jobs:other' };
   const samePublisher = structuredClone(rows);
   Object.assign(samePublisher[0].data.trace.original,knownPublisher);
-  expect(evaluate(samePublisher,base,'fixed',proof,[],[...hits,{origin:'jobs:other',source:'older'}],true,[knownPublisher]).uniqueToLearnedScope).toBe(0);
+  expect(evaluate(samePublisher,base,'fixed',proof,[],[...hits,{origin:'jobs:other',source:'older',request:'r1'}],true,[knownPublisher]).uniqueToLearnedScope).toBe(0);
   expect(evaluate([...rows].reverse(),base,'fixed',proof,[],hits,true).sample).toEqual(result.sample);
   expect(evaluate(rows,base,'fixed',proof,[],hits,false).sample).toEqual([]);
 });

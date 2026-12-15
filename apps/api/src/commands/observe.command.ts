@@ -12,6 +12,7 @@ import { PipelineService } from '../tasks/pipeline.service';
 import { bjDate, bjDayStart } from '../tasks/schedule';
 import { needsRunV2, pipelineV2Spec } from '../tasks/schedule-v2';
 import { TasksService } from '../tasks/tasks.service';
+import { observationLedger } from './observation';
 
 const hashes = z.array(z.string().regex(/^[a-f0-9]{64}$/));
 const Baseline = z.object({ keys: hashes, texts: hashes, actors: hashes, names: hashes, subjects: hashes, hosts: hashes, communities: hashes }).strict();
@@ -125,14 +126,27 @@ export class ObserveCommand extends CommandRunner {
     const proof = pathProof(paths,trials,pages,new Map(facts.map((r) => [r.key,JSON.parse(r.value)])));
     const cohort = await this.outreach.eligible();
     const frozen = digest(JSON.stringify({ paths, decisions, trials, hits, ids: cohort.map((r) => r.id).sort() }));
-    const daily = await this.api.read<{ recovery?: string }>('observation_day','');
+    const daily = await this.api.read<{ day: string; recovery?: string }>('observation_day','');
     const total = daily.length;
-    const followups = await this.api.read<{ incomplete: string[] }>('observation_followup','');
-    const partialDays = daily.filter((d) => d.recovery).length + followups.filter((r) => r.incomplete.length).length;
+    const followups = await this.api.read<{ day: string; incomplete: string[] }>('observation_followup','');
+    const partialDays = new Set([...daily.filter((d) => d.recovery), ...followups.filter((r) => r.incomplete.length)]
+      .map((v) => v.day)).size;
+    const ledger = observationLedger(intents, pages, proof, await this.api.read<Decision>('buyer_decision_v2',''));
+    // 只并列各轮快照。续查会再次选中旧项，跨轮相加会重复计算。
+    const rounds = await this.store.db.query<{ run_id: string; started_at: string; output: string; status: string }>(
+      `SELECT run_id,started_at,output,status FROM ${this.store.d}.tasks FINAL
+       WHERE kind='outreach' AND trigger='observation' ORDER BY started_at,run_id`);
+    const queues = rounds.map((r) => {
+      const { pending, screened, remaining, incomplete, queue, errors, pause } = JSON.parse(r.output || '{}');
+      return { run: r.run_id, started: r.started_at, status: r.status, pending, screened, remaining, incomplete,
+        queue, errors, pause };
+    });
+    const last = queues.at(-1);
+    const drained = last?.status === 'done' && last.remaining === 0 && !last.incomplete && !ledger.primaryUndecided;
     const boots = (await this.api.read('observation_boot','')).length;
     const probes = (await this.api.read<{ probe: boolean; status: string }>('discovery_result','')).filter((r) => r.probe && ['active','trial'].includes(r.status)).length;
     // 头尾日不完整，正式抽样至少包含中间七个完整自然日。结果只供用户盲评，不自判意愿。
-    const complete = !partialDays && total === days && days >= 9 && boots >= 2 && probes > 0 && proof.length > 0;
+    const complete = ledger.settled && drained && !partialDays && total === days && days >= 9 && boots >= 2 && probes > 0 && proof.length > 0;
     const publishers = await this.store.db.query<{ origin: string; platform: string; author: string; kind: string }>(
       `SELECT concat(platform,':',external_id) AS origin,platform,author,kind FROM ${this.store.d}.mentions FINAL WHERE author!=''`);
     const metrics = evaluate(cohort,baseline,seal.seed,proof,decisions,hits,complete,publishers);
@@ -140,12 +154,17 @@ export class ObserveCommand extends CommandRunner {
     if (order.some((o) => [...o].sort().join() !== cohort.map((r) => r.id).sort().join()) ||
       digest(JSON.stringify({ paths, decisions, trials, hits, ids: cohort.map((r) => r.id).sort() })) !== frozen) throw new Error('偏好影响了封存结果');
     const financial = await this.store.db.query(`SELECT provider,count() AS calls,sum(cost_usd) AS usd FROM ${this.store.d}.usage FINAL GROUP BY provider`);
-    const missingUsage = await this.store.db.query<{ n: number }>(`SELECT count() AS n FROM ${this.store.d}.llm_calls
-      WHERE position(warnings, 'usage_not_reported') > 0`);
-    const unknownModelCalls = Number(missingUsage[0]?.n ?? 0);
-    const result = { ended: new Date().toISOString(), version, total, followups: followups.length, partialDays, boots, probes, complete, metrics, financial, unknownModelCalls, proof,
+    // 失败也可能有用量。采集费用来自实收回执，模型金额按逐次用量估算，未返回用量的尝试单列。
+    const usage = await this.store.db.query<{ model: string; task: string; outcome: string; reason: string;
+      calls: number; estimatedUsd: number; unreported: number }>(
+      `SELECT model,task,outcome,if(outcome='error',splitByChar(':',error)[1],'') AS reason,
+        count() AS calls,round(sum(cost_usd),6) AS estimatedUsd,
+        countIf(position(warnings,'usage_not_reported')>0) AS unreported
+       FROM ${this.store.d}.llm_calls FINAL GROUP BY 1,2,3,4 ORDER BY 1,2,3,4`);
+    const unknownModelCalls = usage.reduce((n,r) => n + Number(r.unreported),0);
+    const result = { ended: new Date().toISOString(), version, total, followups: followups.length, partialDays, boots, probes, complete, metrics, financial, unknownModelCalls, usage, ledger, queues, drained, proof,
       eligibleHash: frozen, rankingHashes: order.map((r) => digest(JSON.stringify(r))) };
     await this.store.setState('observation','closed',result);
-    console.log(JSON.stringify({ total, followups: followups.length, partialDays, boots, probes, complete, ...metrics, financial, unknownModelCalls, proofCount: proof.length }));
+    console.log(JSON.stringify({ total, followups: followups.length, partialDays, boots, probes, complete, ...metrics, financial, unknownModelCalls, drained, ledger, proofCount: proof.length }));
   }
 }
