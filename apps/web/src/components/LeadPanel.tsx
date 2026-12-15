@@ -5,8 +5,10 @@ import { useState } from 'react';
 import { api, evidenceKey } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { errText, fmtDate, fmtDateTime, timeAgo, trackName } from '../lib/format';
-import { Drawer, type DrawerKind } from './Drawer';
+import { Drawer } from './Drawer';
+import type { DrawerKind } from '../lib/views';
 import { ErrorBox, Loading, Modal } from './ui';
+import { ProjectFacts } from './ProjectFacts';
 import { AddEvidenceForm, AnnotateField, Block, ExtLink, KV, ReasonDialog, SourceLabel, SupportBadges } from './wiz';
 import '../styles/records.css';
 
@@ -67,6 +69,7 @@ function EvidenceRow({ e, write, cited }: { e: LeadEvidence; write:boolean; cite
   return (
     <li className="py-3 first:pt-0 last:pb-0">
       <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-secondary">
+        {e.kind === '搜索摘要' && <span>检索摘要 · 仅供查找</span>}
         {cited && <span className="font-medium text-fg-link">判断所引</span>}
         <SourceLabel value={e.source_label} />
         {e.signal && <span>{e.signal}</span>}
@@ -78,7 +81,7 @@ function EvidenceRow({ e, write, cited }: { e: LeadEvidence; write:boolean; cite
       <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
         {e.url && <ExtLink href={e.url}>查看原始来源 ↗</ExtLink>}
         {canExpand && e.excerpt !== e.title && <button type="button" className="text-fg-link" aria-expanded={open}
-          onClick={() => setOpen(!open)}>{open ? '收起' : '展开正文'}</button>}
+          onClick={() => setOpen(!open)}>{open ? '收起' : e.kind === '搜索摘要' ? '展开摘要' : '展开正文'}</button>}
         {write && <button type="button" className="ml-auto text-xs text-fg-secondary hover:text-fg-primary" disabled={mut.isPending}
           onClick={() => mut.mutate({target_type:'evidence',target_id:evidenceKey(e),field:'irrelevant',human_value:e.irrelevant?'0':'1'})}>
           {e.irrelevant ? '恢复关联' : '与该档案无关'}
@@ -148,7 +151,7 @@ export function LeadPanel({ id, onClose, onOpen }: { id:string; onClose:() => vo
   const reason = l.reason.replace(/\s*\[[a-f0-9]{16}\]/gi,'').trim();
   const heading = [USER_LABEL[l.user_type], l.org_type, l.country, l.track && trackName(l.track)].filter(Boolean).join(' · ');
   const levels = options(LEVELS);
-  const summary = reason || l.scene;
+  const summary = l.citations?.length ? '' : reason || l.scene;
   const history = [
     ...events.map((e) => ({
       at:e.at, actor:e.actor, label:ACTIONS[e.action] || '档案更新',
@@ -166,6 +169,10 @@ export function LeadPanel({ id, onClose, onOpen }: { id:string; onClose:() => vo
       <div className="record-panel">
         <div className="grid gap-3 px-5 pb-5 sm:px-6">
           <p className="text-sm text-fg-secondary">{heading}</p>
+          {active && !!l.citations?.length && <div>
+            <p className="mb-1 text-xs font-medium text-fg-link">日报引用</p>
+            <ProjectFacts citations={l.citations} />
+          </div>}
           {summary && <p className="text-base leading-relaxed">{summary}</p>}
           {l.pain_points.length > 0 && <p className="text-sm leading-relaxed text-fg-secondary">{l.pain_points.join(' · ')}</p>}
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-fg-secondary">
@@ -181,6 +188,7 @@ export function LeadPanel({ id, onClose, onOpen }: { id:string; onClose:() => vo
         <details className="record-fold border-t border-border-l1 px-5 py-3 sm:px-6">
           <summary>{write ? '核实与修正档案' : '档案判断'}</summary>
           <dl>
+            {!!l.citations?.length && reason && <KV k="档案说明">{reason}</KV>}
             {field('user_type',l.user_type,USER_TYPES.map((value) => ({value,label:USER_LABEL[value]})))}
             {field('org_type',l.org_type,options(ORG_TYPES))}
             {field('track',l.track,TRACKS.map((value) => ({value,label:trackName(value)})))}

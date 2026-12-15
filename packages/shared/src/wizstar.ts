@@ -1,6 +1,7 @@
 // Wizstar 雷达的共享契约：线索、证据、卡片、产品建议、能力基线、平台政策、人工标注、成员与角色、两档模型。
 // 口径见 docs/design/core/wizstar-radar-prd.md；前后端与各模块都从这里取枚举和类型，不各写一份。
 import { z } from 'zod';
+import type { ContactProof } from './outreach';
 
 // ---------- 线索 ----------
 export const USER_TYPES = ['b2b', 'individual', 'undetermined'] as const;
@@ -82,7 +83,9 @@ export type LeadEvidence = {
  * 共享证据库的一条：origin=mention 是内容表的原文（id = platform:external_id），
  * origin=lead_evidence 是挂在档案上的证据（id = lead_id:url_hash，标注 target_type=evidence 时用它）。
  */
+export type ProjectCitation = { who: string; headline: string; facts: ContactProof[] };
 export type EvidenceItem = {
+  kind: string; citations: ProjectCitation[];
   id: string; origin: 'mention' | 'lead_evidence'; url: string; title: string; excerpt: string; platform: string; source_label: string;
   language: string; observed_at: string | null; lead_id: string; mention_id: string; irrelevant: boolean;
   captured_at: string; summary: string; signal: string; role: string;
@@ -227,7 +230,9 @@ export const PasswordChangeBody = z.object({ old_password: z.string().min(1), ne
 
 // ---------- 接口出参 ----------
 /** 核查页不能提供绕开项目核验的历史商务入口和草稿。历史资料仍保留在原表中。 */
-export type Profile = Omit<Lead, 'business_contacts' | 'draft' | 'draft_zh' | 'draft_channel' | 'draft_at' | 'draft_evidence_ids'>;
+export type Profile = Omit<Lead, 'business_contacts' | 'draft' | 'draft_zh' | 'draft_channel' | 'draft_at' | 'draft_evidence_ids'> & {
+  citations?: ProjectCitation[];
+};
 export type LeadListView = { items: Profile[]; total: number; facets: Record<string, { value: string; count: number }[]> };
 export type LeadTimelineItem = { at: string; label: string; detail: string; actor: string; source: 'evidence' | 'event' };
 export type LeadDetailView = { lead: Profile; evidence: LeadEvidence[]; events: LeadEvent[]; annotations: Annotation[]; people: Profile[]; duplicates: Profile[]; timeline?: LeadTimelineItem[] };

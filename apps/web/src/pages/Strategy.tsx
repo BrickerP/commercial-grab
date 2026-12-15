@@ -3,7 +3,8 @@ import { DEFAULT_TRACK, PRODUCT_TIERS, PRODUCT_TIER_LABEL, TRACKS, type Product,
 import { useState } from 'react';
 import { ReviewPanel } from '../components/ReviewPanel';
 import { SourceList } from '../components/SourceList';
-import { StrategyDiff, promptName, strategyName } from '../components/StrategyDiff';
+import { promptName, strategyName } from '../lib/format';
+import { StrategyDiff } from '../components/StrategyDiff';
 import { Empty, ErrorBox, Loading, Modal, Select } from '../components/ui';
 import { useStrategyEdit } from '../components/useStrategyEdit';
 import { ExtLink } from '../components/wiz';

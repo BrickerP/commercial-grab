@@ -133,16 +133,7 @@ export const api = {
   runTask: (kind: string, params: Record<string, unknown> = {}) => post<{ run_id: string; output: unknown }>('/api/admin/tasks/run', { kind, params }),
 };
 
-export { SOURCE_HEALTH, SOURCE_HEALTH_LABEL, SOURCE_PROVIDER, MODULES, TRACKS, TRACK_HINT, TRACK_LABEL, PLATFORM_LABEL, SENTIMENT_LABEL, SOURCE_TYPE_LABEL, SOURCE_TYPES, SIGNAL_TYPES, TOPIC_KINDS, TOPIC_STATUS, TASK_KINDS } from '@medo-radar/shared';
-/** 信号色的 CSS 变量名（热力格、要点圆点用 color-mix 调深浅） */
-export const SIGNAL_VAR: Record<string, string> = {
-  产品动作: '--color-signal-move', 新品发布: '--color-signal-event', 用户卡点: '--color-signal-blocker', 用户正反馈: '--color-signal-learn', 推广叙事: '--color-signal-voice',
-  需求求助: '--color-signal-demand', 招聘采购: '--color-signal-demand', 平台政策: '--color-warning', '提及 Wizstar': '--color-accent', 其他: '--color-neutral-300',
-};
-export const SIGNAL_COLOR: Record<string, string> = {
-  产品动作: 'bg-signal-move', 新品发布: 'bg-signal-event', 用户卡点: 'bg-signal-blocker', 用户正反馈: 'bg-signal-learn', 推广叙事: 'bg-signal-voice',
-  需求求助: 'bg-signal-demand', 招聘采购: 'bg-signal-demand', 平台政策: 'bg-warning', '提及 Wizstar': 'bg-accent', 其他: 'bg-neutral-300',
-};
+export { SOURCE_HEALTH, SOURCE_HEALTH_LABEL, SOURCE_PROVIDER, MODULES, TRACKS, TRACK_HINT, TRACK_LABEL, PLATFORM_LABEL, SOURCE_TYPE_LABEL, SOURCE_TYPES, SIGNAL_TYPES, TOPIC_KINDS, TOPIC_STATUS, TASK_KINDS } from '@medo-radar/shared';
 export const TASK_LABEL: Record<string, string> = {
   collect_daily: '每日采集', collect_community: '社区采集', collect_hourly: '每小时采集', collect_reddit: 'Reddit 采集', label: 'AI 打标', cluster: '归并话题', consolidate: '话题去重',
   outreach: '核验联系需求', discovery_search: '执行商机检索', discovery_review: '复盘检索范围', lead_judge: '历史档案判定', lead_merge: '线索合并去重', cards: '生成卡片', suggest: '生成产品建议', capability_diff: '能力基线对照',

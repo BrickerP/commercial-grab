@@ -1,17 +1,6 @@
 import { useState, type ReactNode } from 'react';
-import { useSearchParams } from 'react-router-dom';
 import { Sliders, X } from 'kubai-icons-react/line';
 import '../styles/records.css';
-
-export function useRecordFilters() {
-  const [params, setParams] = useSearchParams();
-  const set = (key: string, value: string) => {
-    const next = new URLSearchParams(params);
-    if (value) next.set(key, value); else next.delete(key);
-    setParams(next, { replace: true });
-  };
-  return { params, set, clear: () => setParams({}, { replace: true }) };
-}
 
 type Option = { value: string; label: string };
 export function RecordFilters({ label, scope, choices, changeScope, query, search, placeholder, children, filters, clear }: {

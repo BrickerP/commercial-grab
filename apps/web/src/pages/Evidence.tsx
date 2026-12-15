@@ -3,7 +3,8 @@ import { SOURCE_LABELS } from '@medo-radar/shared';
 import { Database, Plus } from 'kubai-icons-react/line';
 import { useState } from 'react';
 import { MentionCard } from '../components/MentionCard';
-import { RecordFilters, useRecordFilters } from '../components/RecordFilters';
+import { RecordFilters } from '../components/RecordFilters';
+import { useRecordFilters } from '../lib/views';
 import { Empty, ErrorBox, Loading, Modal, Page, Select } from '../components/ui';
 import { AddEvidenceForm } from '../components/wiz';
 import { api, PLATFORM_LABEL, SIGNAL_TYPES } from '../lib/api';
@@ -11,9 +12,18 @@ import { useAuth } from '../lib/auth';
 import { useProducts } from '../lib/products';
 
 const SIZE = 30;
+const platforms: Record<string,string> = {
+  ...PLATFORM_LABEL, web:'独立网站', jobs:'招聘信息', linkedin:'LinkedIn', meta_ad:'Meta 广告',
+  facebook:'Facebook', tiktok:'TikTok', youtube:'YouTube', instagram:'Instagram',
+};
+function siteName(platform:string, url:string) {
+  if (platform !== 'web' && platforms[platform]) return platforms[platform];
+  try { return new URL(url).hostname.replace(/^www\./,'') || '公开网页'; } catch { return '公开网页'; }
+}
 const scopes = [
-  {value:'all',label:'全部抓取'}, {value:'relevant',label:'相关原文'}, {value:'useful',label:'有用原文'},
-  {value:'profile',label:'档案证据'}, {value:'manual',label:'人工补充'},
+  {value:'featured',label:'重点依据'}, {value:'projects',label:'日报引用'}, {value:'profile',label:'档案证据'},
+  {value:'useful',label:'有用原文'}, {value:'relevant',label:'相关原文'},
+  {value:'manual',label:'人工补充'}, {value:'all',label:'全部抓取'},
 ];
 
 function AddSourceDialog({ onClose }: { onClose:() => void }) {
@@ -60,7 +70,7 @@ export function Evidence() {
   const { products } = useProducts();
   const [adding, add] = useState(false);
   const f = {
-    mode:scopes.find((v) => v.value === params.get('mode'))?.value ?? 'all',
+    mode:scopes.find((v) => v.value === params.get('mode'))?.value ?? 'featured',
     q:params.get('q') || '', days:params.get('days') || '30', platform:params.get('platform') || '',
     source_label:params.get('label') || '', lead_id:params.get('profile') || '',
     signal_type:params.get('signal') || '', product:params.get('product') || '',
@@ -76,7 +86,7 @@ export function Evidence() {
       {value:'1',label:'近 24 小时'}, {value:'7',label:'近 7 天'}, {value:'30',label:'近 30 天'},
       {value:'365',label:'近一年'}, {value:'all',label:'全部时间'},
     ] },
-    { key:'platform',label:'平台',values:[{value:'',label:'全部平台'},...Object.entries(PLATFORM_LABEL).map(([value,label]) => ({value,label}))] },
+    { key:'platform',label:'平台',values:[{value:'',label:'全部平台'},...Object.entries(platforms).map(([value,label]) => ({value,label}))] },
     { key:'label',label:'出处',values:[{value:'',label:'全部出处'},...SOURCE_LABELS.map((label) => ({value:label,label}))] },
     { key:'signal',label:'信号',values:[{value:'',label:'全部信号'},...SIGNAL_TYPES.map((label) => ({value:label,label}))] },
     { key:'product',label:'产品',values:[{value:'',label:'全部产品'},...products.map((p) => ({value:p.name,label:p.label})),{value:'industry',label:'领域整体'}] },
@@ -94,21 +104,24 @@ export function Evidence() {
       actions={can('evidence_add') && <button type="button" className="btn-filled" onClick={() => add(true)}>
         <Plus size={16} aria-hidden="true" />补充来源
       </button>}>
-      <RecordFilters label="资料范围" scope={f.mode} choices={scopes} changeScope={(v) => set('mode',v === 'all' ? '' : v)}
-        query={f.q} search={(v) => set('q',v)} placeholder="搜索原文、摘要、网址或档案名称" filters={active} clear={clear}>
+      <RecordFilters label="资料范围" scope={f.mode} choices={scopes} changeScope={(v) => set('mode',v === 'featured' ? '' : v)}
+        query={f.q} search={(v) => set('q',v)} placeholder="搜索推荐对象、标题、原话或网址" filters={active} clear={clear}>
         {fields.map(({ key,label,initial,values }) =>
           <Select key={key} label={label} value={params.get(key) || initial || ''} options={values}
             onChange={(v) => set(key,v === initial ? '' : v)} />)}
       </RecordFilters>
-      <p className="mb-3 text-sm text-fg-secondary">{date} · 最近在前，未标发布日期的资料按收录时间排列</p>
+      <p className="mb-3 text-sm text-fg-secondary">{date} · {f.mode === 'featured'
+        ? '先看日报引用，再看档案依据和有用的产品信息'
+        : '最近在前，未标发布日期的资料按收录时间排列'}</p>
       {query.error && <ErrorBox error={query.error} />}
       {query.isLoading ? <Loading lines={6} /> : rows.length ?
         <ul className="card divide-y divide-border-l1 overflow-hidden">
           {rows.map((item) => <li key={item.origin+':'+item.id}>
-            <MentionCard item={item} filter={f.lead_id ? undefined : (id) => set('profile',id)} />
+            <MentionCard item={item} source={siteName(item.platform,item.url)} filter={f.lead_id ? undefined : (id) => set('profile',id)} />
           </li>)}
         </ul> : !query.error && <Empty icon={<Database size={20} />} text="没有符合条件的证据"
-          hint={<button type="button" className="btn-ghost btn-sm" onClick={clear}>清除筛选</button>} />}
+          hint={f.mode === 'all' ? <button type="button" className="btn-ghost btn-sm" onClick={clear}>清除筛选</button> :
+            <button type="button" className="btn-ghost btn-sm" onClick={() => set('mode','all')}>在全部抓取中查看</button>} />}
       {query.hasNextPage && <div className="mt-5 text-center">
         <button type="button" className="btn-secondary" onClick={() => query.fetchNextPage()} disabled={query.isFetchingNextPage}>
           {query.isFetchingNextPage ? '加载中…' : '查看更多来源'}

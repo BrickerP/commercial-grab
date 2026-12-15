@@ -4,7 +4,8 @@ import { useLocation } from 'react-router-dom';
 import { api, type AnnotationStatsView, type AuditReport, type Feedback, type Proposal, type StrategyView } from '../lib/api';
 import { fmtDateTime, pct, trackName } from '../lib/format';
 import { Markdown } from './Markdown';
-import { StrategyDiff, promptName, strategyName } from './StrategyDiff';
+import { promptName, strategyName } from '../lib/format';
+import { StrategyDiff } from './StrategyDiff';
 import { Empty, ErrorBox, Loading, Select } from './ui';
 import { ExtLink } from './wiz';
 

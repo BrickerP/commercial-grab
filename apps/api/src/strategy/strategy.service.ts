@@ -298,7 +298,8 @@ export class StrategyService {
         maxSeconds: Math.min(prior.maxSeconds, enabled.maxSeconds),
         dailyUsd: prior.dailyUsd === -1 ? enabled.dailyUsd : enabled.dailyUsd === -1 ? prior.dailyUsd : Math.min(prior.dailyUsd, enabled.dailyUsd),
       });
-      return { next: { ...s, discovery, budget: knownBudget(s.budget), prompts: s.prompts ?? {}, lessons: Array.isArray(s.lessons) ? s.lessons : [] },
+      // 检索知识属于期间积累的事实，不随历史规则一起倒退。实际派发仍受新的收紧结果约束。
+      return { next: { ...s, paths: current.paths ?? [], discovery, budget: knownBudget(s.budget), prompts: s.prompts ?? {}, lessons: Array.isArray(s.lessons) ? s.lessons : [] },
         keys: STRATEGY_KEYS, reason: reason || `回滚到第 ${version} 版` };
     });
   }

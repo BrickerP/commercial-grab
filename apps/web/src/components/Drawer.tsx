@@ -1,23 +1,11 @@
 import { X } from 'kubai-icons-react/line';
 import { lazy, Suspense, useEffect, useId, useRef, type ReactNode } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useDrawer } from '../lib/views';
 import { Loading } from './ui';
 
 const LeadPanel = lazy(() => import('./LeadPanel').then((m) => ({ default: m.LeadPanel })));
 const CardPanel = lazy(() => import('./IntelPanels').then((m) => ({ default: m.CardPanel })));
 const SuggestionPanel = lazy(() => import('./IntelPanels').then((m) => ({ default: m.SuggestionPanel })));
-
-export type DrawerKind = 'lead' | 'card' | 'suggestion';
-/** 抽屉开着哪个对象记在地址参数 open=类型:id 里：可以分享链接，浏览器后退就关上 */
-export function useDrawer() {
-  const [sp, setSp] = useSearchParams();
-  const raw = sp.get('open') || '';
-  const i = raw.indexOf(':');
-  const open = i > 0 ? { kind: raw.slice(0, i) as DrawerKind, id: raw.slice(i + 1) } : null;
-  const show = (kind: DrawerKind, id: string) => { const n = new URLSearchParams(sp); n.set('open', `${kind}:${id}`); setSp(n); };
-  const close = () => { const n = new URLSearchParams(sp); n.delete('open'); setSp(n, { replace: true }); };
-  return { open, show, close };
-}
 
 /** 原生 dialog 做的右侧抽屉：浏览器负责焦点圈定和 Esc；点遮罩关闭。 */
 export function Drawer({ title, onClose, children }: { title: ReactNode; onClose: () => void; children: ReactNode }) {

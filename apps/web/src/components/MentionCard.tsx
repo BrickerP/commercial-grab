@@ -4,9 +4,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { decodeEntities, SOURCE_ROLES, SOURCE_ROLE_LABEL, type EvidenceItem } from '@medo-radar/shared';
 import { api, SIGNAL_TYPES } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { fmtDateTime, platformName, spaced } from '../lib/format';
+import { fmtDateTime, spaced } from '../lib/format';
 import { ErrorBox } from './ui';
 import { ExtLink } from './wiz';
+import { ProjectFacts } from './ProjectFacts';
 
 /** 内容改判与档案归属是两种操作，改判原文不会擅自移走关联证据。 */
 function MentionMarks({ item }: { item:EvidenceItem }) {
@@ -82,46 +83,55 @@ function ProfileLink({ profile, filter }: { profile:Association; filter?:() => v
         {query.error ? <ErrorBox error={query.error} /> : !lead ? '正在读取档案…' :
           lead.suppressed || lead.merged_into || lead.status === '无效' ? '这份档案已不再关联。' : <>
           <p className="font-medium">{[lead.domain,lead.org_type,lead.country,lead.target_role].filter(Boolean).join(' · ')}</p>
-          <p className="text-fg-secondary">{lead.scene || lead.reason.replace(/\s*\[[a-f0-9]{16}\]/gi,'').trim() || '尚无可核实的业务说明。'}</p>
+          <p className="text-fg-secondary">{lead.citations?.[0]?.headline || lead.scene || lead.reason.replace(/\s*\[[a-f0-9]{16}\]/gi,'').trim()}</p>
         </>}
       </div>}
     </div>
   );
 }
 
-export function MentionCard({ item, filter }: { item:EvidenceItem; filter?:(id:string) => void }) {
+export function MentionCard({ item, source, filter }: { item:EvidenceItem; source:string; filter?:(id:string) => void }) {
   const [expanded, toggle] = useState(false);
   const [editing, edit] = useState(false);
   const isRaw = item.origin === 'mention';
+  const cited = item.citations.length > 0;
+  const index = item.kind === '搜索摘要';
   const text = decodeEntities(item.excerpt).trim();
-  const title = decodeEntities(item.title).trim();
-  const heading = spaced(item.summary) || title || text.slice(0,100) || '未命名来源';
-  const time = !isRaw ? '记录于 ' : item.observed_at ? '发布于 ' : '收录于 ';
-  const verdict = !item.judged ? '待判定' : !item.relevant ? '无关' : item.useful ? '有用' : '相关';
+  const title = item.title.trim() === item.platform ? '' : decodeEntities(item.title).trim();
+  const heading = (!index && spaced(item.summary)) || title || text.slice(0,100) || source;
+  const time = !isRaw ? '记录于 ' : !index && item.observed_at ? '发布于 ' : '收录于 ';
+  const verdict = !item.judged ? '产品相关性未标注' : !item.relevant ? '与产品无关' : item.useful ? '产品信息有用' : '产品相关';
   const canExpand = text && text !== heading && (text.length > 75 || text.includes('\n')) || (title && title !== heading);
   return (
     <article className="record-copy grid gap-2 px-4 py-5 sm:px-6">
       <header className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-secondary">
-        <span className="font-medium text-fg-primary">{platformName(item.platform) || '公开来源'}</span>
+        {cited && <span className="font-medium text-fg-link">日报引用</span>}
+        <span className="font-medium text-fg-primary">{source}</span>
+        {index && !cited && <span>· 检索摘要，仅供查找</span>}
         {item.source_label && <span>· {item.source_label}</span>}
         {item.signal && <span>· {item.signal}</span>}
         {item.profiles.some((p) => p.manual) && <span className="font-medium text-fg-link">人工补充</span>}
-        <span className="tabular-nums sm:ml-auto">{time}{fmtDateTime(item.observed_at || item.captured_at)}</span>
+        <span className="tabular-nums sm:ml-auto">{time}{fmtDateTime(index ? item.captured_at : item.observed_at || item.captured_at)}</span>
       </header>
-      <div>
+      {cited ? <ProjectFacts citations={item.citations} showName /> : <div>
         <h2 className="text-base font-semibold leading-relaxed">{heading}</h2>
         {expanded && title && title !== heading && <p className="mt-2 text-sm font-medium">{title}</p>}
         {text && text !== heading && <p dir="auto" className={'mt-1 whitespace-pre-wrap text-sm leading-relaxed text-fg-secondary ' + (canExpand && !expanded ? 'line-clamp-3' : '')}>{text}</p>}
-      </div>
+      </div>}
+      {cited && (title || text) && expanded && <div className="rounded-lg bg-surface-l1 p-3 text-sm leading-relaxed">
+        <p className="text-xs text-fg-secondary">{index ? '采集时的检索摘要，仅供查找' : '采集时的原文'}</p>
+        {title && <p className="mt-1 font-medium">{title}</p>}
+        {text && <p className="mt-1 whitespace-pre-wrap" dir="auto">{text}</p>}
+      </div>}
       <footer className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-        {item.url && <ExtLink href={item.url}>原始来源 ↗</ExtLink>}
-        {canExpand && <button type="button" aria-expanded={expanded} className="text-fg-link" onClick={() => toggle(!expanded)}>
-          {expanded ? '收起原文' : '展开原文'}
+        {item.url && <ExtLink href={item.url}>{index ? '前往来源页 ↗' : '原始来源 ↗'}</ExtLink>}
+        {(cited ? Boolean(title || text) : canExpand) && <button type="button" aria-expanded={expanded} className="text-fg-link" onClick={() => toggle(!expanded)}>
+          {expanded ? '收起' : index ? '查看检索摘要' : '展开原文'}
         </button>}
         {isRaw && <button type="button" className="text-fg-link" aria-expanded={editing} onClick={() => edit(!editing)}>
           {editing ? '收起改判' : '纠正判断'}
         </button>}
-        {isRaw && <span className="text-xs text-fg-secondary sm:ml-auto">{item.corrected ? '人工修正 · ' : ''}{verdict}</span>}
+        {isRaw && (!cited || editing) && <span className="text-xs text-fg-secondary sm:ml-auto">{item.corrected ? '人工修正 · ' : ''}{verdict}</span>}
       </footer>
       {editing && <MentionMarks item={item} />}
       {item.profiles.length > 0 && <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1.5 border-t border-border-l1 pt-2">

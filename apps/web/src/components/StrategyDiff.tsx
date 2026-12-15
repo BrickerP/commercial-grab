@@ -1,15 +1,7 @@
+import { promptName, strategyName } from '../lib/format';
 import { useState } from 'react';
 import { PRODUCT_TIER_LABEL, SOURCE_TYPE_LABEL, TRACK_LABEL, type Strategy } from '@medo-radar/shared';
 
-export const promptName: Record<string, string> = {
-  enrich: '产品信息分类', cluster: '话题归并', consolidate: '重复话题合并', merge_check: '合并复核',
-  digest: '日报撰写', weekly: '周报撰写', review: '策略复盘', audit: '标题质检', lead_judge: '历史档案草稿',
-  cards: '产品卡片', suggest: '产品建议', capability_diff: '能力与政策变更', lessons: '经验整理',
-  buyer_scan: '商业事实提取', buyer_review: '商机最终核验', search_plan: '自主检索规划', buyer_action: '商业调查', discovery_review: '每日检索复盘',
-};
-export const strategyName: Record<string, string> = {
-  products: '跟踪产品', sources: '信息源', prompts: '判断规则', budget: '费用与处理能力', lessons: '经验条目', discovery: '自主检索',
-};
 const param: Record<string, string> = {
   ...promptName, ...TRACK_LABEL, ...PRODUCT_TIER_LABEL, ...SOURCE_TYPE_LABEL,
   name: '名称', label: '显示名', aliases: '别名', enabled: '启用', is_own: '自有产品', website: '官网', track: '主要赛道', tracks: '全部赛道',

@@ -1,19 +1,11 @@
-import { CONTACT_LABEL, STAGE_LABEL, type ContactOpportunity, type ContactProof, type OutreachStage } from '@medo-radar/shared';
+import { CONTACT_LABEL, STAGE_LABEL, type ContactOpportunity, type ContactProof } from '@medo-radar/shared';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowUpRight, Check, Copy } from 'kubai-icons-react/line';
 import { useEffect, useRef, useState } from 'react';
 import { Drawer } from './Drawer';
 import { ErrorBox, Loading } from './ui';
 import { api } from '../lib/api';
-
-export const day = (iso: string) => new Date(iso).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric', timeZone: 'Asia/Shanghai' });
-export const actionLabel = (current: OutreachStage, next: OutreachStage) => {
-  if (next === 'new') return current === 'skipped' ? '恢复推荐' : '撤销联系';
-  if (current === 'won' || current === 'skipped') return '恢复到「' + STAGE_LABEL[next] + '」';
-  if (next === 'skipped') return current === 'new' ? '跳过' : '结束跟进';
-  if ((next === 'contacted' && current !== 'new') || (current === 'demo' && next === 'replied')) return '退回「' + STAGE_LABEL[next] + '」';
-  return STAGE_LABEL[next];
-};
+import { day } from '../lib/format';
 
 export function Evidence({ item, close }: { item: ContactOpportunity; close: () => void }) {
   const query = useQuery({ queryKey: ['outreach-proof', item.id, item.revision], queryFn: () => api.proof(item.id) });

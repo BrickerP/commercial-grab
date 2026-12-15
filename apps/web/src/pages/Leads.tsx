@@ -1,8 +1,10 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { LEAD_INVALID, LEVELS, ORG_TYPES, TRACKS, type Profile as Lead } from '@medo-radar/shared';
 import { Users } from 'kubai-icons-react/line';
-import { EntityDrawer, useDrawer } from '../components/Drawer';
-import { RecordFilters, useRecordFilters } from '../components/RecordFilters';
+import { EntityDrawer } from '../components/Drawer';
+import { useDrawer } from '../lib/views';
+import { RecordFilters } from '../components/RecordFilters';
+import { useRecordFilters } from '../lib/views';
 import { Empty, ErrorBox, Loading, Page, Select } from '../components/ui';
 import { api, type LeadFilters } from '../lib/api';
 import { timeAgo, trackName } from '../lib/format';
@@ -19,8 +21,9 @@ function ProfileRow({ profile: l, open }: { profile: Lead; open: () => void }) {
   const reason = l.reason.replace(/\s*\[[a-f0-9]{16}\]/gi, '').trim();
   const invalid = l.status === LEAD_INVALID;
   const reviewed = l.locked_fields.some((field) => field !== 'status');
+  const project = l.citations?.[0];
   const signal = invalid ? [l.invalid_reason, l.invalid_note].filter(Boolean).join(' · ') :
-    reason || l.scene || l.pain_points[0] || l.target_role;
+    project?.headline || reason || l.scene || l.pain_points[0] || l.target_role;
   const label = [l.org_type, l.country, l.track && trackName(l.track)].filter(Boolean).join(' · ');
   return (
     <li className="record-copy">
@@ -31,8 +34,9 @@ function ProfileRow({ profile: l, open }: { profile: Lead; open: () => void }) {
           {l.domain && l.domain !== name && <span className="mt-1 block text-sm text-fg-secondary">{l.domain}</span>}
         </span>
         <span className="col-span-2 min-w-0 lg:col-span-1">
-          <span className="line-clamp-2 text-sm leading-relaxed text-fg-primary">{signal || '尚无业务说明，可从公开证据核实主体和场景。'}</span>
+          {signal && <span className="line-clamp-2 text-sm leading-relaxed text-fg-primary">{signal}</span>}
           <span className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs leading-relaxed text-fg-secondary">
+            {project && <span className="text-fg-link">日报引用</span>}
             {label && <span>{label}</span>}
             {l.last_signal_at && <span>最近信号 {timeAgo(l.last_signal_at)}</span>}
           </span>

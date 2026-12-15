@@ -3,7 +3,7 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import {
   LEAD_INVALID, LEAD_LOCKABLE_FIELDS, LEVELS, MODEL_TIERS, ORG_TYPES, SOURCE_ROLES, USER_TYPES, can, queueOf, statusesFor,
   type Annotation, type AnnotationBody, type EvidenceAddBody, type EvidenceItem, type Lead, type Profile, type LeadDetailView, type LeadEvidence, type LeadListQuery, type LeadListView,
-  type LeadValidityBody, type Permission,
+  type LeadValidityBody, type Permission, type ProjectCitation,
 } from '@medo-radar/shared';
 import type { z } from 'zod';
 import { AnalyticsService } from '../analytics/analytics.service';
@@ -16,6 +16,8 @@ import { redactText } from '../collectors/monid';
 import { LEAD_TRACKS, isSuppressed, normDomain, similarName, suppressSetOf, urlHash } from './lead-rules';
 import { buildLeadTimeline, extractDuplicateDecisionTarget } from './lead-state';
 import { LeadStore } from './lead.store';
+import { OutreachStore } from './outreach.store';
+import { includesQuote, publicUrl } from './outreach.rules';
 
 type ListQuery = z.infer<typeof LeadListQuery>;
 const FACETS = ['user_type', 'track', 'country', 'platform', 'org_type', 'fit', 'intent', 'reachability', 'queue', 'status', 'owner', 'support'] as const;
@@ -53,15 +55,41 @@ export function profileOf(lead: Lead): Profile {
   return profile;
 }
 
+const citationContains = (citations: ProjectCitation[] | undefined, term: string) =>
+  citations?.some((c) => [c.who,c.headline,...c.facts.flatMap((r) => [r.fact,r.quote,r.url])]
+    .some((v) => v.toLowerCase().includes(term))) ?? false;
+
 @Injectable()
 export class LeadsService {
   /** 测试里替换成不出网的实现 */
   fetcher = fetchPage;
-  constructor(private readonly store: LeadStore, private readonly judge: LeadJudgeService, private readonly analytics: AnalyticsService) {}
+  constructor(private readonly store: LeadStore, private readonly judge: LeadJudgeService, private readonly analytics: AnalyticsService,
+    private readonly outreach: OutreachStore) {}
+
+  /** 只复用日报仍允许查看的业务事实。原文与档案分别按确切的来源键和档案键关联，不能凭同名猜归属。 */
+  private async citations(leadId = '') {
+    const byOrigin = new Map<string,ProjectCitation[]>(), byProfile = new Map<string,ProjectCitation[]>();
+    const rows = await this.outreach.eligible();
+    for (const row of rows) {
+      if (leadId && row.leadId !== leadId) continue;
+      const { proposal, evidence, trace } = row.data;
+      const facts = evidence.filter((v) => publicUrl(v.url) && trace.input.some((m) =>
+        m.kind !== '搜索摘要' && m.url === v.url && includesQuote(m,v.quote)));
+      if (!facts.length || !facts.some((v) => v.url === trace.input[0].url)) continue;
+      const citation = { who: redactText(proposal.who), headline: redactText(proposal.headline),
+        facts: facts.map(({fact,quote,url,publishedAt,fetchedAt}) => ({
+          fact:redactText(fact), quote:redactText(quote), url, publishedAt, fetchedAt,
+        })) };
+      byOrigin.set(row.origin,[...(byOrigin.get(row.origin) ?? []),citation]);
+      if (row.leadId) byProfile.set(row.leadId,[...(byProfile.get(row.leadId) ?? []),citation]);
+    }
+    return { byOrigin, byProfile };
+  }
 
   // ---------- 读 ----------
   async list(q: ListQuery): Promise<LeadListView> {
-    const all = await this.store.activeLeads();
+    const [all,{byProfile}] = await Promise.all([this.store.activeLeads(),this.citations()]);
+    const term = q.q?.trim().toLowerCase() ?? '';
     const match = (l: Lead, skip?: string) => (
       (skip === 'user_type' || !q.user_type || l.user_type === q.user_type)
       && (skip === 'track' || !q.track || l.track === q.track || l.tracks.includes(q.track))
@@ -72,7 +100,8 @@ export class LeadsService {
       && (skip === 'queue' || !q.queue || l.queue === q.queue) && (skip === 'status' || !q.status || l.status === q.status)
       && (skip === 'owner' || !q.owner || (q.owner === '-' ? !l.owner_email : l.owner_email === q.owner))
       && (skip === 'support' || !q.support || l.wizstar_support.some((s) => s.status === q.support))
-      && (!q.q || [l.name, l.domain, l.reason, l.scene, ...l.profile_urls].some((s) => s.toLowerCase().includes(q.q!.toLowerCase())))
+      && (!term || [l.name, l.domain, l.reason, l.scene, ...l.profile_urls].some((s) => s.toLowerCase().includes(term))
+        || citationContains(byProfile.get(l.lead_id),term))
     );
     // 核查从新信号开始。历史销售分级和平台排序不能让某些主体一直排在前面。
     const items = all.filter((l) => match(l)).sort((a,b) =>
@@ -88,17 +117,20 @@ export class LeadsService {
       }
       facets[f] = [...counts].map(([value, count]) => ({ value, count })).sort((a, b) => b.count - a.count);
     }
-    return { items: items.slice(q.offset, q.offset + q.limit).map(profileOf), total: items.length, facets };
+    return { items: items.slice(q.offset, q.offset + q.limit).map((l) => ({
+      ...profileOf(l), citations: byProfile.get(l.lead_id),
+    })), total: items.length, facets };
   }
 
   async detail(id: string): Promise<LeadDetailView> {
     const lead = await this.mustLead(id);
     if (lead.suppressed || lead.merged_into) throw new NotFoundException('此档案已不可用');
     const [evidence, events, annotations, active] = await Promise.all([this.store.evidence([id]), this.store.events(id), this.store.leadAnnotations(id), this.store.activeLeads()]);
-    const originals = await this.mentionTexts(evidence.map((e) => e.mention_id));
+    const [originals,{byProfile}] = await Promise.all([this.mentionTexts(evidence.map((e) => e.mention_id)),this.citations(id)]);
     const ev = evidence.map((e) => {
       const original = originals.get(e.mention_id);
-      return { ...e, title: e.title || original?.title || '', excerpt: redactText(e.excerpt || original?.text || '') };
+      return { ...e, kind: original?.kind === '搜索摘要' ? '搜索摘要' : e.kind,
+        title: e.title || original?.title || '', excerpt: redactText(e.excerpt || original?.text || '') };
     });
     const decided = new Set<string>();
     for (const a of annotations) {
@@ -113,7 +145,8 @@ export class LeadsService {
     const duplicates = lead.merged_into || lead.suppressed ? [] : active.filter((l) => l.lead_id !== id && !decided.has(l.lead_id) && similarName(l.name, lead.name));
     const people = active.filter((l) => l.company_lead_id === id);
     const timeline = buildLeadTimeline(ev, events);
-    return { lead:profileOf(lead), evidence:ev, events, annotations, people:people.map(profileOf), duplicates:duplicates.map(profileOf), timeline };
+    return { lead:{...profileOf(lead),citations:byProfile.get(id)}, evidence:ev, events, annotations,
+      people:people.map(profileOf), duplicates:duplicates.map(profileOf), timeline };
   }
 
   /** 档案只能标记或撤销无效。撤销恢复上次人工状态，不能从这里推进项目。 */
@@ -269,12 +302,21 @@ export class LeadsService {
     const offset = clampInt(q.offset, 0, 0, 1_000_000);
     const where: string[] = [];
     // 领取、无效和屏蔽以人工事件为准，不能靠指定历史档案编号找回已屏蔽的关联。
-    const profiles = await this.store.leads("merged_into=''");
+    const [profiles,{byOrigin}] = await Promise.all([this.store.leads("merged_into=''"),this.citations(q.lead_id)]);
     const hidden = profiles.filter((p) => p.suppressed || p.status === LEAD_INVALID);
     if (q.lead_id && (!profiles.some((p) => p.lead_id === q.lead_id) || hidden.some((p) => p.lead_id === q.lead_id))) return [];
     const excluded = hidden.map((p) => `'${esc(p.lead_id)}'`).join(',');
     const blocked = suppressSetOf(hidden);
     const quoted = (s: Set<string>) => [...s].map((v) => `'${esc(v)}'`).join(',');
+    const cited = (ids: Set<string>) => ids.size ? `(origin='mention' AND id IN (${quoted(ids)}))` : '0';
+    const recommended = cited(new Set(byOrigin.keys()));
+    const bound = "arrayExists(x -> x[4] = '0',bindings)";
+    if (q.mode === 'featured') {
+      // 未经回读的搜索摘要只是检索线索。只有仍可查看、能核对原话的项目才可以把它带进重点依据。
+      where.push(`(${recommended} OR (kind!='搜索摘要' AND (${bound} OR (relevant=1 AND useful=1))))`);
+    }
+    if (q.mode === 'projects') where.push(recommended);
+    const priority = q.mode === 'featured' ? `multiIf(${recommended},0,${bound},1,2),` : '';
     if (blocked.domains.size) where.push(`lower(domainWithoutWWW(url)) NOT IN (${quoted(blocked.domains)})`);
     if (blocked.urls.size) {
       const hosts = new Set([...blocked.urls].map((v) => v.replace(/^https?:\/\//,'')));
@@ -292,9 +334,11 @@ export class LeadsService {
     if (q.mode === 'profile' || q.lead_id) where.push('notEmpty(bindings)');
     if (q.mode === 'manual') where.push("arrayExists(x -> x[6] = '1', bindings)");
     if (q.q) {
-      const term = esc(String(q.q).trim());
+      const query = String(q.q).trim().toLowerCase();
+      const term = esc(query);
+      const matched = new Set([...byOrigin].filter(([,refs]) => citationContains(refs,query)).map(([id]) => id));
       where.push(`(positionCaseInsensitiveUTF8(concat(title,' ',excerpt,' ',summary,' ',url),'${term}') > 0
-        OR arrayExists(x -> positionCaseInsensitiveUTF8(x[3], '${term}') > 0, bindings))`);
+        OR arrayExists(x -> positionCaseInsensitiveUTF8(x[3], '${term}') > 0, bindings) OR ${cited(matched)})`);
     }
     if (q.platform) where.push(`platform = '${esc(q.platform)}'`);
     if (q.signal_type) where.push(`signal = '${esc(q.signal_type)}'`);
@@ -309,7 +353,7 @@ export class LeadsService {
     const rows = await this.store.db.query<Row>(`
       WITH attached AS (
         SELECT e.mention_id AS mid, e.url AS link, e.title AS heading, e.excerpt AS body, e.language AS lang,
-          e.observed_at AS observed, e.updated_at AS recorded, e.signal AS signal_name,
+          e.observed_at AS observed, e.updated_at AS recorded, e.signal AS signal_name, e.kind AS material_kind,
           [e.lead_id, e.url_hash, if(empty(l.name),l.domain,l.name),toString(e.irrelevant),e.source_label,
             toString(toUInt8(notEmpty(e.added_by) AND NOT startsWith(e.added_by,'system')))] AS binding
         FROM (SELECT * FROM ${d}.lead_evidence FINAL) AS e
@@ -329,7 +373,7 @@ export class LeadsService {
           if(empty(h.mark_signal),v.signal_type,h.mark_signal) AS signal,
           if(empty(h.mark_relevant),v.relevant,toUInt8(h.mark_relevant='1')) AS relevant,
           if(empty(h.mark_useful),v.useful,toUInt8(h.mark_useful='1')) AS useful,
-          notEmpty(h.external_id) AS corrected, notEmpty(v.external_id) OR notEmpty(h.mark_relevant) AS judged
+          notEmpty(h.external_id) AS corrected, notEmpty(v.external_id) OR notEmpty(h.mark_relevant) AS judged, m.kind AS kind
         FROM (SELECT * FROM ${d}.mentions FINAL) AS m
         LEFT JOIN ${this.analytics.labeledViewSql()} AS v ON v.platform=m.platform AND v.external_id=m.external_id
         LEFT JOIN (SELECT mid,arraySort(groupArray(binding)) AS bindings FROM attached WHERE mid!='' GROUP BY mid) AS a
@@ -345,12 +389,12 @@ export class LeadsService {
         SELECT concat(links[1][1],':',links[1][2]), 'lead_evidence', latest.1, latest.2, latest.3, domainWithoutWWW(latest.1), latest.4, '',
           ifNull(toString(latest.5),''), toString(latest.6), coalesce(latest.5,latest.6),
           '', CAST([], 'Array(String)'), '', links, links[1][5], latest.7,
-          toUInt8(0),toUInt8(0),toUInt8(0),toUInt8(0)
-        FROM (SELECT argMax((link,heading,body,lang,observed,recorded,signal_name),(recorded,binding[1])) AS latest,
+          toUInt8(0),toUInt8(0),toUInt8(0),toUInt8(0), latest.8
+        FROM (SELECT argMax((link,heading,body,lang,observed,recorded,signal_name,material_kind),(recorded,binding[1])) AS latest,
           arraySort(groupArray(binding)) AS links FROM attached WHERE mid='' GROUP BY binding[2])
       )
       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-      ORDER BY sort_at DESC, origin ASC, id ASC LIMIT ${limit} OFFSET ${offset}`);
+      ORDER BY ${priority} sort_at DESC, origin ASC, id ASC LIMIT ${limit} OFFSET ${offset}`);
     return rows.map((r) => {
       const profiles = (r.bindings as string[][]).map(([id,hash,name,irrelevant,,manual]) => ({
         id, name, evidence_id: id + ':' + hash, irrelevant: irrelevant === '1', manual: manual === '1',
@@ -359,6 +403,7 @@ export class LeadsService {
       const role = String(r.role ?? '');
       return {
         id: String(r.id), origin, url: String(r.url), title: redactText(String(r.title ?? '')),
+        kind: String(r.kind), citations: origin === 'mention' ? byOrigin.get(String(r.id)) ?? [] : [],
         excerpt: redactText(String(r.excerpt ?? '')), platform: String(r.platform), source_label: sourceLabelOf(role),
         language: String(r.language ?? ''), observed_at: r.observed_at ? String(r.observed_at) : null,
         lead_id: profiles[0]?.id ?? '', mention_id: origin === 'mention' ? String(r.id) : '',
@@ -415,12 +460,12 @@ export class LeadsService {
       const i = id.indexOf(':');
       return `('${esc(id.slice(0,i))}', '${esc(id.slice(i+1))}')`;
     });
-    const originals = new Map<string,{title:string; text:string}>();
+    const originals = new Map<string,{title:string; text:string;kind:string}>();
     if (keys.length) {
-      const rows = await this.store.db.query<{platform:string;external_id:string;title:string;text:string}>(
-        `SELECT platform,external_id,title,substringUTF8(text,1,6000) AS text FROM ${this.store.d}.mentions FINAL
+      const rows = await this.store.db.query<{platform:string;external_id:string;title:string;text:string;kind:string}>(
+        `SELECT platform,external_id,title,kind,substringUTF8(text,1,6000) AS text FROM ${this.store.d}.mentions FINAL
         WHERE (platform, external_id) IN (${keys.join(',')})`);
-      for (const r of rows) originals.set(r.platform + ':' + r.external_id, { title: redactText(r.title), text: r.text });
+      for (const r of rows) originals.set(r.platform + ':' + r.external_id, { title: redactText(r.title), text: r.text, kind:r.kind });
     }
     return originals;
   }
