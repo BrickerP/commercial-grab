@@ -17,6 +17,7 @@ export const ScanBatch = z.object({
     request: string(600).default(''), reason: string(320),
     operation: string(300).default(''), constraint: string(220).default(''), scale: string(180).default(''),
     current: string(220).default(''), gap: string(220).default(''), trigger: string(220).default(''),
+    evidenceOnly: z.boolean().optional(),
   }).catch({ id: '', kind: 'exclude', organization: '', request: '', reason: '', operation: '', constraint: '', scale: '', current: '', gap: '', trigger: '' })),
 });
 export type Scan = z.infer<typeof ScanBatch>['items'][number];

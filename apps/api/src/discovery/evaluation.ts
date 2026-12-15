@@ -56,7 +56,7 @@ export function pathProof(paths: SearchPath[], trials: Trial[], pages: PageRecei
     const origin = facts.has(p.parent) ? p.parent : evidence.get(parent + '|' + p.target.toLowerCase());
     for (const k of t.pages) {
       const request = byId.get(k);
-      if (!request?.run || request.path !== p.id || !['ok','empty','undated'].includes(request.outcome)) continue;
+      if (!request?.run || request.type === 'inquiry' || request.path !== p.id || !['ok','empty','undated'].includes(request.outcome)) continue;
       const earlier = (r: PageReceipt) => r.day < request.day || (r.day === request.day &&
         r.version < request.version && Date.parse(r.receivedAt ?? '') < Date.parse(request.upper));
       const cause = pages.find((r) => r.path === parent && earlier(r) && r.run &&
@@ -154,7 +154,7 @@ export function comparisons(paths: SearchPath[], pages: PageReceipt[], decisions
   const groups = new Map<string, PageReceipt[]>();
   for (const r of pages) {
     const p = route.get(r.path);
-    if (!p || !r.run || !['ok','empty','undated'].includes(r.outcome) || r.rank !== 1) continue;
+    if (!p || r.type === 'inquiry' || !r.run || !['ok','empty','undated'].includes(r.outcome) || r.rank !== 1) continue;
     const k = digest(JSON.stringify([r.day,r.lower,r.upper,p.channel,p.market,p.language,p.term.toLowerCase(),p.target]));
     const group = groups.get(k) ?? [];
     const separate = new Set([...(r.incremental ?? []), ...(r.undated ?? [])]);

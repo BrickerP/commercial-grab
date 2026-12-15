@@ -123,7 +123,7 @@ export class ObserveCommand extends CommandRunner {
     const hits = (await this.api.read<{ origin: string; source: string; request: string }>('source_hit',''))
       .filter((r) => !supporting.has(r.request));
     const facts = await this.store.db.query<{ key: string; value: string }>(`SELECT key,value FROM ${this.store.d}.state FINAL WHERE scope='discovery_fact'`);
-    const proof = pathProof(paths,trials,pages,new Map(facts.map((r) => [r.key,JSON.parse(r.value)])));
+    const proof = pathProof(paths,trials,pages.map((p) => supporting.has(p.id) ? { ...p, type:'inquiry' as const } : p),new Map(facts.map((r) => [r.key,JSON.parse(r.value)])));
     const cohort = await this.outreach.eligible();
     const frozen = digest(JSON.stringify({ paths, decisions, trials, hits, ids: cohort.map((r) => r.id).sort() }));
     const daily = await this.api.read<{ day: string; recovery?: string }>('observation_day','');

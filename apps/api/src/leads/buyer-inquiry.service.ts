@@ -22,23 +22,28 @@ const Action = z.object({
   siteOnly: z.boolean().default(false),
   query: z.string().max(110).default(''), ref: z.string().max(14).default(''),
   channel: z.enum(['web','semantic']).optional(), market: z.string().regex(/^[A-Z]{2}$/).optional(),
-  language: z.string().regex(/^[a-z]{2,3}$/).optional(),
+  language: z.string().regex(/^[a-z]{2,3}(-[a-zA-Z]{2,4})?$/).optional(),
   question: z.string().max(240).default(''), reason: z.string().min(1).max(260),
   hypothesis: z.string().max(260).default(''), against: z.string().max(260).default(''),
   retryDays: z.number().int().min(1).max(30).default(3),
+  primaryQuote: z.string().max(500).default(''),
   supportingRef: z.string().max(12).default(''), supportingQuote: z.string().max(500).default(''),
 }).strict();
 type Directive = z.infer<typeof Action>;
 type Target = { ref: string; url: string; label: string; request: string };
-type RecordStep = ActionStep & { target?: string; channel?: SearchChannel; hypothesis: string; against: string; reason: string; task: string };
+type RecordStep = ActionStep & { target?: string; channel?: SearchChannel; query?: string; reused?: boolean;
+  hypothesis: string; against: string; reason: string; task: string };
+type Investigation = ContactCandidate & { followup?: boolean };
 type Dossier = InvestigationSources & {
   organizations?: string[];
+  owners?: string[];
   actions: RecordStep[]; pages: Target[]; domain: string; company: string;
-  support?: { ref: string; url: string; quote: string; at: string; origin: string };
+  support?: { ref: string; url: string; quote: string; at: string; origin: string; anchor: string };
   outcome: 'decide' | 'wait' | 'stop'; reason: string; retryAt: string; temporary: boolean;
 };
 export type CaseContext = {
   runId: string; version: number; action: string; policy: DiscoveryPolicy; capabilities: Capability[];
+  sealedSearch?: boolean;
   pageReads: Map<string, ReturnType<BuyerResearch['inspect']>>;
   sites: Map<string,SiteState>;
 };
@@ -60,6 +65,17 @@ export function businessName(primary: Material, scan: Scan) {
   return employer && normName(employer).length >= 3 ? publicSnippet(employer, 120) : '';
 }
 
+/** 查询只含已核实名称及公开工序。模型有时已把名称写进问题，避免重复前缀。 */
+export function organizationQuery(name: string, query: string, language: string, identify: boolean) {
+  const words = publicSnippet(query, 70);
+  const lang = language.split('-')[0];
+  const site: Record<string,string> = { zh:'官网', ja:'公式サイト', ko:'공식 홈페이지', fr:'site officiel', es:'sitio oficial',
+    pt:'site oficial', de:'offizielle Website', id:'situs resmi', vi:'trang chính thức', th:'เว็บไซต์ทางการ' };
+  if (identify) return name + ' ' + (site[lang] ?? 'official website');
+  if (!words || !normName(words)) return '';
+  return words.toLowerCase().includes(name.toLowerCase()) ? words : name + ' ' + words;
+}
+
 @Injectable()
 export class BuyerInquiry {
   constructor(private readonly research: BuyerResearch, private readonly search: DiscoveryRequests, private readonly llm: LlmService,
@@ -70,6 +86,7 @@ export class BuyerInquiry {
     if (!u || !normDomain(url) || u.protocol !== 'https:') return;
     if (/logout|unsubscribe|sign.?up|delete|mailto:|checkout|auth|reset-password|\/admin/i.test(u.pathname)) return;
     u.hash = ''; u.search = '';
+    if (d.materials[0].kind === '首发资料' && normalizeUrl(d.materials[0].url) === normalizeUrl(u.href)) return;
     if (d.pages.some((p) => normalizeUrl(p.url) === normalizeUrl(u.href))) return;
     d.pages.push({ ref: 'p' + (d.pages.length + 1), url: u.href, label: publicSnippet(label, 100), request });
   }
@@ -87,35 +104,50 @@ export class BuyerInquiry {
     const options = ['decide','wait','stop'];
     const offered = d.pages.filter((p) => {
       const domain = normDomain(p.url);
-      if (ctx.sites.get(domain)?.blocked || d.actions.some((a) => a.target === p.ref)) return false;
+      if (ctx.sites.get(domain)?.blocked || ctx.policy.disabled.includes(domain) || d.actions.some((a) => a.target === p.ref)) return false;
       return d.actions.filter((a) => a.site?.domain === domain && a.result === '该页未能证实主体').length < 2;
     }).map(({ ref, label, url }) => ({
       ref, label, firstParty: Boolean(d.domain && normDomain(url) === d.domain),
+      sourceSite: d.owners?.includes(d.company) && normDomain(url) === normDomain(primary.url),
       contact: isBusinessSection(new URL(url).pathname + ' ' + label),
     }));
     // 只限制本次给模型的候选数。之前的搜索命中不能挤掉后来从官网实际找到的合作入口。
-    const priority = (p: typeof offered[number]) => Number(p.firstParty) * 2 + Number(p.contact);
+    const priority = (p: typeof offered[number]) => Number(p.firstParty || p.sourceSite === true) * 2 + Number(p.contact);
     offered.sort((a,b) => priority(b) - priority(a));
-    const searchChannels = ctx.policy.channels.filter((ch) => ['web','semantic'].includes(ch) && !ctx.policy.disabled.includes(ch));
+    const readable = ctx.policy.channels.filter((ch) => ['web','semantic'].includes(ch) && !ctx.policy.disabled.includes(ch));
+    const searchChannels = ctx.sealedSearch ? [] : readable;
     const usable = ctx.capabilities.map((v) => ({ name: publicSnippet(v.name, 80),
       scope: publicSnippet(v.statement, 140), limits: publicSnippet(v.limits, 100) }));
-    if (left > 0 && searchChannels.length && !ctx.sites.get(normDomain(primary.url))?.blocked && !d.actions.some((s) => s.action === 'source') && canReadOriginal(d.materials[0])) {
+    if (left > 0 && readable.length && !ctx.sites.get(normDomain(primary.url))?.blocked && !d.actions.some((s) => s.action === 'source') && canReadOriginal(d.materials[0])) {
       options.push('source');
     }
-    if (!d.company && left > 0 && searchChannels.length && d.materials[0].kind === '首发资料') options.push('identify');
+    if (!d.company && left > 0 && readable.length && d.materials[0].kind === '首发资料') options.push('identify');
     if (d.company && left > 0) {
-      if (searchChannels.length) options.push('identify','search');
-      if (offered.length && searchChannels.length) options.push('visit','contact');
+      if (searchChannels.length) {
+        if (!d.domain && !d.actions.some((a) => a.action === 'identify')) options.push('identify');
+        options.push('search');
+      }
+      if (readable.length && offered.length) options.push('visit');
+      if (readable.length && offered.slice(0,25).some((p) => p.contact)) options.push('contact');
     }
-    if (left > 0 && !d.actions.some((a) => a.action === 'thread') && ['reddit','reddit_comment'].includes(primary.platform) && ctx.policy.channels.includes('thread')) options.push('thread');
+    if (!ctx.sealedSearch && left > 0 && !d.actions.some((a) => a.action === 'thread') &&
+        ['reddit','reddit_comment'].includes(primary.platform) && ctx.policy.channels.includes('thread')) options.push('thread');
     const publicData = {
       options, left, searchChannels, capabilities: usable, company: publicSnippet(d.company, 120), source: scan.kind, operation: publicSnippet(scan.operation),
-      constraints: publicSnippet(scan.constraint), current: publicSnippet(scan.current), gap: publicSnippet(scan.gap),
-      facts: d.materials.map((m) => ({ ref: m.ref, title: publicSnippet(m.title), text: publicSnippet(m.text, 1250),
-        kind: m.kind, published: m.publishedAt, self: Boolean(primary.author && primary.author === m.author) })),
+      language: primary.language, constraints: publicSnippet(scan.constraint), current: publicSnippet(scan.current),
+      trigger: publicSnippet(scan.trigger), gap: publicSnippet(scan.gap),
+      facts: d.materials.map((m) => {
+        // 同文转载和联系页已核过用途，不再把整份正文送进每个步骤。原文仍保留用于复核。
+        const duplicate = m.ref !== 'm1' && m.kind !== '楼主补充' && sameOrigin(d.materials[0],m);
+        const brief = duplicate || m.ref !== 'm1' && ['商务联系页','搜索摘要','目录','资料'].includes(m.kind);
+        return { ref: m.ref, title: publicSnippet(m.title,160), text: publicSnippet(m.text,brief ? 180 : 1250),
+          kind: m.kind, published: m.publishedAt, self: Boolean(primary.author && primary.author === m.author),
+          firstParty: !!d.domain && m.platform === 'company' && normDomain(m.url) === d.domain, duplicate };
+      }),
       pages: offered.slice(0,25), websiteConfirmed: Boolean(d.domain), organizations: d.organizations ?? [],
       channels: d.routes.map((r) => r.kind),
-      history: d.actions.map((s) => ({ action: s.action, target: s.target, channel: s.channel, question: publicSnippet(s.question, 150), result: publicSnippet(s.result), refs: s.refs })),
+      history: d.actions.map((s) => ({ action: s.action, target: s.target, channel: s.channel, query: s.query,
+        question: publicSnippet(s.question, 150), result: publicSnippet(s.result), refs: s.refs })),
     };
     const response = await this.llm.object(Action, ctx.action, JSON.stringify(publicData),
       { task: 'buyer_action', tier: 'heavy', thinking: EFFORT_MID, maxOutputTokens: 3600, timeoutMs: Math.min(120000, ctx.policy.maxSeconds * 1000) });
@@ -126,7 +158,7 @@ export class BuyerInquiry {
     return { directive, model: response.usage.model, seq: response.seq, available: options.includes(directive.action) && permittedRef };
   }
 
-  private async act(c: ContactCandidate, d: Dossier, a: Directive, ctx: CaseContext, now: Date, step: RecordStep) {
+  private async act(c: Investigation, d: Dossier, a: Directive, ctx: CaseContext, now: Date, step: RecordStep, attempt: string) {
     const latest = (await this.strategy.pinned()).strategy.discovery!;
     if (a.action === 'source') {
       const original = c.primary;
@@ -143,7 +175,15 @@ export class BuyerInquiry {
       step.site.content = page.material.independentKey;
       step.site.fetchedAt = page.material.fetchedAt;
       d.materials[0] = page.material;
+      if (page.noPitch) {
+        d.routes.length = 0; d.outcome = 'stop'; d.reason = '首发页面明确拒绝推介'; return d.reason;
+      }
       d.organizations = page.organizations;
+      d.owners = page.owners;
+      if (page.owners.length) {
+        this.target(d, 'https://' + domain + '/', '首发站点首页');
+        for (const [url,label] of page.links) this.target(d,url,label);
+      }
       step.refs.push('m1');
       return '已打开首发正文，请核对实际经营方与发布方，不能据此认定采购意图';
     }
@@ -179,7 +219,8 @@ export class BuyerInquiry {
       m.run = t.request || ctx.runId; m.sourceId = c.primary.sourceId;
       if (normalizeUrl(m.url) === normalizeUrl(c.primary.url)) {
         d.materials[0] = { ...m, ref: 'm1', origin: c.primary.origin, sourceId: c.primary.sourceId,
-          run: c.primary.run, query: c.primary.query, publishedAt: m.publishedAt || c.primary.publishedAt };
+          run: c.primary.run, query: c.primary.query,
+          publishedAt: m.publishedAt || (c.primary.kind === '搜索摘要' ? null : c.primary.publishedAt) };
         step.refs.push('m1');
       } else if (!d.materials.some((r) => urlHash(r.url) === urlHash(m.url))) {
         m.ref = 'm' + (d.materials.length + 1); d.materials.push(m); step.refs.push(m.ref);
@@ -201,20 +242,29 @@ export class BuyerInquiry {
       }
       d.company = candidate;
       step.refs.push('m1');
+      if (d.owners?.includes(candidate) && d.pages.length) {
+        return '首发页已声明同域组织并提供站内链接，可直接回访。仍须另页核实主体和独立事实';
+      }
     }
+    // 断点恢复可能读到上一次的计划。补证的下游只能就地核实，不再派生一轮新搜索。
+    if (ctx.sealedSearch) return '本次只核实已知来源，不能发起更多检索';
     const thread = a.action === 'thread';
     const channel: SearchChannel = thread ? 'thread' : a.channel ?? (ctx.policy.channels.includes('web') && !latest.disabled.includes('web') ? 'web' : 'semantic');
     step.channel = channel;
     const target = thread ? new URL(c.primary.url).pathname.match(/\/comments\/([a-z0-9]+)/i)?.[1] :
       channel === 'semantic' && a.siteOnly && d.domain ? d.domain : '';
-    const term = thread ? 'post comments' : [d.company, a.action === 'identify' ? 'official website' : publicSnippet(a.query, 70)].join(' ');
-    const spec = parsePath({ channel, target, term, language: a.language ?? (/^[a-z]{2}$/.test(c.primary.language) ? c.primary.language : 'en'),
+    if (a.siteOnly && (!target || channel !== 'semantic')) return '站内核实需要已确认官网和获准的语义查询';
+    const language = a.language ?? (/^[a-z]{2,3}(-[a-zA-Z]{2,4})?$/.test(c.primary.language) ? c.primary.language : 'en');
+    const term = thread ? 'post comments' : organizationQuery(d.company, a.query, language, a.action === 'identify');
+    const spec = parsePath({ channel, target, term, language,
       market: a.market ?? (/^[A-Z]{2}$/.test(c.lead?.country ?? '') ? c.lead!.country : 'US'), sort: 'relevance', days: 30, pages: 1,
       question: a.question || '核实业务事实', stop: '没有新事实', parent: c.primary.sourceId });
     if (!spec || !d.company && !thread || !ctx.policy.channels.includes(channel)) return '没有获准的检索操作';
+    step.query = spec.term;
     const result = await this.search.page({ spec, version: ctx.version, end: now, day: bjDate(now), page: 1, cursor: '',
-      type: 'inquiry', task: ctx.runId, subject: normName(d.company) || c.subject });
+      type: 'inquiry', task: ctx.runId, subject: normName(d.company) || c.subject, parentAttempt: attempt, parentFollowup: !!c.followup });
     step.request = result.id;
+    step.reused = !result.issued;
     if (result.outcome === 'unavailable') { d.temporary = true; return '来源暂时不可用'; }
     const found = await this.search.mentions(result);
     if (thread) {
@@ -242,7 +292,7 @@ export class BuyerInquiry {
       '新取得可回访入口 ' + (d.pages.length - before) + ' 个，搜索摘要不作证据';
   }
 
-  async investigate(c: ContactCandidate, scan: Scan, related: Material[], evidence: LeadEvidence[], ctx: CaseContext, key: string): Promise<Dossier> {
+  async investigate(c: Investigation, scan: Scan, related: Material[], evidence: LeadEvidence[], ctx: CaseContext, key: string): Promise<Dossier> {
     const now = new Date();
     const checkpoint = await this.store.getState<{ dossier: Dossier; signatures: string[]; reads: number } | null>('discovery_progress', key, null);
     const d: Dossier = checkpoint?.dossier ?? { ...await this.research.investigate(c, related, evidence, now),
@@ -275,11 +325,12 @@ export class BuyerInquiry {
       } else if (a.action === 'decide' || a.action === 'wait' || a.action === 'stop') {
         const support = d.materials.find((v) => v.ref === a.supportingRef);
         const primary = d.materials[0];
+        const anchor = a.primaryQuote || scan.request;
         if (a.action !== 'stop' && primary.publishedAt && primary.kind !== '搜索摘要' && d.domain &&
           support?.platform === 'company' && d.domain === normDomain(support.url) && !sameOrigin(primary, support) &&
           !jobOnly(support) && !['商务联系页','目录','资料'].includes(support.kind) &&
-          includesQuote(support, a.supportingQuote) && !includesQuote(primary, a.supportingQuote) && includesQuote(primary, scan.request)) {
-          d.support = { ref: support.ref, quote: a.supportingQuote, url: support.url, at: support.fetchedAt, origin: support.origin };
+          includesQuote(support, a.supportingQuote) && !includesQuote(primary, a.supportingQuote) && includesQuote(primary, anchor)) {
+          d.support = { ref: support.ref, quote: a.supportingQuote, url: support.url, at: support.fetchedAt, origin: support.origin, anchor };
         }
         d.outcome = a.action; d.reason = a.reason; d.retryAt = a.action === 'wait' ? retry(a.retryDays) : '';
         step.result = a.reason;
@@ -289,7 +340,7 @@ export class BuyerInquiry {
           d.reason = '本次取证额度不足或主体受限'; step.result = d.reason;
         } else {
           try {
-            step.result = await this.act(c, d, a, ctx, now, step);
+            step.result = await this.act(c, d, a, ctx, now, step, key);
             if (step.site?.content && !ctx.sites.get(step.site.domain)?.blocked) ctx.sites.delete(step.site.domain);
           }
           catch (err) {
@@ -318,7 +369,8 @@ export class BuyerInquiry {
       market: 'US', sort: 'relevance', days: 30, pages: 1, question: '原始评论是否仍允许回复', stop: '找不到本人原话' });
     if (!spec) throw new Error('讨论编号无效');
     const page = await this.search.page({ spec, version: ctx.version, end: new Date(), day: ctx.day,
-      page: 1, cursor: '', type: 'inquiry', task: ctx.runId, subject: subjectKey(m) });
+      page: 1, cursor: '', type: 'inquiry', task: ctx.runId, subject: subjectKey(m),
+      parentAttempt: 'verify:' + sha1(m.origin), parentFollowup: true });
     const item = page.comments?.[m.origin];
     if (!item || item.hash !== sha1(m.text.normalize('NFKC').replace(/\s+/gu,' ').trim())) throw new Error('目标评论暂无法核实');
     const root = await this.research.checkPost({ ...m, platform: 'reddit', origin: 'reddit:t3_' + parent[1],

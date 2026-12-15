@@ -1,0 +1,205 @@
+import { z } from 'zod';
+import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
+import { GlasserService } from '../src/collectors/glasser';
+import type { AppConfig } from '../src/config/config';
+import { IntelJobsService } from '../src/intel/intel-jobs.service';
+import { BuyerInquiry } from '../src/leads/buyer-inquiry.service';
+import { queueTotals, supportingContext, type WorkState } from '../src/leads/outreach.queue';
+import { ScanBatch } from '../src/leads/outreach.rules';
+import { interleaveOrigins, OutreachService } from '../src/leads/outreach.service';
+import { LlmService, type GenArgs, type GenResult } from '../src/llm/llm.service';
+import { StoreService } from '../src/mentions/store.service';
+import { mention } from '../src/mentions/types';
+import { StrategyService } from '../src/strategy/strategy.service';
+import { PipelineService } from '../src/tasks/pipeline.service';
+import { newRunState, TaskContext } from '../src/tasks/task-context';
+import { coreModule, FakeGlasser, FakeLlm } from './helpers';
+
+test('原文按检索路径轮转，补证背景只在无独立活动且有判据时单列', () => {
+  const rows = Array.from({ length: 55 }, (_, i) => ({
+    followup: false, group: 'actor-' + i, primary: { sourceId: i < 53 ? 'a' : 'b' },
+  }));
+  expect(interleaveOrigins(rows).slice(0,4)).toEqual([rows[0], rows[53], rows[1], rows[54]]);
+  const trials = rows.map((r,i) => ({ ...r, freshTrial: i === 48 }));
+  expect(interleaveOrigins(trials).slice(0,2)).toEqual([trials[0], trials[48]]);
+  const scan = ScanBatch.parse({ items: [{ id: 'a', kind: 'watch', request: '背景资料不足以判断',
+    reason: '企业的常设帮助中心', evidenceOnly: true }] }).items[0];
+  expect(supportingContext(true, scan)).toBe(true);
+  expect(supportingContext(false, scan)).toBe(false);
+  for (const detail of [{ trigger: '新版本' }, { constraint: '没法重录' }, { scale: '每周' },
+    { evidenceOnly: undefined }, { reason: '' }]) {
+    expect(supportingContext(true, { ...scan, ...detail })).toBe(false);
+  }
+  expect(supportingContext(true, { ...scan, kind: 'service' })).toBe(false);
+});
+
+test('积压按未选、已选待查、报错三组核算，快筛和缓存命中不能抵扣未完成数', () => {
+  const work: WorkState = { followup: false, arrived: false, selected: true, extracted: true, reused: true };
+  const result = queueTotals([work, { ...work, outcome: 'error' }, { ...work, selected: false, extracted: false, reused: false },
+    { ...work, outcome: 'reviewed', checked: true, qualified: 1 }, { ...work, followup: true, arrived: true, outcome: 'evidence' }]);
+  expect(result).toMatchObject({ pending: 5, selected: 4, screened: 2, researched: 1, qualified: 1,
+    unselected: 1, deferred: 1, errors: 1, remaining: 3, queue: { primary: { pending: 4, remaining: 3 },
+      supplemental: { pending: 1, arrived: 1, evidenceOnly: 1, remaining: 0 } } });
+});
+
+const job = (i: number, text: string) => mention({ platform: 'jobs', kind: '招聘', external_id: 'job-' + i,
+  source_id: 'job-source', source_run: 'source-run', text, url: 'https://example.org/opening/' + i,
+  published_at: new Date(Date.now() - 86400000) });
+
+test('同轮跨过旧的百条截断，深查额度不足保留恢复键，下轮不重新收费抽取', async () => {
+  const model = new FakeLlm((_s,raw) => {
+    const q = JSON.parse(raw);
+    if (Array.isArray(q)) return { items: q.map(({ id,text }) => ({ id, request: text,
+      kind: text.startsWith('Editor') ? 'watch' : 'exclude', reason:'核实工作' })) };
+    return { action:'wait', reason:'待核实实际发布方' };
+  });
+  const name = 'radar_test_outreach_drain';
+  const mod = await coreModule(name, model);
+  const db = mod.get(ClickHouseService);
+  try {
+    await mod.get(IntelJobsService).seedBaseline();
+    await mod.get(StrategyService).set('discovery',{ maxInvestigations: 2 },'admin');
+    const source = mod.get(StoreService);
+    await source.upsertMentions(Array.from({ length: 123 }, (_, i) =>
+      job(i,(i < 3 ? 'Editor wanted to prepare updates ' : 'Today the weather has changed ') + i)));
+    const pipe = mod.get(PipelineService);
+    const first = await pipe.discover('schedule',new Date(),true);
+    expect(first.outreach).toMatchObject({ pending: 123, selected: 123, screened: 122, errors: 0, extracted: 123,
+      deferred: 1, unselected: 0, remaining: 1, incomplete: 1, researched: 2 });
+    expect(first.incomplete).toEqual(['outreach']);
+    const key = (first.outreach as { recovery: string }).recovery;
+    const saved = await source.getState<{ids: string[] } | null>('discovery_incomplete',key,null);
+    expect(saved?.ids).toHaveLength(1);
+    const second = await pipe.discover('schedule',new Date(),true);
+    expect(second.outreach).toMatchObject({ pending: 1, screened: 1, reused: 1, remaining: 0, researched: 1 });
+    expect(model.calls.filter((r) => r.opts.task === 'buyer_scan')).toHaveLength(13);
+    expect(model.calls.filter((r) => r.opts.task === 'buyer_action')).toHaveLength(3);
+    await source.upsertMentions([job(200,'Editor to update product pages'),job(201,'Editor to manage dubbing')]);
+    const manual = await mod.get(OutreachService).run('manual-limit',{limit:1});
+    expect(manual).toMatchObject({ pending:2, selected:1, screened:1, remaining:1, unselected:1 });
+  } finally {
+    await db.command('DROP DATABASE IF EXISTS ' + name);
+    await mod.close();
+  }
+});
+
+test('同轮新增的补证照常读取，背景不触发付费调查，独立路径再次命中后重新核验', async () => {
+  const org = 'Orchard Workshops';
+  let firstAction = true;
+  const model = new FakeLlm((_s,raw) => {
+    const q = JSON.parse(raw);
+    if (Array.isArray(q)) return { items: q.map((v) => ({
+      id: v.id, request: v.text || v.title, kind:'watch', organization:org,
+      evidenceOnly: true, trigger: v.text.includes('new delivery') ? '更新上线' : '',
+      reason: v.supplement ? '仅公司简介' : '核实工作',
+    })) };
+    if (firstAction) { firstAction = false; return { action:'identify',reason:'核实企业' }; }
+    return { action:'wait',reason:'尚无独立合作证据' };
+  });
+  const name = 'radar_test_inquiry_queue';
+  const mod = await coreModule(name,model);
+  const db = mod.get(ClickHouseService);
+  try {
+    await mod.get(IntelJobsService).seedBaseline();
+    await mod.get(StrategyService).set('discovery',{ channels:['web'],dailyCalls:3,dailyUsd:0.02,perCompany:3 },'admin');
+    const cases = jest.spyOn(mod.get(BuyerInquiry),'investigate');
+    const client = new FakeGlasser(() => ({ data:{results:[
+      { title:org,link:'https://example.org/company',snippet:org + ' company directory and background.' },
+      { title:org,link:'https://example.org/launch',snippet:org + ' new delivery now available.' },
+    ]}}));
+    mod.get(GlasserService).override = Object.assign(client, { inspect:async (provider: string, endpoint: string) => ({
+      provider, endpoint, price: { type:'PER_UNIT_MATRIX',amount:{value:0.00044,currency:'USD'} },
+      input:{body:{properties:{query:{},gl:{},hl:{},timeframe:{},limit:{},requireDirectLinks:{},max_cost_usd:{}}}},
+    }) });
+    const source = mod.get(StoreService);
+    await source.upsertMentions([{ ...job(1,org + ' wants to revise product videos.'), author:org }]);
+    const pipe = mod.get(PipelineService);
+    const first = await pipe.discover('schedule',new Date(),true);
+    expect(client.calls).toHaveLength(1);
+    expect(first.outreach).toMatchObject({ pending:3, arrived:2, screened:3, researched:2, evidenceOnly:1, remaining:0,
+      queue:{ primary:{pending:1,researched:1},supplemental:{pending:2,arrived:2,evidenceOnly:1} } });
+    expect(cases.mock.calls.map((row) => !!row[4].sealedSearch)).toEqual([false,true]);
+    const [{ external_id }] = await db.query<{ external_id: string }>("SELECT external_id FROM " + name +
+      ".mentions FINAL WHERE platform='web' AND url='https://example.org/company'");
+    const key = 'web:' + external_id;
+    expect(await source.getState('buyer_decision_v2',key,null)).toMatchObject({ status:'evidence',followup:true });
+    const again = await pipe.discover('schedule',new Date(),true);
+    expect(again.outreach).toMatchObject({ pending:0 });
+    await source.recordHits([{ post:mention({ platform:'web',external_id,source_id:'independent-path',source_run:'new-run' }),
+      rank:1,reason:'known' }],'new-search');
+    const current = await pipe.discover('schedule',new Date(),true);
+    expect(current.outreach).toMatchObject({ pending:1, researched:1, evidenceOnly:0, queue:{primary:{pending:1}} });
+    expect(cases.mock.calls.map((row) => !!row[4].sealedSearch)).toEqual([false,true,false]);
+    expect(await source.getState('buyer_decision_v2',key,null)).toMatchObject({ followup:false,checked:true });
+    expect(client.calls).toHaveLength(1);
+  } finally {
+    await db.command('DROP DATABASE IF EXISTS ' + name);
+    await mod.close();
+  }
+});
+
+test('定时调查容量不足只串行恢复一次，保持已抽取事实和原有额度', async () => {
+  let busy = true;
+  const model = new FakeLlm((_s,raw) => {
+    const q = JSON.parse(raw);
+    if (Array.isArray(q)) return { items: q.map((v) => ({ id:v.id, request:v.text,kind:'watch',reason:'核实工作' })) };
+    if (busy) throw Object.assign(new Error('retry after 80s'),{statusCode:429});
+    return { action:'wait', reason:'暂无独立佐证' };
+  });
+  const name = 'radar_test_queue_probe';
+  const mod = await coreModule(name,model);
+  const db = mod.get(ClickHouseService);
+  try {
+    await mod.get(IntelJobsService).seedBaseline();
+    await mod.get(StoreService).upsertMentions(Array.from({length:4},(_,i) => job(i,'Materials to re-record next quarter ' + i)));
+    const waits: number[] = [];
+    const round = { deadline: Date.now()+180000, sleep: async (ms: number) => { waits.push(ms); busy=false; } };
+    const svc = mod.get(OutreachService);
+    const result = await svc.run('probe-recovered',{},undefined,round);
+    expect(result).toMatchObject({ screened:4,researched:4,remaining:0,errors:0,recovered:true });
+    expect(waits).toEqual([80000]);
+    expect(model.calls.filter((r) => r.opts.task === 'buyer_scan')).toHaveLength(1);
+    busy=true;
+    await mod.get(StoreService).upsertMentions([job(5,'An independent activity needs checking')]);
+    const stop = { deadline:Date.now()+180000,sleep:async (ms: number) => { waits.push(ms); } };
+    await expect(svc.run('probe-still-busy',{},undefined,stop)).rejects.toThrow('未完成');
+    expect(waits).toEqual([80000,80000]);
+    expect(await mod.get(StoreService).getState('discovery_incomplete','probe-still-busy',null)).toMatchObject({
+      ids:['jobs:job-5'],pause:'模型容量不足' });
+  } finally {
+    await db.command('DROP DATABASE IF EXISTS ' + name);
+    await mod.close();
+  }
+});
+
+test('重试等待不占用档位。其他模型可用，调查超时把控制权交给业务断点，不切模型', async () => {
+  const cfg = { MEDO_RADAR_LLM_API_KEY:'k', MEDO_RADAR_LLM_ENDPOINT:'https://gateway.example/v1',
+    MEDO_RADAR_LLM_MODEL:'fast-primary', MEDO_RADAR_LLM_HEAVY_MODELS:'gpt-6.3-astra,another' } as AppConfig;
+  const ctx = new TaskContext();
+  const state = newRunState('a','outreach');
+  const calls: string[] = [];
+  class Stub extends LlmService {
+    protected override async generate(args: GenArgs): Promise<GenResult> {
+      calls.push((args.model as { modelId:string }).modelId);
+      if (calls.length === 1) throw Object.assign(new Error('busy'),{statusCode:429});
+      if (args.prompt === 'stall') throw Object.assign(new Error('timeout'),{name:'TimeoutError'});
+      return { object:{ok:true} };
+    }
+  }
+  const model = new Stub(cfg,ctx);
+  model.limiter.setLimits({heavy:1});
+  const schema = z.object({ok:z.boolean()});
+  let release!: () => void;
+  model.sleep = () => new Promise<void>((resolve) => { release = resolve; });
+  const task = ctx.run(state,() => model.object(schema,'sys','need help',{task:'buyer_action'}));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(model.limiter.stats().heavy.inFlight).toBe(0);
+  await model.object(schema,'sys','other work',{model:'another',tier:'heavy'});
+  release();
+  await task;
+  model.sleep = async () => {};
+  await expect(ctx.run(state,() => model.object(schema,'sys','stall',{task:'buyer_action'}))).rejects.toThrow('timeout');
+  expect(calls).toEqual(['gpt-6.3-astra','another','gpt-6.3-astra','gpt-6.3-astra']);
+  expect(state.calls.map((r) => r.outcome)).toEqual(['error','ok','error']);
+  expect(state.calls.at(-1)?.warnings).toContain('usage_not_reported');
+});

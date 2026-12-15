@@ -330,6 +330,8 @@ test('核对独立主体和新路径贡献，历史命中和多来源重复不�
     requests, facts);
   expect(proof).toHaveLength(1);
   expect(proof[0]).toMatchObject({ trigger: 'r1', request: 'r2', run: 'receipt2' });
+  const reused = [{ path:'child', pages:['r2'], hits:5, fresh:0, stage:'shared', error:'',cutoff:'' }];
+  expect(pathProof(paths,reused,[requests[0],{...requests[1],type:'inquiry'}],facts)).toEqual([]);
   expect(crossSource([]).ratio).toBeNull();
   const second = { ...paths[0], exact: !paths[0].exact, id: 'alternative' };
   const pair = [requests[1], { ...requests[1], id: 'r3', path: 'alternative', run: 'alt' }];

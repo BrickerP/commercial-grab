@@ -11,6 +11,7 @@ import { allowed, checkCatalog, CONTRACTS, DAY_MS, parsePage, pathKey, searchInp
 type Intent = { at: string; id: string; day: string; source: string; max: number; owner: string; type: 'trial' | 'regular' | 'inquiry' };
 export type PageReceipt = {
   id: string; path: string; run: string; rank: number; issued: boolean; version: number; day: string;
+  type?: Intent['type'];
   amount: number; status: 'zero' | 'charged'; outcome: 'ok' | 'empty' | 'unavailable' | 'undated' | 'unparsed';
   received: number; admitted: number; added: number; missingDate: number; oldest: string; lower: string; upper: string;
   receivedAt?: string; incremental?: string[]; undated?: string[];
@@ -22,6 +23,7 @@ export class SearchBlocked extends Error {}
 type RequestInfo = {
   spec: SearchSpec; version: number; end: Date; day: string; page: number; cursor: string;
   type: Intent['type']; subject?: string; task: string;
+  parentAttempt?: string; parentFollowup?: boolean;
 };
 
 /** 只在这一进程内串行发放探索配额。模型拿不到供应商密钥、余额或执行句柄。 */
@@ -81,7 +83,10 @@ export class DiscoveryRequests {
     }
     if (intent.owner && costs.filter((x) => x.owner === intent.owner).length >= p.perCompany) throw new SearchBlocked('主体当日额度不足');
     // 未知费用按上界预留。已知费用按最终回执，不按初次响应猜零。
-    const receipts = await this.read<PageReceipt>('discovery_page', prefix);
+    // 每次发放额度只读金额，不能随有效原文、评论和目录明细的增长反复载入整日回执。
+    const receipts = await this.store.db.query<{ id: string; amount: number }>(`SELECT key AS id,
+      JSONExtractFloat(value,'amount') AS amount FROM ${this.store.d}.state FINAL
+      WHERE scope='discovery_page' AND startsWith(key,'${esc(prefix)}') AND JSONHas(value,'amount')`);
     const known = new Map(receipts.map((r) => [r.id, r.amount]));
     const spent = costs.reduce((sum, r) => sum + (known.get(r.id) ?? r.max), 0);
     if (p.dailyUsd !== -1 && spent + intent.max > p.dailyUsd + 1e-9) throw new SearchBlocked('当日探索费用不足');
@@ -94,7 +99,7 @@ export class DiscoveryRequests {
   }
 
   private async execute(req: RequestInfo): Promise<PageReceipt> {
-    const { day, spec, end, cursor, page, version } = req;
+    const { day, spec, cursor, page, version } = req;
     const { strategy } = await this.strategy.pinned();
     const policy = strategy.discovery!;
     const path = pathKey(spec);
@@ -102,14 +107,20 @@ export class DiscoveryRequests {
     if (!allowed(spec, policy) || !policy.dailyCalls || (req.type === 'trial' && !policy.exploratoryCalls)) {
       throw new SearchBlocked('渠道、路径或额度未授权');
     }
+    // 语义检索带毫秒级起止时间。相同的补证查询在同一业务日沿用第一次的真实时间窗，
+    // 否则同一企业的多个项目会各买一遍结果，超时后也无法按原编号核账。试抓与次日不复用。
+    const windowKey = req.type === 'inquiry' && spec.channel === 'semantic'
+      ? day + ':' + sha1(JSON.stringify([c.provider, c.endpoint, spec.term, spec.target, spec.days, cursor])) : '';
+    const window = windowKey ? await this.store.getState('discovery_inquiry_window', windowKey, '') : '';
+    const end = window ? new Date(window) : req.end;
     const input = searchInput(spec, end, cursor);
     const id = day + ':' + sha1(JSON.stringify([c.provider, c.endpoint, input]));
     const finished = await this.store.getState<PageReceipt | null>('discovery_page', id, null);
     if (finished) {
-      if (finished.path !== path) {
-        // 多种语法可能落到同一实际请求。一次付费，其他命中只记辅助贡献。
-        await this.store.setState('discovery_reuse', day + ':' + path + ':' + page, { path, request: id, sharedWith: finished.path, version });
-      }
+      // 一份回执被不同用途读到时保留用途，不能把补证首次付费重新算作新路径的产出。
+      const use = [day,path,page,req.type,req.task,req.parentAttempt].filter(Boolean).join(':');
+      await this.store.setState('discovery_reuse', use, { path, request: id, sharedWith: finished.path, type: req.type,
+        version, task: req.task, parentAttempt: req.parentAttempt, parentFollowup: req.parentFollowup });
       return { ...finished, issued: false };
     }
     const api = this.glasser.client();
@@ -141,8 +152,10 @@ export class DiscoveryRequests {
         const current = (await this.strategy.pinned()).strategy.discovery!;
         if (!allowed(spec, current) || !current.dailyCalls || current.dailyUsd !== -1 && c.maxUsd > current.dailyUsd) throw new SearchBlocked('授权已经撤销');
         const intent = { id, owner, provider: c.provider, endpoint: c.endpoint, source: path, day, type: req.type, max: c.maxUsd,
+          ...(req.parentAttempt ? { parentAttempt: req.parentAttempt, parentFollowup: !!req.parentFollowup } : {}),
           task: req.task, version, rank: page, cursorHash: sha1(cursor), at };
         await this.quota(current, intent);
+        if (windowKey && !window) await this.store.setState('discovery_inquiry_window', windowKey, end.toISOString());
         await this.store.setState('discovery_intent', id, intent);
         run = await api.run(c.provider, c.endpoint, c.query && c.provider !== 'scrapecreators' ? { queryParams: input } : input, {
           idempotencyKey: id, onAccepted: (nr) => this.store.setState('discovery_run', id, nr),
@@ -191,7 +204,7 @@ export class DiscoveryRequests {
       const outcome = !runOk(run) ? 'unavailable' : !parsed.recognized ? 'unparsed' : !parsed.raw ? 'empty' :
         !parsed.items.length && !parsed.hints.length ? 'unparsed' : !dated.length && missingDate ? 'undated' : 'ok';
       const out: PageReceipt = {
-        id, path, run: run.id, rank: page, issued: true, version, day, amount: run.charge,
+        id, path, type: opened?.type ?? req.type, run: run.id, rank: page, issued: true, version, day, amount: run.charge,
         status: run.charge === 0 ? 'zero' : 'charged', outcome, received: parsed.raw, admitted: items.length, added,
         ...(spec.channel === 'thread' ? { comments: Object.fromEntries(items.map(({ post }) => [mentionKey(post), {
           hash: sha1(post.text.normalize('NFKC').replace(/\s+/gu,' ').trim()), published: post.published_at.getTime() ? post.published_at.toISOString() : null,

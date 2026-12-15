@@ -34,7 +34,7 @@ import { applyLessonOps, type Lesson } from '../lessons/lessons.rules';
 import { LeadStore } from '../leads/lead.store';
 import { OutreachService } from '../leads/outreach.service';
 import { bjAt, bjDate, lastSlot, pipelineSpec, type PipelineName } from './schedule';
-import { PendingFollowupTracker } from './schedule-v2';
+import { nextSlotV2, PendingFollowupTracker, pipelineV2Spec } from './schedule-v2';
 import { TaskBusyError, TasksService } from './tasks.service';
 
 /** 情报类的源：线索与产品情报两个数据集都按这个时刻表采。 */
@@ -80,7 +80,8 @@ export class PipelineService {
         return out;
       } catch (e) {
         if (e instanceof TaskBusyError) {
-          this.followup.mark(kind);
+          // 调查的等待方已经会在新业务日和新策略下接着查。持有者不应再用旧时段重复发放一轮额度。
+          if (kind !== 'outreach') this.followup.mark(kind);
           if (Date.now() < deadline) { await this.sleep(30_000); continue; }
         }
         this.log.warn(`${kind} 失败: ${(e as Error).message}`);
@@ -116,7 +117,13 @@ export class PipelineService {
       out.search = await this.step('discovery_search', trigger, { day, followup: true },
         (id) => this.discovery.followup(id, cutoff));
     }
-    const judged = await this.step('outreach', trigger, { day }, (runId) => this.outreach.run(runId, {}, day));
+    const judged = await this.step('outreach', trigger, { day }, (runId) => {
+      // 用真实启动时刻分配时间，给下一轮采集留出切换机会。恢复仍使用原有任务、策略及调查额度。
+      const start = new Date();
+      const deadline = Math.min(...(['daily','community'] as const)
+        .map((name) => nextSlotV2(pipelineV2Spec(name), start).getTime()));
+      return this.outreach.run(runId, {}, day, { deadline, sleep: this.sleep });
+    });
     out.outreach = judged;
     const incomplete = (s: unknown) => isErr(s) || Number((s as { incomplete?: number } | undefined)?.incomplete) > 0;
     if (pending && !incomplete(out.search) && !('error' in judged)) {

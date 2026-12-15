@@ -4,6 +4,7 @@ import { sha1 } from '../common/util';
 import type { CatalogEntry } from '../collectors/glasser';
 import { unwrap } from '../collectors/glasser';
 import { monidMention, parseWhen, redactText } from '../collectors/monid';
+import { normDomain } from '../leads/lead-rules';
 import { fromRedditComment, fromRedditPost, fromXPost, redditCommentsFrom, redditPostsFrom, xPostsFromAnyApi } from '../mentions/normalize';
 import type { Mention } from '../mentions/types';
 
@@ -108,6 +109,18 @@ export function searchInput(p: SearchSpec, end: Date, cursor = ''): Record<strin
       sort_by: p.sort === 'new' ? 'newest' : 'impressions', media_type: 'video', exact_phrase: p.exact };
   }
 }
+
+/** 语义路径保留原始提议。判断是不是新试验则比较同一窗口内实际会提交的参数。 */
+export function firstRequestKey(p: SearchSpec, end: Date) {
+  const c = CONTRACTS[p.channel];
+  return sha1(JSON.stringify([c.provider,c.endpoint,searchInput(p,end)]));
+}
+
+function isForumEntry(url: URL) {
+  const path = url.pathname;
+  return /(?:^|\/)(?:forums?|threads?|topics?|discussion|discussions|t)\/[^/]+/i.test(path) ||
+    /\/viewtopic\.php$/i.test(path) && /^\d+$/.test(url.searchParams.get('t') ?? '');
+}
 /** 同一页可能同时含冻结窗口样本、请求期间新增的实时内容以及时间缺失的索引。 */
 export function timeBucket(event: Date, lower: Date, end: Date, receivedAt: Date) {
   const t = event.getTime();
@@ -124,7 +137,8 @@ export type SearchPage = {
 export function parsePage(p: SearchSpec, output: unknown, run: string, source: string, cursor: string, now: Date): SearchPage {
   const data = unwrap(output);
   const root = output as Raw;
-  const collection = [root?.rows, data.posts, data.comments, data.tweets, data.items, data.jobs, data.results, data.organic_results]
+  const collection = [root?.rows, data.posts, data.comments, data.tweets, data.items, data.jobs, data.results, data.organic_results,
+    ...(CONTRACTS[p.channel].directory ? [data.groups, data.communities] : [])]
     .find(Array.isArray);
   const list: Raw[] = collection ?? [];
   const next = data.nextCursor ?? data.cursor ?? data.after ?? data.next_page_token;
@@ -137,14 +151,17 @@ export function parsePage(p: SearchSpec, output: unknown, run: string, source: s
   for (const [i, row] of list.entries()) {
     if (!row || typeof row !== 'object' || row.nsfw || row.isNsfw || row.is_nsfw || row.over_18 || row.possibly_sensitive) continue;
     if (CONTRACTS[p.channel].directory) {
-      if (/^\d+$/.test(String(row.id)) && /^https:\/\/(?:www\.)?(?:x\.com\/i\/communities|linkedin\.com\/groups)\//i.test(row.url)) {
-        result.hints.push({ channel: p.channel, name: publicSnippet(String(row.name ?? ''), 110), id: String(row.id), url: row.url.split('?')[0] });
-      }
+      const link = typeof row.url === 'string' ? row.url : '';
+      const id = link.match(p.channel === 'x_groups' ? /^https:\/\/(?:www\.)?x\.com\/i\/communities\/(\d+)(?:[/?#]|$)/i :
+        /^https:\/\/(?:www\.)?linkedin\.com\/groups\/(\d+)(?:[/?#]|$)/i)?.[1];
+      if (!id || row.id != null && String(row.id) !== id) continue;
+      result.hints.push({ channel: p.channel, name: publicSnippet(String(row.name ?? row.title ?? ''), 110), id, url: link.split(/[?#]/)[0] });
       continue;
     }
     let post: Mention | undefined;
     const date = parseWhen(row.createdUtc ?? row.created_utc ?? row.created_at_iso ?? row.postedAt ?? row.start_date ??
-      row.datePublished ?? row.publishedUtc ?? row.published_at ?? row.created_at ?? row.posted_on ?? row.date ?? row.created, now);
+      row.datePublished ?? row.publishedUtc ?? row.published_at ?? row.created_at ?? row.posted_on ?? row.posted_at ??
+      row.published_date ?? row.createdAt ?? row.date ?? row.created, now);
     if (['reddit','subreddit','sft_reddit'].includes(p.channel)) {
       const t = redditPostsFrom({ posts: [{ ...row, selftext: row.selftext ?? row.body ?? row.text }] })[0];
       if (!t || t.locked || t.removed || t.archived) continue;
@@ -180,8 +197,8 @@ export function parsePage(p: SearchSpec, output: unknown, run: string, source: s
         const u = new URL(post.url);
         const community = u.hostname.match(/^(?:www\.|old\.)?reddit\.com$/i) && u.pathname.match(/^\/r\/([a-z0-9_]{2,24})\//i);
         if (community) post.community = community[1];
-        else if (p.channel === 'forums' && !p.target && !result.hints.some((h) => h.id === u.hostname) &&
-          u.protocol === 'https:' && /^[a-z0-9.-]+\.[a-z]{2,26}$/i.test(u.hostname)) {
+        else if ((p.channel === 'forums' || isForumEntry(u)) && !p.target && !result.hints.some((h) => h.id === u.hostname) &&
+          u.protocol === 'https:' && normDomain(u.href) && /^[a-z0-9.-]+\.[a-z]{2,26}$/i.test(u.hostname)) {
           result.hints.push({ channel: 'forums', id: u.hostname, name: publicSnippet(post.title, 120), url: u.origin });
         }
       } catch { continue; }
@@ -191,10 +208,14 @@ export function parsePage(p: SearchSpec, output: unknown, run: string, source: s
   return result;
 }
 
-export type RouteResult = { issued: number; hits: number; fresh: number; subjects: number; failed: boolean; reason: string };
+export type RouteResult = { issued: number; hits: number; fresh: number; subjects: number; failed: boolean; reason: string; pending?: number };
 export function advance(p: SearchPath, evidence: RouteResult, day: string, policy: DiscoveryPolicy): SearchPath {
-  if (!evidence.issued) return p;
+  if (!evidence.issued) return { ...p };
   const success = evidence.subjects > 0 && evidence.fresh > 0 && !evidence.failed;
+  // 已确认的断点与真实零产出分开。既不能因调查堵塞降频，也不能把待核实当作探测成功。
+  if (!success && !evidence.failed && evidence.pending) {
+    return { ...p, reason: evidence.reason, last: day, next: later(day,1) };
+  }
   const successes = p.successes + Number(success), misses = success ? 0 : p.misses + 1;
   const status = success ? (successes >= policy.promoteAfter ? 'active' : 'trial') :
     misses >= 5 ? 'paused' : misses >= 2 ? 'cooldown' : 'trial';

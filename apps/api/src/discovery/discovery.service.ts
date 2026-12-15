@@ -9,12 +9,12 @@ import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { bjDate } from '../tasks/schedule';
 import { nextSlotV2, pipelineV2Spec } from '../tasks/schedule-v2';
-import { advance, allowed, CONTRACTS, later, parsePath, pathKey, publicSnippet, type RouteResult } from './paths';
+import { advance, allowed, CONTRACTS, firstRequestKey, later, parsePath, pathKey, publicSnippet, type RouteResult } from './paths';
+import { planningEvidence, planningScope, proposedPaths, type Seed } from './planning';
 import { DiscoveryRequests, type PageReceipt, SearchBlocked } from './requests.service';
 
 const allowedChannel = (k: SearchChannel, p: DiscoveryPolicy) => p.channels.includes(k) && !p.disabled.includes(k);
 
-type Seed = { ref: string; origin: string; path: string; work: string; venue: string; locale: string; gap: string };
 type Followup = { trialAt: string; ready: string[] };
 export function nextTrialSlot(day: string, closedAt: Date) {
   const due = nextSlotV2(pipelineV2Spec('community'),closedAt);
@@ -22,7 +22,8 @@ export function nextTrialSlot(day: string, closedAt: Date) {
 }
 
 type Window = { day: string; version: number; end: string; task: string; policy: DiscoveryPolicy; paths: SearchPath[] };
-type ObservedTrial = Trial & { publishers?: number; identified?: number; verifiedActivity?: number; distinctSubjects?: number };
+type ObservedTrial = Trial & { publishers?: number; identified?: number; verifiedActivity?: number; distinctSubjects?: number;
+  read?: number; pending?: number; undated?: number; truncated?: boolean };
 type Plan = { paths: SearchSpec[]; model: string; seq?: number; rejected: number; catalog: string[]; task: string; expand: string[] };
 const Recommendations = z.object({
   paths: z.array(SearchSpec.nullable().catch(null)).max(16),
@@ -48,26 +49,12 @@ export class DiscoveryService {
   }
 
   private async seeds(receipts: PageReceipt[]): Promise<Seed[]> {
+    const active = [...new Set(receipts.map((p) => p.path))];
+    const selected = active.length ? `JSONExtractString(value,'source') IN (${active.map((id) => `'${esc(id)}'`).join(',')}) DESC,` : '';
     const facts = await this.store.db.query<{ origin: string; value: string }>(`SELECT key AS origin, value FROM ${this.store.d}.state FINAL
       WHERE scope='discovery_fact' AND updated_at >= now() - INTERVAL 30 DAY
-      ORDER BY updated_at DESC, key LIMIT 100`);
-    const list: Seed[] = [];
-    const used = new Set<string>();
-    const add = (s: Omit<Seed,'ref'>) => {
-      if (used.has(s.origin) || !s.work) return;
-      used.add(s.origin); list.push({ ...s, ref: 'e' + (list.length + 1) });
-    };
-    for (const r of facts) {
-      const v = JSON.parse(r.value);
-      if (v.operation) add({ origin: r.origin, path: v.source ?? '', work: publicSnippet(v.operation, 230),
-        venue: v.venue ?? '', locale: v.locale ?? '', gap: publicSnippet(v.gap ?? '', 120) });
-      if (list.length >= 36) break;
-    }
-    for (const page of receipts) {
-      for (const h of page.hints.slice(0, 4)) add({ origin: h.channel + ':' + h.id, path: page.path, work: h.name,
-        venue: h.channel === 'x_groups' || h.channel === 'forums' ? h.id : '', locale: '', gap: '目录条目，待核对实际公开业务' });
-    }
-    return list.slice(0, 48);
+      ORDER BY ${selected} updated_at DESC, key LIMIT 12 BY JSONExtractString(value,'source') LIMIT 480`);
+    return planningEvidence(facts,receipts);
   }
 
   private async propose(kind: 'search_plan' | 'discovery_review', w: Window, seeds: Seed[], trials: ObservedTrial[]): Promise<Plan> {
@@ -87,19 +74,21 @@ export class DiscoveryService {
       estimatedMax: CONTRACTS[k].maxUsd,
       observed: catalog.includes(CONTRACTS[k].provider + CONTRACTS[k].endpoint), permitted: allowedChannel(k, w.policy) }));
     const pinned = await this.strategy.snapshot(w.version);
-    type Draft = { value: z.infer<typeof Recommendations>; usage: { model: string }; seq?: number; seeds: Seed[]; task: string };
+    type Draft = { value: z.infer<typeof Recommendations>; usage: { model: string }; seq?: number; seeds: Seed[];
+      paths: [string,string][]; task: string };
     const generated = await this.store.getState<Draft | null>('discovery_plan_call', key, null);
     if (generated) seeds = generated.seeds;
+    const { evidence, coverage, byPath } = planningScope(w.paths, seeds, new Set(trials.map((t) => t.path)));
     if (!generated) await this.store.setState('discovery_phase', key + ':planning', { task: w.task, at: new Date().toISOString(), version: w.version });
     const result = generated ?? await this.llm.object(Recommendations, pinned.prompts?.[kind] || this.strategy.promptDefault(kind), JSON.stringify({
-      date: w.day, capabilities, channels, evidence: seeds.map(({ ref, work, locale, gap, venue }) => ({ ref, work, locale, gap, venue })),
-      outcomes: trials.map(({ path, hits, fresh, stage, error, publishers, identified, verifiedActivity, distinctSubjects }) => ({
-        ref: path, hits, fresh, publishers, identified, verifiedActivity, distinctSubjects,
+      date: w.day, capabilities, channels, evidence, coverage,
+      outcomes: trials.filter((t) => byPath.has(t.path)).map(({ path, hits, fresh, stage, error, publishers, identified,
+        verifiedActivity, distinctSubjects, read, pending, undated, truncated }) => ({
+        ref: byPath.get(path), hits, fresh, publishers, identified, verifiedActivity, distinctSubjects, read, pending, undated, truncated,
         stage: ['ok','empty','undated','unavailable','unparsed'].includes(stage) ? stage : 'blocked', error: !!error })),
-      coverage: w.paths.slice(-60).map(({ id, channel, language, market, status }) => ({ ref: id, channel, language, market, status })),
     }), { task: kind, tier: 'heavy', thinking: EFFORT_MID, maxOutputTokens: 10000 });
     if (!generated) await this.store.setState('discovery_plan_call', key, {
-      value: result.value, usage: { model: result.usage.model }, seq: result.seq, seeds, task: w.task,
+      value: result.value, usage: { model: result.usage.model }, seq: result.seq, seeds, paths: [...byPath], task: w.task,
     } satisfies Draft);
     const author = generated?.task ?? w.task;
     // 目录调用没有运行权限。新端点只能作为合同候选留在后台。
@@ -119,23 +108,10 @@ export class DiscoveryService {
       for (const entry of options) if (!catalog.includes(entry)) catalog.push(entry);
     }
     await this.store.setState('discovery_catalog', w.day, catalog);
-    const unique = new Map<string, SearchSpec>();
-    for (const raw of result.value.paths) {
-      const spec = parsePath(raw);
-      if (!spec) continue;
-      const seed = seeds.find((r) => r.ref === spec.parent);
-      const parent = w.paths.find((r) => r.id === spec.parent);
-      if (spec.parent && !seed && !parent) continue;
-      if (spec.target && (!seed || spec.target.toLowerCase() !== seed.venue.toLowerCase())) continue;
-      if (spec.channel === 'thread') continue;
-      if (seed) spec.parent = seed.origin;
-      if (spec.question !== publicSnippet(spec.question, 240) || spec.stop !== publicSnippet(spec.stop, 200)) continue;
-      unique.set(pathKey(spec), spec);
-      if (unique.size === (kind === 'search_plan' ? 14 : 8)) break;
-    }
+    const paths = proposedPaths(result.value.paths, w.paths, seeds, generated ? new Map(generated.paths) : byPath, new Date(w.end));
     const expand = seeds.filter((s) => s.venue && (result.value.expand ?? []).includes(s.ref)).map((s) => s.origin);
-    const data = { paths: [...unique.values()], expand, model: result.usage.model, seq: result.seq,
-      rejected: result.value.paths.length - unique.size, catalog, task: author };
+    const data = { paths, expand, model: result.usage.model, seq: result.seq,
+      rejected: result.value.paths.length - paths.length, catalog, task: author };
     await this.store.setState('discovery_' + kind, w.day, data);
     return data;
   }
@@ -200,10 +176,11 @@ export class DiscoveryService {
         try {
           const record = await this.api.page({ spec: path, version: w.version, end: new Date(w.end),
             day: w.day, page, cursor, type, task });
+          const primary = record.path === path.id && record.type !== 'inquiry';
           attempt.pages.push(record.id);
           attempt.hits += record.received;
-          if (record.path === path.id) attempt.fresh += record.added;
-          attempt.stage = record.path === path.id ? record.outcome : 'shared';
+          if (primary) attempt.fresh += record.added;
+          attempt.stage = primary ? record.outcome : 'shared';
           if (record.issued) {
             summary.received += record.received; summary.added += record.added;
             summary.incremental += record.incremental?.length ?? 0;
@@ -231,7 +208,7 @@ export class DiscoveryService {
     return summary;
   }
 
-  private async outcome(t: Trial, pages: Map<string, PageReceipt>): Promise<RouteResult> {
+  private async outcome(t: ObservedTrial, pages: Map<string, PageReceipt>): Promise<RouteResult> {
     const keys = t.pages.flatMap((p) => {
       const receipt = pages.get(p);
       return receipt?.path === t.path ? receipt.freshOrigins : [];
@@ -244,8 +221,10 @@ export class DiscoveryService {
       subjects = Number(rows[0]?.n ?? 0);
     }
     const failed = !!t.error || t.stage === 'unavailable' || t.stage === 'unparsed';
-    const reason = failed ? (t.stage === 'unparsed' ? '解析失败或内容受限' : '端点或执行失败') : !t.hits ? '空结果' : !t.fresh ? '无净新' : !subjects ? '待独立核实' : '有已核实业务主体';
-    return { issued: t.pages.filter((id) => pages.get(id)?.path === t.path).length, hits: t.hits, fresh: t.fresh, subjects, reason, failed };
+    const reason = failed ? (t.stage === 'unparsed' ? '解析失败或内容受限' : '端点或执行失败') : !t.hits ? '空结果' : !t.fresh ? '无净新' :
+      subjects ? '有已核实业务主体' : t.pending ? '新增原文仍有调查断点' : '待独立核实';
+    return { issued: t.pages.filter((id) => pages.get(id)?.path === t.path).length,
+      hits: t.hits, fresh: t.fresh, subjects, reason, failed, pending: t.pending };
   }
 
   async review(task: string, now = new Date(), recovery = '') {
@@ -262,15 +241,17 @@ export class DiscoveryService {
     const refs = new Set(trials.flatMap((t) => t.pages));
     const currentPages = await this.api.read<PageReceipt>('discovery_page', day + ':');
     const priorPages = previousTrials.length ? await this.api.read<PageReceipt>('discovery_page', priorDay + ':') : [];
-    const receipts = [...priorPages,...currentPages].filter((r) => refs.has(r.id));
+    const receipts = [...priorPages,...currentPages].filter((r) => refs.has(r.id) && r.type !== 'inquiry');
     const pages = new Map(receipts.map((r) => [r.id,r]));
     const decisions = await this.decisions(day);
     const allDecisions = previousTrials.length ? [...await this.decisions(priorDay),...decisions] : decisions;
+    const read = new Set(allDecisions.map((r) => r.origin));
+    const unfinished = recovery ? await this.store.getState<{ ids: string[] } | null>('discovery_incomplete',recovery,null) : null;
+    const pending = new Set(unfinished?.ids ?? []);
     const history = new Map(w.paths.map((p) => [p.id, p]));
     for (const t of trials) {
       const previous = history.get(t.path);
       if (!previous) continue;
-      const score = await this.outcome(t, pages);
       const data = t.pages.flatMap((id) => {
         const r = pages.get(id);
         return r && r.path === t.path ? [r] : [];
@@ -281,10 +262,16 @@ export class DiscoveryService {
         t.identified = data[0].identified;
       }
       const observed = new Set(data.flatMap((r) => r.origins));
+      const fresh = [...new Set(data.flatMap((r) => r.freshOrigins))];
+      t.read = fresh.filter((origin) => read.has(origin)).length;
+      t.pending = fresh.filter((origin) => pending.has(origin) && !read.has(origin)).length;
+      t.undated = new Set(data.flatMap((r) => r.undated ?? [])).size;
+      t.truncated = data.some((r) => r.truncated);
+      const score = await this.outcome(t, pages);
       const studied = allDecisions.filter((r) => r.checked && observed.has(r.origin));
       t.distinctSubjects = new Set(studied.map((r) => r.entity)).size;
       t.verifiedActivity = new Set(studied.filter((r) => r.corroborated).map((r) => r.entity)).size;
-      const probe = previous.status === 'paused' || previous.status === 'cooldown';
+      const probe = previous.status === 'paused' || previous.status === 'cooldown' || previous.status === 'probe';
       const observedDay = t.day ?? day;
       const next = advance(probe ? { ...previous, status: 'probe' } : previous, score, observedDay, w.policy);
       if (!score.issued && t.stage !== 'shared') continue;
@@ -302,22 +289,26 @@ export class DiscoveryService {
     const reflection = await this.propose('discovery_review', { ...w, task }, seeds, trials);
     const retained = await this.store.db.query<{ value: string }>(`SELECT value FROM ${this.store.d}.state FINAL
       WHERE scope='discovery_candidate' AND key < '${esc(day)}:' ORDER BY key DESC`);
-    const menu = [...(plan?.paths ?? []), ...reflection.paths];
-    for (const row of retained) {
-      const prior = SearchSpec.strip().safeParse(JSON.parse(row.value).candidate);
-      if (prior.success && parsePath(prior.data) && !history.has(pathKey(prior.data)) &&
-        allowed(prior.data, w.policy)) menu.push(prior.data);
-    }
-    // 只把 Astra 明确选中的新社区变成后续试抓，程序绑定父任务和已见公开目标。
+    const menu = [...reflection.paths];
+    const expanded = new Set<SearchSpec>();
+    // 明确选择的社区与原文衍生词优先，不能让先前的无依据同义提议抢占其父证据。
     for (const s of seeds) {
       const parent = history.get(s.path);
       if (!parent || !s.venue || !reflection.expand.includes(s.origin)) continue;
-      const channel = parent.channel === 'forums' && s.venue.includes('.') ? 'semantic' : parent.channel === 'x_groups' ? 'x_community' : ['reddit','sft_reddit','forums','semantic','web','comments'].includes(parent.channel) ? 'subreddit' : null;
+      const channel = s.origin.startsWith('forums:') && s.venue.includes('.') ? 'semantic' :
+        parent.channel === 'x_groups' ? 'x_community' :
+        ['reddit','sft_reddit','forums','semantic','web','comments'].includes(parent.channel) ? 'subreddit' : null;
       if (!channel) continue;
       const { term, language, market, sort, days, exact, question, stop } = parent;
       const proposal = parsePath({ term, language, market, sort, days, exact, question, stop,
         channel, target: s.venue, pages: 1, parent: parent.id });
-      if (proposal) menu.push(proposal);
+      if (proposal) { menu.push(proposal); expanded.add(proposal); }
+    }
+    menu.push(...(plan?.paths ?? []));
+    for (const row of retained) {
+      const prior = SearchSpec.strip().safeParse(JSON.parse(row.value).candidate);
+      if (prior.success && parsePath(prior.data) && !history.has(pathKey(prior.data)) &&
+        allowed(prior.data, w.policy)) menu.push(prior.data);
     }
     const current = await this.strategy.pinned();
     const nextScope = new Map((current.strategy.paths ?? []).map((x) => [x.id, x]));
@@ -327,13 +318,18 @@ export class DiscoveryService {
       if (JSON.stringify(nextScope.get(old.id)) === JSON.stringify(old)) nextScope.set(old.id, changed);
     }
     const asks = new Set<SearchChannel>();
-    const parents = new Set(seeds.flatMap((s) => [s.origin,s.path]).filter(Boolean));
+    const parents = new Set(seeds.map((s) => s.origin));
     const ready: string[] = [];
+    const end = new Date(w.end);
+    const requests = new Set([...nextScope.values()].map((p) => firstRequestKey(p,end)));
     let added = 0;
     for (const spec of menu) {
       const id = pathKey(spec);
-      if (nextScope.has(id)) continue;
-      const anchored = parents.has(spec.parent);
+      const request = firstRequestKey(spec,end);
+      if (nextScope.has(id) || requests.has(request)) continue;
+      requests.add(request);
+      // 只有明确选中的原文或目录目标可进当日社区轮。只引用一个路径编号的改法留到次日检验。
+      const anchored = parents.has(spec.parent) || expanded.has(spec);
       const candidate: SearchPath = { ...spec, id, status: 'candidate', next: anchored ? day : later(day, 1), misses: 0, successes: 0, reason: '等待试抓' };
       await this.store.setState('discovery_candidate', day + ':' + id, { task, version: w.version, candidate });
       const policy = current.strategy.discovery!;

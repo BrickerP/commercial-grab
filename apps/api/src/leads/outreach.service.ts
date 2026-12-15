@@ -18,10 +18,14 @@ import {
   type ContactCandidate, type Material, type Scan,
 } from './outreach.rules';
 import { OutreachStore, opportunityId, type StoredOpportunity } from './outreach.store';
+import { queueTotals, rotateBy, supportingContext, type WorkState } from './outreach.queue';
 
 const SCOPE = 'buyer_decision_v2';
 const BATCH = 10;
-type Candidate = ContactCandidate & { followup: boolean; group: string; fingerprint: string; fact: string; attempt: string; venue: string };
+type SearchOrigin = { run: string; task: string; parent: string; secondary: number; day: string; purpose: string; reused: number };
+type Candidate = ContactCandidate & { followup: boolean; inquiry?: SearchOrigin; freshTrial: boolean; group: string; fingerprint: string; fact: string; attempt: string; venue: string };
+type Work = WorkState & { candidate: Candidate; facts?: Extracted };
+type Round = { deadline: number; sleep: (ms: number) => Promise<void> };
 type Extracted = { scan: Scan; model: string; seq?: number; task: string };
 type AdRow = Row & {
   network: string; ad_id: string; title: string; text: string; landing_url: string;
@@ -61,19 +65,12 @@ function sourceMaterial(m: SourceRow): Material {
 }
 
 /** 补证发现的新内容仍可独立调查。两类队列互相让出空位，连续派生页面不能占满整个批次。 */
-export function interleaveOrigins<T extends { followup: boolean; group?: string }>(ordered: readonly T[]): T[] {
-  const rotate = (followup: boolean) => {
-    const used = new Map<string,number>();
-    const levels: T[][] = [];
-    for (const r of ordered) {
-      if (r.followup !== followup) continue;
-      const n = r.group ? used.get(r.group) ?? 0 : 0;
-      if (r.group) used.set(r.group,n+1);
-      (levels[n] ??= []).push(r);
-    }
-    return levels.flat();
-  };
-  const first = rotate(false);
+export function interleaveOrigins<T extends { followup: boolean; freshTrial?: boolean; group?: string; primary?: { sourceId: string } }>(ordered: readonly T[]): T[] {
+  // 先轮转检索路径，再轮转发布者。同一渠道集中回来的大量相似结果不能把新路径挤到最后。
+  const rotate = (followup: boolean) => rotateBy(rotateBy(ordered.filter((r) => r.followup === followup),
+    (r) => r.primary?.sourceId), (r) => r.group);
+  // 试抓与常规、历史待判交替取用，避免新流量再次淹没尚未结案的旧材料。
+  const first = rotateBy(rotate(false), (r) => r.freshTrial ? 'trial' : 'other');
   const extra = rotate(true);
   const result: T[] = [];
   let i = 0, j = 0;
@@ -115,7 +112,7 @@ export class OutreachService {
   /** 原文和经营事件进入统一调查，是否值得交付由核实结果决定。 */
   private async candidates(days: number, ctx: Context, origin = '') {
     const d = this.db.database;
-    const [rows, evidence, prior, accounts, ads, supplemental] = await Promise.all([
+    const [rows, evidence, prior, accounts, ads, origins, direct] = await Promise.all([
       this.db.query<SourceRow>(`SELECT platform,external_id,source_id,source_run,keyword,community,kind,title,
         substringUTF8(text,1,3000) AS text,url,author,lang,published_at,fetched_at,
         if(kind='广告',JSONExtractString(raw,'link_url'),'') AS company_domain
@@ -129,12 +126,28 @@ export class OutreachService {
       this.db.query<AdRow>(`SELECT network,ad_id,title,substringUTF8(text,1,1200) AS text,landing_url,advertiser,domain,
         source_id,started_at,fetched_at FROM ${d}.ads FINAL WHERE active=1 AND landing_url!=''
         AND fetched_at>=now()-INTERVAL ${ACTIVE_DAYS} DAY ORDER BY fetched_at DESC LIMIT 5000`),
-      this.db.query<{ run: string }>(`SELECT JSONExtractString(value,'run') AS run FROM ${d}.state FINAL
-        WHERE scope='discovery_page' AND updated_at>=now()-INTERVAL ${days + 1} DAY
-          AND key IN (SELECT key FROM ${d}.state FINAL WHERE scope='discovery_intent'
-            AND JSONExtractString(value,'type')='inquiry')`),
+      this.db.query<SearchOrigin>(`SELECT p.provider_run AS run,i.task AS task,i.parent AS parent,i.secondary AS secondary,
+          i.day AS day,i.purpose AS purpose,p.key IN (SELECT JSONExtractString(value,'request') FROM ${d}.state FINAL
+            WHERE scope='discovery_reuse' AND JSONExtractString(value,'type') IN ('regular','trial')) AS reused
+        FROM (SELECT key,JSONExtractString(value,'run') AS provider_run FROM ${d}.state FINAL
+          WHERE scope='discovery_page' AND updated_at>=now()-INTERVAL ${days + 1} DAY) AS p
+        INNER JOIN (SELECT key,JSONExtractString(value,'task') AS task,JSONExtractString(value,'parentAttempt') AS parent,
+          JSONExtractBool(value,'parentFollowup') AS secondary,JSONExtractString(value,'day') AS day,
+          JSONExtractString(value,'type') AS purpose FROM ${d}.state FINAL
+          WHERE scope='discovery_intent') AS i ON p.key=i.key`),
+      // 原文按首次入库去重。查所有独立命中，以免把后来常规检索发现的同一条也锁为补证。
+      this.db.query<{ origin: string }>(`SELECT DISTINCT JSONExtractString(value,'origin') AS origin
+        FROM ${d}.state FINAL WHERE scope='source_hit' AND updated_at>=now()-INTERVAL ${days + 1} DAY
+        AND JSONExtractString(value,'reason') NOT IN ('outside','cap')
+        AND JSONExtractString(value,'request') NOT IN (SELECT key FROM ${d}.state FINAL
+          WHERE scope='discovery_intent' AND JSONExtractString(value,'type')='inquiry')`),
     ]);
-    const followups = new Set(supplemental.map((r) => r.run));
+    const search = new Map(origins.map((r) => [r.run, r]));
+    const independent = new Set(direct.map((r) => r.origin));
+    const supporting = new Set<string>();
+    ctx.materials.clear();
+    ctx.profiles.clear();
+    ctx.evidence.clear();
     const bySource = new Map<string, Lead>();
     const byHash = new Map<string, Lead>();
     const ignored = new Set<string>();
@@ -179,6 +192,10 @@ export class OutreachService {
     for (const row of rows) {
       if (!publicUrl(row.url)) continue;
       const m = sourceMaterial(row);
+      const receipt = search.get(m.run);
+      const inquiry = receipt?.purpose === 'inquiry' && !receipt.reused && !independent.has(m.origin) ? receipt : undefined;
+      const freshTrial = receipt?.purpose === 'trial' && receipt.day === ctx.day;
+      if (inquiry) supporting.add(m.origin);
       const hash = urlHash(m.url);
       const lead = bySource.get(m.origin) ?? byHash.get(hash);
       if (ignored.has(hash) || isSuppressed({ urls: [m.url], domain: lead?.domain }, suppressed)) continue;
@@ -188,18 +205,19 @@ export class OutreachService {
       const score = discoveryPriority(m);
       if (!score) continue;
       const related = lead ? ctx.evidence.get(lead.lead_id) ?? [] : [];
-      const fingerprint = sha1(JSON.stringify([rules, m.title, m.text, m.publishedAt, hash,
+      const fingerprint = sha1(JSON.stringify([rules, Boolean(inquiry), m.title, m.text, m.publishedAt, hash,
         lead?.locked_fields.map((k) => [k, lead[k as keyof Lead]]).sort() ?? [],
         related.filter((e) => e.mention_id !== m.origin && (e.added_by || e.mention_id)).map((e) => [e.url_hash, e.excerpt]).sort()]));
-      const fact = sha1(JSON.stringify([ctx.scan,m.origin,m.title,m.text,m.publishedAt,hash]));
+      const fact = sha1(JSON.stringify([ctx.scan,m.origin,m.title,m.text,m.publishedAt,hash,Boolean(inquiry)]));
       // 排队轮换用发布者线索，不能凭同名自动归并档案或商机。
       const owner = (m.platform === 'jobs' || m.kind === '广告') && normName(m.author);
       const group = owner ? 'publisher:' + sha1(owner) : subject.startsWith('post:') ? m.independentKey : subject;
-      pending.push({ primary: m, group, followup: followups.has(m.run), score, lead, subject, fingerprint, fact, attempt: '', venue: ['reddit','reddit_comment','web'].includes(m.platform) && /^[a-zA-Z0-9_]{2,24}$/.test(row.community) ? row.community : '' });
+      pending.push({ primary: m, group, inquiry, freshTrial, followup: !!inquiry, score, lead, subject, fingerprint, fact, attempt: '', venue: ['reddit','reddit_comment','web'].includes(m.platform) && /^[a-zA-Z0-9_]{2,24}$/.test(row.community) ? row.community : '' });
     }
     // 新佐证会触发重新调查，只有查询词和抓取时间变化则不重复计费。
     const todo = pending.filter((c) => {
-      const other = (ctx.materials.get(c.subject) ?? []).filter((m) => m.origin !== c.primary.origin)
+      // 搜索摘要和回读评论仍可作为材料，但不能单独令已经完成的母案重跑。
+      const other = (ctx.materials.get(c.subject) ?? []).filter((m) => m.origin !== c.primary.origin && !supporting.has(m.origin))
         .slice(0, 4).map((m) => m.independentKey).sort();
       c.fingerprint = sha1(c.fingerprint + other.join('|'));
       const prior = fingerprints.get(c.primary.origin);
@@ -229,6 +247,10 @@ export class OutreachService {
       subject: c.subject, confirmed: confirmed || acceptedIds.size > 0, cross, corroborated,
       entity: verifiedDomain ? 'web:' + verifiedDomain : name ? 'org:' + sha1(name) : c.subject });
     if (scan.kind === 'exclude') return result(scan.kind);
+    if (supportingContext(c.followup, scan)) {
+      disposition = 'evidence';
+      return result('补证背景，无独立业务活动');
+    }
     if (c.lead?.suppressed || c.lead?.status === '无效') return result('不允许联系');
     const org = name;
     if (!c.lead && org.length >= 3) {
@@ -241,6 +263,7 @@ export class OutreachService {
     if (!includesQuote(m, scan.request)) throw new Error('原文锚点缺失或失配');
     await this.journal.setState('discovery_fact', m.origin, {
       operation: publicSnippet(scan.operation || scan.request), gap: publicSnippet(scan.gap), source: m.sourceId,
+      trigger: publicSnippet(scan.trigger,120), constraint: publicSnippet(scan.constraint,120), kind: scan.kind,
       locale: m.language, venue: c.venue, anchor: sha1(scan.request), version: ctx.version,
     });
     if (!ctx.investigations.has(c.attempt) && ctx.investigations.size >= ctx.policy.maxInvestigations) return result('留待本轮后续调查');
@@ -276,7 +299,7 @@ export class OutreachService {
     if (investigated.support && !c.lead?.suppressed && investigated.outcome !== 'stop') {
       corroborated = true;
       await this.journal.setState('discovery_corroboration', c.attempt, {
-        origin: m.origin, entity: investigated.domain, anchor: scan.request, support: investigated.support, task: ctx.runId,
+        origin: m.origin, entity: investigated.domain, anchor: investigated.support.anchor, support: investigated.support, task: ctx.runId,
       });
     }
     if (c.nameMatch && !confirmed && routes.some((r) => ['email','form'].includes(r.kind))) return result('同名主体仍待核实', true);
@@ -306,6 +329,7 @@ export class OutreachService {
       if (prior) return prior;
       const response = await this.llm.object(ReviewBatch, ctx.review, JSON.stringify({ ...input, correction }), {
         tier: 'heavy', task: 'buyer_review', thinking: EFFORT_MID, maxOutputTokens: 10000,
+        timeoutMs: Math.min(180_000, ctx.policy.maxSeconds * 1000),
       });
       const log = { value: response.value, usage: { model: response.usage.model }, seq: response.seq, task: ctx.runId };
       await this.journal.setState('discovery_review_call', key, log);
@@ -378,9 +402,90 @@ export class OutreachService {
     return stats;
   }
 
-  async run(runId: string, params: Record<string, unknown> = {}, businessDay = bjDate(new Date())) {
+  /** 先批量恢复已完成的判断和事实。只有缺编号、引文失配的项才进入补读。 */
+  private async extract(batch: Work[], ctx: Context, interrupted: (error: unknown) => void) {
+    const states = await this.db.query<{ scope: string; key: string; value: string }>(
+      `SELECT scope,key,value FROM ${this.db.database}.state FINAL WHERE
+       (scope='discovery_extract' AND key IN (${batch.map((w) => "'" + w.candidate.fact + "'").join(',')}))
+       OR (scope='discovery_decision' AND key IN (${batch.map((w) => "'" + w.candidate.attempt + "'").join(',')}))`);
+    const cache = new Map(states.map((s) => [s.scope + ':' + s.key, s.value]));
+    const restore: Row[] = [];
+    for (const w of batch) {
+      w.selected = true;
+      const c = w.candidate;
+      const decision = cache.get('discovery_decision:' + c.attempt);
+      const facts = cache.get('discovery_extract:' + c.fact);
+      if (decision) {
+        const status = JSON.parse(decision).status;
+        w.outcome = status === 'evidence' ? 'evidence' : 'reviewed';
+        w.reused = true;
+        restore.push({ scope: SCOPE, key: c.primary.origin, value: decision, updated_at: new Date() });
+      } else if (facts) {
+        w.facts = JSON.parse(facts) as Extracted;
+        w.reused = true;
+        w.extracted = true;
+      }
+    }
+    await this.db.insert('state', restore);
+    let missing = batch.filter((w) => !w.facts && !w.outcome);
+    for (let attempt = 0; attempt < 2 && missing.length; attempt++) {
+      const prompts = missing.map(({ candidate: { primary: m, followup } }, i) => ({
+        id: 'm' + (i + 1), title: publicSnippet(m.title), text: publicSnippet(m.text, 2200), kind: m.kind,
+        employer: m.platform === 'jobs' || m.kind === '广告' ? publicSnippet(m.author, 110) : '',
+        platform: m.platform, date: m.publishedAt, ...(followup ? { supplement: true } : {}),
+      }));
+      let response;
+      try {
+        response = await this.llm.object(ScanBatch, ctx.scan, JSON.stringify(prompts), {
+          task: 'buyer_scan', tier: 'fast', thinking: 'off', maxOutputTokens: 10000,
+        });
+      } catch (e) {
+        interrupted(e);
+        break;
+      }
+      const saved: Row[] = [];
+      for (const [index, w] of missing.entries()) {
+        const matches = response.value.items.filter((v) => v.id === prompts[index].id);
+        if (matches.length !== 1) continue;
+        const scan = matches[0];
+        if (scan.kind !== 'exclude' && !includesQuote(w.candidate.primary, scan.request)) continue;
+        w.facts = { scan, model: response.usage.model, seq: response.seq, task: ctx.runId };
+        w.extracted = true;
+        saved.push({ scope: 'discovery_extract', key: w.candidate.fact, value: JSON.stringify(w.facts), updated_at: new Date() });
+      }
+      await this.db.insert('state', saved);
+      missing = missing.filter((w) => !w.facts);
+    }
+    for (const w of missing) w.outcome = 'error';
+  }
+
+  /** 每条决定连同最新游标一起落库。完成前不能单独推进游标。 */
+  private async resolve(w: Work, ctx: Context) {
+    const c = w.candidate;
+    const { scan, model, seq, task } = w.facts!;
+    // 补证仍能发现独立的业务活动，但不能自行扩张下一棵搜索树。独立路径命中后移除这一约束。
+    const r = await this.review(c, scan, model, seq, c.followup ? { ...ctx, sealedSearch: true } : ctx, task);
+    if (r.outcome === '留待本轮后续调查') return;
+    const value = JSON.stringify({
+      day: ctx.day, followup: c.followup, parentAttempt: c.inquiry?.parent, secondary: !!c.inquiry?.secondary,
+      checked: r.checked, cross: r.cross, corroborated: r.corroborated, entity: r.entity,
+      fingerprint: c.fingerprint, runId: ctx.runId, sourceId: c.primary.sourceId, attempt: c.attempt,
+      kind: scan.kind, reason: scan.reason, result: r.outcome, model, seq, fact: c.fact, scanRunId: task,
+      origin: r.id, subject: r.subject, confirmed: r.confirmed, status: r.disposition, retryAt: r.retryAt,
+      version: ctx.version, opportunities: [...r.accepted],
+    });
+    const now = new Date();
+    const updates = [
+      { scope: 'discovery_decision', key: c.attempt, value, updated_at: now },
+      { scope: SCOPE, key: r.id, value, updated_at: now },
+      ...(r.checked ? [{ scope: 'discovery_progress', key: c.attempt, value: 'null', updated_at: now }] : []),
+    ];
+    return { updates, w, r };
+  }
+
+  async run(runId: string, params: Record<string, unknown> = {}, businessDay = bjDate(new Date()), round?: Round) {
     const days = Math.max(1, Math.min(ACTIVE_DAYS, Math.trunc(Number(params.days) || ACTIVE_DAYS)));
-    const limit = Math.max(1, Math.min(500, Math.trunc(Number(params.limit) || 100)));
+    const limit = params.limit === undefined ? undefined : Math.max(1, Math.min(500, Math.trunc(Number(params.limit) || 1)));
     const [pinned, existing, caps, policies] = await Promise.all([
       this.strategy.pinned(), this.store.all(), this.leads.capabilities(), this.leads.policies(),
     ]);
@@ -394,128 +499,164 @@ export class OutreachService {
     }
     const { pending, inspected } = await this.candidates(days, ctx, params.origin);
     const refresh = params.origin ? undefined : await this.refreshPosts(ctx);
-    const stats = { inspected, refresh, pending: pending.length, screened: 0, researched: 0, qualified: 0, errors: 0,
-      reasons: {} as Record<string, number>, remaining: pending.length };
-    const selected = pending.slice(0, limit);
-    const failures: string[] = [];
-    const unfinished: string[] = [];
-    const locks = new Map<string, Promise<void>>();
-    const interrupted: Candidate[] = [];
-    const resumed: string[] = [];
-    let pause = '';
-    const checkProvider = (error: unknown) => {
-      if (classifyErr(error) === 'auth') pause = '授权异常';
-      else if (capacityDelay(error, Date.now()) !== null) pause = '模型容量不足';
+    const work = new Map<string, Work>();
+    const enqueue = (items: Candidate[], arrived: boolean) => {
+      const fresh: Work[] = [];
+      for (const candidate of items) {
+        if (work.has(candidate.primary.origin)) continue;
+        const w: Work = { candidate, followup: candidate.followup, arrived, selected: false, extracted: false, reused: false };
+        work.set(candidate.primary.origin, w);
+        fresh.push(w);
+      }
+      return fresh;
     };
-    const stop = () => Boolean(pause) || failures.length >= 3;
-    const processBatch = async (batch: Candidate[], recovery = false) => {
-      const byOrigin = new Map<string, Extracted>();
-      const todo: Candidate[] = [];
-      for (const c of batch) {
-        const value = await this.journal.getState<Extracted | null>('discovery_extract', c.fact, null);
-        if (value) byOrigin.set(c.primary.origin, value);
-        else todo.push(c);
+    const locks = new Map<string, Promise<void>>();
+    const resumed: string[] = [];
+    const reasons: Record<string, number> = {};
+    const deadline = round?.deadline ?? Infinity;
+    let scanErrors = 0, timeouts = 0, denied = false, scanPaused = false;
+    let paused = '', capacityProbe = false, waitMs = 0;
+    const expired = () => Date.now() >= deadline;
+    const stopRead = () => denied || expired() || scanPaused || scanErrors >= 3;
+    const fail = (error: unknown) => {
+      const kind = classifyErr(error);
+      const delay = capacityDelay(error, Date.now());
+      if (kind === 'auth') denied = true;
+      else if (delay !== null) {
+        paused = '模型容量不足';
+        waitMs = Math.max(waitMs, delay);
+      } else if ((kind === 'timeout' || kind === 'server' || kind === 'network') && ++timeouts >= 2) {
+        paused = '模型请求连续失败';
       }
-      // 一轮只补漏回、重复或引文失配的编号，正确项已单独写入。
-      let missing = todo;
-      for (let attempt = 0; attempt < 2 && missing.length; attempt++) {
-        const prompts = missing.map(({ primary: m }, i) => ({
-          id: 'm' + (i + 1), title: publicSnippet(m.title), text: publicSnippet(m.text, 2200), kind: m.kind,
-          employer: m.platform === 'jobs' || m.kind === '广告' ? publicSnippet(m.author, 110) : '',
-          platform: m.platform, date: m.publishedAt,
-        }));
-        try {
-          const response = await this.llm.object(ScanBatch, ctx.scan, JSON.stringify(prompts), {
-            task: 'buyer_scan', tier: 'fast', thinking: 'off', maxOutputTokens: 10000,
-          });
-          for (const [index, c] of missing.entries()) {
-            const matches = response.value.items.filter((v) => v.id === prompts[index].id);
-            if (matches.length !== 1) continue;
-            const scan = matches[0];
-            if (scan.kind !== 'exclude' && !includesQuote(c.primary, scan.request)) continue;
-            const item = { scan, model: response.usage.model, seq: response.seq, task: ctx.runId };
-            await this.journal.setState('discovery_extract', c.fact, item);
-            byOrigin.set(c.primary.origin, item);
-          }
-          missing = missing.filter((c) => !byOrigin.has(c.primary.origin));
-        } catch (e) {
-          failures.push((e as Error).name);
-          checkProvider(e);
-          break;
-        }
+    };
+
+    const settle = async (rows: Work[]) => {
+      if (!rows.length) return;
+      const results = await Promise.all(rows.map((w) => this.resolve(w, ctx)));
+      const complete = results.filter((result) => result !== undefined);
+      await this.db.insert('state', complete.flatMap(({ updates }) => updates));
+      // 逐项理由连同证据一同落库。这里只汇总有限的状态，保证 tasks.output 始终是一份完整 JSON。
+      for (const { w, r } of complete) {
+        w.checked = r.checked;
+        w.qualified = r.accepted.size;
+        w.outcome = r.disposition === 'evidence' ? 'evidence' : 'reviewed';
+        reasons[r.disposition] = (reasons[r.disposition] ?? 0) + 1;
       }
-      for (let i = 0; i < batch.length; i += 2) {
-        if (stop()) {
-          unfinished.push(...batch.slice(i).map((c) => c.primary.origin));
-          break;
-        }
-        const slice = batch.slice(i, i + 2);
-        const completed = await Promise.allSettled(slice.map(async (candidate) => {
-          const extracted = byOrigin.get(candidate.primary.origin);
-          if (!extracted) throw new Error('缺少可核实的初判');
-          const item = extracted.scan;
-          if (recovery) resumed.push(candidate.primary.origin);
-          // 同一主体的相邻帖子要看见上一份调查，避免两个并行复核各建一条。
-          const subject = normName(businessName(candidate.primary, item)) || candidate.subject;
-          const decision = (locks.get(subject) ?? Promise.resolve()).then(async () => {
-            const already = await this.journal.getState<{ origin: string; result: string; confirmed: boolean; subject: string;
-              status: string; retryAt: string; opportunities: string[] } | null>('discovery_decision', candidate.attempt, null);
-            if (!already) return this.review(candidate, item, extracted.model, extracted.seq, ctx, extracted.task);
-            await this.journal.setState(SCOPE, already.origin, already);
-            return { id: already.origin, outcome: already.result, checked: false, replayed: true, confirmed: already.confirmed,
-              cross: false, corroborated: false, entity: already.subject,
-              subject: already.subject, disposition: already.status, retryAt: already.retryAt, accepted: new Set<string>() };
-          });
-          locks.set(subject, decision.then(() => undefined, () => undefined));
-          const reviewed = await decision;
-          if ('replayed' in reviewed || reviewed.outcome === '留待本轮后续调查') return reviewed;
-          // 迟到材料、网络中断或暂缓不能充当销售撤回操作。原文失效由独立的原帖核对处理。
-          const record = { day: ctx.day, followup: candidate.followup, checked: reviewed.checked, cross: reviewed.cross, corroborated: reviewed.corroborated,
-            entity: reviewed.entity, fingerprint: candidate.fingerprint, runId, sourceId: candidate.primary.sourceId, attempt: candidate.attempt,
-            kind: item.kind, reason: item.reason, result: reviewed.outcome, model: extracted.model, seq: extracted.seq,
-            fact: candidate.fact, scanRunId: extracted.task, origin: reviewed.id, subject: reviewed.subject,
-            confirmed: reviewed.confirmed, status: reviewed.disposition, retryAt: reviewed.retryAt, version: ctx.version,
-            opportunities: [...reviewed.accepted] };
-          await this.journal.setState('discovery_decision', candidate.attempt, record);
-          await this.journal.setState(SCOPE, reviewed.id, record);
-          // 每次动作另有不可变记录，结案后不再保留临时全文副本。
-          if (reviewed.checked) await this.journal.setState('discovery_progress', candidate.attempt, null);
-          return reviewed;
-        }));
-        for (const item of completed) {
-          if (item.status === 'rejected') {
-            const c = slice[completed.indexOf(item)];
-            checkProvider(item.reason);
-            // 已抽取且没有落判的单项可从动作断点恢复一次。批内坏编号已经单独补过，不再整批重发。
-            if (!recovery && !stop() && byOrigin.has(c.primary.origin)) {
-              interrupted.push(c);
+    };
+    const prepare = async (batch: Work[]) => {
+      let interrupted = false;
+      await this.extract(batch, ctx, (e) => {
+        interrupted = true;
+        scanErrors++;
+        if (classifyErr(e) === 'auth') denied = true;
+        else if (capacityDelay(e, Date.now()) !== null) scanPaused = true;
+      });
+      if (!interrupted && batch.some((w) => w.extracted && !w.reused)) scanErrors = 0;
+      // 快筛可以独立消化无关信息和单纯佐证。重模型限流不应阻塞这些已经可以核实的原文。
+      await settle(batch.filter((w) => {
+        const scan = w.facts?.scan;
+        return scan && (scan.kind === 'exclude' || supportingContext(w.followup, scan));
+      }));
+    };
+
+    const investigate = async (rows: Work[], retry = false) => {
+      let cursor = 0;
+      const next = async () => {
+        while (!denied && !expired() && !paused && cursor < rows.length) {
+          const w = rows[cursor++];
+          const c = w.candidate;
+          if (!w.facts || w.outcome && w.outcome !== 'error') continue;
+          if (!ctx.investigations.has(c.attempt) && ctx.investigations.size >= ctx.policy.maxInvestigations) continue;
+          if (retry && w.outcome === 'error') {
+            // 写入确认可能在响应途中丢失。可回读到完整决定时不再次提交模型或销售事件。
+            const saved = await this.journal.getState<{ status: string } | null>('discovery_decision', c.attempt, null);
+            if (saved) {
+              w.reused = true;
+              w.outcome = saved.status === 'evidence' ? 'evidence' : 'reviewed';
               continue;
             }
-            stats.errors++;
-            unfinished.push(c.primary.origin);
-            this.log.warn(`需求核验未完成，保留待判 ${(item.reason as Error).name}`);
-            continue;
+            resumed.push(c.primary.origin);
+            w.outcome = undefined;
           }
-          const r = item.value;
-          if (r.outcome === '留待本轮后续调查') continue;
-          stats.screened++;
-          stats.researched += Number(r.checked);
-          stats.qualified += r.accepted.size;
-          stats.reasons[r.outcome] = (stats.reasons[r.outcome] ?? 0) + 1;
+          const subject = normName(businessName(c.primary, w.facts.scan)) || c.subject;
+          // 同一主体的不同任务仍逐一判断，后一条能复用前一条已确认的主体和页面。
+          const decision = (locks.get(subject) ?? Promise.resolve()).then(async () => {
+            if (!denied && !expired() && !paused) await settle([w]);
+          });
+          locks.set(subject, decision.catch(() => undefined));
+          try {
+            await decision;
+            if (w.checked) timeouts = 0;
+          } catch (error) {
+            w.outcome = 'error';
+            fail(error);
+            this.log.warn(`需求核验未完成，保留待判 ${(error as Error).name}`);
+          }
+        }
+      };
+      // 模型队列只保留有机会运行的两个主体，避免批量预占槽位；恢复先派一个案子。
+      const jobs = await Promise.allSettled(retry && capacityProbe ? [next()] : [next(), next()]);
+      for (const job of jobs) if (job.status === 'rejected') throw job.reason;
+    };
+
+    const drain = async (rows: Work[]) => {
+      // 分段滚动，段长只控制待查材料占用的内存。达到深查上限后仍可继续快筛。
+      const section = BATCH * 12;
+      for (let start = 0; start < rows.length && !stopRead(); start += section) {
+        const window = rows.slice(start, start + section);
+        await readBatches(window, prepare, stopRead);
+        const active = window.filter((w) => w.facts && !w.outcome);
+        if (!active.length) continue;
+        await investigate(active);
+        if (paused && round && !capacityProbe && !denied) {
+          // 网关持续拥堵后只给一次有界的串行恢复机会。沿用同一业务日、预算和已完成动作。
+          const delay = Math.max(waitMs, 60_000);
+          if (Date.now() + delay < deadline) {
+            capacityProbe = true;
+            await round.sleep(delay);
+            paused = '';
+            timeouts = 0;
+          }
+        }
+        if (!denied && !paused && !expired()) {
+          const unfinished = active.filter((w) => w.outcome === 'error' || !w.outcome);
+          if (unfinished.length) await investigate(unfinished, true);
         }
       }
     };
-    const unstarted = await readBatches(selected, processBatch, stop);
-    unfinished.push(...unstarted.map((c) => c.primary.origin));
-    if (interrupted.length) {
-      // 模型服务已用完自身重试时，本轮不能继续用每条线索轮番试探。
-      const deferred = await readBatches(interrupted, (items) => processBatch(items,true), stop);
-      unfinished.push(...deferred.map((c) => c.primary.origin));
-      if (resumed.length) await this.journal.setState('discovery_resumed', runId, { day: businessDay, ids: resumed });
+
+    let wave = enqueue(pending, false).slice(0, limit);
+    // 首发、补证都在相同的核验链内。只追加本轮新产生且尚未读过的材料，避免把同步采集和自身旧证据反复重算。
+    for (;;) {
+      const before = ctx.investigations.size;
+      await drain(wave);
+      if (!round || params.origin || limit !== undefined ||
+        (before === ctx.investigations.size && !(before === 0 && (refresh?.checked || refresh?.failed)))) break;
+      const more = await this.candidates(days, ctx);
+      wave = enqueue(more.pending.filter((c) => c.inquiry?.task === runId), true);
+      if (!wave.length || stopRead()) break;
     }
-    stats.remaining -= stats.screened;
-    if (unfinished.length) await this.journal.setState('discovery_incomplete', runId, { day: businessDay, ids: unfinished, step: 'outreach', pause });
-    if (unfinished.length && !stats.screened) throw new Error(`本次需求核验未完成（${unfinished.length} 条），保留原有游标${failures.length ? '：' + failures[0] : ''}`);
-    return { ...stats, resumed: resumed.length, pause, incomplete: unfinished.length, recovery: unfinished.length ? runId : '' };
+
+    const all = [...work.values()];
+    const counts = queueTotals(all);
+    const ids = all.filter((w) => !w.outcome || w.outcome === 'error').map((w) => w.candidate.primary.origin);
+    const pause = !ids.length ? '' : denied ? '授权异常' : expired() ? '已到本轮处理时限' :
+      paused || (scanPaused ? '快速模型容量不足' : scanErrors >= 3 ? '批量提取连续失败' :
+        ctx.investigations.size >= ctx.policy.maxInvestigations ? '本轮调查额度用完' :
+          counts.unselected ? '本次指定条数已用完' : '有项目待恢复');
+    const restored = resumed.filter((key) => {
+      const outcome = work.get(key)?.outcome;
+      return outcome === 'reviewed' || outcome === 'evidence';
+    });
+    if (resumed.length) await this.journal.setState('discovery_resumed', runId, { day: businessDay, ids: resumed, restored });
+    if (ids.length) await this.journal.setState('discovery_incomplete', runId, {
+      day: businessDay, ids, step: 'outreach', pause, queue: counts.queue,
+    });
+    if (ids.length && !counts.screened && (denied || paused || counts.errors)) {
+      throw new Error(`本次需求核验未完成（${ids.length} 条），保留原有游标：${pause}`);
+    }
+    return { inspected, refresh, ...counts, reasons, resumed: resumed.length, resolvedOnRetry: restored.length,
+      capacityProbe, recovered: capacityProbe && !paused && restored.length > 0, pause,
+      incomplete: ids.length, recovery: ids.length ? runId : '' };
   }
 }

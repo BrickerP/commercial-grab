@@ -192,35 +192,38 @@ export class LlmService implements LlmApi {
     throw new Error('没有可用的模型服务：MEDO_RADAR_LLM_API_KEY 或 MEDO_RADAR_LLM_ENDPOINT 没配');
   }
 
-  /** 同模型共用冷却时间。先串行放行，连续两次成功后才恢复策略并发。 */
-  private async request(id: string, tier: ModelTier, attempt: number, send: () => Promise<GenResult>) {
-    const entry = this.cooling.get(id);
-    const run = async () => {
-      if (entry) {
-        let observed = 0;
-        while (entry.until > observed) {
-          observed = entry.until;
-          const delay = observed - this.now();
-          if (delay > 0) await this.sleep(delay);
-        }
-      }
-      try {
-        const response = await send();
-        if (entry && this.cooling.get(id) === entry && ++entry.stable >= 2) this.cooling.delete(id);
-        return response;
-      } catch (error) {
-        const retry = capacityDelay(error,this.now());
-        if (retry !== null) {
-          const state = this.cooling.get(id) ?? { until:0,stable:0,gate:new TierSemaphore(1) };
-          const delay = Math.max(retry,backoffMs('rate_limit',attempt,tier)) + 200 + Math.floor(Math.random()*800);
-          state.until = Math.max(state.until,this.now() + delay);
-          state.stable = 0;
-          this.cooling.set(id,state);
-        } else if (entry) entry.stable = 0;
-        throw error;
-      }
-    };
-    return entry ? entry.gate.run(run) : run();
+  /** 冷却只占同一模型的恢复队列。真正发请求才占用档位，避免一条拥堵链拖死其他模型。 */
+  private async request(id: string, tier: ModelTier, attempt: number, send: () => Promise<GenResult>): Promise<GenResult> {
+    for (;;) {
+      const entry = this.cooling.get(id);
+      const run = async () => {
+        const until = entry?.until ?? 0;
+        const delay = until - this.now();
+        if (delay > 0) await this.sleep(delay);
+        return this.limiter.run(tier, async () => {
+          // 排队期间其他请求可能才收到 429，重新入恢复队列，不发出旧并发窗口下的请求。
+          const current = this.cooling.get(id);
+          if (current && (current !== entry || current.until > until)) return null;
+          try {
+            const response = await send();
+            if (entry && this.cooling.get(id) === entry && ++entry.stable >= 2) this.cooling.delete(id);
+            return response;
+          } catch (error) {
+            const retry = capacityDelay(error, this.now());
+            if (retry !== null) {
+              const state = this.cooling.get(id) ?? { until: 0, stable: 0, gate: new TierSemaphore(1) };
+              const wait = Math.max(retry, backoffMs('rate_limit', attempt, tier)) + 200 + Math.floor(Math.random() * 800);
+              state.until = Math.max(state.until, this.now() + wait);
+              state.stable = 0;
+              this.cooling.set(id, state);
+            } else if (entry) entry.stable = 0;
+            throw error;
+          }
+        });
+      };
+      const result = entry ? await entry.gate.run(run) : await run();
+      if (result) return result;
+    }
   }
 
   async object<T>(schema: z.ZodType<T>, system: string, user: string, opts: LlmOpts = {}): Promise<LlmResult<T>> {
@@ -233,65 +236,70 @@ export class LlmService implements LlmApi {
     const chain = opts.model ? [rawChain[0]] : astra ? [astra] : rawChain;
     const sha = createHash('sha1').update(system).digest('hex').slice(0, 8);
 
-    return this.limiter.run(tier, async () => {
-      const labelChain = tier === 'fast' && chain.length > 1;
-      let lastErr: unknown;
-      for (let ci = 0; ci < chain.length; ci++) {
-        const p = chain[ci];
-        const id = opts.model || p.model;
-        const hasNext = ci < chain.length - 1;
-        const maxAttempts = labelChain ? 1 : hasNext ? 2 : MAX_ATTEMPTS;
-        // MiniMax 的 off 会由网关适配为 low。重活任务与显式指定模型的评测不受影响。
-        let effort: LlmEffort = labelChain && ci > 0 ? 'off' : effortOf(opts);
-        const prompt = p.schemaInPrompt ? `${system}\n\n---\n输入数据：\n${user}${schemaPrompt(schema)}` : user;
+    const labelChain = tier === 'fast' && chain.length > 1;
+    const investigation = opts.task === 'buyer_action' || opts.task === 'buyer_review';
+    let lastErr: unknown;
+    for (let ci = 0; ci < chain.length; ci++) {
+      const p = chain[ci];
+      const id = opts.model || p.model;
+      const hasNext = ci < chain.length - 1;
+      const maxAttempts = labelChain ? 1 : hasNext || investigation ? 2 : MAX_ATTEMPTS;
+      // MiniMax 的 off 会由网关适配为 low。重活任务与显式指定模型的评测不受影响。
+      let effort: LlmEffort = labelChain && ci > 0 ? 'off' : effortOf(opts);
+      const prompt = p.schemaInPrompt ? `${system}\n\n---\n输入数据：\n${user}${schemaPrompt(schema)}` : user;
 
-        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-          const t0 = Date.now(), at = new Date(this.now());
-          const th = p.thinking(effort);
-          const rec = (outcome: LlmCall['outcome'], usage: TokenUsage | undefined, warnings?: unknown[], error = '') =>
-            this.record({ outcome, id, tier, effort: th.level, attempt, sha, usage, t0, at, task: opts.task, warnings, error, lessonIds: opts.lessonIds });
-          try {
-            const r = await this.request(id, tier, attempt, () => this.generate({
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        let t0 = Date.now(), at = new Date(this.now());
+        const th = p.thinking(effort);
+        const rec = (outcome: LlmCall['outcome'], usage: TokenUsage | undefined, warnings?: unknown[], error = '') =>
+          this.record({ outcome, id, tier, effort: th.level, attempt, sha, usage, t0, at, task: opts.task, warnings, error, lessonIds: opts.lessonIds });
+        try {
+          const r = await this.request(id, tier, attempt, () => {
+            t0 = Date.now();
+            at = new Date(this.now());
+            return this.generate({
               model: p.languageModel(id), schema, system, prompt,
               ...(effort === 'off' ? { temperature: opts.temperature ?? 0.1 } : {}),
               maxOutputTokens: opts.maxOutputTokens ?? 8000, maxRetries: 0,
               abortSignal: AbortSignal.timeout(opts.timeoutMs ?? (effort === 'off' ? 300_000 : 600_000)),
               providerOptions: th.providerOptions,
-            }));
-            return { value: r.object as T, usage: rec('ok', r.usage, r.warnings), seq: this.ctx.current()?.calls.length };
-          } catch (e) {
-            lastErr = e;
-            const kind = classifyErr(e);
-            const filtered = NoObjectGeneratedError.isInstance(e) && e.finishReason === 'content-filter';
-            if (!filtered && kind === 'schema' && NoObjectGeneratedError.isInstance(e) && e.text) {
-              try {
-                const parsed = schema.safeParse(extractJson(e.text));
-                if (parsed.success) return { value: parsed.data, usage: rec('ok_loose', e.usage), seq: this.ctx.current()?.calls.length };
-                lastErr = new Error(`输出不合 schema: ${parsed.error.issues.slice(0, 3).map((x) => `${x.path.join('.')}: ${x.message}`).join('; ')}`);
-              } catch (e2) { lastErr = e2; }
-            }
-            const status = (e as { statusCode?: number })?.statusCode;
-            const reason = Number.isInteger(status) ? 'HTTP ' + status + ' ' : '';
-            rec('error', (e as { usage?: TokenUsage }).usage, undefined, `${kind}: ${reason}${String((lastErr as Error)?.message ?? lastErr).slice(0, 280)}`);
-            if (kind === 'auth') throw (lastErr instanceof Error ? lastErr : new Error(String(lastErr)));
-            if (filtered || (labelChain && kind === 'other')) throw e;
+            });
+          });
+          return { value: r.object as T, usage: rec('ok', r.usage, r.warnings), seq: this.ctx.current()?.calls.length };
+        } catch (e) {
+          lastErr = e;
+          const kind = classifyErr(e);
+          const filtered = NoObjectGeneratedError.isInstance(e) && e.finishReason === 'content-filter';
+          if (!filtered && kind === 'schema' && NoObjectGeneratedError.isInstance(e) && e.text) {
+            try {
+              const parsed = schema.safeParse(extractJson(e.text));
+              if (parsed.success) return { value: parsed.data, usage: rec('ok_loose', e.usage), seq: this.ctx.current()?.calls.length };
+              lastErr = new Error(`输出不合 schema: ${parsed.error.issues.slice(0, 3).map((x) => `${x.path.join('.')}: ${x.message}`).join('; ')}`);
+            } catch (e2) { lastErr = e2; }
+          }
+          const status = (e as { statusCode?: number })?.statusCode;
+          const reason = Number.isInteger(status) ? 'HTTP ' + status + ' ' : '';
+          rec('error', (e as { usage?: TokenUsage }).usage, undefined, `${kind}: ${reason}${String((lastErr as Error)?.message ?? lastErr).slice(0, 280)}`);
+          if (kind === 'auth') throw (lastErr instanceof Error ? lastErr : new Error(String(lastErr)));
+          if (filtered || (labelChain && kind === 'other')) throw e;
+          // 动作超时已有按案断点恢复，避免每次重入时又在客户端连发三次相同请求。
+          if (investigation && !hasNext && (kind === 'timeout' || (capacityDelay(e, this.now()) ?? 0) > 120_000)) throw e;
 
-            if (hasNext && shouldFallbackOn(kind) && (attempt === maxAttempts || kind === 'rate_limit' || kind === 'server')) {
-              this.log.warn(`模型切换 [${opts.task ?? '-'}]: ${id} (${kind}, ${attempt}次失败) → ${chain[ci + 1].model}`);
-              break;
-            }
-            if (attempt === maxAttempts) throw (lastErr instanceof Error ? lastErr : new Error(String(lastErr)));
-            if (kind === 'schema' && effort !== 'off' && (!(NoObjectGeneratedError.isInstance(e) && e.text) || (NoObjectGeneratedError.isInstance(e) && e.finishReason === 'length'))) {
-              effort = 'off';
-            }
-            if (capacityDelay(e,this.now()) === null && (kind === 'server' || kind === 'network')) {
-              await this.sleep(backoffMs(kind, attempt, tier) + Math.floor(Math.random() * 300));
-            }
+          if (hasNext && shouldFallbackOn(kind) && (attempt === maxAttempts || kind === 'rate_limit' || kind === 'server')) {
+            this.log.warn(`模型切换 [${opts.task ?? '-'}]: ${id} (${kind}, ${attempt}次失败) → ${chain[ci + 1].model}`);
+            break;
+          }
+          if (attempt === maxAttempts) throw (lastErr instanceof Error ? lastErr : new Error(String(lastErr)));
+          if (kind === 'schema' && effort !== 'off' && (!(NoObjectGeneratedError.isInstance(e) && e.text) || (NoObjectGeneratedError.isInstance(e) && e.finishReason === 'length'))) {
+            effort = 'off';
+          }
+          if (capacityDelay(e,this.now()) === null && (kind === 'server' || kind === 'network')) {
+            await this.sleep(backoffMs(kind, attempt, tier) + Math.floor(Math.random() * 300));
           }
         }
       }
-      throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
-    });
+    }
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
   }
 
   protected generate(args: GenArgs): Promise<GenResult> {

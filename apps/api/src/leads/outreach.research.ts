@@ -14,7 +14,30 @@ import {
 } from './outreach.rules';
 
 const BUSINESS_INBOX = /^(?:info|contact|hello|business|biz|bizdev|businessdevelopment|partnerships?|partners?|inquir(?:ies|y)|sales|marketing|media|commercial|office|team|cooperation|collab|contato|ventas|comercial|lienhe|kinhdoanh)@/i;
-const SITE_SECTION = /(?:integration|developers?|releases?|services?|about|news|products?|case[-_ ]?stud|customer.stor|portfolio|careers?|serviços|servicios|estudos.de.caso|บริการ|ผลงาน|layanan|ソリューション|제작|서비스|our-work|partnerships?|clients?|success.stor|projects?|solutions?|casos-de|事例|導入実績|採用|顧客|案例|招聘)/iu;
+const NO_PITCH = /no solicit|not accept.{0,35}(?:proposal|sales)|do not (?:send|contact).{0,40}(?:sales|proposal)|営業.{0,25}(?:ご遠慮|お断り|勧誘)|禁止推销|谢绝推销|ไม่รับ.{0,24}(?:โฆษณา|เสนอขาย)|não (?:aceitamos|envie).{0,30}(?:publicidade|propostas)|no (?:aceptamos|enviar).{0,30}(?:comerciales|publicidad)|영업.{0,12}금지/iu;
+const SITE_SECTION = /(?:integration|developers?|releases?|services?|about|news|products?|case[-_ ]?stud|customer.stor|portfolio|careers?|serviços|servicios|estudos.de.caso|บริการ|ผลงาน|layanan|ソリューション|제작|서비스|our-work|partnerships?|clients?|success.stor|projects?|solutions?|casos-de|事例|導入実績|採用|顧客|案例|招聘|pricing|features?|examples?|\bdocs?\b|\bapi\b|changelog|workflow|precios|funciones|preços|recursos|funções|fitur|料金|価格|機能|連携|功能|套餐|解决方案|交付|開発|機台|요금|기능)/iu;
+
+/** 只取页面确实给出的同站链接。导航与页脚共享名额，避免大量产品子页挤掉其他用途的入口。 */
+function siteLinks($: ReturnType<typeof load>, url: string) {
+  const domain = normDomain(url);
+  const links = new Map<string, string>();
+  $('a[href]').each((_, a) => {
+    const label = compactText($(a).text() || $(a).attr('aria-label') || '').slice(0, 100);
+    try {
+      const to = new URL($(a).attr('href') ?? '', url);
+      to.hash = ''; to.search = '';
+      const caption = decodeURIComponent(to.pathname) + ' ' + label;
+      if (!domain || normDomain(to.href) !== domain || publicUrl(to.href)?.protocol !== 'https:' ||
+          normalizeUrl(to.href) === normalizeUrl(url) || !SITE_SECTION.test(caption) && !isBusinessSection(caption) ||
+          /unsubscribe|logout|delete|checkout|sign[-_]?up|auth|login|register|download/i.test(to.pathname)) return;
+      links.set(to.href, label || to.pathname);
+    } catch { /* 不采用无效的导航地址。 */ }
+  });
+  const offered = [...links];
+  const contact = offered.filter(([href, label]) => isBusinessSection(new URL(href).pathname + ' ' + label));
+  const content = offered.filter((row) => !contact.includes(row));
+  return [...contact.slice(0,8), ...content.slice(0,8), ...contact.slice(8), ...content.slice(8)].slice(0,16);
+}
 
 export type SiteState = { blocked: boolean; failures: number };
 
@@ -75,19 +98,35 @@ export class BuyerResearch {
   fetchPage = readPage;
 
   /** 无企业档案时先核实原文。仅取公开正文、发布时间和页面明确标记的组织，不读取个人简介。 */
-  async original(m: Material, now: Date): Promise<{ material: Material; organizations: string[] }> {
+  async original(m: Material, now: Date) {
     if (!canReadOriginal(m)) throw new Error('首发页面不可访问');
     const { html, url } = await this.fetchPage(m.url);
     if (!canReadOriginal({ ...m, url }) || normalizeUrl(url) !== normalizeUrl(m.url)) throw new Error('无法核实首发地址');
     const $ = load(html);
-    const names = new Set<string>();
+    const names = new Set<string>(), owners = new Set<string>(), dates = new Set<string>();
+    const domain = normDomain(url);
+    const title = redactText(compactText($('title').first().text())).slice(0,300);
     const organization = (v: unknown, depth: number) => {
       if (depth > 5 || !v || typeof v !== 'object') return;
       if (Array.isArray(v)) { for (const item of v.slice(0,40)) organization(item,depth+1); return; }
       const node = v as Record<string,unknown>;
       const type = String(node['@type'] ?? '');
       if (/^(?:Organization|Corporation|LocalBusiness|EducationalOrganization|GovernmentOrganization)$/i.test(type) &&
-          typeof node.name === 'string' && node.name.length < 120 && !/@|:\/\/|\d{8}/.test(node.name)) names.add(node.name.trim());
+          typeof node.name === 'string' && node.name.length < 120 && !/@|:\/\/|\d{8}/.test(node.name)) {
+        const name = node.name.trim();
+        names.add(name);
+        const literal = normName(name);
+        // 转载页里的组织声明不能证明它是经营方。只有同域、名称与域名一致且标题也署名才可复用原站入口。
+        if (typeof node.url === 'string' && publicUrl(node.url)?.protocol === 'https:' &&
+          normDomain(node.url) === domain && literal.length >= 3 && normName(domain.split('.')[0]) === literal &&
+          normName(title).includes(literal)) owners.add(name);
+      }
+      // 只认同一篇文章的首发时间，不采纳聚合页里的其他文章、页尾年份和修改时间。
+      if (/^(?:Article|NewsArticle|BlogPosting|TechArticle)$/i.test(type) && typeof node.datePublished === 'string' &&
+          typeof node.url === 'string' && normalizeUrl(node.url) === normalizeUrl(url)) {
+        const at = parseWhen(node.datePublished,now);
+        if (at) dates.add(at.toISOString());
+      }
       for (const k of ['@graph','hiringOrganization','provider','sourceOrganization','organizer','publisher','about','brand']) {
         organization(node[k],depth+1);
       }
@@ -95,17 +134,20 @@ export class BuyerResearch {
     for (const tag of $('script[type="application/ld+json"]').toArray().slice(0,8)) {
       try { organization(JSON.parse($(tag).text()),0); } catch { /* 缺少结构化标注仍可读取正文。 */ }
     }
-    const published = parseWhen($('meta[property="article:published_time"]').attr('content') ||
-      $('article time[datetime],main time[datetime],time[itemprop="datePublished"]').first().attr('datetime'),now);
-    const title = redactText(compactText($('title').first().text())).slice(0,300);
+    const published = parseWhen($('meta[property="article:published_time"],meta[itemprop="datePublished"]').first().attr('content') ||
+      $('article time[datetime]:not([itemprop="dateModified"]),time[itemprop="datePublished"]').first().attr('datetime') ||
+      (dates.size === 1 ? [...dates][0] : undefined),now);
+    const noPitch = NO_PITCH.test(compactText($('body').text()));
+    const links = owners.size ? siteLinks($,url) : [];
     $('nav,header,footer,form,aside,script,style,template,noscript,svg,.comments,.author-bio,[itemprop="comment"]').remove();
     const text = redactText(compactText($('article').first().text() || $('main').first().text() || $('body').text())).slice(0,4000);
     if (/log in to continue|only members can|sign in to (?:view|read)|^access denied|just a moment|captcha|请先登录|会員限定/i.test(title + ' ' + text.slice(0,600))) throw new Error('登录后访问');
     if (text.length < 90) throw new Error('首发原文不足');
     return {
-      material: { ...m, url, title, text, kind: '首发资料', publishedAt: published?.toISOString() ?? null,
+      material: { ...m, url, title, text, kind: '首发资料', publishedAt: published && published <= now ? published.toISOString() : null,
         fetchedAt: now.toISOString(), independentKey: sha1(text.toLowerCase()) },
       organizations: [...names].filter((n) => n && (text.includes(n) || title.includes(n))).slice(0,8),
+      owners: [...owners].filter((n) => text.includes(n)), links, noPitch,
     };
   }
 
@@ -263,21 +305,8 @@ export class BuyerResearch {
       (company.includes(normName(domain.split('.')[0])) || normName(domain.split('.')[0]).includes(company));
     const verified = domain === known || (!known && company.length >= 3 && textMatch &&
       (domainMatch || (normName(parsed.title).includes(company) && normName(full).includes(company))));
-    const onSite = (x: string) => normDomain(x) === domain && publicUrl(x)?.protocol === 'https:';
-    const links = new Map<string, string>();
-    $('a[href]').each((_, a) => {
-      const href = $(a).attr('href') ?? '';
-      const label = compactText($(a).text()).slice(0, 100);
-      if (!SITE_SECTION.test(href + ' ' + label) && !isBusinessSection(href + ' ' + label)) return;
-      try {
-        const to = new URL(href, url);
-        to.hash = ''; to.search = '';
-        if (onSite(to.href) && !/unsubscribe|logout|delete|checkout|sign[-_]?up|auth|login|register|download/i.test(to.pathname)) {
-          links.set(to.href, label || to.pathname);
-        }
-      } catch { /* 格式错误的链接不入候选。 */ }
-    });
-    const noPitch = /no solicit|not accept.{0,35}(?:proposal|sales)|do not (?:send|contact).{0,40}(?:sales|proposal)|営業.{0,25}(?:ご遠慮|お断り|勧誘)|禁止推销|谢绝推销|ไม่รับ.{0,24}(?:โฆษณา|เสนอขาย)|não (?:aceitamos|envie).{0,30}(?:publicidade|propostas)|no (?:aceptamos|enviar).{0,30}(?:comerciales|publicidad)|영업.{0,12}금지/iu.test(full);
+    const links = verified ? siteLinks($,url) : [];
+    const noPitch = NO_PITCH.test(full);
     const purpose = /business (?:inquir|enquir)|partnership|technology partner|business development|collaborat|general (?:contact|inquir|enquir)|向けのご提案|当社へのご提案|協業|パートナーシップ|商务|合作|業務提携|liên hệ hợp tác|parcerias|propostas comerciais|alianzas|propuestas comerciales|合作伙伴|提案受付|พันธมิตร|ความร่วมมือ|kerja.sama|kemitraan|제휴|상담 제안/iu;
     const restricted = /customer (?:support|care)|order (?:number|status)|returns? and refunds|monthly ad spend|apply for|submit (?:your )?resume|track your order|careers only|注文番号|ご購入金額|採用応募|求职|售后|退换货|order_id|résumé|job.?application|request (?:a )?quote|project budget|ad spend|book (?:a )?demo|start (?:a )?project|เลขที่คำสั่งซื้อ|สมัครงาน|ลูกค้าสัมพันธ์|número do pedido|vaga de emprego|nomor pesanan|lamaran kerja|주문번호|채용 지원/iu;
     const routes: RouteOption[] = [];
@@ -325,10 +354,6 @@ export class BuyerResearch {
     // 导航栏可能有几十个案例，联系页常在页脚。先区分用途再取样，保留两类入口。
     const purposeCheck = !verified ? '不是已核实的官网' : noPitch ? '明确拒绝推介' : routes.length ? '已验证渠道用途' :
       restrictedChannel ? '渠道只适用于其他用途' : unclear ? '渠道用途未确认' : '页面未见合宜的公开商务渠道';
-    const offered = verified ? [...links] : [];
-    const contact = offered.filter(([href, label]) => isBusinessSection(new URL(href).pathname + ' ' + label));
-    const content = offered.filter((row) => !contact.includes(row));
-    return { domain, verified, noPitch, purposeCheck, material, routes,
-      links: [...contact.slice(0,8), ...content.slice(0,8), ...contact.slice(8), ...content.slice(8)].slice(0,16) };
+    return { domain, verified, noPitch, purposeCheck, material, routes, links };
   }
 }
