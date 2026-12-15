@@ -7,6 +7,7 @@ import { StoreService } from '../mentions/store.service';
 import { PurseService } from '../sources/purse.service';
 import { readCapped, safeFetch } from '../common/safe-fetch';
 import { parseDate, sha1 } from '../common/util';
+import { DispatchDeadline, timeLeft } from '../common/dispatch-deadline';
 import { isBusinessSection, parseCompanyWebsiteHtml } from './lead-enrich.service';
 import { normDomain, normName, normalizeUrl, urlHash } from './lead-rules';
 import {
@@ -152,15 +153,17 @@ export class BuyerResearch {
   }
 
   /** 详情用于查证缺失日期和核对待交付原帖。恢复时只读同一回执。 */
-  async checkPost(m: Material, window?: string): Promise<PostCheck> {
+  async checkPost(m: Material, window?: string, deadlineMs?: number): Promise<PostCheck> {
     if (m.platform === 'reddit_comment' || !needsPostCheck(m) || directLink(m) !== 'reply') throw new Error('不能核验这个渠道');
     const reddit = m.platform === 'reddit';
     const endpoint = reddit ? '/reddit.post' : '/twitter.tweet';
     const ceiling = reddit ? 0.0012 : 0.00049;
     const key = window ? window + ':' + sha1(m.origin + '|' + normalizeUrl(m.url)) : '';
-    const opened = key ? await this.store.getState<{ at: string } | null>('post_intent', key, null) : null;
+    const saved = key ? await this.store.getState<{ at: string; notSent?: boolean } | null>('post_intent', key, null) : null;
+    const opened = saved?.notSent ? null : saved;
     const receipt = key ? await this.store.getState('post_run', key, '') : '';
     if (opened && !receipt) throw new Error('原帖核验等待回执');
+    if (!receipt) timeLeft(deadlineMs);
     const release = receipt ? () => {} : await this.purse.reserve('leads', ceiling);
     const at = opened?.at ?? new Date().toISOString();
     try {
@@ -170,7 +173,13 @@ export class BuyerResearch {
         if (!client.receipt) throw new Error('无法回读原帖凭据');
         r = await client.receipt(receipt);
       } else {
-        if (key) await this.store.setState('post_intent', key, { at, source: m.sourceId, endpoint, ceiling });
+        timeLeft(deadlineMs);
+        const intent = { at, source: m.sourceId, endpoint, ceiling };
+        if (key) await this.store.setState('post_intent', key, intent);
+        if (deadlineMs !== undefined && Date.now() >= deadlineMs) {
+          if (key) await this.store.setState('post_intent', key, { ...intent, notSent: true });
+          throw new DispatchDeadline();
+        }
         r = await client.run('anyapi', endpoint, { url: m.url, max_cost_usd: ceiling }, key ? {
           idempotencyKey: key, onAccepted: (id) => this.store.setState('post_run', key, id),
         } : undefined);
@@ -301,10 +310,14 @@ export class BuyerResearch {
     if (full.length < 25) throw new Error('页面不可用');
     const company = normName(name);
     const textMatch = normName(parsed.title + ' ' + full.slice(0, 4500)).includes(company);
-    const domainMatch = normName(domain.split('.')[0]).length >= 3 &&
-      (company.includes(normName(domain.split('.')[0])) || normName(domain.split('.')[0]).includes(company));
-    const verified = domain === known || (!known && company.length >= 3 && textMatch &&
-      (domainMatch || (normName(parsed.title).includes(company) && normName(full).includes(company))));
+    // 报道标题和正文都可能反复提及客户，不能因此把媒体的商务表单归给客户。
+    const brand = normName(domain.split('.')[0]);
+    const siteName = normName($('meta[property="og:site_name"]').first().attr('content') ?? '');
+    const homepage = $('header a[href="/"], a[rel="home"]').toArray()
+      .map((node) => normName($(node).attr('aria-label') || $(node).find('img[alt]').first().attr('alt') || $(node).text()));
+    const sameName = brand === company || brand === 'get' + company || brand === company + 'app';
+    const signed = siteName === company && homepage.includes(company);
+    const verified = domain === known || (!known && company.length >= 3 && textMatch && (sameName || signed));
     const links = verified ? siteLinks($,url) : [];
     const noPitch = NO_PITCH.test(full);
     const purpose = /business (?:inquir|enquir)|partnership|technology partner|business development|collaborat|general (?:contact|inquir|enquir)|向けのご提案|当社へのご提案|協業|パートナーシップ|商务|合作|業務提携|liên hệ hợp tác|parcerias|propostas comerciais|alianzas|propuestas comerciales|合作伙伴|提案受付|พันธมิตร|ความร่วมมือ|kerja.sama|kemitraan|제휴|상담 제안/iu;

@@ -1,11 +1,12 @@
 import { useState } from 'react';
+import { useAnnotate } from '../lib/annotations';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { decodeEntities, SOURCE_ROLES, SOURCE_ROLE_LABEL, type EvidenceItem } from '@medo-radar/shared';
 import { api, SIGNAL_TYPES } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDateTime, platformName, spaced } from '../lib/format';
 import { ErrorBox } from './ui';
-import { ExtLink, useAnnotate } from './wiz';
+import { ExtLink } from './wiz';
 
 /** 内容改判与档案归属是两种操作，改判原文不会擅自移走关联证据。 */
 function MentionMarks({ item }: { item:EvidenceItem }) {

@@ -40,3 +40,26 @@ test('按请求回执核算探索成本与独立试抓，排除补证、共享�
   });
   expect(actual).toMatchObject({ returned: 3, pending: 1, collected: 0.75, raw: 9, inquiry: 1, trial: 1, failed: 1 });
 });
+
+test('整轮核对到具体采集源，分页异常只计一次，调查余量单列待续', () => {
+  const pipe = ended('pipe_daily', {
+    collect: { x: { sources:{ a:{ partial:'分页中断' }, b:{ got:3 } }, failed:1 }, reddit:{ error:'请求失败' } },
+    outreach:{ remaining:3 }, label:{ remaining:0 }, history:{ prior:{ error:'旧轮次' } },
+  });
+  expect(taskState(pipe)).toBe('有异常');
+  const summary = taskSummary(pipe.kind,taskResult(pipe.output));
+  expect(summary).toContain('异常子项 2');
+  expect(summary).toContain('待续子项 1');
+  expect(taskState(ended('pipe_community',{collect:{x:{sources:{a:{got:0}}}},outreach:{remaining:2}}))).toBe('待续');
+});
+
+test('部分源按计划或预算跳过不等于整轮未执行，空返回也算已执行', () => {
+  const sample = { skipped:{ wait:'尚未到期' }, x:{ sources:{ a:'skipped: budget', b:{ got:0 } } } };
+  const row = ended('collect_daily', sample);
+  expect(taskState(row)).toBe('已完成');
+  expect(taskSummary(row.kind,taskResult(row.output))).toContain('跳过信源 2');
+  expect(taskState(ended('collect_community',{skipped:{a:'停用'}}))).toBe('已跳过');
+  expect(taskState(ended('collect_daily',{x:{sources:{a:'skipped: budget'}}}))).toBe('已跳过');
+  expect(taskState(ended('pipe_daily',{collect:{skipped:{a:'停用'}}, label:{labeled:2}}))).toBe('已完成');
+  expect(taskState(ended('weekly_report',{skipped:'exists'}))).toBe('已跳过');
+});

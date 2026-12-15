@@ -1,30 +1,14 @@
-// 工作台共用的小部件：评分、队列、支持状态与政策风险徽标、出处标签、改判控件、原因弹窗、复制按钮。
+// 档案、产品与证据共用的标注、来源和核查控件。
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { QUEUE_LABEL, TRACK_LABEL, type Annotation, type Lead, type LeadQueue } from '@medo-radar/shared';
-import { Check, Copy, Lock } from 'kubai-icons-react/line';
+import type { Annotation, Lead } from '@medo-radar/shared';
+import { Lock } from 'kubai-icons-react/line';
 import { useState, type ReactNode } from 'react';
 import { api, type AnnotationInput } from '../lib/api';
+import { useAnnotate } from '../lib/annotations';
+import { errText } from '../lib/format';
 import { Modal } from './ui';
 
-export const NO_PERM = '当前角色没有这项权限';
-export const trackName = (t: string) => (TRACK_LABEL as Record<string, string>)[t] ?? t;
-export const errText = (e: unknown) => String((e as Error)?.message ?? e);
-
-const LEVEL_CLS: Record<string, string> = { 高: 'bg-success/15 text-success', 中: 'bg-warning/15 text-warning', 低: 'bg-surface-l2 text-fg-tertiary', 待定: 'bg-surface-l2 text-fg-quaternary' };
-export function LevelBadge({ label, value }: { label: string; value: string }) {
-  return <span className={`inline-flex h-6 items-center gap-1 rounded-full px-2 text-xs font-medium tabular-nums ${LEVEL_CLS[value] ?? LEVEL_CLS.待定}`}><span className="opacity-70">{label}</span>{value || '待定'}</span>;
-}
-export function Scores({ l }: { l: Pick<Lead, 'fit' | 'intent' | 'reachability'> }) {
-  return <span className="inline-flex flex-wrap gap-1"><LevelBadge label="画像" value={l.fit} /><LevelBadge label="意向" value={l.intent} /><LevelBadge label="可建联" value={l.reachability} /></span>;
-}
-const QUEUE_CLS: Record<string, string> = { priority: 'border-accent/40 bg-accent/10 text-accent', nurture: 'border-info/30 bg-info/10 text-info', none: '' };
-export function QueueBadge({ q }: { q: string }) {
-  return <span className={`chip chip-sm ${QUEUE_CLS[q] ?? ''}`}>{QUEUE_LABEL[q as LeadQueue] ?? q}</span>;
-}
-export function StatusPill({ value }: { value: string }) {
-  const cls = value === '无效' ? 'bg-surface-l2 text-fg-quaternary line-through' : value === '待评估' ? 'bg-surface-l2 text-fg-secondary' : value === '销售待领取' ? 'bg-warning/15 text-warning' : 'bg-success/15 text-success';
-  return <span className={`inline-flex h-6 items-center rounded-full px-2.5 text-xs font-medium ${cls}`}>{value}</span>;
-}
+const NO_PERM = '当前角色没有这项权限';
 const SUPPORT_CLS: Record<string, string> = { 官方确认支持: 'border-success/30 bg-success/10 text-success', 内部确认: 'border-info/30 bg-info/10 text-info', 公开资料未观察到: '' };
 const RISK_CLS: Record<string, string> = { 允许: 'border-success/30 bg-success/10 text-success', 有条件: 'border-warning/30 bg-warning/10 text-warning', 限制: 'border-danger/30 bg-danger/10 text-danger', 禁止: 'border-danger/40 bg-danger/15 text-danger', 待确认: '' };
 const site = (p: { platform: string; market: string }) => [p.platform, p.market].filter(Boolean).join(' ');
@@ -45,20 +29,12 @@ export function SourceLabel({ value }: { value: string }) {
   return <span className={`chip chip-sm ${LABEL_CLS[value] ?? ''}`} title="出处标签">{value}</span>;
 }
 /** 模型判的字段标 AI；人工改判过的标「人工」并带锁 */
-export function OriginTag({ human, title }: { human: boolean; title?: string }) {
+function OriginTag({ human, title }: { human: boolean; title?: string }) {
   return human
     ? <span className="inline-flex h-5 items-center gap-0.5 rounded bg-accent/12 px-1 text-[11px] font-semibold text-accent" title={title}><Lock size={11} aria-hidden="true" />人工</span>
     : <span className="inline-flex h-5 items-center rounded bg-surface-l2 px-1 text-[11px] font-semibold text-fg-tertiary" title={title}>AI</span>;
 }
 
-export function CopyButton({ text, label = '复制' }: { text: string; label?: string }) {
-  const [done, setDone] = useState(false);
-  return (
-    <button type="button" className="btn-secondary btn-sm" onClick={async () => { await navigator.clipboard.writeText(text); setDone(true); setTimeout(() => setDone(false), 1500); }}>
-      {done ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}{done ? '已复制' : label}
-    </button>
-  );
-}
 export function ExtLink({ href, children }: { href: string; children?: ReactNode }) {
   if (!/^https?:\/\//i.test(href)) return <span className="break-all">{children ?? href}</span>;
   return <a href={href} target="_blank" rel="noopener noreferrer" className="break-all text-fg-link hover:underline">{children ?? href}</a>;
@@ -73,22 +49,6 @@ export function Block({ title, aside, children }: { title: string; aside?: React
       {children}
     </section>
   );
-}
-
-/** 写标注后刷新相关缓存：线索详情、列表、标注本身 */
-export function useAnnotate(onDone?: () => void) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (b: AnnotationInput) => api.annotate(b),
-    onSuccess: () => { ['lead', 'leads', 'annotations', 'evidence', 'mentions', 'topic', 'cards', 'suggestions', 'brief'].forEach((k) => qc.invalidateQueries({ queryKey: [k] })); onDone?.(); },
-  });
-}
-
-/** 某对象各字段最新一条标注 */
-export function latestByField(items: Annotation[]): Record<string, Annotation> {
-  const out: Record<string, Annotation> = {};
-  for (const a of [...items].sort((x, y) => x.created_at.localeCompare(y.created_at))) out[a.field] = a;
-  return out;
 }
 
 /**

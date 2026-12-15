@@ -3,7 +3,7 @@ import { chDate, esc, newRunId, sha1 } from '../common/util';
 import type { StoreService } from '../mentions/store.service';
 import { CALL_RESERVE_USD, type PurseService } from '../sources/purse.service';
 import { GlasserError, runOk, type CatalogEntry, type GlasserApi, type GlasserRun } from './glasser';
-import { monidEndpoint } from './monid';
+import { boundedCount, monidEndpoint } from './monid';
 
 /** 同一批里完全相同的真实请求只发一次。不同归属仍各自记命中，只有首次发起方记账。 */
 const signature = (provider: string, endpoint: string, input: Record<string, unknown>) =>
@@ -14,9 +14,19 @@ const signature = (provider: string, endpoint: string, input: Record<string, unk
 
 export function sharedPages(upstream: GlasserApi) {
   const seen = new Map<string, Promise<GlasserRun>>();
+  const contracts = new Map<string, Promise<CatalogEntry>>();
   return () => {
-    let calls = 0;
+    let calls = 0, paid = 0;
     const api: GlasserApi = {
+      async inspect(provider, endpoint) {
+        if (!upstream.inspect) throw new Error('无法查验该端点的计价和参数');
+        const key = provider + endpoint;
+        const saved = contracts.get(key);
+        if (saved) return saved;
+        const entry = upstream.inspect(provider, endpoint);
+        contracts.set(key, entry);
+        return entry;
+      },
       async run(provider, endpoint, input) {
         const key = signature(provider, endpoint, input);
         const prior = seen.get(key);
@@ -24,10 +34,13 @@ export function sharedPages(upstream: GlasserApi) {
         calls++;
         const run = upstream.run(provider, endpoint, input);
         seen.set(key, run);
-        return run;
+        const result = await run;
+        if (result.billing !== 'pending' && Number.isFinite(result.charge) && result.charge >= 0) paid += result.charge;
+        return result;
       },
     };
-    return { api, issued: () => calls > 0 };
+    return { api, issued: () => calls > 0, paid: () => paid,
+      has: (provider: string, endpoint: string, input: Record<string, unknown>) => seen.has(signature(provider,endpoint,input)) };
   };
 }
 
@@ -37,14 +50,14 @@ const nativeCeiling: Record<string, number> = {
   'anyapi/reddit.search': 0.00085, 'anyapi/reddit.subreddit_posts': 0.00085,
 };
 
-export function previewContract(provider: string, endpoint: string, input: Record<string, unknown>, cap: number, info: CatalogEntry) {
+export function purchaseContract(provider: string, endpoint: string, input: Record<string, unknown>, cap: number, info: CatalogEntry) {
   const e = monidEndpoint(provider, endpoint);
   const maximum = e?.price ?? nativeCeiling[provider + endpoint];
   const amount = info.price?.amount;
   const rate = info.price?.type;
   if (!maximum || info.provider !== provider || info.endpoint !== endpoint || info.outage || info.metrics?.status === 'outage' ||
       amount?.currency !== 'USD' || typeof amount.value !== 'number' || !Number.isFinite(amount.value) ||
-      amount.value < 0 || amount.value > maximum) throw new Error('服务商、可用状态或单价未通过核对，未发起试抓');
+      amount.value < 0 || amount.value > maximum) throw new Error('服务商、可用状态或单价未通过核对，未发起付费请求');
   const schema = info.input?.[e?.input === 'query' ? 'queryParams' : 'body'];
   const wrapper = e?.input === 'query' && provider !== 'scrapecreators' ? 'queryParams' :
     Object.hasOwn(input, 'body') ? 'body' : '';
@@ -53,28 +66,35 @@ export function previewContract(provider: string, endpoint: string, input: Recor
       (wrapper && Object.keys(input).length !== 1)) throw new Error('无法核实该接口的请求方式');
   const params = { ...raw } as Record<string, unknown>;
   let maxUsd = maximum;
-  if (e?.limit) {
-    const n = Number(params[e.limit.param] ?? cap);
-    if (!Number.isInteger(n) || n < e.limit.min || cap < e.limit.min) throw new Error('该端点的最低请求量超过预览上限');
-    params[e.limit.param] = Math.min(n, cap, e.limit.max);
-    if (e.per === 'item') maxUsd = Math.round(maximum * Number(params[e.limit.param]) * 1e8) / 1e8;
+  const declared = schema.properties[e?.limit?.param ?? 'limit'] as { type?: string; minimum?: number; maximum?: number } | undefined;
+  const limit = (e?.limit || (e?.per === 'item' && declared?.type === 'integer'))
+    ? { param:e?.limit?.param ?? 'limit', min:Math.max(e?.limit?.min ?? 1, declared?.minimum ?? 1),
+      max:Math.min(e?.limit?.max ?? cap, declared?.maximum ?? cap) } : undefined;
+  if (limit) {
+    const n = boundedCount(limit,params[limit.param],cap);
+    params[limit.param] = n;
+    if (e?.per === 'item') maxUsd = Math.round(maximum * n * 1e8) / 1e8;
   } else if (e?.per === 'item') {
-    throw new Error('该端点按条收费，无法验证单页请求上限，未发起试抓');
+    // 只有固定按条单价和端点声明的费用上限同时成立，才能从金额反推最多购买的条数。
+    if (Object.hasOwn(params,'limit') || !['PER_ITEM','PER_UNIT'].includes(rate ?? '') || !(amount.value > 0) ||
+      !Object.hasOwn(schema.properties,'max_cost_usd')) throw new Error('按条收费的端点无法验证单页上限，未发起付费请求');
+    maxUsd = Math.floor((amount.value * cap + Number.EPSILON) * 1e8) / 1e8;
+    params.max_cost_usd ??= maxUsd;
   } else if (typeof params.limit === 'number' && params.limit > cap) {
     params.limit = cap;
   }
   if (rate === 'PER_UNIT_MATRIX' || Object.hasOwn(params, 'max_cost_usd')) {
     const ceiling = Number(params.max_cost_usd ?? maxUsd);
-    if (!(ceiling > 0) || !Number.isFinite(ceiling)) throw new Error('无法核实试抓金额上限');
+    if (!(ceiling > 0) || !Number.isFinite(ceiling)) throw new Error('无法核实请求金额上限');
     maxUsd = Math.min(maxUsd, ceiling);
-    if (rate === 'PER_CALL' && maxUsd < amount.value) throw new Error('试抓金额上限低于已核实单价');
+    if (rate === 'PER_CALL' && maxUsd < amount.value) throw new Error('请求金额上限低于已核实单价');
     params.max_cost_usd = maxUsd;
   }
   if (rate !== 'PER_UNIT_MATRIX' && !(e?.per === 'item' ? rate === 'PER_ITEM' || rate === 'PER_UNIT' : rate === 'PER_CALL')) {
     throw new Error('计费单位与已核准的规则不一致');
   }
   if ((schema.required ?? []).some((k) => !Object.hasOwn(params,k) || params[k] == null || params[k] === '') ||
-    Object.keys(params).some((k) => !Object.hasOwn(schema.properties!, k))) throw new Error('试抓参数与接口声明不符');
+    Object.keys(params).some((k) => !Object.hasOwn(schema.properties!, k))) throw new Error('请求参数与接口声明不符');
   return { input: wrapper ? { [wrapper]: params } : params, maxUsd };
 }
 
@@ -98,7 +118,7 @@ export async function paidPreview<T>(
         active.add(lock);
         tx.lock = lock;
         if (!upstream.inspect) throw new Error('无法查验该端点的计价和参数');
-        const quote = previewContract(provider, endpoint, args, cap, await upstream.inspect(provider, endpoint));
+        const quote = purchaseContract(provider, endpoint, args, cap, await upstream.inspect(provider, endpoint));
         const hash = signature(provider, endpoint, quote.input);
         if (hash !== lock && active.has(hash)) throw new Error('相同的试抓请求仍在处理');
         active.add(hash);

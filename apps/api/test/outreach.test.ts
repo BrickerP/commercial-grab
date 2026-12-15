@@ -9,7 +9,7 @@ import { blankLead } from '../src/leads/lead-judge.service';
 import { BuyerResearch, postMatches, postReceipt } from '../src/leads/outreach.research';
 import { OutreachService } from '../src/leads/outreach.service';
 import { OutreachStore } from '../src/leads/outreach.store';
-import { directLink, discoveryPriority, hasBusinessTask, hasCommercialContext, publicUrl, validateOpportunity, type Material, type Proposal, type ReviewInput } from '../src/leads/outreach.rules';
+import { directLink, discoveryPriority, hasBusinessTask, hasCommercialContext, publicUrl, safePlan, validateOpportunity, type Material, type Proposal, type ReviewInput } from '../src/leads/outreach.rules';
 import { REDDIT_CLOSED, fromRedditPost, redditPostsFrom } from '../src/mentions/normalize';
 import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
@@ -76,6 +76,17 @@ test('有效需求要有原话、时效、核实渠道和能力，转载不能�
     { ...input, materials: [original, dup], routes: [{ ...input.routes[0], kind: 'account' }] })).toBe('string');
 });
 
+test('新增的销售可见字段不能夹带联系入口、未经证实的数字和保证', () => {
+  for (const field of ['hypothesis', 'experiment', 'exit']) {
+    for (const value of ['https://outside.example/path','请发到 person@example.org','原流程每月 999 个片子','保证节省一半工时']) {
+      const invalid = { ...proposal,[field]:value };
+      expect(safePlan(invalid,[])).toBe(false);
+      expect(typeof validateOpportunity(invalid,input)).toBe('string');
+    }
+  }
+  expect(safePlan({ ...proposal, experiment:'在 24 小时内对比两组交付结果' },[{statement:'异步执行',limits:'最多 24 小时'}])).toBe(true);
+});
+
 test('企业调查验证邮箱和表单，排除目录、个人邮箱及无表单的首页', async () => {
   const research = new BuyerResearch(...[{}, {}, {}] as ConstructorParameters<typeof BuyerResearch>);
   const lead = { ...blankLead('l', now.toISOString()), name: 'Acme', kind: 'company' as const, domain: 'acme.co', contact_permission: '商务联系' as const };
@@ -88,6 +99,14 @@ test('企业调查验证邮箱和表单，排除目录、个人邮箱及无表�
   expect(contact.routes.map((x) => x.url)).toEqual(['mailto:sales@acme.co', 'https://acme.co/contact-us']);
   research.fetchPage = async (url) => ({ url, html: '<body>Business inquiries. No solicitations. Apply for work.<form><textarea></textarea><input></form></body>' });
   expect((await research.inspect('https://acme.co/contact-us', lead.name, lead.domain, now)).routes).toEqual([]);
+});
+
+test('报道反复出现的企业名不能把第三方联系表单变成客户的商务入口', async () => {
+  const research = new BuyerResearch(...[{}, {}, {}] as ConstructorParameters<typeof BuyerResearch>);
+  research.fetchPage = async (url) => ({ url, html: '<title>Orchid Media expands online</title><body>Orchid Media expands online. Press and business inquiries.<form><textarea></textarea><input></form></body>' });
+  expect(await research.inspect('https://newswire.example/feature','Orchid Media','',now))
+    .toMatchObject({ verified:false, routes:[], links:[] });
+  expect(await research.inspect('https://orchidmedia.example/contact','Orchid Media','',now)).toMatchObject({verified:true});
 });
 
 test('保留平台给出的锁帖、归档与移除状态', () => {

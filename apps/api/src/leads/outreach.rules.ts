@@ -99,10 +99,19 @@ export function articleText(m: Material): string {
   return compactText(`${m.title} ${m.text}`);
 }
 
+/** 显式拒联和来源失效独立于机械预筛。后者不能记成已调查的业务否决。 */
+export function discoveryExclusion(m: Material, text = normalizeForPrefilter(articleText(m))) {
+  if (!m.url) return 'missingLink';
+  if (!publicUrl(m.url)) return 'invalidLink';
+  if (closed.test(text)) return /do not contact/i.test(text) ? 'noContact' : 'closedOrRestricted';
+  if (text.length < 6 || seller.test(text) && !ask.test(text) && !['招聘','广告','采购'].includes(m.kind)) return 'prefilter';
+  return null;
+}
+
 /** 对所有原文独立找需求。这里的分数只控制先调查谁，不允许靠分数上屏。 */
 export function discoveryPriority(m: Material): number {
   const text = normalizeForPrefilter(articleText(m));
-  if (!publicUrl(m.url) || text.length < 6 || closed.test(text) || (seller.test(text) && !ask.test(text) && !['招聘','广告','采购'].includes(m.kind))) return 0;
+  if (discoveryExclusion(m,text)) return 0;
   const context = surface.test(text);
   // 词表只调阅读顺序，业务活动即使没有询价或产品名也能进入事实提取。
   const buyer = ask.test(text) || (m.platform === 'web' && directLink(m) === 'project');
@@ -159,6 +168,18 @@ export function sameOrigin(a: Material, b: Material): boolean {
   return Boolean(left && left.length >= 12 && left === right) || normalProof(a.text) === normalProof(b.text);
 }
 
+const unsafeCopy = /(?:https?:\/\/|www\.|mailto:|[\w.+-]+@[\w.-]+|(?:\+\d{1,3}[\s.-]?)?\d[\d -]{8,}\d|\[(?:name|company|姓名|公司)\]|\{\{[^}]+\}\})/i;
+const guarantee = /(?:保证|承诺|确保)(?:能|将|可以|实现)?(?:节省|降低|提[升高]|增[长加]|减少|按时|准时|交付|降本)|\b(?:we|wizstar)\s+(?:will\s+)?guarantee\b/i;
+const quantities = (s: string) => s.normalize('NFKC').replace(/[,，]/g,'').match(/\d+(?:\.\d+)?/g) ?? [];
+
+/** 假设与试验不允许添加销售承诺。数字只能来自已引原文或核对过的能力条件。 */
+export function safePlan(p: Proposal, capabilities: readonly { statement: string; limits: string }[]) {
+  const text = [p.hypothesis,p.experiment,p.exit].filter(Boolean).join(' ');
+  const support = new Set(quantities([...p.facts.map((f) => f.quote),
+    ...capabilities.flatMap((c) => [c.statement,c.limits])].join(' ')));
+  return !unsafeCopy.test(text) && !guarantee.test(text) && quantities(text).every((n) => support.has(n));
+}
+
 /** 客户端打开的所有目标都由服务端选择，模型只能引用编号。 */
 export function validateOpportunity(p: Proposal, input: ReviewInput): Approved | string {
   const primary = input.materials[0];
@@ -208,11 +229,11 @@ export function validateOpportunity(p: Proposal, input: ReviewInput): Approved |
   }
   if (p.kind === 'partner' && !direct && !input.lead?.domain) return '未核实合作主体';
   const words = [p.who, p.region, p.headline, p.context, p.angle, p.opening, p.openingZh, ...p.facts.map((f) => f.fact)].join(' ');
-  const corpus = [...p.facts.map((f) => f.quote), p.trigger, primary.author].join(' ').replace(/[,，]/g, '');
-  const numbers = words.replace(/[,，]/g, '').match(/\d+(?:\.\d+)?/g) ?? [];
-  const supported = new Set(corpus.match(/\d+(?:\.\d+)?/g) ?? []);
-  if (numbers.some((n) => !supported.has(n))) return '使用了证据之外的数字';
-  if (/(?:https?:\/\/|[\w.+-]+@[\w.-]+|(?:\+\d{1,3}[\s.-]?)?\d[\d -]{8,}\d|\[(?:name|company|姓名|公司)\])/i.test(words)) return '展示文本包含链接、私人联系信息或占位符';
+  const supported = new Set(quantities([...p.facts.map((f) => f.quote), p.trigger, primary.author].join(' ')));
+  if (quantities(words).some((n) => !supported.has(n))) return '使用了证据之外的数字';
+  if (unsafeCopy.test(words) || guarantee.test(p.opening + ' ' + p.openingZh)) return '展示文本包含不允许的联系方式、占位符或承诺';
+  const claims = input.capabilities.filter((c) => p.capabilityIds.includes(c.capability_id) && c.status === '官方确认' && !c.conflict);
+  if (!safePlan(p,claims)) return '假设或验证方式含未经核实的数字、承诺或联系方式';
   if (!primary.publishedAt) return '尚未核实事件日期';
   const date = primary.publishedAt;
   const freshness = Date.parse(date) + ACTIVE_DAYS * DAY;

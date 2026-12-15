@@ -1,7 +1,7 @@
 // 命令行：本地开发与排障用。线上由进程内定时任务驱动，同一套 PipelineService。
 import { Command, CommandRunner, Option } from 'nest-commander';
 import { ObserveCommand } from './observe.command';
-import { DATASET_IDS, type DatasetId } from '@medo-radar/shared';
+import { DATASET_IDS, RunTaskSchema, TASK_KINDS, type DatasetId } from '@medo-radar/shared';
 import type { LlmEffort } from '../llm/llm.service';
 import { BackfillService } from '../collectors/backfill.service';
 import { ClickHouseService } from '../clickhouse/clickhouse.service';
@@ -18,12 +18,12 @@ export class DdlCommand extends CommandRunner {
   async run() { out({ applied: (await this.db.applyDdl()).length }); }
 }
 
-@Command({ name: 'run', arguments: '<kind> [json]', description: '跑一条流水线（pipe_daily / pipe_community / pipe_morning / pipe_digest）或一个任务（collect_daily / collect_community / label / outreach / discovery_search / discovery_review / cards / suggest / capability_diff / digest / weekly_report / review / backup / backfill 等，见 PipelineService.runOne）；json 是参数。命令行起的任务在另一个进程里，花费闸门只按 usage 里已记下的花费判，看不见服务进程里在途的占位' })
+@Command({ name: 'run', arguments: '<kind> [json]', description: `运行任务，可选 ${TASK_KINDS.join(' / ')}。命令行进程只看已记账的花费，无法获知服务进程仍在途的预算占位。` })
 export class RunCommand extends CommandRunner {
   constructor(private readonly pipeline: PipelineService) { super(); }
   async run([kind, json = '{}']: string[]) {
-    const params = JSON.parse(json) as Record<string, unknown>;
-    out(await this.pipeline.runOne(kind, 'cli', params));
+    const parsed = RunTaskSchema.parse({ kind, params: JSON.parse(json) });
+    out(await this.pipeline.runOne(parsed.kind, 'cli', parsed.params));
   }
 }
 

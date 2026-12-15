@@ -2,13 +2,14 @@ import { Injectable } from '@nestjs/common';
 import { type DiscoveryPolicy, type SearchSpec } from '@medo-radar/shared';
 import { GlasserError, runOk, type GlasserRun, GlasserService } from '../collectors/glasser';
 import { esc, sha1 } from '../common/util';
+import { DispatchDeadline, timeLeft } from '../common/dispatch-deadline';
 import { StoreService } from '../mentions/store.service';
 import { mentionKey, type Mention } from '../mentions/types';
 import { PurseService } from '../sources/purse.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { allowed, checkCatalog, CONTRACTS, DAY_MS, parsePage, pathKey, searchInput, timeBucket, type SourceHint } from './paths';
 
-type Intent = { at: string; id: string; day: string; source: string; max: number; owner: string; type: 'trial' | 'regular' | 'inquiry' };
+type Intent = { at: string; id: string; day: string; source: string; max: number; owner: string; type: 'trial' | 'regular' | 'inquiry'; notSent?: boolean };
 export type PageReceipt = {
   id: string; path: string; run: string; rank: number; issued: boolean; version: number; day: string;
   type?: Intent['type'];
@@ -23,7 +24,7 @@ export class SearchBlocked extends Error {}
 type RequestInfo = {
   spec: SearchSpec; version: number; end: Date; day: string; page: number; cursor: string;
   type: Intent['type']; subject?: string; task: string;
-  parentAttempt?: string; parentFollowup?: boolean;
+  parentAttempt?: string; parentFollowup?: boolean; deadlineMs?: number;
 };
 
 /** 只在这一进程内串行发放探索配额。模型拿不到供应商密钥、余额或执行句柄。 */
@@ -35,7 +36,8 @@ export class DiscoveryRequests {
 
   async read<T>(scope: string, prefix: string): Promise<T[]> {
     const rows = await this.store.db.query<{ value: string }>(`SELECT value FROM ${this.store.d}.state FINAL
-      WHERE scope='${esc(scope)}' AND startsWith(key, '${esc(prefix)}') ORDER BY key`);
+      WHERE scope='${esc(scope)}' AND startsWith(key, '${esc(prefix)}')
+      ${scope === 'discovery_intent' ? "AND NOT JSONExtractBool(value,'notSent')" : ''} ORDER BY key`);
     return rows.map((row) => JSON.parse(row.value) as T);
   }
 
@@ -124,12 +126,14 @@ export class DiscoveryRequests {
       return { ...finished, issued: false };
     }
     const api = this.glasser.client();
-    const opened = await this.store.getState<Intent | null>('discovery_intent', id, null);
+    const saved = await this.store.getState<Intent | null>('discovery_intent', id, null);
+    const opened = saved?.notSent ? null : saved;
     const receipt = await this.store.getState<string>('discovery_run', id, '');
     const owner = req.subject ? sha1(req.subject) : '';
     const at = opened?.at ?? new Date().toISOString();
     if (opened && !receipt) throw new SearchBlocked(`${id} 上次请求结果不明，等待核账`);
     if (!opened) {
+      timeLeft(req.deadlineMs);
       const anomalies = await this.read<{ path: string }>('discovery_anomaly', day + ':');
       if (anomalies.some((v) => v.path === path)) throw new SearchBlocked('端点实收超出合同，停止试抓');
       const contract = await api.inspect?.(c.provider, c.endpoint);
@@ -138,7 +142,7 @@ export class DiscoveryRequests {
         const recent = await this.store.db.query<{ n: number; hour_count: number }>(`SELECT count() AS n,
           countIf(updated_at > now() - INTERVAL 1 HOUR) AS hour_count FROM ${this.store.d}.state FINAL
           WHERE scope='discovery_intent' AND updated_at > now() - INTERVAL 1 DAY
-            AND JSONExtractString(value, 'provider')='sft'`);
+            AND JSONExtractString(value, 'provider')='sft' AND NOT JSONExtractBool(value,'notSent')`);
         if (Number(recent[0]?.hour_count) >= 50 || Number(recent[0]?.n) >= 200) throw new SearchBlocked('SFT 共享额度待恢复');
       }
     }
@@ -155,8 +159,14 @@ export class DiscoveryRequests {
           ...(req.parentAttempt ? { parentAttempt: req.parentAttempt, parentFollowup: !!req.parentFollowup } : {}),
           task: req.task, version, rank: page, cursorHash: sha1(cursor), at };
         await this.quota(current, intent);
+        timeLeft(req.deadlineMs);
         if (windowKey && !window) await this.store.setState('discovery_inquiry_window', windowKey, end.toISOString());
         await this.store.setState('discovery_intent', id, intent);
+        // 等待配额和写入意图可能跨过截止。只标记确定没有发出的请求，旧的未知费用仍须核账。
+        if (req.deadlineMs !== undefined && Date.now() >= req.deadlineMs) {
+          await this.store.setState('discovery_intent', id, { ...intent, notSent: true });
+          throw new DispatchDeadline();
+        }
         run = await api.run(c.provider, c.endpoint, c.query && c.provider !== 'scrapecreators' ? { queryParams: input } : input, {
           idempotencyKey: id, onAccepted: (nr) => this.store.setState('discovery_run', id, nr),
         });

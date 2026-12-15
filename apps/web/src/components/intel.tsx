@@ -2,10 +2,10 @@ import { useQuery } from '@tanstack/react-query';
 import { CARD_KIND_LABEL, SOURCE_ROLE_LABEL, type IntelCard, type Mention, type SourceRole, type Suggestion } from '@medo-radar/shared';
 import { api, type IntelEvidence } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { fmtDate, fmtDateTime, platformName } from '../lib/format';
+import { fmtDate, fmtDateTime, platformName, trackName } from '../lib/format';
 import { useProductLabel } from '../lib/products';
 import { ErrorBox, Loading } from './ui';
-import { ExtLink, SourceLabel, trackName } from './wiz';
+import { ExtLink, SourceLabel } from './wiz';
 import '../styles/intel.css';
 
 const readable: Record<string, string> = {

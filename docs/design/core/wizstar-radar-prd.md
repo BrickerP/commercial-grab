@@ -399,15 +399,15 @@ Wizstar 雷达是面向 B 端增长和产品迭代的线索与决策系统：从
 | Facebook | Shopee、TikTok Shop 卖家的公开群组；电商机构、MCN 的公开主页 | 群组每天 4 轮，主页每天 1 次 | 需求、痛点、线索证据 | 群组 `anyapi /facebook.group_posts`（每条 0.00119 美元）；主页 `litescrape /facebook/page-posts`（0.00015 美元）；按名称找主页 `litescrape /facebook/search-pages` |
 | 平台服务商名录 | TikTok Shop Partner 各国名录（泰国、越南、印尼、马来西亚、菲律宾、新加坡）和 TikTok Shop 优秀服务商页；Shopee 服务市场、Shopee 跨境服务市场的「内容电商服务」直播代播名录、Shopee Marketing Solutions 的媒介代理名录 | 每天 1 次 | 发现电商机构、直播代运营、MCN；公司核验和建联路径 | 直连抓取，免费；页面要渲染才出内容的走 Monid 的网页抓取端点（`mrscraper` 系列） |
 | 企业官网与商务合作页 | 从名录、竞品客户案例和证据里出现的域名发现官网，抓合作入口和案例 | 每天 1 次 | 公司核验、画像补全、建联路径 | 新类型，直连抓取，免费 |
-| 店铺与直播间 | 线索在 Shopee 的店铺资料；线索 TikTok 账号的直播状态 | 新档案当轮查一次，之后每天刷新 | 画像匹配（确有店铺、确在直播） | `everyinfra /shopee/shop_info`（0.00056 美元）；`litescrape /tiktok/user-live`（0.00015 美元） |
-| 公司基础信息 | 规模、行业、成立年份 | 进优先队列前查一次 | 画像匹配 | `datalegion /company/enrich/base`（0.01 美元），只用公司接口 |
+| 店铺与直播间 | 线索在 Shopee 的店铺资料；线索 TikTok 账号的直播状态 | 按已授权且启用的来源，补查须有业务依据 | 画像匹配（确有店铺、确在直播） | `everyinfra /shopee/shop_info`（0.00056 美元）；`litescrape /tiktok/user-live`（0.00015 美元） |
+| 公司基础信息 | 规模、行业、成立年份 | 需要核实经营主体时按授权调查 | 画像匹配 | `datalegion /company/enrich/base`（0.01 美元），只用公司接口 |
 | 服务商目录 | Clutch 上东南亚的视频制作、电商营销代理 | 每天 1 次 | 发现代理商 | `clutch /search_companies`（0.01 美元） |
 | 招聘、采购与公开合作 | 直播运营与主播招聘；互动客服及导购机台、短剧与数字人口播、电商广告视频的招聘、公开采购与合作需求 | 每天 1 次 | 判断项目投入和建联意向 | `crawl4ai /linkedin/jobs`（0.00013 美元，带岗位描述）和 `litescrape /indeed/search`（0.00015 美元）；JobStreet、Glints、Kalibrr 在 Monid 上没有专用端点，走 Google Jobs 聚合 `serpapi /google/jobs`（0.015 美元，按国家查）；采购和合作帖走下面的站内搜索 |
 | 东南亚卖家社区 | Reddit 卖家版块（如 r/TikTokshop、r/Shopee）；本地论坛（印尼 Kaskus、泰国 Pantip、越南 Voz） | 每天 4 轮 | 需求、痛点、线索证据 | Reddit 现有类型；本地论坛在 Monid 上没有专用端点，走 Google 站内搜索 `anyapi /google.search`（每次最高 0.0009 美元，要求原始直链，用 `site:` 限定域名） |
 
 - 付费采集走 Monid（`docs/design/features/collection.md`「Monid」）。每种源类型只允许调用上表列出的端点（代码里写死的白名单）；返回个人邮箱、手机号的端点（ContactOut、Apollo 的人员接口、反查联系方式类）禁止接入。
 - 关键词按赛道和采集语言配置在策略里；首批关键词由实现时按赛道定义和 KU 的目标用户写出，经负责人过目后进策略 v1。
-- 估算花费：按首批关键词量，付费采集约每天 10–20 美元，大头是 TikTok 搜索、Facebook 群组和 Google Jobs。用户已定不设上限，上线第一周按实际花费在费用页复核一次。
+- 首批常规源的历史粗估为每天 10–20 美元。自主探索按独立合同和预算执行，默认关停。隔离测试的一次性权限不授予生产环境，实际费用以调用回执和已知用量为准。
 
 ## 判定流水线与模型
 
@@ -479,7 +479,7 @@ Wizstar 雷达是面向 B 端增长和产品迭代的线索与决策系统：从
 
 | 北京时间 | 信源类别 |
 | --- | --- |
-| 每天 00:00 | 「每天 1 次」的源：竞品官网与文档、官方社媒、广告库、评价网站、行业媒体、AI 搜索、LinkedIn、服务商名录、企业官网、店铺与直播间（老档案刷新）、招聘、Wizstar 官方、平台政策 |
+| 每天 00:00 | 「每天 1 次」的源：竞品官网与文档、官方社媒、广告库、评价网站、行业媒体、AI 搜索、LinkedIn、服务商名录、企业官网、已启用的店铺与直播间来源、招聘、Wizstar 官方、平台政策 |
 | 每天 01:00、07:00、13:00、19:00 | 「每天 4 轮」的源：社区讨论、东南亚卖家社区、Facebook 群组；外部提及 Wizstar 也在这几轮里抓 |
 
 **当前自动采集轮次**由 `apps/api/src/tasks/pipeline.service.ts` 分派，各步骤写入 `tasks`。

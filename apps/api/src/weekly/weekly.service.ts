@@ -11,6 +11,8 @@ import { StrategyService } from '../strategy/strategy.service';
 import { BJ_OFFSET_MS, bjDate, bjDayStart, bjWeekday } from '../tasks/schedule';
 import { sanitizeWeeklyHtml, sanitizeMarkdownLinks } from './sanitize';
 import { confirmedProgress } from '../leads/outreach.store';
+import { DigestService } from '../digest/digest.service';
+import { publicSnippet } from '../discovery/paths';
 
 const DAY = 86400_000;
 const WeeklySchema = z.object({ title: z.string().catch(''), headline: z.string().catch(''), body_html: z.string().catch(''), markdown: z.string().catch('') });
@@ -34,6 +36,7 @@ type ProjectCounts = Record<typeof MILESTONES[number],number>;
 export type WeeklyData = Record<string, unknown> & {
   period: { start: string; end: string; label: string };
   project_progress: { this_week: ProjectCounts; last_week: ProjectCounts };
+  external_mentions: { url: string; summary: string }[];
   conversion: { this_week: Conversion; last_week: Conversion; by_person: ConversionByPerson[];
     labels: typeof CONVERSION_LABEL; invalid_reasons: { reason: string; n: number }[] };
 };
@@ -154,7 +157,8 @@ function followupTable(data: WeeklyData) {
 @Injectable()
 export class WeeklyService {
   private readonly log = new Logger('weekly');
-  constructor(private readonly db: ClickHouseService, private readonly llm: LlmService, private readonly strategy: StrategyService) {}
+  constructor(private readonly db: ClickHouseService, private readonly llm: LlmService, private readonly strategy: StrategyService,
+    private readonly digest: DigestService) {}
   private get d() { return this.db.database; }
 
   // ---------- 读 ----------
@@ -202,15 +206,8 @@ export class WeeklyService {
     });
     const byTrack = (rows: Row[]) => Object.entries(rows.reduce<Record<string, number>>((m, r) => { const k = String(r.track || '未归类'); m[k] = (m[k] ?? 0) + num(r.n); return m; }, {})).sort((a, b) => b[1] - a[1]).map(([track, n]) => ({ track, n }));
     const cardsSummary = (rows: Row[]) => Object.fromEntries(CARD_KINDS.map((k) => [k, sum(rows, (r) => r.kind === k)]));
-    const topLeads = await this.db.query<Row>(`SELECT l.lead_id AS lead_id, l.name AS name, l.track AS track, l.country AS country, l.org_type AS org_type, l.queue AS queue, l.reason AS reason, l.status AS status, e.ev_url AS url
-      FROM ${this.d}.leads AS l FINAL LEFT JOIN (SELECT lead_id, any(url) AS ev_url FROM ${this.d}.lead_evidence WHERE irrelevant = 0 AND url LIKE 'http%' GROUP BY lead_id) AS e ON l.lead_id = e.lead_id
-      WHERE l.merged_into = '' AND l.suppressed = 0 AND l.status!='${esc(LEAD_INVALID)}' AND l.user_type = 'b2b' AND l.queue = 'priority' AND ${w('l.first_seen')} ORDER BY l.last_signal_at DESC LIMIT 10`);
-    const mentionsOf = async (r: { start: Date; end: Date }) => {
-      const own = ((await this.strategy.ownProduct())?.name ?? 'wizstar').toLowerCase();
-      return num((await this.db.queryOne<Row>(`SELECT count() AS n FROM (SELECT platform, external_id, brand, signal_type AS sig FROM ${this.d}.labels FINAL) AS l
-        INNER JOIN (SELECT platform, external_id FROM ${this.d}.mentions FINAL WHERE ${w('published_at', r)}) AS m ON l.platform = m.platform AND l.external_id = m.external_id
-        WHERE lower(l.brand) = '${esc(own)}' OR l.sig = '提及 Wizstar'`))?.n);
-    };
+    // 优先档案可以保留历史汇总，但绝不能作为已核验项目或引用来源交给周报模型。
+    const [mentions, previousMentions] = await Promise.all([this.digest.externalMentions(range), this.digest.externalMentions(prev)]);
 
     // 团队采纳：这一周人处理过的卡片与建议（按处理时间），以及还压着没处理的
     const cardDecisions = await this.db.query<Row>(`SELECT kind, status, count() AS n, groupArray(5)(status_reason) AS reasons FROM ${this.d}.intel_cards FINAL WHERE decided_at IS NOT NULL AND ${w('decided_at')} GROUP BY kind, status`);
@@ -244,9 +241,9 @@ export class WeeklyService {
         leads: { this_week: leadsSummary(lc), last_week: leadsSummary(lcPrev), by_track: byTrack(lc) },
         cards: { this_week: cardsSummary(cc), last_week: cardsSummary(ccPrev), by_track: byTrack(cc) },
         suggestions: { this_week: sum(sc), last_week: sum(scPrev), by_track: byTrack(sc), by_verdict: Object.fromEntries(sc.map((r) => [String(r.verdict), num(r.n)])) },
-        wizstar_mentions: { this_week: await mentionsOf(range), last_week: await mentionsOf(prev) },
-        top_priority_leads: topLeads.map((r) => ({ name: String(r.name), track: String(r.track), country: String(r.country), org_type: String(r.org_type), status: String(r.status), reason: String(r.reason).slice(0, 200), url: String(r.url ?? '') })),
+        wizstar_mentions: { this_week: mentions.length, last_week: previousMentions.length },
       },
+      external_mentions: mentions.slice(0,5).map((m) => ({ url:m.urls[0],summary:m.summary || m.title })),
       adoption: {
         cards: cardDecisions.map((r) => ({ kind: String(r.kind), status: String(r.status), n: num(r.n), reasons: (r.reasons as string[] ?? []).filter(Boolean) })),
         suggestions: suggDecisions.map((r) => ({ status: String(r.status), n: num(r.n), reasons: (r.reasons as string[] ?? []).filter(Boolean) })),
@@ -279,7 +276,10 @@ export class WeeklyService {
   private async write(data: WeeklyData): Promise<{ title: string; headline: string; body_html: string; markdown: string; notes: string[] }> {
     const system = await this.strategy.prompt('weekly');
     // 个人操作记录留作本地核对，不交给外部模型生成按人排行榜。
-    const user = JSON.stringify(data,(key,value) => ['by_person','created_by','decided_by'].includes(key) ? undefined : value);
+    const user = JSON.stringify(data,(key,value) => {
+      if (['by_person','created_by','decided_by','url','urls'].includes(key)) return undefined;
+      return typeof value === 'string' && !['start','end'].includes(key) ? publicSnippet(value) : value;
+    });
     let r = await this.llm.object(WeeklySchema, system, user, { maxOutputTokens: 32000, task: 'weekly', thinking: EFFORT_MID });
     // 开着思考时思考可能吃光输出额度：正文为空就关掉思考再来一次
     if (!r.value.body_html.trim()) r = await this.llm.object(WeeklySchema, system, user, { maxOutputTokens: 32000, task: 'weekly', thinking: 'off' });
@@ -292,6 +292,21 @@ export class WeeklyService {
     if (clean.removed_links.length + md.removed) notes.push(`去掉 ${clean.removed_links.length + md.removed} 个输入里没有的链接`);
     if (clean.removed_quotes) notes.push(`删掉 ${clean.removed_quotes} 段找不到出处的引用`);
     const report = followupTable(data);
+    // 原文可能含账号标识。不给模型链接，由程序按与摘要一致的顺序附上已核实的出处。
+    if (data.external_mentions.length) {
+      const html = data.external_mentions.map(({url,summary}) => {
+        const href = new URL(url).href.replaceAll('&','&amp;').replaceAll('"','&quot;');
+        const label = summary.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+        return `<li><a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a></li>`;
+      });
+      const links = data.external_mentions.map(({url,summary}) => {
+        const href = new URL(url).href.replaceAll('(', '%28').replaceAll(')', '%29');
+        const label = summary.replace(/[\\[\]*_<>\x60]/g, (ch) => '\\' + ch);
+        return '- [' + label + '](' + href + ')';
+      });
+      report.html += '<section class="wk-sec"><h2>外部提及原文</h2><ul>' + html.join('') + '</ul></section>';
+      report.markdown += '\n\n## 外部提及原文\n\n' + links.join('\n');
+    }
     return { title: r.value.title.trim().slice(0, 200), headline: r.value.headline.trim().slice(0, 200),
       body_html: clean.html + report.html, markdown: (md.markdown.trim() + '\n\n' + report.markdown).trim(), notes };
   }

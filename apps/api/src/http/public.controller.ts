@@ -7,7 +7,7 @@ import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { SourceStateService } from '../sources/source-state.service';
 import { TopicsService } from '../topics/topics.service';
-import { CurrentMember, MemberGuard, type MemberCtx } from './roles';
+import { CurrentMember, MemberGuard, RequirePermission, type MemberCtx } from './roles';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 export function rangeOf(days: number, start?: string, end?: string): Range {
@@ -65,7 +65,7 @@ export class PublicController {
   }
 
   /** 策略是白盒的，成员都能看抓什么、怎么判断；预算、本月花费、每源花费只给管理员。 */
-  @Get('strategy') @UseGuards(MemberGuard)
+  @Get('strategy') @UseGuards(MemberGuard) @RequirePermission('baseline_write')
   async strategyView(@CurrentMember() m: MemberCtx) {
     const admin = can(m.role, 'admin');
     const s = await this.strategy.get();
@@ -81,7 +81,7 @@ export class PublicController {
       month_spend: admin ? Math.round((await this.store.monthSpend({ dataset: 'product_intel' })) * 100) / 100 : 0,   // 页面上对照的是产品情报的月上限与停止线
       pipeline_errors: admin ? (await this.analytics.pipelineErrors(7)).filter((e) => e.failing_now) : [] };
   }
-  @Get('strategy/versions/:v') @UseGuards(MemberGuard)
+  @Get('strategy/versions/:v') @UseGuards(MemberGuard) @RequirePermission('baseline_write')
   async snapshot(@CurrentMember() m: MemberCtx, @Param('v') v: string) {
     const snap = await this.strategy.snapshot(Number(v));
     if (can(m.role, 'admin')) return snap;

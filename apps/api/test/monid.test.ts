@@ -68,7 +68,7 @@ describe('Monid 端点：入参、翻页与规整', () => {
     expect(monidInput(yt, { q: 'ai live', upload_date: 'this_week' }, { windowDays: 30 })).toMatchObject({ queryParams: { upload_date: 'this_month' } });
     const sc = monidEndpoint('scrapecreators', '/linkedin/search-posts')!;
     expect(monidInput(sc, { query: 'x', date_posted: 'last-day' }, { cursor: 'c2', windowDays: 30 })).toEqual({ query: 'x', date_posted: 'last-month', cursor: 'c2' });
-    expect(monidInput(monidEndpoint('anyapi', '/g2.reviews')!, { product: 'heygen' }, { limit: 5 })).toMatchObject({ product: 'heygen', limit: 50 });   // G2 最少 50 条
+    expect(() => monidInput(monidEndpoint('anyapi', '/g2.reviews')!, { product: 'heygen' }, { limit: 5 })).toThrow('最低请求量');
     expect(monidInput(monidEndpoint('litescrape', '/linkedin/company-posts')!, { company: 'heygen' }, { limit: 99 })).toEqual({ queryParams: { company: 'heygen', limit: 20 } });
     expect(monidInput(monidEndpoint('anyapi', '/trustpilot.reviews')!, { company: 'heygen.com' }, { windowDays: 30 })).toMatchObject({ sortBy: 'recent', startDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) });
   });

@@ -4,9 +4,8 @@ import { Users } from 'kubai-icons-react/line';
 import { EntityDrawer, useDrawer } from '../components/Drawer';
 import { RecordFilters, useRecordFilters } from '../components/RecordFilters';
 import { Empty, ErrorBox, Loading, Page, Select } from '../components/ui';
-import { trackName } from '../components/wiz';
 import { api, type LeadFilters } from '../lib/api';
-import { timeAgo } from '../lib/format';
+import { timeAgo, trackName } from '../lib/format';
 
 const SIZE = 30;
 const groups = [

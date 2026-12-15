@@ -6,7 +6,7 @@ import type { MemberCtx } from '../http/roles';
 import { LeadStore } from './lead.store';
 import type { PostReceipt } from './outreach.research';
 import { isSuppressed, normName, suppressSetOf, urlHash } from './lead-rules';
-import { unavailableSql, type Approved, type Material, type Scan } from './outreach.rules';
+import { safePlan, unavailableSql, type Approved, type Material, type Scan } from './outreach.rules';
 
 export type ActionStep = {
   site?: { domain: string; target: string; reused: boolean; content?: string; fetchedAt?: string; verified?: boolean; routes?: string[]; purposeCheck?: string };
@@ -274,7 +274,7 @@ export class OutreachStore {
       return {
         id: row.id, revision: row.revision, stage: row.stage, next: nextStages(row), mine: !row.owner || row.owner === member.email || member.role === 'admin',
         who: p.who, region: p.region, headline: p.headline, context: p.context, angle: p.angle,
-        direct: p.direct, hypothesis: p.direct ? '' : p.hypothesis ?? '',
+        direct: p.direct, hypothesis: !p.direct && safePlan(p,row.data.trace.capabilities ?? []) ? p.hypothesis ?? '' : '',
         opening: expired ? '' : p.opening, openingZh: expired ? '' : p.openingZh, route: expired ? null : row.data.route,
         postedAt: row.data.trace.input[0].publishedAt, collectedAt: row.data.trace.input[0].fetchedAt, expiresAt: row.data.expiresAt, updatedAt: row.updatedAt,
       };
@@ -284,8 +284,10 @@ export class OutreachStore {
   async proof(id: string): Promise<ContactExplanation> {
     const item = (await this.visible(id))[0];
     if (!item) throw new NotFoundException('这条需求已撤回或不存在');
+    const p = item.data.proposal;
+    const showPlan = !p.direct && safePlan(p,item.data.trace.capabilities ?? []);
     return { evidence: item.data.evidence, verifiedAt: item.data.route.verifiedAt, history: item.history,
-      experiment: item.data.proposal.experiment ?? '', exit: item.data.proposal.exit ?? '' };
+      experiment: showPlan ? p.experiment ?? '' : '', exit: showPlan ? p.exit ?? '' : '' };
   }
 
   async change(id: string, stage: OutreachStage, revision: string, member: MemberCtx) {

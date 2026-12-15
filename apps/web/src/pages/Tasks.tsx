@@ -1,11 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { auditCounts, countIssues, isQueueRun, queueSummary, taskResult, taskState, taskSummary, type BudgetDatasetStatus } from '@medo-radar/shared';
+import { auditCounts, countIssues, isQueueRun, queueSummary, taskResult, taskState, taskSummary, type BudgetDatasetStatus, type TaskKind } from '@medo-radar/shared';
 import { useState } from 'react';
 import { Empty, ErrorBox, Loading, Modal, Select } from '../components/ui';
 import { api, TASK_LABEL, SOURCE_TYPE_LABEL, type Task, type UsageView } from '../lib/api';
 import { fmtDateTime, fmtDuration, fmtPrice } from '../lib/format';
 
-const RUNNABLE: Record<string, string[]> = {
+const RUNNABLE: Record<string, TaskKind[]> = {
   '商机调查': ['outreach', 'discovery_search', 'discovery_review', 'lead_merge'],
   '采集与判读': ['collect_daily', 'collect_community', 'source_state', 'label', 'cluster', 'consolidate'],
   '产品与报告': ['cards', 'suggest', 'capability_diff', 'digest', 'weekly_report'],
@@ -13,7 +13,7 @@ const RUNNABLE: Record<string, string[]> = {
 };
 
 const labels: Record<string, string> = {
-  ...TASK_LABEL, pipe_daily: '每日采集与调查', pipe_community: '社区采集与调查', pipe_morning: '晨间整理',
+  ...TASK_LABEL, pipe_daily: '每日采集与调查', pipe_community: '社区采集与调查', pipe_morning: '历史晨间整理', source_test: '历史试抓',
   pipe_digest: '日报与质检', lessons_distill: '提炼判断经验', lead_enrich: '修复档案', outreach: '商机调查',
 };
 const labelOf = (kind: string) => labels[kind] ?? '其他任务';
@@ -141,7 +141,7 @@ function TaskLine({ t, busy, onRun }: { t: Task; busy: boolean; onRun: () => voi
   const message = taskSummary(t.kind, output);
   const duration = t.finished_at && when(t.finished_at) - when(t.started_at);
   const running = state === '运行中';
-  const canRetry = (state === '待续' || state === '失败') && Object.values(RUNNABLE).some((g) => g.includes(t.kind));
+  const canRetry = (state === '待续' || state === '失败') && Object.values(RUNNABLE).some((g) => g.some((entry) => entry === t.kind));
   const unknown = output?.llm_warnings?.some((v) => typeof v === 'string' && v.includes('usage_not_reported'));
   return (
     <li>

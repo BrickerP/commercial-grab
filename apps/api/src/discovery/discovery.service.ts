@@ -2,12 +2,13 @@ import { Injectable } from '@nestjs/common';
 import { DiscoveryPolicy, SEARCH_CHANNELS, type SearchChannel, type SearchPath, SearchSpec } from '@medo-radar/shared';
 import { z } from 'zod';
 import { esc, sha1 } from '../common/util';
+import { DispatchDeadline } from '../common/dispatch-deadline';
 import { EFFORT_MID, LlmService } from '../llm/llm.service';
 import { comparisons, crossSource, type Decision, type Trial } from './evaluation';
 import { LeadStore } from '../leads/lead.store';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
-import { bjDate } from '../tasks/schedule';
+import { bjAt, bjDate } from '../tasks/schedule';
 import { nextSlotV2, pipelineV2Spec } from '../tasks/schedule-v2';
 import { advance, allowed, CONTRACTS, firstRequestKey, later, parsePath, pathKey, publicSnippet, type RouteResult } from './paths';
 import { planningEvidence, planningScope, proposedPaths, type Seed } from './planning';
@@ -57,7 +58,8 @@ export class DiscoveryService {
     return planningEvidence(facts,receipts);
   }
 
-  private async propose(kind: 'search_plan' | 'discovery_review', w: Window, seeds: Seed[], trials: ObservedTrial[]): Promise<Plan> {
+  private async propose(kind: 'search_plan' | 'discovery_review', w: Window, seeds: Seed[], trials: ObservedTrial[],
+    deadlineMs: number): Promise<Plan> {
     const saved = await this.store.getState<Plan | null>('discovery_' + kind, w.day, null);
     if (saved) return saved;
     const previous = await this.store.getState<string[]>('discovery_catalog', w.day, []);
@@ -86,7 +88,7 @@ export class DiscoveryService {
         verifiedActivity, distinctSubjects, read, pending, undated, truncated }) => ({
         ref: byPath.get(path), hits, fresh, publishers, identified, verifiedActivity, distinctSubjects, read, pending, undated, truncated,
         stage: ['ok','empty','undated','unavailable','unparsed'].includes(stage) ? stage : 'blocked', error: !!error })),
-    }), { task: kind, tier: 'heavy', thinking: EFFORT_MID, maxOutputTokens: 10000 });
+    }), { task: kind, tier: 'heavy', thinking: EFFORT_MID, maxOutputTokens: 10000, deadlineMs });
     if (!generated) await this.store.setState('discovery_plan_call', key, {
       value: result.value, usage: { model: result.usage.model }, seq: result.seq, seeds, paths: [...byPath], task: w.task,
     } satisfies Draft);
@@ -117,14 +119,14 @@ export class DiscoveryService {
   }
 
   /** 首次开通时把初始提议作为独立策略提交。随后检索任务重新读取生效版本，不在冻结窗口内插入路径。 */
-  async prepare(task: string, now: Date) {
+  private async prepare(task: string, now: Date, deadlineMs: number) {
     const day = bjDate(now);
     if (await this.store.getState('discovery_window', day, false)) return;
     const { strategy, version } = await this.strategy.pinned();
     const policy = DiscoveryPolicy.parse(strategy.discovery ?? {});
     if (strategy.paths?.length || !policy.channels.length || !policy.dailyCalls || !policy.exploratoryCalls) return;
     const w = { day, version, policy, paths: [], task, end: now.toISOString() };
-    const plan = await this.propose('search_plan', w, await this.seeds([]), []);
+    const plan = await this.propose('search_plan', w, await this.seeds([]), [], deadlineMs);
     const initial: SearchPath[] = [];
     for (const spec of plan.paths) {
       if (!allowed(spec, policy) || policy.dailyUsd !== -1 && CONTRACTS[spec.channel].maxUsd > policy.dailyUsd) continue;
@@ -137,15 +139,17 @@ export class DiscoveryService {
   }
 
   async search(task: string, now = new Date()) {
+    const deadlineMs = bjAt(new Date(),24).getTime();
     await this.store.setState('discovery_started', bjDate(now), { task });
-    await this.prepare(task, now);
+    await this.prepare(task, now, deadlineMs);
     const w = await this.freeze(task, now);
-    const plan = await this.propose('search_plan', w, await this.seeds([]), []);
-    return this.execute(task, w, plan.paths.length, false);
+    const plan = await this.propose('search_plan', w, await this.seeds([]), [], deadlineMs);
+    return this.execute(task, w, plan.paths.length, false, deadlineMs);
   }
 
   /** 日复盘完成后的下一次社区轮，用新版本试抓有出处的新路径。当天不再规划或复盘。 */
   async followup(task: string, now: Date) {
+    const deadlineMs = bjAt(new Date(),24).getTime();
     const day = bjDate(now);
     const report = await this.store.getState<Followup | null>('discovery_complete', day, null);
     if (!report?.trialAt || Date.parse(report.trialAt) > now.getTime() || !report.ready.length ||
@@ -157,10 +161,10 @@ export class DiscoveryService {
       w = { day, task, version, end: now.toISOString(), paths, policy: DiscoveryPolicy.parse(strategy.discovery ?? {}) };
       await this.store.setState('discovery_community_window',day,w);
     }
-    return this.execute(task,w,w.paths.length,true);
+    return this.execute(task,w,w.paths.length,true,deadlineMs);
   }
 
-  private async execute(task: string, w: Window, count: number, followup: boolean) {
+  private async execute(task: string, w: Window, count: number, followup: boolean, deadlineMs: number) {
     const due = w.paths.filter((p) => allowed(p, w.policy) && p.next <= w.day && p.last !== w.day);
     due.sort((a, b) => a.next.localeCompare(b.next) || sha1(w.day + a.id).localeCompare(sha1(w.day + b.id)));
     const summary = { day: w.day, version: w.version, proposals: count, attempted: 0, shared: 0, incremental: 0, incomplete: 0, received: 0, added: 0 };
@@ -175,7 +179,7 @@ export class DiscoveryService {
       for (let page = 1; page <= (type === 'trial' ? 1 : path.pages); page++) {
         try {
           const record = await this.api.page({ spec: path, version: w.version, end: new Date(w.end),
-            day: w.day, page, cursor, type, task });
+            day: w.day, page, cursor, type, task, deadlineMs });
           const primary = record.path === path.id && record.type !== 'inquiry';
           attempt.pages.push(record.id);
           attempt.hits += record.received;
@@ -188,7 +192,10 @@ export class DiscoveryService {
           if (!record.cursor || seen.has(record.cursor) || !record.received || record.outcome === 'unavailable') break;
           cursor = record.cursor; seen.add(cursor);
         } catch (err) {
-          if (err instanceof SearchBlocked) {
+          if (err instanceof DispatchDeadline) {
+            attempt.stage = '未派发';
+            attempt.error = '本业务日的请求时限已到';
+          } else if (err instanceof SearchBlocked) {
             attempt.stage = err.message;
             if (err.message.includes('等待核账')) attempt.error = '等待核账';
           }
@@ -228,6 +235,7 @@ export class DiscoveryService {
   }
 
   async review(task: string, now = new Date(), recovery = '') {
+    const deadlineMs = bjAt(new Date(),24).getTime();
     const day = bjDate(now);
     const done = await this.store.getState<{ version: number } | null>('discovery_complete', day, null);
     if (done) return { ...done, day, replay: true };
@@ -286,7 +294,7 @@ export class DiscoveryService {
     }
     const seeds = await this.seeds(receipts);
     const plan = await this.store.getState<Plan | null>('discovery_search_plan', day, null);
-    const reflection = await this.propose('discovery_review', { ...w, task }, seeds, trials);
+    const reflection = await this.propose('discovery_review', { ...w, task }, seeds, trials, deadlineMs);
     const retained = await this.store.db.query<{ value: string }>(`SELECT value FROM ${this.store.d}.state FINAL
       WHERE scope='discovery_candidate' AND key < '${esc(day)}:' ORDER BY key DESC`);
     const menu = [...reflection.paths];

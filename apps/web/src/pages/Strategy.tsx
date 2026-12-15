@@ -6,9 +6,9 @@ import { SourceList } from '../components/SourceList';
 import { StrategyDiff, promptName, strategyName } from '../components/StrategyDiff';
 import { Empty, ErrorBox, Loading, Modal, Select } from '../components/ui';
 import { useStrategyEdit } from '../components/useStrategyEdit';
-import { ExtLink, trackName } from '../components/wiz';
+import { ExtLink } from '../components/wiz';
 import { api, type StrategyView } from '../lib/api';
-import { fmtDateTime } from '../lib/format';
+import { fmtDateTime, trackName } from '../lib/format';
 
 function ProductEditor({ original, onClose, onDone }: {
   original?: Product; onClose: () => void; onDone: (v: number) => void;

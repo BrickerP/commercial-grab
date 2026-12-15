@@ -4,12 +4,12 @@ import type { Scan } from './outreach.rules';
 export type WorkState = {
   followup: boolean; arrived: boolean; selected: boolean; extracted: boolean; reused: boolean;
   outcome?: 'reviewed' | 'evidence' | 'error';
-  checked?: boolean; qualified?: number;
+  checked?: boolean; qualified?: number; deadlineHeld?: boolean;
 };
 
 export function queueTotals(items: readonly WorkState[]) {
   const count = () => ({ pending: 0, arrived: 0, selected: 0, unselected: 0, extracted: 0, reused: 0, screened: 0,
-    researched: 0, qualified: 0, evidenceOnly: 0, errors: 0, deferred: 0, remaining: 0 });
+    researched: 0, qualified: 0, evidenceOnly: 0, errors: 0, deferred: 0, deadlineHeld: 0, remaining: 0 });
   const primary = count(), supplemental = count();
   for (const item of items) {
     const n = item.followup ? supplemental : primary;
@@ -25,6 +25,7 @@ export function queueTotals(items: readonly WorkState[]) {
       n.qualified += item.qualified ?? 0;
     } else {
       n.remaining++;
+      if (item.deadlineHeld) n.deadlineHeld++;
       if (!item.selected) n.unselected++;
       else if (item.outcome === 'error') n.errors++;
       else n.deferred++;

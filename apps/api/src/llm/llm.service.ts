@@ -7,6 +7,7 @@ import { PROMPT_EFFORT, PROMPT_TIER, type Budget, type ModelTier } from '@medo-r
 import { generateObject, NoObjectGeneratedError } from 'ai';
 import { z } from 'zod';
 import { APP_CONFIG, type AppConfig } from '../config/config';
+import { DispatchDeadline, timeLeft } from '../common/dispatch-deadline';
 import { TaskContext } from '../tasks/task-context';
 import { TierConcurrencyLimiter, TierSemaphore } from './concurrency';
 import { defaultPriceForModel, isDeepSeekModel, shouldFallbackOn } from './heavy-chain';
@@ -45,6 +46,8 @@ export type LlmOpts = {
   thinking?: LlmEffort;
   model?: string;
   timeoutMs?: number;
+  /** 业务的绝对截止时间。包含排队、冷却以及本次模型调用的全部尝试。 */
+  deadlineMs?: number;
   /** 本次调用注入的经验条目 id（落进 llm_calls.lesson_ids，便于追溯与统计） */
   lessonIds?: string[];
 };
@@ -193,19 +196,25 @@ export class LlmService implements LlmApi {
   }
 
   /** 冷却只占同一模型的恢复队列。真正发请求才占用档位，避免一条拥堵链拖死其他模型。 */
-  private async request(id: string, tier: ModelTier, attempt: number, send: () => Promise<GenResult>): Promise<GenResult> {
+  private async request(id: string, tier: ModelTier, attempt: number, deadline: number | undefined,
+    send: (remaining: number) => Promise<GenResult>): Promise<GenResult> {
+    const left = timeLeft(deadline, this.now());
+    const signal = Number.isFinite(left) ? AbortSignal.timeout(left) : undefined;
     for (;;) {
       const entry = this.cooling.get(id);
+      timeLeft(deadline, this.now(), entry?.until);
       const run = async () => {
         const until = entry?.until ?? 0;
+        timeLeft(deadline, this.now(), until);
         const delay = until - this.now();
         if (delay > 0) await this.sleep(delay);
+        timeLeft(deadline, this.now());
         return this.limiter.run(tier, async () => {
           // 排队期间其他请求可能才收到 429，重新入恢复队列，不发出旧并发窗口下的请求。
           const current = this.cooling.get(id);
           if (current && (current !== entry || current.until > until)) return null;
           try {
-            const response = await send();
+            const response = await send(timeLeft(deadline, this.now()));
             if (entry && this.cooling.get(id) === entry && ++entry.stable >= 2) this.cooling.delete(id);
             return response;
           } catch (error) {
@@ -219,9 +228,9 @@ export class LlmService implements LlmApi {
             } else if (entry) entry.stable = 0;
             throw error;
           }
-        });
+        }, signal);
       };
-      const result = entry ? await entry.gate.run(run) : await run();
+      const result = entry ? await entry.gate.run(run, signal) : await run();
       if (result) return result;
     }
   }
@@ -231,6 +240,9 @@ export class LlmService implements LlmApi {
     const rawChain = this.needChain(tier, opts.task);
     // 评测显式指定了 model 时，只跑那一个模型，不走降级链
     const agent = ['search_plan','buyer_action','buyer_review','discovery_review'].includes(opts.task ?? '');
+    const timeoutMs = opts.timeoutMs ?? (effortOf(opts) === 'off' ? 300_000 : 600_000);
+    const deadline = agent || opts.task === 'buyer_scan'
+      ? Math.min(opts.deadlineMs ?? Infinity, this.now() + timeoutMs) : opts.deadlineMs;
     const astra = agent && rawChain.find((p) => p.model.toLowerCase() === 'gpt-6.3-astra');
     // 启用了 Astra 的商机链不得在一次观察内悄悄切换决策模型。其余任务沿用各自的模型策略。
     const chain = opts.model ? [rawChain[0]] : astra ? [astra] : rawChain;
@@ -249,24 +261,31 @@ export class LlmService implements LlmApi {
       const prompt = p.schemaInPrompt ? `${system}\n\n---\n输入数据：\n${user}${schemaPrompt(schema)}` : user;
 
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        let dispatched = false;
         let t0 = Date.now(), at = new Date(this.now());
         const th = p.thinking(effort);
         const rec = (outcome: LlmCall['outcome'], usage: TokenUsage | undefined, warnings?: unknown[], error = '') =>
           this.record({ outcome, id, tier, effort: th.level, attempt, sha, usage, t0, at, task: opts.task, warnings, error, lessonIds: opts.lessonIds });
         try {
-          const r = await this.request(id, tier, attempt, () => {
+          const r = await this.request(id, tier, attempt, deadline, (remaining) => {
             t0 = Date.now();
             at = new Date(this.now());
+            const timeout = Math.min(remaining, opts.timeoutMs ?? (effort === 'off' ? 300_000 : 600_000));
+            dispatched = true;
             return this.generate({
               model: p.languageModel(id), schema, system, prompt,
               ...(effort === 'off' ? { temperature: opts.temperature ?? 0.1 } : {}),
               maxOutputTokens: opts.maxOutputTokens ?? 8000, maxRetries: 0,
-              abortSignal: AbortSignal.timeout(opts.timeoutMs ?? (effort === 'off' ? 300_000 : 600_000)),
+              abortSignal: AbortSignal.timeout(timeout),
               providerOptions: th.providerOptions,
             });
           });
           return { value: r.object as T, usage: rec('ok', r.usage, r.warnings), seq: this.ctx.current()?.calls.length };
         } catch (e) {
+          if (!dispatched) {
+            if (classifyErr(e) === 'timeout') throw new DispatchDeadline();
+            throw e;
+          }
           lastErr = e;
           const kind = classifyErr(e);
           const filtered = NoObjectGeneratedError.isInstance(e) && e.finishReason === 'content-filter';
@@ -294,7 +313,9 @@ export class LlmService implements LlmApi {
             effort = 'off';
           }
           if (capacityDelay(e,this.now()) === null && (kind === 'server' || kind === 'network')) {
-            await this.sleep(backoffMs(kind, attempt, tier) + Math.floor(Math.random() * 300));
+            const delay = backoffMs(kind, attempt, tier) + Math.floor(Math.random() * 300);
+            timeLeft(deadline, this.now(), this.now() + delay);
+            await this.sleep(delay);
           }
         }
       }

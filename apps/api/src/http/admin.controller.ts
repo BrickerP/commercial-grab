@@ -1,6 +1,6 @@
 // /api/admin/* 管理接口（策略、提案、任务、费用、标签与话题），只给管理员；登录与成员在 auth/auth.controller.ts。
 import { BadRequestException, Body, Controller, ConflictException, Get, HttpCode, NotFoundException, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
-import { FeedbackDecisionSchema, OverrideSchema, ProposalDecisionSchema, RunTaskSchema, SourceTestSchema, StrategyPutSchema, StrategyRollbackSchema, TopicUpdateSchema, type Change, type Source, type StrategyKey } from '@medo-radar/shared';
+import { FeedbackDecisionSchema, OverrideSchema, ProposalDecisionSchema, RunTaskSchema, TASK_KINDS, SourceTestSchema, StrategyPutSchema, StrategyRollbackSchema, TopicUpdateSchema, type Change, type Source, type TaskKind, type StrategyKey } from '@medo-radar/shared';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { ClickHouseService } from '../clickhouse/clickhouse.service';
 import { FeedbackService } from '../feedback/feedback.service';
@@ -64,7 +64,7 @@ export class AdminController {
   @Get('tasks')
   async tasksList(@Query() q: Record<string, string>) {
     const limit = Math.min(500, Math.max(1, Number(q.limit) || 60));
-    return { items: await this.tasks.list(limit, q.kind ?? ''), running: ['pipe_daily', 'pipe_community', 'pipe_morning', 'pipe_digest', 'collect_daily', 'collect_community', 'collect_reddit', 'label', 'outreach', 'discovery_search', 'discovery_review', 'lead_enrich', 'source_state', 'cluster', 'consolidate', 'cards', 'suggest', 'digest', 'weekly_report', 'review', 'backup'].filter((k) => this.tasks.isRunning(k)) };
+    return { items: await this.tasks.list(limit, q.kind ?? ''), running: TASK_KINDS.filter((k) => this.tasks.isRunning(k)) };
   }
   @Get('tasks/:id')
   async task(@Param('id') id: string) { const t = await this.tasks.get(id); if (!t) throw new NotFoundException('task not found'); return t; }
@@ -103,7 +103,7 @@ export class AdminController {
 
   // ---------- 任务 ----------
   @Post('tasks/run') @HttpCode(200)
-  async runTask(@Body(new ZodPipe(RunTaskSchema)) body: { kind: string; params: Record<string, unknown> }, @CurrentMember() { email: user }: MemberCtx) {
+  async runTask(@Body(new ZodPipe(RunTaskSchema)) body: { kind: TaskKind; params: Record<string, unknown> }, @CurrentMember() { email: user }: MemberCtx) {
     // 后台跑，立即返回 run_id；页面按任务列表轮询看结果（同步等会被 Ingress 超时切断）
     try { return await this.pipeline.runOne(body.kind, user, body.params, { detached: true }); } catch (e) {
       if (e instanceof TaskBusyError) throw new ConflictException(e.message);

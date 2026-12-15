@@ -189,8 +189,8 @@ export const PROMPT_TIER: Record<string, ModelTier> = {
   search_plan: 'heavy', buyer_action: 'heavy', discovery_review: 'heavy', buyer_scan: 'fast', buyer_review: 'heavy', enrich: 'fast', lead_judge: 'fast', cluster: 'fast', consolidate: 'fast', merge_check: 'fast',
   lead_recheck: 'heavy', cards: 'heavy', suggest: 'heavy', capability_diff: 'heavy', digest: 'heavy', weekly: 'heavy', review: 'heavy', audit: 'heavy', lessons: 'heavy',
 };
-/** 思考强度不走默认中档的提示词 */
-export const PROMPT_EFFORT: Record<string, 'off' | 'low' | 'high' | 'max'> = { review: 'max', capability_diff: 'max', search_plan: 'max', buyer_action: 'max', discovery_review: 'max', buyer_review: 'max' };
+/** 商机单步选择只返回下一个动作，完整证据和商业判断留给最终复核。 */
+export const PROMPT_EFFORT: Record<string, 'off' | 'low' | 'high' | 'max'> = { review: 'max', capability_diff: 'max', search_plan: 'high', buyer_action: 'low', discovery_review: 'high', buyer_review: 'max' };
 
 // ---------- 接口入参 ----------
 export const LeadListQuery = z.object({

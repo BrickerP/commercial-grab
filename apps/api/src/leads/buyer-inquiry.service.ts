@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { type BusinessContact, type Capability, type DiscoveryPolicy, type Lead, type LeadEvidence, type SearchChannel } from '@medo-radar/shared';
 import { z } from 'zod';
 import { chDateTime, sha1 } from '../common/util';
+import { DispatchDeadline, timeLeft } from '../common/dispatch-deadline';
 import { DiscoveryRequests, SearchBlocked } from '../discovery/requests.service';
 import { parsePath, publicSnippet } from '../discovery/paths';
 import { EFFORT_MID, LlmService } from '../llm/llm.service';
@@ -44,6 +45,7 @@ type Dossier = InvestigationSources & {
 export type CaseContext = {
   runId: string; version: number; action: string; policy: DiscoveryPolicy; capabilities: Capability[];
   sealedSearch?: boolean;
+  deadlineMs?: number;
   pageReads: Map<string, ReturnType<BuyerResearch['inspect']>>;
   sites: Map<string,SiteState>;
 };
@@ -150,7 +152,7 @@ export class BuyerInquiry {
         question: publicSnippet(s.question, 150), result: publicSnippet(s.result), refs: s.refs })),
     };
     const response = await this.llm.object(Action, ctx.action, JSON.stringify(publicData),
-      { task: 'buyer_action', tier: 'heavy', thinking: EFFORT_MID, maxOutputTokens: 3600, timeoutMs: Math.min(120000, ctx.policy.maxSeconds * 1000) });
+      { task: 'buyer_action', tier: 'heavy', thinking: EFFORT_MID, maxOutputTokens: 3600, timeoutMs: 120000, deadlineMs: ctx.deadlineMs });
     const directive = response.value;
     const chosen = offered.slice(0,25).find((p) => p.ref === directive.ref);
     const permittedRef = directive.action === 'contact' ? chosen?.contact === true :
@@ -171,6 +173,7 @@ export class BuyerInquiry {
         d.outcome = 'stop'; d.reason = '主体已限制联系'; return d.reason;
       }
       step.site = { domain, target: urlHash(original.url), reused: false };
+      timeLeft(ctx.deadlineMs);
       const page = await this.research.original(original,new Date());
       step.site.content = page.material.independentKey;
       step.site.fetchedAt = page.material.fetchedAt;
@@ -201,6 +204,7 @@ export class BuyerInquiry {
       const key = [normName(d.company), d.domain, normalizeUrl(t.url)].join('|');
       const earlier = ctx.pageReads.get(key);
       step.site = { domain: normDomain(t.url), target: urlHash(t.url), reused: Boolean(earlier) };
+      if (!earlier) timeLeft(ctx.deadlineMs);
       const response = earlier ?? this.research.inspect(t.url, d.company, d.domain, new Date());
       if (!earlier) ctx.pageReads.set(key, response);
       const page = await response.catch((error) => {
@@ -262,7 +266,8 @@ export class BuyerInquiry {
     if (!spec || !d.company && !thread || !ctx.policy.channels.includes(channel)) return '没有获准的检索操作';
     step.query = spec.term;
     const result = await this.search.page({ spec, version: ctx.version, end: now, day: bjDate(now), page: 1, cursor: '',
-      type: 'inquiry', task: ctx.runId, subject: normName(d.company) || c.subject, parentAttempt: attempt, parentFollowup: !!c.followup });
+      type: 'inquiry', task: ctx.runId, subject: normName(d.company) || c.subject, parentAttempt: attempt,
+      parentFollowup: !!c.followup, deadlineMs: ctx.deadlineMs });
     step.request = result.id;
     step.reused = !result.issued;
     if (result.outcome === 'unavailable') { d.temporary = true; return '来源暂时不可用'; }
@@ -294,6 +299,8 @@ export class BuyerInquiry {
 
   async investigate(c: Investigation, scan: Scan, related: Material[], evidence: LeadEvidence[], ctx: CaseContext, key: string): Promise<Dossier> {
     const now = new Date();
+    ctx = { ...ctx, deadlineMs: Math.min(ctx.deadlineMs ?? Infinity, now.getTime() + ctx.policy.maxSeconds * 1000) };
+    timeLeft(ctx.deadlineMs);
     const checkpoint = await this.store.getState<{ dossier: Dossier; signatures: string[]; reads: number } | null>('discovery_progress', key, null);
     const d: Dossier = checkpoint?.dossier ?? { ...await this.research.investigate(c, related, evidence, now),
       company: c.lead?.kind === 'company' ? c.lead.name : businessName(c.primary, scan), domain: c.nameMatch ? '' : c.lead?.domain ?? '',
@@ -309,12 +316,13 @@ export class BuyerInquiry {
     const policy = ctx.policy;
     let reads = checkpoint?.reads ?? 0;
     for (let i = d.actions.length; i <= policy.maxActions; i++) {
-      if (Date.now() - now.getTime() >= policy.maxSeconds * 1000) { d.reason = '超过调查时限'; break; }
+      timeLeft(ctx.deadlineMs);
       const available = Math.max(0, Math.min(policy.maxActions - i, policy.perCompany - reads));
       const stepKey = key + ':' + i;
       const proposed = await this.store.getState<Awaited<ReturnType<BuyerInquiry['propose']>> | null>('discovery_action_plan', stepKey, null);
       const plan = proposed ?? await this.propose(d, scan, ctx, c.primary, available);
       if (!proposed) await this.store.setState('discovery_action_plan', stepKey, plan);
+      timeLeft(ctx.deadlineMs);
       const a = plan.directive;
       const step: RecordStep = { action: a.action, question: a.question, reason: a.reason, result: '', hypothesis: a.hypothesis,
         against: a.against, refs: [], task: ctx.runId, model: plan.model, seq: plan.seq };
@@ -344,6 +352,7 @@ export class BuyerInquiry {
             if (step.site?.content && !ctx.sites.get(step.site.domain)?.blocked) ctx.sites.delete(step.site.domain);
           }
           catch (err) {
+            if (err instanceof DispatchDeadline) throw err;
             step.result = err instanceof SearchBlocked ? err.message : step.site ?
               trackSiteFailure(ctx.sites, step.site.domain, err) : '暂未取得可核实的证据';
             d.temporary = true;
@@ -361,7 +370,7 @@ export class BuyerInquiry {
 
   /** 评论只在本人原话仍存在且父帖允许回复时交付。找不到目标楼层先保留待核，不能推断已撤文。 */
   async verifyPost(m: Material, ctx: CaseContext & { day: string }): Promise<PostCheck> {
-    if (m.platform !== 'reddit_comment') return this.research.checkPost(m, ctx.day);
+    if (m.platform !== 'reddit_comment') return this.research.checkPost(m, ctx.day, ctx.deadlineMs);
     const u = publicUrl(m.url);
     const parent = u?.pathname.match(/^\/r\/[a-z0-9_]+\/comments\/([a-z0-9]+)\//i);
     if (!u || !parent || !ctx.policy.channels.includes('thread')) throw new Error('缺少获准的讨论核验路径');
@@ -370,11 +379,11 @@ export class BuyerInquiry {
     if (!spec) throw new Error('讨论编号无效');
     const page = await this.search.page({ spec, version: ctx.version, end: new Date(), day: ctx.day,
       page: 1, cursor: '', type: 'inquiry', task: ctx.runId, subject: subjectKey(m),
-      parentAttempt: 'verify:' + sha1(m.origin), parentFollowup: true });
+      parentAttempt: 'verify:' + sha1(m.origin), parentFollowup: true, deadlineMs: ctx.deadlineMs });
     const item = page.comments?.[m.origin];
     if (!item || item.hash !== sha1(m.text.normalize('NFKC').replace(/\s+/gu,' ').trim())) throw new Error('目标评论暂无法核实');
     const root = await this.research.checkPost({ ...m, platform: 'reddit', origin: 'reddit:t3_' + parent[1],
-      title: '', text: '', url: u.origin + parent[0], publishedAt: null }, ctx.day);
+      title: '', text: '', url: u.origin + parent[0], publishedAt: null }, ctx.day, ctx.deadlineMs);
     return { run: page.run, parentRun: root.run, endpoint: '/reddit.post_comments', at: root.at, bodyHash: item.hash,
       post: root.post && { ...m, publishedAt: item.published ?? m.publishedAt, fetchedAt: root.at } };
   }

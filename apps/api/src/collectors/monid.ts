@@ -108,15 +108,31 @@ export function validateMonidSource(s: { params: Record<string, string>; cap: nu
   return null;
 }
 
+/** 上游要求的最低量大于本次可用额度时不能向上取整购买。显式参数只能收紧上限。 */
+export function boundedCount(spec: { min: number; max: number }, requested: unknown, remaining: number) {
+  const explicit = requested === undefined ? spec.max : Number(requested);
+  if (![spec.min, spec.max, explicit, remaining].every(Number.isSafeInteger) || spec.min < 1) throw new Error('无法核实本页请求数量');
+  const n = Math.min(spec.max, explicit, remaining);
+  if (n < spec.min) throw new Error('该端点的最低请求量超过当前上限');
+  return n;
+}
+
 /**
  * 一次调用的 input：queryParams 类端点包成 { queryParams }（scrapecreators 由 GlasserClient 自己包，传普通对象），body 类直接给对象。
- * limit：本轮想要的条数，端点有条数参数且 input 没写时按它填（夹在端点的最小值与最大值之间）。
+ * limit：本次还能购买的条数，与已配置参数及端点上限取小。
  * cursor：翻页游标；cursorAlone 的端点只发游标。
  */
 export function monidInput(e: MonidEndpoint, base: Record<string, unknown>, opts: { limit?: number; cursor?: string | number; windowDays?: number } = {}): Record<string, unknown> {
+  if (e.per === 'item' && ['body','queryParams','pathParams'].some((k) => Object.hasOwn(base,k))) {
+    throw new Error('按条计费的源只接收直接请求参数，不能嵌套请求上限');
+  }
   let input: Record<string, unknown> = { ...(e.normalize ? e.normalize(base) : base) };
   if (opts.windowDays && e.window) input = { ...input, ...e.window(opts.windowDays) };
-  if (e.limit && opts.limit && input[e.limit.param] === undefined) input[e.limit.param] = Math.min(e.limit.max, Math.max(e.limit.min, Math.trunc(opts.limit)));
+  if (e.limit && (opts.limit !== undefined || input[e.limit.param] !== undefined)) {
+    input[e.limit.param] = boundedCount(e.limit, input[e.limit.param], opts.limit ?? e.limit.max);
+  } else if (e.per === 'item' && opts.limit !== undefined && Object.hasOwn(input,'limit')) {
+    input.limit = boundedCount({ min:1, max:opts.limit },input.limit,opts.limit);
+  }
   if (opts.cursor !== undefined && e.cursor) input = e.cursorAlone ? { [e.cursor]: opts.cursor } : { ...input, [e.cursor]: opts.cursor };
   if (e.input === 'query' && e.provider !== 'scrapecreators') return { queryParams: input };
   return input;

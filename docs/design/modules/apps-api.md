@@ -42,7 +42,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 
 ## 怎么工作
 
-- 调度器（`apps/api/src/tasks/scheduler.service.ts`）按时间调 `PipelineService` 的 `run`，其中 `daily` 和 `community` 在采集后调用 `PipelineService.discover`。网页「运行与费用」和命令行 `cli run <kind>` 走 `runOne(kind, by, params)`。每个任务在 `TaskContext` 里跑，模型与采集费用记到这一轮。
+- 调度器（`apps/api/src/tasks/scheduler.service.ts`）按时间调 `PipelineService` 的 `run`，其中 `daily` 和 `community` 在采集后调用 `PipelineService.discover`。网页「运行与费用」和命令行 `cli run <kind>` 使用 `RunTaskSchema` 校验输入，走 `runOne(kind, by, params)`。停用的任务种类仍可按原名查询历史，不接受重新执行。每个任务在 `TaskContext` 里跑，模型与采集费用记到这一轮。
 - `mentions` 只存一份原文。商机主链在 `state` 记录检索、补证与决定，按项目追加 `outreach_events`。日报的 `GET /api/brief` 读取实时项目，独立补充今天 `briefs` 的产品要点。
 - 产品打标写 `labels`，话题归并写 `topics` 和 `topic_assignments`，产品信号与建议写 `intel_cards` 与 `product_suggestions`，周报写 `weekly_reports`。原有 `reports` 供公开报告接口读取。
 - 竞品广告：daily 流水线里 `AdsService.collect` 按 `ugc_ads` 源调 Monid，写 `ads` 表，花费按产品情报的闸门（`docs/design/features/collection.md`「信息源类型」）。
@@ -61,7 +61,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 | --- | --- | --- |
 | 加一种信息源 | `apps/api/src/collectors/` 对应采集器，类型在 `packages/shared/src/index.ts` | 预算分配器是否覆盖、`docs/design/features/collection.md`、出厂名单 |
 | 改打标或话题逻辑 | `apps/api/src/labeling/labeling.service.ts`、`apps/api/src/topics/topics.service.ts` | 提示词与评测（`docs/reference/prompts-and-evals.md`） |
-| 加一个定时任务或任务种类 | `TASK_KINDS` 与 `apps/api/src/tasks/pipeline.service.ts` | `docs/design/core/architecture.md`「定时」 |
+| 加一个定时任务或任务种类 | `packages/shared/src/index.ts` 的 `TASK_KINDS` 和 `TASK_DATASET`、`apps/api/src/tasks/pipeline.service.ts` 的实际分派。定时入口同步 `apps/api/src/tasks/schedule-v2.ts` | `docs/design/core/architecture.md`「定时」 |
 | 加 `/v1` 接口 | `apps/api/src/open-api/v1.service.ts` 写查询，`apps/api/src/open-api/v1.controller.ts` 加路由，`apps/api/src/open-api/spec.ts` 补描述 | `apps/api/test/open-api.test.ts`、`docs/design/features/open-api.md`「改接口时」 |
 | 开放一个新数据集 | `packages/shared/src/datasets.ts` 的定义与日预算项；自己的原始内容表与标签表（`apps/api/ddl/`）、采集任务种类、`/v1` 控制器（标 `@Dataset`） | `docs/design/core/architecture.md`「数据集」、`docs/design/features/open-api.md`、出厂预算加日预算项、有真实调用方的网页功能与接口权限 |
 | 加表或列 | `apps/api/ddl/` 新增一个编号文件，幂等 | `docs/design/core/architecture.md`「数据表」；只读账号要不要授权 |

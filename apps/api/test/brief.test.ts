@@ -39,7 +39,7 @@ beforeAll(async () => {
   const store = mod.get(StoreService);
   await store.upsertMentions([
     mention({ platform: 'x', external_id: 'm1', text: 'need multilingual avatars', url: 'https://x.com/u/status/m1', published_at: at('2026-12-13T03:00:00Z') }),
-    mention({ platform: 'x', external_id: 'wz1', text: 'tried Wizstar for live', url: 'https://x.com/u/status/wz1', published_at: at('2026-12-13T03:00:00Z') }),
+    mention({ platform: 'x', external_id: 'wz1', author:'private-author', text: 'tried Wizstar for live, user@private.example +1 212 555 0000 @case_handle', url: 'https://x.com/u/status/wz1', published_at: at('2026-12-13T03:00:00Z') }),
     mention({ platform: 'x', external_id: 'wz-off', text: 'Wizstar official post', url: 'https://x.com/wizstar/status/1', published_at: at('2026-12-13T03:00:00Z') }),
   ]);
   const lab = (id: string, source_role: string) => label({ platform: 'x', external_id: id, relevant: true, useful: true, brand: 'other', signal_type: '提及 Wizstar', summary_zh: `提及 ${id}`, source_role, model: 'm', prompt_version: 'v' });
@@ -61,13 +61,16 @@ test('只有核验项目可以进入日报。旧档案、模型虚构的客户�
   expect(out).toMatchObject({ highlights: 1, items: { contacts: 0, suggestions: 1, narratives: 1, newcomers: 1, wizstar_mentions: 1 } });
   expect(llm.calls.map((c) => [c.opts.task, c.opts.thinking])).toEqual([['digest', EFFORT_MID]]);
   expect(llm.calls[0].system).toContain('每日简报');
-  const input = JSON.parse(llm.calls[0].user) as { sections: Record<string, { ref_id: string; urls: string[] }[]> };
+  const input = JSON.parse(llm.calls[0].user) as { sections: Record<string, { ref_id: string }[]> };
+  expect(llm.calls[0].user).not.toMatch(/private-author|private\.example|case_handle|555 0000|https?:\/\//);
   const ids = Object.fromEntries(Object.entries(input.sections).map(([s, xs]) => [s, xs.map((x) => x.ref_id)]));
   expect(ids).toEqual({ suggestions: ['S1'], narratives: ['C1'], newcomers: ['C2'], wizstar_mentions: ['x:wz1'] });
-  expect(input.sections.suggestions[0].urls).toEqual(['https://x.com/u/status/m1']);
-  expect(input.sections.narratives[0].urls).toEqual(['https://c.example/1']);
-  expect(input.sections.newcomers[0].urls).toEqual(['https://a.example/post']);
   const b = (await digest.briefOf('2026-12-14'))!;
+  expect(b.sections.suggestions[0].urls).toEqual(['https://x.com/u/status/m1']);
+  expect(b.sections.narratives[0].urls).toEqual(['https://c.example/1']);
+  expect(b.sections.newcomers[0].urls).toEqual(['https://a.example/post']);
+  expect(b.sections.wizstar_mentions[0].urls).toEqual(['https://x.com/u/status/wz1']);
+  expect(b.markdown).not.toMatch(/private-author|private\.example|case_handle|555 0000/);
   expect(b.highlights).toEqual([{ title: '多语口播', body:'确认哪种语言修改最慢', ref_type:'suggestion', ref_id:'S1', urls:['https://x.com/u/status/m1'] }]);
   expect(b.markdown).not.toMatch(/fake.example|直接联系|名 Ind/);
   expect(b.markdown.match(/https:\/\/x.com\/u\/status\/m1/g)).toHaveLength(1);
@@ -86,4 +89,25 @@ test('报过的条目不再出现；窗口里没有新东西时不调模型，�
   expect(Object.values(b.sections).every((xs) => xs.length === 0)).toBe(true);
   expect(b.markdown).toContain('今天没有新动态。');
   expect(b.date).toBe('2026-12-15');
+});
+
+test('外部提及服从人工改判，不收入官方、无关、已删除及无链接的原文', async () => {
+  const store = mod.get(StoreService);
+  const day = at('2026-11-21T03:00:00Z');
+  const ids = ['official','irrelevant','removed','no-url','restored'];
+  await store.upsertMentions(ids.map((external_id) => mention({
+    platform:'x',external_id,published_at:day,text:external_id === 'removed' ? '[removed]' : 'original ' + external_id,
+    url:external_id === 'no-url' ? '' : 'https://x.com/source/status/' + external_id,
+  })));
+  await store.upsertLabels(ids.map((external_id) => label({
+    platform:'x',external_id,signal_type:'提及 Wizstar',source_role:external_id === 'restored' ? 'official' : 'user',
+    relevant:true,useful:true,model:'m',prompt_version:'test',
+  })));
+  await db.insert('label_overrides',[
+    {external_id:'official',field:'source_role',value:'official'},
+    {external_id:'irrelevant',field:'relevant',value:'0'},
+    {external_id:'restored',field:'source_role',value:'user'},
+  ].map((r) => ({...r,platform:'x',updated_by:'test',updated_at:new Date()})));
+  const b = await digest.input('2026-11-22');
+  expect(b.sections.wizstar_mentions.map((m) => m.ref_id)).toEqual(['x:restored']);
 });

@@ -77,7 +77,7 @@
 }
 
 .daily-project h2 {
-    margin: 22px 0 8px;
+    margin: 16px 0 8px;
     font-size: clamp(24px,2.2vw,33px);
     letter-spacing: -.035em;
     line-height: 1.25;
@@ -93,20 +93,31 @@
 
 .project-context,
 .hypothesis {
-    line-height: 1.85;
+    line-height: 1.7;
     color: var(--color-fg-secondary);
     margin-top: 12px;
 }
 
-.hypothesis strong {
-    display: block;
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--color-fg-primary);
+.hypothesis p {
+    margin-top: 8px;
+}
+
+.daily-title {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px 15px;
+}
+
+.daily-title span {
+    color: var(--color-fg-secondary);
+    font-weight: 460;
+    font-size: 15px;
+    letter-spacing: .01em;
 }
 
 .project-angle {
-    margin: 20px 0;
+    margin: 16px 0;
     padding-left: 15px;
     border-left: 3px solid var(--color-accent);
     line-height: 1.7;
@@ -356,8 +367,47 @@
     .project-actions .btn-ghost {
         margin-left: 0;
     }
+    .daily-title {
+        flex-direction: column;
+        row-gap: 1px;
+    }
+    .daily-title span {
+        font-size: 12px;
+    }
+    .app-frame .page-header:has(.daily-title) {
+        margin-bottom: 15px;
+    }
+    .daily-project {
+        padding: 15px;
+    }
+    .project-context {
+        font-size: 15px;
+        line-height: 1.64;
+    }
+    .hypothesis {
+        margin-top: 5px;
+    }
+    .project-actions {
+        position: sticky;
+        bottom: 0;
+        margin: 14px -12px -12px;
+        padding: 10px 8px max(10px,env(safe-area-inset-bottom));
+        background: var(--color-surface-elevated);
+        border-radius: 0 0 14px 14px;
+        border-top: 1px solid var(--color-border-l1);
+        gap: 4px;
+    }
+    .project-actions:empty {
+        display: none;
+    }
+    .project-actions > .btn-filled,
+    .project-actions > .btn-ghost,
+    .project-actions > .btn-secondary {
+        font-size: 13px;
+        padding-inline: 9px;
+    }
     .project-actions > a {
-        width: 100%;
+        flex-grow: 2;
     }
     .project-actions > button {
         flex-grow: 1;

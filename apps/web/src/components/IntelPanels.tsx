@@ -1,14 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { latestByField } from '../lib/annotations';
 import { CARD_KIND_LABEL, CARD_REASON_REQUIRED, CARD_STATUSES, type IntelCard, type Suggestion } from '@medo-radar/shared';
 import { useState } from 'react';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { fmtDateTime } from '../lib/format';
+import { fmtDateTime, trackName } from '../lib/format';
 import { useProductLabel } from '../lib/products';
 import { Drawer } from './Drawer';
 import { CapabilityRefs, Originals } from './intel';
 import { ErrorBox, Loading } from './ui';
-import { AnnotateField, ExtLink, ReasonDialog, latestByField, trackName } from './wiz';
+import { AnnotateField, ExtLink, ReasonDialog } from './wiz';
 
 type CardData = Awaited<ReturnType<typeof api.card>>;
 type SuggestionData = Awaited<ReturnType<typeof api.suggestion>>;

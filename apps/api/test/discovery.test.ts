@@ -287,9 +287,11 @@ test('回滚策略不会重新授权已禁用的路径，补证遇到人工更�
   try {
     const cfg = mod.get(StrategyService);
     const first = await cfg.set('discovery', { channels: ['reddit','web'], dailyCalls: 4, dailyUsd: 0.1, exploratoryCalls: 3 }, 'admin');
-    await cfg.set('discovery', { channels: ['reddit'], disabled: [pathKey(spec)], dailyCalls: 1, dailyUsd: 0.01 }, 'admin');
+    await cfg.set('discovery', { channels: ['reddit'], disabled: [pathKey(spec)], dailyCalls: 1, dailyUsd: 0.01,
+      perCompany:1, maxSeconds:20, maxActions:2, maxInvestigations:2 }, 'admin');
     await cfg.rollback(first, 'admin');
-    expect((await cfg.pinned()).strategy.discovery).toMatchObject({ dailyCalls: 1, dailyUsd: 0.01, channels: ['reddit'], disabled: [pathKey(spec)] });
+    expect((await cfg.pinned()).strategy.discovery).toMatchObject({ dailyCalls: 1, dailyUsd: 0.01, channels: ['reddit'], disabled: [pathKey(spec)],
+      perCompany:1, maxSeconds:20, maxActions:2, maxInvestigations:2 });
     const store = mod.get(LeadStore);
     await store.saveLeads([{ ...blankLead('org','2026-12-10 01:00:00'), kind: 'company', name: 'Studio' }]);
     const company = (await store.lead('org'))!;

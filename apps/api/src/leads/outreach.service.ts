@@ -3,6 +3,7 @@ import { PROMPT_FILES, type Capability, type Lead, type LeadEvidence, type Platf
 import { adLanding } from '../ads/normalize';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { parseDate, sha1 } from '../common/util';
+import { DispatchDeadline, timeLeft } from '../common/dispatch-deadline';
 import { capacityDelay, classifyErr, EFFORT_MID, LlmService } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { isSuppressed, normDomain, normName, suppressSetOf, urlHash } from './lead-rules';
@@ -13,7 +14,7 @@ import { bjDate } from '../tasks/schedule';
 import { BuyerInquiry, businessName, type CaseContext } from './buyer-inquiry.service';
 import { needsPostCheck, postMatches, postReceipt } from './outreach.research';
 import {
-  ACTIVE_DAYS, unavailableSql, ReviewBatch, ScanBatch, compactText, discoveryPriority, includesQuote, jobOnly,
+  ACTIVE_DAYS, unavailableSql, ReviewBatch, ScanBatch, compactText, discoveryExclusion, discoveryPriority, includesQuote, jobOnly,
   normalProof, publicUrl, subjectKey, validateOpportunity,
   type ContactCandidate, type Material, type Scan,
 } from './outreach.rules';
@@ -24,7 +25,7 @@ const SCOPE = 'buyer_decision_v2';
 const BATCH = 10;
 type SearchOrigin = { run: string; task: string; parent: string; secondary: number; day: string; purpose: string; reused: number };
 type Candidate = ContactCandidate & { followup: boolean; inquiry?: SearchOrigin; freshTrial: boolean; group: string; fingerprint: string; fact: string; attempt: string; venue: string };
-type Work = WorkState & { candidate: Candidate; facts?: Extracted };
+type Work = WorkState & { candidate: Candidate; facts?: Extracted; deadlineMs?: number };
 type Round = { deadline: number; sleep: (ms: number) => Promise<void> };
 type Extracted = { scan: Scan; model: string; seq?: number; task: string };
 type AdRow = Row & {
@@ -32,6 +33,7 @@ type AdRow = Row & {
   domain: string; advertiser: string; fetched_at: string; started_at: string | null; source_id: string;
 };
 type SourceRow = Row & {
+  unavailable?: number;
   platform: string; external_id: string; url: string; title: string; text: string;
   author: string; lang: string; community: string; kind: string; keyword: string; source_id: string;
   published_at: string; fetched_at: string; source_run: string;
@@ -62,6 +64,41 @@ function sourceMaterial(m: SourceRow): Material {
     companyDomain: normDomain(String(m.company_domain || '')), language: m.lang, title, text, fetchedAt: fetched.toISOString(), publishedAt: dated ? published.toISOString() : null,
     independentKey: sha1(normalProof(text || title).replace(/https?:\/\/\S+/g, '').slice(0, 450)),
   };
+}
+
+export type SkipReason = NonNullable<ReturnType<typeof discoveryExclusion>> |
+  'unavailable' | 'suppressed' | 'irrelevant' | 'expired' | 'missingSource' | 'missingRecord';
+
+function candidateEvidence(accounts: Lead[], evidence: LeadEvidence[]) {
+  const evidenceByLead = new Map<string,LeadEvidence[]>();
+  const bySource = new Map<string, Lead>();
+  const byHash = new Map<string, Lead>();
+  const ignored = new Map<string,SkipReason>();
+  const suppressed = suppressSetOf(accounts);
+  const profiles = new Map(accounts.map((l) => [l.lead_id, l]));
+  for (const e of evidence) {
+    const lead = profiles.get(e.lead_id);
+    if (!lead || lead.merged_into) continue;
+    if (e.irrelevant || lead.suppressed || lead.status === '无效') {
+      ignored.set(e.url_hash,e.irrelevant ? 'irrelevant' : 'suppressed');
+      continue;
+    }
+    if (e.mention_id) bySource.set(e.mention_id, lead);
+    byHash.set(e.url_hash, lead);
+    append(evidenceByLead, lead.lead_id, e);
+  }
+  return { evidenceByLead, match(m: Material) {
+    const hash = urlHash(m.url);
+    const lead = bySource.get(m.origin) ?? byHash.get(hash);
+    const reason: SkipReason | null = ignored.get(hash) ??
+      (isSuppressed({ urls: [m.url], domain: lead?.domain }, suppressed) ? 'suppressed' : null);
+    return { hash, lead, reason };
+  } };
+}
+
+function missingSource(m: Material): SkipReason | null {
+  if (!m.sourceId || !m.run || !m.origin) return 'missingSource';
+  return m.publishedAt && Date.parse(m.publishedAt) < Date.now() - ACTIVE_DAYS * 86400_000 ? 'expired' : null;
 }
 
 /** 补证发现的新内容仍可独立调查。两类队列互相让出空位，连续派生页面不能占满整个批次。 */
@@ -109,15 +146,43 @@ export class OutreachService {
     private readonly journal: StoreService,
   ) {}
 
+  private sources(days?: number) {
+    const d = this.db.database;
+    const where = days === undefined
+      ? `concat(platform,':',external_id) NOT IN (SELECT key FROM ${d}.state FINAL WHERE scope='${SCOPE}')`
+      : `fetched_at >= now() - INTERVAL ${days} DAY AND url!='' AND NOT unavailable`;
+    return this.db.query<SourceRow>(`SELECT platform,external_id,source_id,source_run,keyword,community,kind,title,
+        substringUTF8(text,1,3000) AS text,url,author,lang,published_at,fetched_at,
+        if(kind='广告',JSONExtractString(raw,'link_url'),'') AS company_domain,
+        (${unavailableSql(d)}) AS unavailable
+        FROM ${d}.mentions FINAL WHERE ${where} ORDER BY fetched_at DESC,external_id`);
+  }
+
+  /** 封存前用相同的线上候选条件复算未判原因。这里不能生成判断、外查或推进游标。 */
+  async unjudgedReasons(ids: Set<string>) {
+    const skipped = new Map<string,SkipReason>();
+    if (!ids.size) return skipped;
+    const [rows,accounts,evidence] = await Promise.all([this.sources(),this.leads.leads(),this.leads.evidenceRows('1',100000)]);
+    const gates = candidateEvidence(accounts,evidence);
+    for (const id of ids) skipped.set(id,'missingRecord');
+    for (const row of rows) {
+      const id = row.platform + ':' + row.external_id;
+      if (!ids.has(id)) continue;
+      const m = sourceMaterial(row);
+      const reason = Number(row.unavailable) ? 'unavailable' :
+        !m.url ? 'missingLink' : !publicUrl(m.url) ? 'invalidLink' :
+        gates.match(m).reason ?? missingSource(m) ?? discoveryExclusion(m);
+      if (reason) skipped.set(id,reason);
+      else skipped.delete(id);
+    }
+    return skipped;
+  }
+
   /** 原文和经营事件进入统一调查，是否值得交付由核实结果决定。 */
   private async candidates(days: number, ctx: Context, origin = '') {
     const d = this.db.database;
     const [rows, evidence, prior, accounts, ads, origins, direct] = await Promise.all([
-      this.db.query<SourceRow>(`SELECT platform,external_id,source_id,source_run,keyword,community,kind,title,
-        substringUTF8(text,1,3000) AS text,url,author,lang,published_at,fetched_at,
-        if(kind='广告',JSONExtractString(raw,'link_url'),'') AS company_domain
-        FROM ${d}.mentions FINAL WHERE fetched_at >= now() - INTERVAL ${days} DAY AND url!=''
-          AND NOT (${unavailableSql(d)}) ORDER BY fetched_at DESC,external_id`),
+      this.sources(days),
       this.leads.evidenceRows('1', 100000),
       this.db.query<{ key: string; fingerprint: string; due: string }>(`SELECT key,JSONExtractString(value,'fingerprint') AS fingerprint,
         JSONExtractString(value,'retryAt') AS due
@@ -147,13 +212,9 @@ export class OutreachService {
     const supporting = new Set<string>();
     ctx.materials.clear();
     ctx.profiles.clear();
-    ctx.evidence.clear();
-    const bySource = new Map<string, Lead>();
-    const byHash = new Map<string, Lead>();
-    const ignored = new Set<string>();
-    const suppressed = suppressSetOf(accounts);
+    const gates = candidateEvidence(accounts,evidence);
+    ctx.evidence = gates.evidenceByLead;
     const fingerprints = new Map(prior.map((r) => [r.key, r]));
-    const profiles = new Map(accounts.map((l) => [l.lead_id, l]));
     const ambiguous = new Set<string>();
     for (const l of accounts) {
       if (l.merged_into || l.suppressed || l.status === '无效' || l.kind !== 'company') continue;
@@ -173,17 +234,6 @@ export class OutreachService {
         fetchedAt: parseDate(ad.fetched_at).toISOString(), independentKey: sha1(normalProof(ad.text || ad.title)),
       });
     }
-    for (const e of evidence) {
-      const lead = profiles.get(e.lead_id);
-      if (!lead || lead.merged_into) continue;
-      if (e.irrelevant || lead.suppressed || lead.status === '无效') {
-        ignored.add(e.url_hash);
-        continue;
-      }
-      if (e.mention_id) bySource.set(e.mention_id, lead);
-      byHash.set(e.url_hash, lead);
-      append(ctx.evidence, lead.lead_id, e);
-    }
     const pending: Candidate[] = [];
     const rules = sha1(ctx.scan + ctx.review + ctx.action + JSON.stringify([
       ctx.capabilities.map((v) => [v.capability_id, v.statement,v.limits]).sort(),
@@ -196,12 +246,11 @@ export class OutreachService {
       const inquiry = receipt?.purpose === 'inquiry' && !receipt.reused && !independent.has(m.origin) ? receipt : undefined;
       const freshTrial = receipt?.purpose === 'trial' && receipt.day === ctx.day;
       if (inquiry) supporting.add(m.origin);
-      const hash = urlHash(m.url);
-      const lead = bySource.get(m.origin) ?? byHash.get(hash);
-      if (ignored.has(hash) || isSuppressed({ urls: [m.url], domain: lead?.domain }, suppressed)) continue;
+      const { hash, lead, reason } = gates.match(m);
+      if (reason) continue;
       const subject = subjectKey(m, lead);
       if (subject.startsWith('web:') || subject.startsWith('lead:') || subject.startsWith('author:')) append(ctx.materials, subject, m);
-      if (!m.sourceId || !m.run || !m.origin || (m.publishedAt && Date.parse(m.publishedAt) < Date.now() - ACTIVE_DAYS * 86400_000)) continue;
+      if (missingSource(m)) continue;
       const score = discoveryPriority(m);
       if (!score) continue;
       const related = lead ? ctx.evidence.get(lead.lead_id) ?? [] : [];
@@ -267,6 +316,7 @@ export class OutreachService {
       locale: m.language, venue: c.venue, anchor: sha1(scan.request), version: ctx.version,
     });
     if (!ctx.investigations.has(c.attempt) && ctx.investigations.size >= ctx.policy.maxInvestigations) return result('留待本轮后续调查');
+    timeLeft(ctx.deadlineMs);
     ctx.investigations.add(c.attempt);
     const related = (ctx.materials.get(c.subject) ?? []).filter((r) => r.origin !== m.origin);
     const evidence = c.lead ? ctx.evidence.get(c.lead.lead_id) ?? [] : [];
@@ -329,7 +379,7 @@ export class OutreachService {
       if (prior) return prior;
       const response = await this.llm.object(ReviewBatch, ctx.review, JSON.stringify({ ...input, correction }), {
         tier: 'heavy', task: 'buyer_review', thinking: EFFORT_MID, maxOutputTokens: 10000,
-        timeoutMs: Math.min(180_000, ctx.policy.maxSeconds * 1000),
+        timeoutMs: 180_000, deadlineMs: ctx.deadlineMs,
       });
       const log = { value: response.value, usage: { model: response.usage.model }, seq: response.seq, task: ctx.runId };
       await this.journal.setState('discovery_review_call', key, log);
@@ -437,9 +487,10 @@ export class OutreachService {
       let response;
       try {
         response = await this.llm.object(ScanBatch, ctx.scan, JSON.stringify(prompts), {
-          task: 'buyer_scan', tier: 'fast', thinking: 'off', maxOutputTokens: 10000,
+          task: 'buyer_scan', tier: 'fast', thinking: 'off', maxOutputTokens: 10000, deadlineMs: ctx.deadlineMs,
         });
       } catch (e) {
+        if (e instanceof DispatchDeadline) for (const w of missing) w.deadlineHeld = true;
         interrupted(e);
         break;
       }
@@ -456,7 +507,7 @@ export class OutreachService {
       await this.db.insert('state', saved);
       missing = missing.filter((w) => !w.facts);
     }
-    for (const w of missing) w.outcome = 'error';
+    for (const w of missing) if (!w.deadlineHeld) w.outcome = 'error';
   }
 
   /** 每条决定连同最新游标一起落库。完成前不能单独推进游标。 */
@@ -464,7 +515,9 @@ export class OutreachService {
     const c = w.candidate;
     const { scan, model, seq, task } = w.facts!;
     // 补证仍能发现独立的业务活动，但不能自行扩张下一棵搜索树。独立路径命中后移除这一约束。
-    const r = await this.review(c, scan, model, seq, c.followup ? { ...ctx, sealedSearch: true } : ctx, task);
+    // 预算从首次进入单案调查计算。重试、修正草稿和最终复核共用，在本轮不能重置。
+    w.deadlineMs ??= Math.min(ctx.deadlineMs ?? Infinity, Date.now() + ctx.policy.maxSeconds * 1000);
+    const r = await this.review(c, scan, model, seq, { ...ctx, sealedSearch: c.followup, deadlineMs: w.deadlineMs }, task);
     if (r.outcome === '留待本轮后续调查') return;
     const value = JSON.stringify({
       day: ctx.day, followup: c.followup, parentAttempt: c.inquiry?.parent, secondary: !!c.inquiry?.secondary,
@@ -490,7 +543,8 @@ export class OutreachService {
       this.strategy.pinned(), this.store.all(), this.leads.capabilities(), this.leads.policies(),
     ]);
     const prompt = (k: string) => pinned.strategy.prompts?.[k]?.trim() || this.strategy.promptDefault(k);
-    const ctx: Context = { pageReads: new Map(), sites: new Map(), day: businessDay, scan: prompt('buyer_scan'), review: prompt('buyer_review'), action: prompt('buyer_action'),
+    const ctx: Context = { pageReads: new Map(), sites: new Map(), day: businessDay, deadlineMs: round?.deadline,
+      scan: prompt('buyer_scan'), review: prompt('buyer_review'), action: prompt('buyer_action'),
       policy: pinned.strategy.discovery!, version: pinned.version, investigations: new Set(), runId, existing, policies, profiles: new Map(), evidence: new Map(), materials: new Map(),
       capabilities: caps.filter((c) => c.status === '官方确认' && !c.conflict) };
     if (!ctx.capabilities.length) throw new Error('没有可用的官方能力基线');
@@ -549,7 +603,7 @@ export class OutreachService {
         interrupted = true;
         scanErrors++;
         if (classifyErr(e) === 'auth') denied = true;
-        else if (capacityDelay(e, Date.now()) !== null) scanPaused = true;
+        else if (capacityDelay(e, Date.now()) !== null || e instanceof DispatchDeadline) scanPaused = true;
       });
       if (!interrupted && batch.some((w) => w.extracted && !w.reused)) scanErrors = 0;
       // 快筛可以独立消化无关信息和单纯佐证。重模型限流不应阻塞这些已经可以核实的原文。
@@ -565,7 +619,11 @@ export class OutreachService {
         while (!denied && !expired() && !paused && cursor < rows.length) {
           const w = rows[cursor++];
           const c = w.candidate;
-          if (!w.facts || w.outcome && w.outcome !== 'error') continue;
+          if (!w.facts || w.deadlineHeld || w.outcome && w.outcome !== 'error') continue;
+          if (w.deadlineMs !== undefined && Date.now() >= w.deadlineMs) {
+            w.deadlineHeld = true;
+            continue;
+          }
           if (!ctx.investigations.has(c.attempt) && ctx.investigations.size >= ctx.policy.maxInvestigations) continue;
           if (retry && w.outcome === 'error') {
             // 写入确认可能在响应途中丢失。可回读到完整决定时不再次提交模型或销售事件。
@@ -581,13 +639,23 @@ export class OutreachService {
           const subject = normName(businessName(c.primary, w.facts.scan)) || c.subject;
           // 同一主体的不同任务仍逐一判断，后一条能复用前一条已确认的主体和页面。
           const decision = (locks.get(subject) ?? Promise.resolve()).then(async () => {
-            if (!denied && !expired() && !paused) await settle([w]);
+            if (denied || paused) return;
+            timeLeft(w.deadlineMs ?? deadline);
+            await settle([w]);
           });
           locks.set(subject, decision.catch(() => undefined));
           try {
             await decision;
             if (w.checked) timeouts = 0;
           } catch (error) {
+            if (error instanceof DispatchDeadline) {
+              w.deadlineHeld = true;
+              if (error.readyAt > Date.now()) {
+                paused = '模型容量不足';
+                waitMs = Math.max(waitMs, error.readyAt - Date.now());
+              }
+              continue;
+            }
             w.outcome = 'error';
             fail(error);
             this.log.warn(`需求核验未完成，保留待判 ${(error as Error).name}`);
@@ -611,7 +679,8 @@ export class OutreachService {
         if (paused && round && !capacityProbe && !denied) {
           // 网关持续拥堵后只给一次有界的串行恢复机会。沿用同一业务日、预算和已完成动作。
           const delay = Math.max(waitMs, 60_000);
-          if (Date.now() + delay < deadline) {
+          if (active.some((w) => !w.deadlineHeld && (!w.outcome || w.outcome === 'error') &&
+            Date.now() + delay < (w.deadlineMs ?? deadline))) {
             capacityProbe = true;
             await round.sleep(delay);
             paused = '';
@@ -638,10 +707,11 @@ export class OutreachService {
     }
 
     const all = [...work.values()];
+    if (expired()) for (const w of all) if (!w.outcome) w.deadlineHeld = true;
     const counts = queueTotals(all);
     const ids = all.filter((w) => !w.outcome || w.outcome === 'error').map((w) => w.candidate.primary.origin);
     const pause = !ids.length ? '' : denied ? '授权异常' : expired() ? '已到本轮处理时限' :
-      paused || (scanPaused ? '快速模型容量不足' : scanErrors >= 3 ? '批量提取连续失败' :
+      paused || (counts.deadlineHeld ? '调查时间不足，保留未派发项' : scanPaused ? '快速模型容量不足' : scanErrors >= 3 ? '批量提取连续失败' :
         ctx.investigations.size >= ctx.policy.maxInvestigations ? '本轮调查额度用完' :
           counts.unselected ? '本次指定条数已用完' : '有项目待恢复');
     const restored = resumed.filter((key) => {
@@ -651,6 +721,7 @@ export class OutreachService {
     if (resumed.length) await this.journal.setState('discovery_resumed', runId, { day: businessDay, ids: resumed, restored });
     if (ids.length) await this.journal.setState('discovery_incomplete', runId, {
       day: businessDay, ids, step: 'outreach', pause, queue: counts.queue,
+      deadlineHeld: all.filter((w) => w.deadlineHeld).map((w) => w.candidate.primary.origin),
     });
     if (ids.length && !counts.screened && (denied || paused || counts.errors)) {
       throw new Error(`本次需求核验未完成（${ids.length} 条），保留原有游标：${pause}`);

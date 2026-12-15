@@ -292,6 +292,10 @@ export class StrategyService {
         disabled: [...new Set([...enabled.disabled, ...prior.disabled])],
         dailyCalls: Math.min(prior.dailyCalls, enabled.dailyCalls),
         exploratoryCalls: Math.min(prior.exploratoryCalls, enabled.exploratoryCalls),
+        perCompany: Math.min(prior.perCompany, enabled.perCompany),
+        maxInvestigations: Math.min(prior.maxInvestigations, enabled.maxInvestigations),
+        maxActions: Math.min(prior.maxActions, enabled.maxActions),
+        maxSeconds: Math.min(prior.maxSeconds, enabled.maxSeconds),
         dailyUsd: prior.dailyUsd === -1 ? enabled.dailyUsd : enabled.dailyUsd === -1 ? prior.dailyUsd : Math.min(prior.dailyUsd, enabled.dailyUsd),
       });
       return { next: { ...s, discovery, budget: knownBudget(s.budget), prompts: s.prompts ?? {}, lessons: Array.isArray(s.lessons) ? s.lessons : [] },

@@ -90,7 +90,7 @@ export function Evidence() {
   if (f.lead_id) active.push({label:profile?.name || '指定档案',clear:() => set('profile','')});
   const date = fields[0].values.find((v) => v.value === f.days)?.label ?? '近 30 天';
   return (
-    <Page title="证据库" intro="核对原文与出处，修正信号判断或档案归属。"
+    <Page title="原文证据" intro="核对原文与出处，修正信号判断或档案归属。"
       actions={can('evidence_add') && <button type="button" className="btn-filled" onClick={() => add(true)}>
         <Plus size={16} aria-hidden="true" />补充来源
       </button>}>

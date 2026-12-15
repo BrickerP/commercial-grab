@@ -5,7 +5,7 @@ import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { GlasserError, GlasserService, type CatalogEntry, type GlasserApi, type GlasserRun } from '../src/collectors/glasser';
 import { MonidCollectService } from '../src/collectors/monid.service';
 import { RedditService } from '../src/collectors/reddit.service';
-import { previewContract } from '../src/collectors/source-payment';
+import { purchaseContract } from '../src/collectors/source-payment';
 import { XService } from '../src/collectors/x.service';
 import { StoreService } from '../src/mentions/store.service';
 import { mention } from '../src/mentions/types';
@@ -33,14 +33,14 @@ const page = (id: string, provider = 'anyapi', endpoint = '/twitter.search'): Gl
 
 test('预览按真实单价和请求量封顶，缺合同、单价升高、最低收费量超过上限时闭锁', () => {
   const lookup = (endpoint: string, price: number, rate = 'PER_ITEM') =>
-    previewContract('anyapi', endpoint, { company:'one',limit:200 },10,catalog('anyapi',endpoint,price,rate));
+    purchaseContract('anyapi', endpoint, { company:'one',limit:200 },10,catalog('anyapi',endpoint,price,rate));
   expect(lookup('/trustpilot.reviews',0.0006)).toEqual({ input:{company:'one',limit:10}, maxUsd:0.006 });
   expect(lookup('/trustpilot.reviews',0.0006,'PER_UNIT_MATRIX')).toEqual({
     input:{company:'one',limit:10,max_cost_usd:0.006}, maxUsd:0.006 });
   expect(() => lookup('/trustpilot.reviews',0.0007)).toThrow('单价');
   expect(() => lookup('/g2.reviews',0.00005)).toThrow('最低请求量');
   expect(() => lookup('/tiktok.search_keyword',0.0003)).toThrow('上限');
-  expect(() => previewContract('anyapi','/twitter.search',{},10,{provider:'anyapi',endpoint:'/twitter.search'})).toThrow();
+  expect(() => purchaseContract('anyapi','/twitter.search',{},10,{provider:'anyapi',endpoint:'/twitter.search'})).toThrow();
   expect(() => lookup('/trustpilot.reviews',0.0006,'PER_CALL')).toThrow('计费单位');
 });
 

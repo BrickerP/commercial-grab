@@ -9,7 +9,7 @@ type Result = Omit<Counts, 'errors'> & {
   queue?: { primary?: Counts; supplemental?: Counts };
   errors?: number | unknown[]; pause?: string; incomplete?: number | unknown[]; llm_warnings?: string[];
   added?: number; attempted?: number; received?: number; labeled?: number; useful?: number; relevant?: number;
-  created?: number; merged?: number; investigations?: number; checked?: number; suspects?: unknown[]; skipped?: boolean;
+  created?: number; merged?: number; investigations?: number; checked?: number; suspects?: unknown[]; skipped?: boolean | string | Record<string, unknown>;
   error?: string; cards?: number; suggestions?: number; proposals?: number; proposals_created?: number;
 };
 
@@ -22,20 +22,44 @@ export function taskResult(raw: string): Result | null {
 
 export const countIssues = (n: unknown) => Array.isArray(n) ? n.length : typeof n === 'number' ? n : 0;
 
-// 整轮采集并不会因单个信源出错而中止，必须继续核对子项。
-function childIssues(kind: string, output: Result) {
-  if (!kind.startsWith('collect_') && !kind.startsWith('pipe_')) return 0;
-  let n = 0;
-  for (const piece of Object.values(output)) {
-    if (!piece || typeof piece !== 'object' || Array.isArray(piece)) continue;
-    if ('error' in piece && piece.error) n++;
-    else if ('sources' in piece && piece.sources && typeof piece.sources === 'object') {
-      for (const row of Object.values(piece.sources)) {
-        if (row && typeof row === 'object' && (('error' in row && row.error) || ('partial' in row && row.partial))) n++;
-      }
-    } else if ('remaining' in piece && countIssues(piece.remaining)) n++;
+function isRecord(v: unknown): v is Record<string,unknown> {
+  return Boolean(v && typeof v === 'object' && !Array.isArray(v));
+}
+
+// 只读真实的采集层级。跳过列表的键是源 ID，不应当成任务、错误或整轮跳过。
+function childReport(kind: string, output: Result) {
+  const pipe = kind.startsWith('pipe_'), collect = kind.startsWith('collect_');
+  const whole = output.skipped === true || typeof output.skipped === 'string' && Boolean(output.skipped);
+  let issues = 0, skipped = 0, executed = 0, pending = 0;
+  let sourceGroup: unknown = collect ? output : undefined;
+  if (pipe) {
+    for (const [k, step] of Object.entries(output)) {
+      if (k === 'skipped' || !isRecord(step)) continue;
+      if (step.error) issues++;
+      else if (k === 'collect') sourceGroup = step;
+      else if (countIssues(step.remaining) || countIssues(step.incomplete) || countIssues(step.errors) || step.pause) pending++;
+    }
   }
-  return n;
+  if (isRecord(sourceGroup)) {
+    if (isRecord(sourceGroup.skipped)) skipped += Object.keys(sourceGroup.skipped).length;
+    for (const [key, provider] of Object.entries(sourceGroup)) {
+      if (key === 'skipped' || !isRecord(provider)) continue;
+      if (provider.error) { issues++; continue; }
+      if (isRecord(provider.sources)) {
+        for (const row of Object.values(provider.sources)) {
+          if (typeof row === 'string' && row.startsWith('skipped:')) skipped++;
+          else if (isRecord(row)) {
+            executed++;
+            if (row.error || row.partial) issues++;
+          }
+        }
+      } else {
+        if (countIssues(provider.failed)) issues += countIssues(provider.failed);
+        if (!provider.skipped || countIssues(provider.posts)) executed++;
+      }
+    }
+  }
+  return { issues, skipped, pending, allSkipped: whole || (collect && skipped > 0 && !executed && !issues) };
 }
 
 export function taskState(task: Run, output = taskResult(task.output)) {
@@ -43,9 +67,10 @@ export function taskState(task: Run, output = taskResult(task.output)) {
   if (task.status === 'failed' || task.error) return '失败';
   if (task.status !== 'done' || !output) return '待核对';
   if (output.error) return '失败';
-  if (childIssues(task.kind, output)) return '有异常';
-  if (output.pause || countIssues(output.incomplete) || countIssues(output.errors) || countIssues(output.remaining)) return '待续';
-  if (output.skipped) return '已跳过';
+  const parts = childReport(task.kind, output);
+  if (parts.issues) return '有异常';
+  if (parts.pending || output.pause || countIssues(output.incomplete) || countIssues(output.errors) || countIssues(output.remaining)) return '待续';
+  if (parts.allSkipped) return '已跳过';
   if (task.kind === 'outreach' && typeof output.remaining !== 'number') return '待核对';
   return '已完成';
 }
@@ -53,7 +78,8 @@ export function taskState(task: Run, output = taskResult(task.output)) {
 export function taskSummary(kind: string, output: Result | null) {
   if (!output) return '';
   const o = output;
-  if (o.skipped) return '本轮未执行';
+  const parts = childReport(kind,o);
+  if (parts.allSkipped) return '本轮未执行';
   const facts: [string, number | undefined][] = [];
   if (kind === 'outreach') {
     facts.push(['待判', o.pending], ['已判', o.screened], ['深入调查', o.researched], ['待处理', o.remaining]);
@@ -72,8 +98,9 @@ export function taskSummary(kind: string, output: Result | null) {
   if (kind === 'suggest') facts.push(['生成建议', o.suggestions]);
   if (kind === 'capability_diff') facts.push(['变更建议', o.proposals]);
   if (kind === 'review') facts.push(['新增提案', o.proposals_created]);
-  const children = childIssues(kind, output);
-  if (children) facts.push(['异常子项', children]);
+  if (parts.issues) facts.push(['异常子项', parts.issues]);
+  if (parts.pending) facts.push(['待续子项', parts.pending]);
+  if (parts.skipped) facts.push(['跳过信源', parts.skipped]);
   if (countIssues(o.errors)) facts.push(['报错', countIssues(o.errors)]);
   return facts.filter(([, n]) => typeof n === 'number').map(([k, n]) => k + ' ' + n).join(' · ');
 }

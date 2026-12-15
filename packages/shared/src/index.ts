@@ -69,21 +69,22 @@ import type { DiscoveryPolicy, SearchPath } from './discovery';
 export const STRATEGY_KEYS = ['products', 'sources', 'budget', 'prompts', 'lessons', 'discovery'] as const;
 export type StrategyKey = (typeof STRATEGY_KEYS)[number];
 export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'weekly', 'review', 'audit', 'lead_judge', 'cards', 'suggest', 'capability_diff', 'lessons', 'buyer_scan', 'buyer_review', 'search_plan', 'buyer_action', 'discovery_review'] as const;
-export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'weekly_report', 'review', 'audit', 'source_state', 'seed_defaults', 'recluster', 'pipeline',
-  'collect_community', 'outreach', 'discovery_search', 'discovery_review', 'lead_judge', 'lead_merge', 'lead_enrich', 'lessons_distill', 'cards', 'suggest', 'capability_diff', 'backup', 'backfill',
-  'pipe_daily', 'pipe_community', 'pipe_morning', 'pipe_digest'] as const;
+/** 仅列实际可分派的任务。历史运行记录的 kind 保持原串。 */
+export const TASK_KINDS = ['collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_report', 'review', 'audit', 'source_state', 'seed_defaults', 'recluster', 'pipeline',
+  'collect_community', 'outreach', 'discovery_search', 'discovery_review', 'lead_merge', 'lead_enrich', 'lessons_distill', 'cards', 'suggest', 'capability_diff', 'backup', 'backfill',
+  'pipe_daily', 'pipe_community', 'pipe_digest'] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
 /**
- * 任务属于哪个数据集：模型费用按它记到 usage.dataset。'' = 平台级任务（重算信源状态、补出厂名单、试抓），不调模型。
- * 新数据集的任务另起种类，不复用这些：这些任务的逻辑只针对产品情报。
+ * 任务属于哪个数据集：模型费用按它记到 usage.dataset。'' = 平台级任务（重算信源状态、补出厂名单），不调模型。
+ * 采集费用由实际信源单独记账。任务停用时不覆盖历史记录。
  */
 export const TASK_DATASET: Record<TaskKind, DatasetId | ''> = {
-  collect_hourly: 'product_intel', collect_daily: 'product_intel', collect_reddit: 'product_intel', label: 'product_intel', cluster: 'product_intel', consolidate: 'product_intel',
-  digest: 'product_intel', weekly_digest: 'product_intel', weekly_report: 'product_intel', review: 'product_intel', audit: 'product_intel', recluster: 'product_intel', pipeline: 'product_intel',
+  collect_daily: 'product_intel', collect_reddit: 'product_intel', label: 'product_intel', cluster: 'product_intel', consolidate: 'product_intel',
+  digest: 'product_intel', weekly_report: 'product_intel', review: 'product_intel', audit: 'product_intel', recluster: 'product_intel', pipeline: 'product_intel',
   source_state: '', seed_defaults: '',
-  collect_community: 'product_intel', outreach: 'leads', discovery_search: 'leads', discovery_review: 'leads', lead_judge: 'leads', lead_merge: 'leads', lead_enrich: 'leads', lessons_distill: 'leads', cards: 'product_intel', suggest: 'product_suggestions', capability_diff: 'product_intel', backup: '', backfill: '',
+  collect_community: 'product_intel', outreach: 'leads', discovery_search: 'leads', discovery_review: 'leads', lead_merge: 'leads', lead_enrich: 'leads', lessons_distill: 'leads', cards: 'product_intel', suggest: 'product_suggestions', capability_diff: 'product_intel', backup: '', backfill: '',
   // 整条定时流水线的外层任务：自己不调模型，费用记在里面各步上
-  pipe_daily: '', pipe_community: '', pipe_morning: '', pipe_digest: '',
+  pipe_daily: '', pipe_community: '', pipe_digest: '',
 };
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {

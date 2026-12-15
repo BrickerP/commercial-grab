@@ -52,13 +52,18 @@ function News({ edition }: { edition: DailyEdition }) {
 function Project({ item, choose, pending }: { item: ContactOpportunity; choose: (m: Move) => void; pending: boolean }) {
   const { can } = useAuth();
   const [proof, setProof] = useState(false);
+  const [expanded,setExpanded] = useState(false);
   const isNew = item.stage === 'new';
   const closed = stateOf(item) === 'closed';
   const [expired, setExpired] = useState(() => Date.parse(item.expiresAt) <= Date.now());
   useEffect(() => {
-    const ms = Date.parse(item.expiresAt) - Date.now();
-    if (ms > 2_147_000_000) return;
-    const timer = setTimeout(() => setExpired(true), Math.max(0, ms));
+    let timer: number;
+    const check = () => {
+      const ms = Date.parse(item.expiresAt) - Date.now();
+      if (ms > 0) timer = window.setTimeout(check, Math.min(ms, 2_147_000_000));
+      else setExpired(true);
+    };
+    check();
     return () => clearTimeout(timer);
   },[item.expiresAt]);
   const valid = item.route && !expired;
@@ -76,7 +81,12 @@ function Project({ item, choose, pending }: { item: ContactOpportunity; choose: 
       <h2>{item.who}</h2>
       <h3>{item.headline}</h3>
       <p className="project-context">{item.context}</p>
-      {item.hypothesis && <p className="hypothesis"><strong>待验证的合作方向</strong>{item.hypothesis}</p>}
+      {item.hypothesis && <div className="hypothesis">
+        <button type="button" className="brief-link" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? '收起合作思路' : '为什么考虑合作'}<ChevronRight size={14} className={expanded ? 'rotate-90' : ''} />
+        </button>
+        {expanded && <p>{item.hypothesis}</p>}
+      </div>}
       {!closed && item.angle && <p className="project-angle"><span>先确认</span>{item.angle}</p>}
       {!isNew && <p className="flex items-center gap-2 text-sm text-fg-secondary"><Clock size={15} />
         {STAGE_LABEL[item.stage]} · {day(item.updatedAt)} 更新</p>}
@@ -211,9 +221,14 @@ function Today() {
 export function DailyBrief() {
   const [sp,setSp] = useSearchParams();
   const weekly = sp.get('period') === 'week';
-  const date = new Date().toLocaleDateString('sv-SE',bj);
+  const [clock, setClock] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setClock(Date.now()),60_000);
+    return () => clearInterval(timer);
+  },[]);
+  const date = new Date(clock).toLocaleDateString('sv-SE',bj);
   return (
-    <Page title={weekly ? '周报' : '今日日报'} eyebrow={weekly ? undefined : dateLabel(date)} wide
+    <Page title={weekly ? '周报' : <span className="daily-title">日报 <span>{dateLabel(date)}</span></span>} wide
       actions={<button className="btn-secondary" type="button" onClick={() => setSp(weekly ? {} : { period:'week' })}>
         <Newspaper size={16} />{weekly ? '回到日报' : '查看周报'}</button>}>
       {weekly ? <Suspense fallback={<Loading lines={5} />}><WeeklyContent docId={sp.get('doc') ?? undefined}

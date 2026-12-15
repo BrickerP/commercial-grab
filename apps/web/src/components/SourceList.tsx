@@ -2,9 +2,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { COLLECT_DATASETS, DATASETS, SOURCE_HEALTH_LABEL, SOURCE_PROVIDER, SOURCE_TYPES, SOURCE_TYPE_LABEL, TRACKS, type Source, type SourceHealth } from '@medo-radar/shared';
 import { useState } from 'react';
 import { api, type Mention, type StrategyView } from '../lib/api';
-import { fmtDateTime, fmtPrice, pct, platformName } from '../lib/format';
+import { fmtDateTime, fmtPrice, pct, platformName, trackName } from '../lib/format';
 import { Empty, ErrorBox, Loading, Modal, Select } from './ui';
-import { ExtLink, trackName } from './wiz';
+import { ExtLink } from './wiz';
 import { useStrategyEdit } from './useStrategyEdit';
 
 const singleField: Partial<Record<Source['type'], [string, string]>> = {

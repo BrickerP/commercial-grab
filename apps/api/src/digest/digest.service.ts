@@ -11,6 +11,8 @@ import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { chDate, chDateTime, esc } from '../common/util';
 import { EFFORT_MID, LlmService } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
+import { publicSnippet } from '../discovery/paths';
+import { scrubPii } from '../collectors/monid';
 import { bjDate } from '../tasks/schedule';
 
 export type BriefSection = (typeof BRIEF_SECTIONS)[number];
@@ -124,7 +126,12 @@ export class DigestService {
     const { contacts: _contacts, ...sections } = input.sections;
     if (Object.values(sections).some((items) => items.length)) {
       const system = await this.strategy.prompt('digest');
-      const user = JSON.stringify({ date, window: input.window, sections });
+      // 引用链接只在服务端按编号回填。产品素材的自由文本可能含有个人联系方式。
+      const user = JSON.stringify({ date, window: input.window, sections: scrubPii(sections) }, (key, value) => {
+        if (['url','urls','author','user_id','author_id'].includes(key)) return undefined;
+        if (typeof value !== 'string' || ['ref_id','ref_type','start','end','date','published_at'].includes(key)) return value;
+        return publicSnippet(value, 800);
+      });
       const r = await this.llm.object(BriefSchema, system, user, { maxOutputTokens: 12000, task: 'digest', thinking: EFFORT_MID });
       raw = r.value;
       judged = r.usage.model;
@@ -158,7 +165,6 @@ export class DigestService {
     const start = chDateTime(w.start), end = chDateTime(w.end);
     const seen = await this.reported(date);
     const fresh = (c: BriefCandidate) => c.urls.length > 0 && !seen.has(refKey(c.ref_type, c.ref_id));
-    const own = ((await this.strategy.ownProduct())?.name ?? 'wizstar').toLowerCase();
 
     const contacts: BriefCandidate[] = displayOrder(await this.outreach.eligible()).flatMap((r) => {
       const at = Date.parse(r.updatedAt);
@@ -191,21 +197,39 @@ export class DigestService {
     const narratives = cards.filter((r) => r.kind === 'narrative').map(cardCand).filter(fresh).slice(0, SECTION_CAP);
     const newcomers = cards.filter((r) => r.kind === 'newcomer').map(cardCand).filter(fresh).slice(0, SECTION_CAP);
 
-    // 外部提及 Wizstar：打标判给自家产品或信号是「提及 Wizstar」，官方自己发的不算。按发布时间取，往前多看一天（晚一轮才抓到的不漏），已经报过的去掉
-    const mentions = await this.db.query<Row>(`SELECT m.platform AS platform, m.external_id AS external_id, m.title AS title, m.text AS text, m.url AS url, m.author AS author, m.community AS community, toString(m.published_at) AS published_at,
-        l.summary AS summary, l.sig AS sig, l.sentiment AS sentiment, l.role AS role
-      FROM ${this.d}.mentions AS m FINAL
-      INNER JOIN (SELECT platform, external_id, brand, signal_type AS sig, summary_zh AS summary, sentiment,
-          source_role AS role FROM ${this.d}.labels FINAL) AS l ON m.platform = l.platform AND m.external_id = l.external_id
-      WHERE m.published_at >= '${chDateTime(new Date(w.start.getTime() - 86400_000))}' AND m.published_at < '${end}'
-        AND (lower(l.brand) = '${esc(own)}' OR l.sig = '提及 Wizstar') AND l.role NOT IN ('official', '官方') AND m.url != ''
-      ORDER BY m.published_at DESC LIMIT ${SECTION_CAP * 2}`);
-    const wizstar_mentions = mentions.map((r): BriefCandidate => ({
-      ref_type: 'mention', ref_id: `${String(r.platform)}:${String(r.external_id)}`, title: String(r.title || r.text).slice(0, 120), summary: String(r.summary).slice(0, 200), urls: uniqUrls([String(r.url)], 1),
-      facts: { platform: r.platform, community: r.community, author: String(r.author).slice(0, 40), published_at: r.published_at, sentiment: r.sentiment, signal: r.sig, source_role: r.role, text: String(r.text).slice(0, 600) },
-    })).filter(fresh).slice(0, SECTION_CAP);
+    const wizstar_mentions = (await this.externalMentions(w)).filter(fresh).slice(0, SECTION_CAP);
 
     return { date, window: { start: w.start.toISOString(), end: w.end.toISOString() }, sections: { contacts, suggestions, narratives, newcomers, wizstar_mentions } };
+  }
+
+  /** 日报和周报均以人工纠偏后的判断为准。只承认可回到有效原文的外部提及。 */
+  async externalMentions(range: Range): Promise<BriefCandidate[]> {
+    const own = ((await this.strategy.ownProduct())?.name ?? 'wizstar').toLowerCase();
+    const labels = this.analytics.labeledViewSql();
+    const rows = await this.db.query<{ id: string; summary: string; sentiment: string; signal: string }>(
+      `SELECT concat(m.platform,':',m.external_id) AS id, v.summary_zh AS summary, v.sentiment AS sentiment,
+        v.signal_type AS signal FROM (SELECT platform,external_id,published_at FROM ${this.d}.mentions FINAL
+          WHERE published_at >= '${chDateTime(range.start)}' AND published_at < '${chDateTime(range.end)}') AS m
+        INNER JOIN ${labels} AS v ON m.platform=v.platform AND m.external_id=v.external_id
+        WHERE v.relevant=1 AND (lower(v.brand)='${esc(own)}' OR v.signal_type='提及 Wizstar')
+          AND v.source_role NOT IN ('official','官方') ORDER BY m.published_at DESC, id`);
+    const result: BriefCandidate[] = [];
+    for (let i = 0; i < rows.length; i += 300) {
+      const chunk = rows.slice(i,i + 300);
+      const { evidence } = await this.intel.citations(chunk.map((r) => r.id), labels);
+      const refs = new Map(evidence.map((r) => [r.id,r]));
+      for (const r of chunk) {
+        const original = refs.get(r.id);
+        if (!original || !original.url || original.source_label === '官方') continue;
+        const text = publicSnippet(original.excerpt,600);
+        const title = publicSnippet(original.title,120) || text.slice(0,120);
+        if (!title) continue;
+        result.push({ ref_type:'mention',ref_id:r.id,title,summary: publicSnippet(r.summary,200),urls:[original.url],
+          facts: { platform:original.platform, published_at:original.observed_at, sentiment:r.sentiment,
+            signal:r.signal, source_role:original.source_label, text } });
+      }
+    }
+    return result;
   }
 
   // ---------- 历史报告（reports 表） ----------

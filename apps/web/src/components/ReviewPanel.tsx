@@ -2,11 +2,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { api, type AnnotationStatsView, type AuditReport, type Feedback, type Proposal, type StrategyView } from '../lib/api';
-import { fmtDateTime, pct } from '../lib/format';
+import { fmtDateTime, pct, trackName } from '../lib/format';
 import { Markdown } from './Markdown';
 import { StrategyDiff, promptName, strategyName } from './StrategyDiff';
 import { Empty, ErrorBox, Loading, Select } from './ui';
-import { ExtLink, trackName } from './wiz';
+import { ExtLink } from './wiz';
 
 const fieldName: Record<string, string> = {
   user_type: '用户类型', is_target: '是否目标', fit: '画像吻合', intent: '意向', reachability: '可联系性',

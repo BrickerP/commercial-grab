@@ -1,4 +1,7 @@
-import { PLATFORM_LABEL } from '@medo-radar/shared';
+import { PLATFORM_LABEL, TRACK_LABEL } from '@medo-radar/shared';
+
+export const trackName = (t: string) => (TRACK_LABEL as Record<string, string>)[t] ?? t;
+export const errText = (e: unknown) => String((e as Error)?.message ?? e);
 
 export const platformName = (p: string) => PLATFORM_LABEL[p] ?? p;
 const toMs = (iso: string) => new Date(iso.endsWith('Z') || iso.includes('+') ? iso : iso.replace(' ', 'T') + 'Z').getTime();

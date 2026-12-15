@@ -1,10 +1,9 @@
-// 流水线：每条定时流水线是一个外层任务（pipe_*），里面每一步是一条 tasks 记录；一个源、一步挂了不影响其它的。时刻表与补跑见 schedule.ts。
+// 流水线：每条定时流水线是一个外层任务（pipe_*），里面每一步是一条 tasks 记录；一个源、一步挂了不影响其它的。时刻表与补跑见 schedule-v2.ts。
 // daily：每日来源 → 商机检索、调查和复盘 → 产品情报打标与能力建议。
 // community：四轮社区增量 → 续查商机并补齐未完成的日复盘 → 产品情报。
-// morning：等 07:00 那轮跑完 → 补打标、补判定 → 话题归并与去重 → 卡片（含新兴竞品）→ 产品建议。
 // digest：每日简报 → 质检 → 重算信源状态与额度。weekly、review、backup 各是一步。
 // 每轮采集先问信源状态（sources/source-state.service）：失效的源跳过、付费源按当日额度抓。
-import { COLLECT_DATASETS, PROMPT_VERSION, SOURCE_PROVIDER, type Source } from '@medo-radar/shared';
+import { COLLECT_DATASETS, PROMPT_VERSION, SOURCE_PROVIDER, type Source, type TaskKind } from '@medo-radar/shared';
 import { Injectable, Logger } from '@nestjs/common';
 import { AdsService } from '../ads/ads.service';
 import { BackfillService } from '../collectors/backfill.service';
@@ -36,15 +35,12 @@ import { LessonsService } from '../lessons/lessons.service';
 import { applyLessonOps, type Lesson } from '../lessons/lessons.rules';
 import { LeadStore } from '../leads/lead.store';
 import { OutreachService } from '../leads/outreach.service';
-import { bjAt, bjDate, lastSlot, pipelineSpec, type PipelineName } from './schedule';
-import { nextSlotV2, PendingFollowupTracker, pipelineV2Spec } from './schedule-v2';
+import { bjAt, bjDate } from './schedule';
+import { lastSlotV2, nextSlotV2, PendingFollowupTracker, PIPELINES_V2, pipelineV2Spec, type PipelineV2Name } from './schedule-v2';
 import { TaskBusyError, TasksService } from './tasks.service';
 
 const isReddit = (s: Source) => s.type === 'reddit_subreddit' || s.type === 'reddit_keyword';
 const isCommunity = (s: Source) => String(s.schedule) === 'community';
-/** 外层任务里哪些步失败了要让整条流水线记失败（补跑会在 30 分钟后重跑）：当天只出一次的产物。采集、打标、判定没跑完的，下一轮会接着处理，不必重跑。 */
-const CRITICAL: Partial<Record<PipelineName, string[]>> = { morning: ['cards', 'suggest'], digest: ['digest'] };
-
 type StepOut = Record<string, unknown>;
 type RunOut = { run_id: string; output: unknown; detached?: boolean };
 
@@ -92,15 +88,14 @@ export class PipelineService {
     }
   }
 
-  /** 外层任务：先同步单价、补出厂名单，再跑各步；CRITICAL 里的步失败时整条记失败（各步输出照样写在 error 里）。 */
-  private pipe(name: PipelineName, trigger: string, body: (out: StepOut) => Promise<void>, opts: { detached?: boolean } = {}): Promise<RunOut> {
-    return this.tasks.run(pipelineSpec(name).kind, trigger, {}, async () => {
+  /** 日报生成失败时整轮转入定时重试，采集与调查的单步错误留在输出中供续查。 */
+  private pipe(name: PipelineV2Name, trigger: string, body: (out: StepOut) => Promise<void>, opts: { detached?: boolean } = {}): Promise<RunOut> {
+    return this.tasks.run(pipelineV2Spec(name).kind, trigger, {}, async () => {
       const out: StepOut = {};
       await this.syncLlmPrice();
       await this.seedOnce();   // 启动时没补成（库抖了一下）就在这里再试：打标要用上补齐后的名单；补过了只多读一次状态
       await body(out);
-      const failed = (CRITICAL[name] ?? []).filter((k) => isErr(out[k]));
-      if (failed.length) throw new Error(`${failed.join('、')} 失败：${JSON.stringify(out).slice(0, 800)}`);
+      if (name === 'digest' && isErr(out.digest)) throw new Error(`digest 失败：${JSON.stringify(out).slice(0, 800)}`);
       return out;
     }, opts);
   }
@@ -139,9 +134,9 @@ export class PipelineService {
 
   /**
    * 跑一条定时流水线（调度器与手动触发都走这里）。多步的流水线同步占住 pipe_* 的锁再开始第一次 await，
-   * 调度器同一轮里先后启动的流水线（比如补跑时 morning 与 digest 一起到期）据此看得到谁在跑。
+   * 调度器同一轮里先后启动的流水线（比如周一的 digest 与 weekly 一起到期）据此看得到谁在跑。
    */
-  run(name: PipelineName, trigger: string, opts: { detached?: boolean } = {}): Promise<RunOut> {
+  run(name: PipelineV2Name, trigger: string, opts: { detached?: boolean } = {}): Promise<RunOut> {
     switch (name) {
       // 每轮只有一个商机决定。每日结果落库后再单独复盘，不重跑产品打标。
       case 'daily': return this.pipe(name, trigger, async (out) => {
@@ -157,7 +152,8 @@ export class PipelineService {
         out.source_state = await this.step('source_state', trigger, {}, () => this.sourceState.refresh());
       }, opts);
       case 'community': return this.pipe(name, trigger, async (out) => {
-        const comments = lastSlot(pipelineSpec('community'), new Date())?.getTime() === bjAt(new Date(), 7).getTime();
+        const now = new Date();
+        const comments = lastSlotV2(pipelineV2Spec('community'), now)?.getTime() === bjAt(now, 7).getTime();
         out.collect = await this.step('collect_community', trigger, { comments }, async () => this.collectSources((await this.roundSources()).community, { comments }));
         Object.assign(out, await this.discover(trigger, new Date(), true));
         out.label = await this.step('label', trigger, {}, () => this.labeling.labelPending());
@@ -166,16 +162,8 @@ export class PipelineService {
         out.suggest = await this.step('suggest', trigger, {}, (runId) => this.intel.suggest({ runId }));
         out.source_state = await this.step('source_state', trigger, {}, () => this.sourceState.refresh());
       }, opts);
-      case 'morning': return this.pipe(name, trigger, async (out) => {
-        // 兼容手动触发 pipe_morning：补跑归并 + 卡片 + 建议
-        const wait = 20 * 60_000;
-        out.cluster = await this.step('cluster', trigger, {}, () => this.topics.clusterPending(), wait);
-        out.consolidate = await this.step('consolidate', trigger, {}, () => this.topics.consolidate(), wait);
-        out.cards = await this.step('cards', trigger, {}, (runId) => this.intel.cards({ runId }), wait);
-        out.suggest = await this.step('suggest', trigger, {}, (runId) => this.intel.suggest({ runId }), wait);
-      }, opts);
       case 'digest': return this.pipe(name, trigger, async (out) => {
-        // 09:00 简报直接取当时库里已有的内容，不等任何一轮采集或 morning
+        // 09:00 简报直接取当时库里已有的内容，不等任何一轮采集
         out.digest = await this.step('digest', trigger, {}, () => this.digest.build());
         out.audit = await this.step('audit', trigger, {}, () => this.review.audit());
         out.source_state = await this.step('source_state', trigger, {}, () => this.sourceState.refresh());
@@ -285,12 +273,12 @@ export class PipelineService {
   }
 
   /** 手动跑单步或整条流水线（pipe_*）。 */
-  async runOne(kind: string, by: string, params: Record<string, unknown> = {}, opts: { detached?: boolean } = {}): Promise<RunOut> {
+  async runOne(kind: TaskKind, by: string, params: Record<string, unknown> = {}, opts: { detached?: boolean } = {}): Promise<RunOut> {
     const trigger = `manual:${by}`;
     if (kind.startsWith('pipe_')) {
-      const name = kind.slice(5) as PipelineName;
-      if (!['daily', 'community', 'morning', 'digest'].includes(name)) throw new Error(`未知任务 ${kind}`);
-      return this.run(name, trigger, opts);
+      const spec = PIPELINES_V2.find((p) => p.kind === kind);
+      if (!spec) throw new Error(`未知任务 ${kind}`);
+      return this.run(spec.name, trigger, opts);
     }
     const requestedSources = params.source_ids;
     if (requestedSources !== undefined && (!Array.isArray(requestedSources) || !requestedSources.length

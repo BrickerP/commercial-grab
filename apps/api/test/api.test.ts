@@ -27,7 +27,7 @@ const llm = new FakeLlm((system) => (system.includes('简报') ? { headline: '�
 beforeAll(async () => {
   app = await apiApp(DB, llm);
   cookie = await login(app);
-  viewer = await memberCookie(app, cookie, 'sales@example.com', 'sales');
+  viewer = await memberCookie(app, cookie, 'product-reader@example.com', 'product');
   await seedFixtures(app.get(StrategyService));   // 第 2 版：固定信源 + 有限预算
   const now = new Date(); now.setUTCDate(now.getUTCDate() - 1); now.setUTCHours(12, 0, 0, 0); // 昨天中午：落在「今日简报」的统计区间里
   const store = app.get(StoreService);
@@ -72,13 +72,13 @@ test('health, overview (service), mentions', async () => {
 test('member session and override merge', async () => {
   const body = { platform: 'x', external_id: '10', field: 'sentiment', value: 'negative' };
   expect((await request(srv()).post('/api/admin/overrides').send(body)).status).toBe(401);
-  expect((await request(srv()).post('/api/admin/overrides').set('Cookie', viewer).send(body)).status).toBe(403);   // 销售不能改标签
+  expect((await request(srv()).post('/api/admin/overrides').set('Cookie', viewer).send(body)).status).toBe(403);   // 产品角色不能改全站标签
   expect((await request(srv()).post('/api/admin/login').send({ user: ADMIN, password: 'wrong' })).status).toBe(401);
   const res = await request(srv()).post('/api/admin/login').send({ user: ADMIN.toUpperCase(), password: 'pw' });
   expect(res.body).toEqual({ ok: true, user: ADMIN, role: 'admin' });
   expect(res.headers['set-cookie'][0]).toMatch(/HttpOnly/); expect(res.headers['set-cookie'][0]).toMatch(/SameSite=Lax/); expect(res.headers['set-cookie'][0]).not.toMatch(/Secure/);
   expect((await request(srv()).get('/api/admin/me').set('Cookie', cookie)).body).toEqual({ user: ADMIN, role: 'admin' });
-  expect((await request(srv()).get('/api/admin/me').set('Cookie', viewer)).body).toEqual({ user: 'sales@example.com', role: 'sales' });
+  expect((await request(srv()).get('/api/admin/me').set('Cookie', viewer)).body).toEqual({ user: 'product-reader@example.com', role: 'product' });
   expect((await request(srv()).get('/api/admin/me')).status).toBe(401);
   expect((await request(srv()).post('/api/admin/overrides').set('Cookie', cookie).send(body)).body.ok).toBe(true);
   expect((await request(srv()).post('/api/admin/overrides').set('Cookie', cookie).send({ ...body, field: 'bogus' })).status).toBe(400);
@@ -216,6 +216,10 @@ test('topics: cluster via task, list, detail, update, merge', async () => {
 test('不再提供旧数据集首页和内部历史报告列表，普通成员看不到策略探索预算', async () => {
   for (const path of ['/api/datasets','/api/reports','/api/outreach']) {
     await request(srv()).get(path).set('Cookie',viewer).expect(404);
+  }
+  const sales = await memberCookie(app,cookie,'read-sales@example.com','sales');
+  for (const path of ['/api/strategy','/api/strategy/versions/1']) {
+    await request(srv()).get(path).set('Cookie',sales).expect(403);
   }
   const versions = (await request(srv()).get('/api/strategy').set('Cookie',viewer)).body.versions;
   const v = versions[0].version;
@@ -463,5 +467,26 @@ test('手动重抓只跑指定的信源，空名单不会触发全量采集', as
     expect(collect.mock.calls[0][1]).toEqual({ force: true });
   } finally {
     collect.mockRestore();
+  }
+});
+
+test('停用的任务只能回查历史，管理入口拒绝重跑且不会写入新任务', async () => {
+  const at = new Date(Date.now() - 86400_000);
+  const kinds = ['pipe_morning', 'collect_hourly', 'weekly_digest', 'lead_judge', 'source_test'];
+  await app.get(ClickHouseService).insert('tasks', kinds.map((kind) => ({
+    run_id: 'archived-' + kind, kind, status: 'done', trigger: 'schedule', input: '{}', output: '{}',
+    error: '', cost_usd: 0, tokens_in: 0, tokens_out: 0, started_at: at, finished_at: at, updated_at: at,
+  })));
+  const pipeline = jest.spyOn(app.get(PipelineService), 'runOne');
+  try {
+    for (const kind of kinds) {
+      await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind }).expect(400);
+      const page = await request(srv()).get('/api/admin/tasks?kind=' + kind).set('Cookie', cookie).expect(200);
+      expect(page.body.items).toEqual(expect.arrayContaining([expect.objectContaining({ run_id: 'archived-' + kind, kind })]));
+      expect(page.body.running).not.toContain(kind);
+    }
+    expect(pipeline).not.toHaveBeenCalled();
+  } finally {
+    pipeline.mockRestore();
   }
 });

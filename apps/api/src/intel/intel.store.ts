@@ -4,6 +4,9 @@ import { Injectable } from '@nestjs/common';
 import type { Annotation, Capability, ChangeProposal, IntelCard, PlatformPolicy, Suggestion } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc } from '../common/util';
+import { redactText } from '../collectors/monid';
+import { isSuppressed, normProfileUrl, suppressSetOf } from '../leads/lead-rules';
+import { LeadStore } from '../leads/lead.store';
 import { sourceLabelOf } from '../leads/lead-judge.service';
 import { publicUrl } from '../leads/outreach.rules';
 import type { EvidenceRef } from './rules';
@@ -17,7 +20,7 @@ export type AnnotationInput = Omit<Annotation, 'created_at' | 'prompt_version' |
 
 @Injectable()
 export class IntelStore {
-  constructor(private readonly db: ClickHouseService) {}
+  constructor(private readonly db: ClickHouseService, private readonly leads: LeadStore) {}
   private get d() { return this.db.database; }
 
   // ---------- 卡片 ----------
@@ -99,7 +102,11 @@ export class IntelStore {
   async citations(ids: string[], labeledViewSql: string) {
     const keys = [...new Set(ids.filter(Boolean))];
     const bare = (key: string) => key.replace(/^(?:mention|evidence|lead_evidence):/, '');
+    if (!keys.length) return { evidence: [], unresolved: 0 };
     const all = keys.map(bare);
+    const profiles = await this.leads.leads();
+    const blocked = suppressSetOf(profiles);
+    const visible = new Set(profiles.filter((p) => !p.merged_into && !p.suppressed && p.status !== '无效').map((p) => p.lead_id));
     const posts = all.filter((s) => s.includes(':') && !/^https?:/i.test(s));
     const hashes = all.filter((s) => !s.includes(':'));
     type Citation = { id: string; title: string; excerpt: string; platform: string; url: string;
@@ -121,24 +128,107 @@ export class IntelStore {
       }
     }
     if (hashes.length) {
-      const rows = await this.db.query<Row>(`SELECT url_hash,url,title,substringUTF8(excerpt,1,1600) AS excerpt,
+      const rows = await this.db.query<Row>(`SELECT lead_id,url_hash,url,title,substringUTF8(excerpt,1,1600) AS excerpt,
         source_label,observed_at FROM ${this.d}.lead_evidence FINAL
         WHERE irrelevant=0 AND url_hash IN (${inList(hashes)}) AND lead_id NOT IN
           (SELECT lead_id FROM ${this.d}.leads FINAL WHERE suppressed=1 OR status='无效') ORDER BY updated_at DESC`);
       for (const r of rows) {
         const id = String(r.url_hash);
         const url = publicUrl(String(r.url));
-        if (url && !known.has(id)) known.set(id, { id, url: String(r.url), platform:url.hostname, title:String(r.title ?? ''),
+        if (url && visible.has(String(r.lead_id)) && !known.has(id)) known.set(id, { id, url: String(r.url), platform:url.hostname, title:String(r.title ?? ''),
           excerpt:String(r.excerpt ?? ''), source_label:String(r.source_label ?? ''), observed_at:r.observed_at ? String(r.observed_at) : null });
       }
     }
+    // 存量链接也经过相同限制。多档案共享原文时，只有存在有效关联才允许继续引用。
+    const urls = new Set([...known.values()].map((v) => normProfileUrl(v.url)));
+    for (const link of all) if (/^https?:\/\//i.test(link) && publicUrl(link)) urls.add(normProfileUrl(link));
     const evidence: Citation[] = [];
+    if (!urls.size) return { evidence, unresolved:keys.length };
+    const urlKey = "lowerUTF8(replaceRegexpOne(replaceRegexpOne(cutQueryStringAndFragment(url),'^https?://(www[.])?',''),'/+
+    const links = await this.db.query<Row>(`SELECT lead_id,mention_id,url,irrelevant FROM ${this.d}.lead_evidence FINAL
+      WHERE ${urlKey} IN (${inList([...matching])}) ${posts.length ? 'OR mention_id IN (' + inList(posts) + ')' : ''}`);
+    const permitted = new Map<string, boolean>();
+    for (const ref of links) {
+      const ok = visible.has(String(ref.lead_id)) && !Number(ref.irrelevant);
+      for (const k of [String(ref.mention_id || ''),normProfileUrl(String(ref.url))]) {
+        if (k) permitted.set(k,ok || Boolean(permitted.get(k)));
+      }
+    }
+    const hidden = await this.db.query<Row>(`SELECT url FROM ${this.d}.mentions FINAL
+      WHERE ${urlKey} IN (${inList([...matching])}) AND (author IN ('[deleted]','[removed]') OR
+      text IN ('[removed]','[deleted]') OR match(lowerUTF8(substringUTF8(raw,1,6000)), '"(is_removed|deleted)" *: *true')
+      OR (platform,external_id) IN (SELECT platform, external_id FROM ${this.d}.label_overrides FINAL
+        WHERE field='relevant' AND value='0'))`);
+    const unavailable = new Set(hidden.map((r) => normProfileUrl(String(r.url))));
     for (const id of keys) {
       const key = bare(id);
       const found = known.get(key);
-      if (found) evidence.push({ ...found, id });
-      else if (/^https?:\/\//i.test(key) && publicUrl(key)) evidence.push({ id, url:key, platform:new URL(key).hostname,
-        title:'', excerpt:'', source_label:'原始链接', observed_at:null });
+      const url = found?.url ?? key;
+      const target = publicUrl(url);
+      if (!target || isSuppressed({urls:[url]},blocked)) continue;
+      const normalized = normProfileUrl(url);
+      if (unavailable.has(normalized) || permitted.get(key) === false || permitted.get(normalized) === false) continue;
+      if (found) evidence.push({ ...found,id,title:redactText(found.title),excerpt:redactText(found.excerpt) });
+      else if (/^https?:\/\//i.test(key)) evidence.push({id,url:key,platform:target.hostname,
+        title:'',excerpt:'',source_label:'原始链接',observed_at:null});
+    }
+    return { evidence, unresolved:keys.length - evidence.length };
+  }
+
+  /** 按 platform:external_id 取原文的链接、作者和出处标签（人工改过的出处标签优先） */
+  async evidenceRefs(ids: string[], labeledViewSql: string): Promise<Map<string, EvidenceRef>> {
+    const pairs = [...new Set(ids)].map((id) => { const i = id.indexOf(':'); return i > 0 ? [id.slice(0, i), id.slice(i + 1)] : null; }).filter((x): x is string[] => Boolean(x));
+    const out = new Map<string, EvidenceRef>();
+    for (let i = 0; i < pairs.length; i += 300) {
+      const chunk = pairs.slice(i, i + 300).map(([p, e]) => `('${esc(p)}', '${esc(e)}')`).join(',');
+      const rows = await this.db.query<Row>(`
+        SELECT m.platform AS platform, m.external_id AS external_id, any(m.url) AS url, any(m.author) AS author, any(v.source_role) AS source_role
+        FROM ${this.d}.mentions AS m LEFT JOIN ${labeledViewSql} AS v ON v.platform = m.platform AND v.external_id = m.external_id
+        WHERE (m.platform, m.external_id) IN (${chunk}) GROUP BY m.platform, m.external_id`);
+      for (const r of rows) { const id = `${r.platform}:${r.external_id}`; out.set(id, { id, url: String(r.url ?? ''), author: String(r.author ?? ''), source_role: String(r.source_role ?? '') }); }
+    }
+    return out;
+  }
+}
+
+function parseCard(r: Row): IntelCard {
+  return { ...r, fields: json<Record<string, unknown>>(r.fields, {}), decided_at: r.decided_at ? String(r.decided_at) : null } as unknown as IntelCard;
+}
+function parseSuggestion(r: Row): Suggestion {
+  return { ...r, single_case: bool(r.single_case), independent_users: Number(r.independent_users ?? 0), reviewed_at: r.reviewed_at ? String(r.reviewed_at) : null } as unknown as Suggestion;
+}
+function parseProposal(r: Row): ChangeProposal {
+  const { updated_at: _u, ...rest } = r;
+  return { ...rest, before: json<Record<string, unknown> | null>(r.before, null), after: json<Record<string, unknown>>(r.after, {}), decided_at: r.decided_at ? String(r.decided_at) : null } as unknown as ChangeProposal;
+}
+,''))";
+    const matching = new Set([...urls].map((u) => u.replace(/^https?:\/\//,'')));
+    const links = await this.db.query<Row>(`SELECT lead_id,mention_id,url,irrelevant FROM ${this.d}.lead_evidence FINAL
+      WHERE ${urlKey} IN (${inList([...matching])}) ${posts.length ? 'OR mention_id IN (' + inList(posts) + ')' : ''}`);
+    const permitted = new Map<string, boolean>();
+    for (const ref of links) {
+      const ok = visible.has(String(ref.lead_id)) && !Number(ref.irrelevant);
+      for (const k of [String(ref.mention_id || ''),normProfileUrl(String(ref.url))]) {
+        if (k) permitted.set(k,ok || Boolean(permitted.get(k)));
+      }
+    }
+    const hidden = await this.db.query<Row>(`SELECT url FROM ${this.d}.mentions FINAL
+      WHERE ${urlKey} IN (${inList([...matching])}) AND (author IN ('[deleted]','[removed]') OR
+      text IN ('[removed]','[deleted]') OR match(lowerUTF8(substringUTF8(raw,1,6000)), '"(is_removed|deleted)" *: *true')
+      OR (platform,external_id) IN (SELECT platform, external_id FROM ${this.d}.label_overrides FINAL
+        WHERE field='relevant' AND value='0'))`);
+    const unavailable = new Set(hidden.map((r) => normProfileUrl(String(r.url))));
+    for (const id of keys) {
+      const key = bare(id);
+      const found = known.get(key);
+      const url = found?.url ?? key;
+      const target = publicUrl(url);
+      if (!target || isSuppressed({urls:[url]},blocked)) continue;
+      const normalized = normProfileUrl(url);
+      if (unavailable.has(normalized) || permitted.get(key) === false || permitted.get(normalized) === false) continue;
+      if (found) evidence.push({ ...found,id,title:redactText(found.title),excerpt:redactText(found.excerpt) });
+      else if (/^https?:\/\//i.test(key)) evidence.push({id,url:key,platform:target.hostname,
+        title:'',excerpt:'',source_label:'原始链接',observed_at:null});
     }
     return { evidence, unresolved:keys.length - evidence.length };
   }

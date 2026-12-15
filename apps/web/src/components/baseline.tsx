@@ -3,9 +3,9 @@ import { CAPABILITY_BASIS, CAPABILITY_DOMAINS, CAPABILITY_SOURCE_TYPES, CAPABILI
 import { Plus } from 'kubai-icons-react/line';
 import { useState, type ReactNode } from 'react';
 import { api } from '../lib/api';
-import { fmtDate, fmtDateTime } from '../lib/format';
+import { errText, fmtDate, fmtDateTime } from '../lib/format';
 import { Empty, ErrorBox, Loading, Modal, Select } from './ui';
-import { ExtLink, errText } from './wiz';
+import { ExtLink } from './wiz';
 
 const CAP_CLS: Record<string, string> = { 官方确认: 'text-success', 官方宣传: 'text-warning', 公开资料未观察到: 'text-fg-tertiary', 内部确认: 'text-info' };
 const RISK_CLS: Record<string, string> = { 允许: 'text-success', 有条件: 'text-warning', 需申请: 'text-warning', 需申报: 'text-warning', 限制: 'text-danger', 禁止: 'text-danger', 待确认: 'text-fg-tertiary' };
