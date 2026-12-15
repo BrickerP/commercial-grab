@@ -100,7 +100,10 @@ export class StrategyService {
     const got = rows.length && rows[0].snapshot ? (JSON.parse(rows[0].snapshot) as Partial<Strategy>) : {};
     if (!got.products || !got.sources) {
       // 第一次启动：写默认值成第 1 版
-      const s: Strategy = { products: DEFAULT_PRODUCTS, sources: DEFAULT_SOURCES, budget: { ...DEFAULT_BUDGET }, prompts: {}, lessons: [] };
+      const s: Strategy = {
+        products: DEFAULT_PRODUCTS.map(withTracks), sources: DEFAULT_SOURCES.map((v) => SourceSchema.parse(v)),
+        discovery: DiscoveryPolicy.parse({}), paths: [], budget: { ...DEFAULT_BUDGET }, prompts: {}, lessons: [],
+      };
       // 不走 writeAll 的锁：get() 本身会在锁内被调用，再抢同一把锁会死锁；并发的首次调用共用同一次初始化
       this.initOnce ??= this.insertVersion(s, 'system', '初始化默认策略', STRATEGY_KEYS).finally(() => { this.initOnce = undefined; });
       await this.initOnce;

@@ -30,15 +30,12 @@ export const WEEKLY_CLASSES = ['wk-lead', 'wk-headline', 'wk-sec', 'wk-sec-title
   'wk-num', 'wk-muted', 'wk-good', 'wk-bad', 'wk-src'] as const;
 
 export const WEEKLY_CSS = `
-.wk { --wk-fg: #17181c; --wk-sub: #5b6070; --wk-line: #e4e6ec; --wk-soft: #f5f6f9; --wk-accent: #3b5bdb; --wk-accent-soft: #edf1ff; --wk-good: #1f7a4d; --wk-bad: #c2410c;
+.wk { --wk-fg: #17181c; --wk-sub: #5b6070; --wk-line: #e4e6ec; --wk-soft: #f5f6f9; --wk-accent: #086356; --wk-accent-soft: #eaf4f1; --wk-good: #1f7a4d; --wk-bad: #c2410c;
   color: var(--wk-fg); background: #fff; font: 15px/1.75 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI", sans-serif;
   max-width: 760px; margin: 0 auto; padding: 40px 44px 32px; box-sizing: border-box; word-break: break-word; }
 .wk *, .wk *::before, .wk *::after { box-sizing: border-box; }
-.wk-head { padding-bottom: 20px; border-bottom: 2px solid var(--wk-fg); margin-bottom: 8px; }
-.wk-brand { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; color: var(--wk-sub); letter-spacing: .04em; }
-.wk-brand b { color: var(--wk-accent); font-weight: 700; }
-.wk-title { margin: 10px 0 4px; font-size: 28px; line-height: 1.3; font-weight: 800; letter-spacing: -.01em; }
-.wk-period { margin: 0; font-size: 14px; color: var(--wk-sub); }
+.wk-head { margin-bottom: 20px; }
+.wk-title { margin: 0; font-size: 26px; line-height: 1.4; font-weight: 700; letter-spacing: -.01em; }
 .wk h2 { margin: 36px 0 14px; font-size: 20px; line-height: 1.4; font-weight: 800; padding-top: 18px; border-top: 1px solid var(--wk-line); }
 .wk h3 { margin: 22px 0 6px; font-size: 16.5px; line-height: 1.5; font-weight: 700; }
 .wk h4 { margin: 14px 0 4px; font-size: 15px; font-weight: 700; }
@@ -90,10 +87,9 @@ export function weeklyArticle(doc: Pick<WeeklyMeta, 'title' | 'period_start' | '
   const range = `${doc.period_start} ～ ${doc.period_end}`;
   const label = doc.kind === 'summary' ? '汇总' : '周报';
   return `<article class="wk">
-<header class="wk-head"><div class="wk-brand"><span><b>Wizstar 雷达</b> · ${label}</span><span>${escHtml(range)}</span></div>
-<h1 class="wk-title">${escHtml(doc.title)}</h1><p class="wk-period">统计范围：${escHtml(range)}</p></header>
+<header class="wk-head"><h1 class="wk-title">${escHtml(doc.title)}</h1></header>
 ${doc.body_html}
-<footer class="wk-foot">报告按所示统计周期生成，原文出处见各节链接。</footer>
+<footer class="wk-foot">Wizstar 雷达 · ${label}　${escHtml(range)}</footer>
 </article>`;
 }
 

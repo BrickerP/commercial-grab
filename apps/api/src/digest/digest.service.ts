@@ -46,6 +46,15 @@ export function briefWindow(date: string): Range {
 const plain = (s: string) => s.replace(/https?:\/\/\S+/gi, '').replace(/[\r\n]+/g,' ').trim();
 const refKey = (t: string, id: string) => `${t}:${id}`;
 
+// 只约束报告中的“外部”归属。直接以自家官方频道为发布者的摘要与自动角色冲突时，
+// 原文保留在证据库，不冒充第三方观点。评论官方资料的独立用户及人工纠偏照常保留。
+export function firstPartyNotice(summary: string, brand: string) {
+  const text = summary.normalize('NFKC').toLowerCase().replace(/\s+/g,'');
+  const own = brand.normalize('NFKC').toLowerCase().replace(/\s+/g,'');
+  return Boolean(own) && text.startsWith(own) &&
+    /^(?:ai)?官方(?:账号|帐号|频道|团队|网站|渠道|平台)?(?:发布|发帖|发文|宣布|推出|上线|分享|展示|宣传)/u.test(text.slice(own.length));
+}
+
 /**
  * 只留引用了本分区素材的条目，链接按引用回填；模型漏掉的素材照样列在分区里（说明用素材自带的一句话）。
  * 要点最多 8 条，只能引用占要点名额的分区。素材为空的分区一定是空的：不拿旧内容凑。
@@ -53,9 +62,12 @@ const refKey = (t: string, id: string) => `${t}:${id}`;
 export function cleanBrief(raw: BriefRaw, input: BriefInput): Pick<WizBrief, 'highlights' | 'sections'> {
   const where = new Map<string, { section: BriefSection; c: BriefCandidate }>();
   for (const s of BRIEF_SECTIONS) for (const c of input.sections[s]) where.set(refKey(c.ref_type, c.ref_id), { section: s, c });
-  const toItem = (r: { title: string; body: string } | null, c: BriefCandidate): WizBriefItem => ({
-    title: (plain(r?.title ?? '') || plain(c.title)).slice(0,120), body: (plain(r?.body ?? '') || plain(c.summary)).slice(0,600), ref_type: c.ref_type, ref_id: c.ref_id, urls: c.urls,
-  });
+  const toItem = (r: { title: string; body: string } | null, c: BriefCandidate): WizBriefItem => {
+    const promotion = c.ref_type === 'mention' && c.facts.source_role === '推广帖';
+    const title = promotion ? '推广帖 · ' + plain(c.title) : plain(r?.title ?? '') || plain(c.title);
+    const body = promotion ? plain(c.summary) : plain(r?.body ?? '') || plain(c.summary);
+    return { title:title.slice(0,120), body:body.slice(0,600), ref_type:c.ref_type, ref_id:c.ref_id, urls:c.urls };
+  };
   const sections = {} as WizBrief['sections'];
   for (const s of BRIEF_SECTIONS) {
     const seen = new Set<string>(), out: WizBriefItem[] = [];
@@ -206,13 +218,15 @@ export class DigestService {
   async externalMentions(range: Range): Promise<BriefCandidate[]> {
     const own = ((await this.strategy.ownProduct())?.name ?? 'wizstar').toLowerCase();
     const labels = this.analytics.labeledViewSql();
-    const rows = await this.db.query<{ id: string; summary: string; sentiment: string; signal: string }>(
+    const rows = await this.db.query<{ id: string; summary: string; sentiment: string; signal: string; roleLocked:number }>(
       `SELECT concat(m.platform,':',m.external_id) AS id, v.summary_zh AS summary, v.sentiment AS sentiment,
-        v.signal_type AS signal FROM (SELECT platform,external_id,published_at FROM ${this.d}.mentions FINAL
+        v.signal_type AS signal, (m.platform,m.external_id) IN (SELECT platform,external_id FROM ${this.d}.label_overrides FINAL
+          WHERE field='source_role' AND value!='') AS roleLocked
+        FROM (SELECT platform,external_id,published_at FROM ${this.d}.mentions FINAL
           WHERE published_at >= '${chDateTime(range.start)}' AND published_at < '${chDateTime(range.end)}') AS m
         INNER JOIN ${labels} AS v ON m.platform=v.platform AND m.external_id=v.external_id
         WHERE v.relevant=1 AND (lower(v.brand)='${esc(own)}' OR v.signal_type='提及 Wizstar')
-          AND v.source_role NOT IN ('official','官方') ORDER BY m.published_at DESC, id`);
+          AND v.source_role NOT IN ('official','官方','ads','官方广告') ORDER BY m.published_at DESC, id`);
     const result: BriefCandidate[] = [];
     for (let i = 0; i < rows.length; i += 300) {
       const chunk = rows.slice(i,i + 300);
@@ -220,7 +234,8 @@ export class DigestService {
       const refs = new Map(evidence.map((r) => [r.id,r]));
       for (const r of chunk) {
         const original = refs.get(r.id);
-        if (!original || !original.url || original.source_label === '官方') continue;
+        if (!original || !original.url || ['官方','官方广告'].includes(original.source_label)) continue;
+        if (!Number(r.roleLocked) && firstPartyNotice(r.summary,own)) continue;
         const text = publicSnippet(original.excerpt,600);
         const title = publicSnippet(original.title,120) || text.slice(0,120);
         if (!title) continue;

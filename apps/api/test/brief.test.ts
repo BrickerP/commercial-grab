@@ -94,13 +94,16 @@ test('报过的条目不再出现；窗口里没有新东西时不调模型，�
 test('外部提及服从人工改判，不收入官方、无关、已删除及无链接的原文', async () => {
   const store = mod.get(StoreService);
   const day = at('2026-11-21T03:00:00Z');
-  const ids = ['official','irrelevant','removed','no-url','restored'];
+  const ids = ['official','irrelevant','removed','no-url','restored','self-promo','quoted','advert','sponsor'];
   await store.upsertMentions(ids.map((external_id) => mention({
     platform:'x',external_id,published_at:day,text:external_id === 'removed' ? '[removed]' : 'original ' + external_id,
     url:external_id === 'no-url' ? '' : 'https://x.com/source/status/' + external_id,
   })));
   await store.upsertLabels(ids.map((external_id) => label({
-    platform:'x',external_id,signal_type:'提及 Wizstar',source_role:external_id === 'restored' ? 'official' : 'user',
+    platform:'x',external_id,signal_type:'提及 Wizstar',
+    source_role:external_id === 'restored' ? 'official' : external_id === 'advert' ? 'ads' : external_id === 'sponsor' ? 'promo' : 'user',
+    summary_zh: ['self-promo','restored'].includes(external_id) ? 'Wizstar 官方频道发布新功能' :
+      external_id === 'quoted' ? '一位用户评论 Wizstar 官方频道发布的功能' : '推广活动',
     relevant:true,useful:true,model:'m',prompt_version:'test',
   })));
   await db.insert('label_overrides',[
@@ -109,5 +112,6 @@ test('外部提及服从人工改判，不收入官方、无关、已删除及�
     {external_id:'restored',field:'source_role',value:'user'},
   ].map((r) => ({...r,platform:'x',updated_by:'test',updated_at:new Date()})));
   const b = await digest.input('2026-11-22');
-  expect(b.sections.wizstar_mentions.map((m) => m.ref_id)).toEqual(['x:restored']);
+  expect(b.sections.wizstar_mentions.map((m) => m.ref_id).sort()).toEqual(['x:quoted','x:restored','x:sponsor']);
+  expect(b.sections.wizstar_mentions.find((m) => m.ref_id === 'x:sponsor')?.facts.source_role).toBe('推广帖');
 });

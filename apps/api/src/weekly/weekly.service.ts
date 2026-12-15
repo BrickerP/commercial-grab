@@ -243,7 +243,9 @@ export class WeeklyService {
         suggestions: { this_week: sum(sc), last_week: sum(scPrev), by_track: byTrack(sc), by_verdict: Object.fromEntries(sc.map((r) => [String(r.verdict), num(r.n)])) },
         wizstar_mentions: { this_week: mentions.length, last_week: previousMentions.length },
       },
-      external_mentions: mentions.slice(0,5).map((m) => ({ url:m.urls[0],summary:m.summary || m.title })),
+      external_mentions: mentions.slice(0,5).map((m) => ({
+        url:m.urls[0], summary:(m.facts.source_role ? String(m.facts.source_role) + ' · ' : '') + (m.summary || m.title),
+      })),
       adoption: {
         cards: cardDecisions.map((r) => ({ kind: String(r.kind), status: String(r.status), n: num(r.n), reasons: (r.reasons as string[] ?? []).filter(Boolean) })),
         suggestions: suggDecisions.map((r) => ({ status: String(r.status), n: num(r.n), reasons: (r.reasons as string[] ?? []).filter(Boolean) })),
