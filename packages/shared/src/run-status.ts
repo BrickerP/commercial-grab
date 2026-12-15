@@ -33,7 +33,7 @@ function childReport(kind: string, output: Result) {
   let issues = 0, skipped = 0, executed = 0, pending = 0;
   let sourceGroup: unknown = collect ? output : undefined;
   if (pipe) {
-    for (const [k, step] of Object.entries(output)) {
+    for (const [k, step] of Object.entries<unknown>(output)) {
       if (k === 'skipped' || !isRecord(step)) continue;
       if (step.error) issues++;
       else if (k === 'collect') sourceGroup = step;
