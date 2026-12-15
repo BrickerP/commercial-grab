@@ -20,7 +20,7 @@ import {
   type ContactCandidate, type Material, type Scan,
 } from './outreach.rules';
 import { appliesToProject, OutreachStore, opportunityId, type StoredOpportunity } from './outreach.store';
-import { historyCounts, intake, newestFirst, queueTotals, rotateBy, supportingContext, type Intake, type WorkState } from './outreach.queue';
+import { historyCounts, intake, newestFirst, queueTotals, resumeReviews, rotateBy, supportingContext, type Intake, type WorkState } from './outreach.queue';
 
 const SCOPE = 'buyer_decision_v2';
 const BATCH = 10;
@@ -306,6 +306,10 @@ export class OutreachService {
           WHERE scope='discovery_intent' AND JSONExtractString(value,'type')='inquiry') GROUP BY origin`),
       this.db.query<{ kind:string; origin:string }>(`SELECT scope AS kind,key AS origin FROM ${d}.state FINAL
         WHERE scope='buyer_discovery' OR (scope='discovery_fact' AND JSONExtractString(value,'scope') IN ('','incremental'))
+        UNION ALL SELECT scope AS kind,JSONExtractString(value,'dossier','materials',1,'origin') AS origin FROM ${d}.state FINAL
+        WHERE scope='discovery_progress' AND updated_at>=now()-INTERVAL ${ACTIVE_DAYS + 1} DAY
+          AND JSONExtractString(value,'dossier','outcome')='decide' AND JSONLength(value,'dossier','routes')>0
+          AND JSONExtractString(value,'dossier','reason')!=''
         UNION ALL SELECT scope AS kind,arrayJoin(JSONExtract(value,'ids','Array(String)')) AS origin FROM ${d}.state FINAL
         WHERE scope='discovery_incomplete' AND JSONExtractString(value,'step')='outreach'
           AND JSONExtractString(value,'scope') IN ('','incremental') AND updated_at>=now()-INTERVAL ${ACTIVE_DAYS + 1} DAY`),
@@ -314,7 +318,8 @@ export class OutreachService {
           AND JSONExtractString(input,'scope') IN ('','incremental')`),
     ]);
     const previous = new Set(earlier.filter((r) => r.kind === 'buyer_discovery').map((r) => r.origin));
-    const unfinished = new Set(earlier.filter((r) => r.kind !== 'buyer_discovery').map((r) => r.origin));
+    const unfinished = new Set(earlier.filter((r) => ['discovery_fact','discovery_incomplete'].includes(r.kind)).map((r) => r.origin));
+    const awaiting = new Set(earlier.filter((r) => r.kind === 'discovery_progress').map((r) => r.origin));
     const delivered = new Set(ctx.existing.map((v) => v.origin));
     const recent = Math.max(startSec,Math.floor(Number(last.lastStart)/1000)*1000);
     const from = Date.now() - days * 86400_000;
@@ -440,11 +445,16 @@ export class OutreachService {
     todo.sort((a,b) => order.get(a)! - order.get(b)!);
     const ordered = interleaveOrigins(todo);
     const fresh = (c: Candidate) => !c.historical && !beforeStart(c.primary) && Date.parse(c.primary.fetchedAt) >= recent;
-    return { pending: newestFirst(ordered.filter(fresh),ordered.filter((c) => !fresh(c))), inspected: rows.length,
+    const queue = newestFirst(ordered.filter(fresh),ordered.filter((c) => !fresh(c)));
+    // 只改变本轮已合格候选的读取顺序。历史隔离、人工锁、时效与实际断点键仍要重新核对。
+    return { pending: plan.scope === 'incremental' && awaiting.size
+      ? resumeReviews(queue,(candidate) => awaiting.has(candidate.primary.origin)) : queue, inspected: rows.length,
       history, restrictedSupplemental };
   }
 
-  private async review(c: Candidate, scan: Scan, scanModel: string, scanSeq: number | undefined, ctx: Context, scanRunId: string): Promise<ScanResult> {
+  private async review(w:Work,ctx: Context): Promise<ScanResult> {
+    const c = w.candidate;
+    const { scan,model:scanModel,seq:scanSeq,task:scanRunId } = w.facts!;
     const m = c.primary;
     const acceptedIds = new Set<string>();
     let disposition = 'stop', retryAt = '', confirmed = false, corroborated = false;
@@ -556,13 +566,15 @@ export class OutreachService {
       capabilities: ctx.capabilities.map((cap) => ({ id: cap.capability_id, name: cap.name, statement: cap.statement.slice(0, 200), limits: cap.limits.slice(0, 100) })),
       existing: previous().slice(-15).map((x) => ({ id: x.id, topic: x.data.proposal.topic })),
     };
+    w.atReview = true;
     const ask = async (correction?: string) => {
       const key = c.attempt + (correction ? ':repair' : ':first');
       const prior = await this.journal.getState<{ value: ReturnType<typeof ReviewBatch.parse>; usage: { model: string }; seq?: number; task: string } | null>('discovery_review_call', key, null);
       if (prior) return prior;
       const response = await this.llm.object(ReviewBatch, ctx.review, JSON.stringify({ ...input, correction }), {
         tier: 'heavy', task: 'buyer_review', maxOutputTokens: 10000,
-        timeoutMs: 180_000, deadlineMs: ctx.deadlineMs, beforeRequest:ctx.beforeRequest,
+        // 终审仍受本案、业务时段与模型的共同截止约束，不能在第 180 秒另切一刀。
+        deadlineMs: ctx.deadlineMs, beforeRequest:ctx.beforeRequest,
       });
       const log = { value: response.value, usage: { model: response.usage.model }, seq: response.seq, task: ctx.runId };
       await this.journal.setState('discovery_review_call', key, log);
@@ -716,7 +728,7 @@ export class OutreachService {
       }
       w.first = fingerprint;
     };
-    const r = await this.review(c,scan,model,seq,{ ...ctx,sealedSearch:c.followup, deadlineMs:w.deadlineMs,beforeRequest },task);
+    const r = await this.review(w,{ ...ctx,sealedSearch:c.followup, deadlineMs:w.deadlineMs,beforeRequest });
     if (r.outcome === '留待本轮后续调查') return;
     const value = JSON.stringify({
       day: ctx.day, scope: ctx.intake.scope, proof: c.proof,
@@ -775,7 +787,8 @@ export class OutreachService {
     const resumed: string[] = [];
     const reasons: Record<string, number> = {};
     const deadline = round?.deadline ?? Infinity;
-    let scanErrors = 0, timeouts = 0, denied = false, scanPaused = false, policyChanged = false;
+    let scanErrors = 0, denied = false, scanPaused = false, policyChanged = false;
+    const timeouts = new Set<string>();
     let paused = '', capacityProbe = false, waitMs = 0;
     const checks: {waitMs:number; recovered:boolean}[] = [];
     const expired = () => Date.now() >= deadline;
@@ -786,15 +799,16 @@ export class OutreachService {
       paused = '策略有变，等待下一轮重新核查';
       return false;
     };
-    const fail = (error: unknown) => {
+    const fail = (error: unknown, attempt: string) => {
       const kind = classifyErr(error);
       const delay = capacityDelay(error, Date.now());
       if (kind === 'auth') denied = true;
       else if (delay !== null) {
         paused = '模型容量不足';
         waitMs = Math.max(waitMs, delay);
-      } else if ((kind === 'timeout' || kind === 'server' || kind === 'network') && ++timeouts >= 2) {
-        paused = '模型请求连续失败';
+      } else if (kind === 'timeout' || kind === 'server' || kind === 'network') {
+        timeouts.add(attempt);
+        if (timeouts.size >= 2) paused = '模型请求连续失败';
       }
     };
 
@@ -860,7 +874,7 @@ export class OutreachService {
           locks.set(subject, decision.catch(() => undefined));
           try {
             await decision;
-            if (w.checked) timeouts = 0;
+            if (w.checked) timeouts.clear();
           } catch (error) {
             if (error instanceof WaitForNewRequest) {
               w.rejectionHeld = true;
@@ -885,7 +899,7 @@ export class OutreachService {
                 attempt:c.attempt, first, actual:error.fingerprint, code:error.code, nextDay:later(businessDay,retry), run:runId,
               } satisfies Declined);
             }
-            fail(error);
+            fail(error,c.attempt);
             this.log.warn(`需求核验未完成，保留待判 ${(error as Error).name}`);
           }
         }
@@ -895,6 +909,9 @@ export class OutreachService {
       for (const job of jobs) if (job.status === 'rejected') throw job.reason;
     };
 
+    // 终审已经用过完整时间窗，不能因业务层接着重发而让同一原文耗尽整轮。
+    const retryable = (w: Work) => !w.rejected && !w.invalidOutput && !w.rejectionHeld && !w.deadlineHeld &&
+      !w.atReview && (w.outcome === 'error' || !w.outcome);
     const inspectReady = async (window: Work[]) => {
       const active = window.filter((w) => w.facts && !w.outcome);
       if (!active.length) return;
@@ -902,19 +919,18 @@ export class OutreachService {
       if (paused && round && !capacityProbe && !denied) {
         // 一次短等待后按在途断点复查。进入长退避后不得再重发这个失败项。
         const delay = Math.max(waitMs, 60_000);
-        if (!policyChanged && active.some((w) => !w.deadlineHeld && !w.rejectionHeld && !w.rejected && !w.invalidOutput && (!w.outcome || w.outcome === 'error') &&
+        if (!policyChanged && active.some((w) => retryable(w) &&
           Date.now() + delay < (w.deadlineMs ?? deadline))) {
           capacityProbe = true;
           await round.sleep(delay);
           if (expired() || !await stillAuthorized()) return;
           paused = '';
-          timeouts = 0;
+          timeouts.clear();
           waitMs = 0;
         }
       }
       if (!denied && !paused && !expired()) {
-        const unfinished = active.filter((w) => !w.rejected && !w.invalidOutput && !w.rejectionHeld && !w.deadlineHeld &&
-          (w.outcome === 'error' || !w.outcome));
+        const unfinished = active.filter(retryable);
         if (unfinished.length) await investigate(unfinished, true);
       }
     };
@@ -936,7 +952,8 @@ export class OutreachService {
         if (expired() || !await stillAuthorized()) break;
         const previous = paused;
         paused = '';
-        timeouts = waitMs = 0;
+        timeouts.clear();
+        waitMs = 0;
         await investigate([next]);
         const recovered = next.outcome === 'reviewed' && next.checked === true;
         checks.push({waitMs:delay,recovered});

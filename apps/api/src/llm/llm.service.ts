@@ -308,8 +308,8 @@ export class LlmService implements LlmApi {
       const p = chain[ci];
       const id = opts.model || p.model;
       const hasNext = ci < chain.length - 1;
-      const longPlan = id.toLowerCase() === 'gpt-6.3-astra' && (opts.task === 'search_plan' || opts.task === 'discovery_review');
-      const maxAttempts = labelChain ? 1 : hasNext || investigation || longPlan ? 2 : MAX_ATTEMPTS;
+      const streamed = id.toLowerCase() === 'gpt-6.3-astra' && (opts.task === 'search_plan' || opts.task === 'discovery_review' || opts.task === 'buyer_review');
+      const maxAttempts = labelChain ? 1 : hasNext || investigation || streamed ? 2 : MAX_ATTEMPTS;
       // MiniMax 的 off 会由网关适配为 low。重活任务与显式指定模型的评测不受影响。
       let effort: LlmEffort = labelChain && ci > 0 ? 'off' : effortOf(opts);
       let prompt = p.schemaInPrompt ? `${system}\n\n---\n输入数据：\n${user}${schemaPrompt(schema)}` : user;
@@ -322,7 +322,7 @@ export class LlmService implements LlmApi {
         const temperature = effort === 'off' ? opts.temperature ?? 0.1 : undefined;
         let identity: ReturnType<typeof requestIdentity> | undefined;
         const identify = () => identity ??= requestIdentity(schema,system,prompt,{
-          task:opts.task ?? '',model:id,effort:th.level,maxOutputTokens,temperature,stream:longPlan,
+          task:opts.task ?? '',model:id,effort:th.level,maxOutputTokens,temperature,stream:streamed,
         });
         if (ci === 0 && attempt === 1 && opts.beforeRequest) opts.beforeRequest(identify().fingerprint);
         const rec = (outcome: LlmCall['outcome'], usage: TokenUsage | undefined, warnings?: unknown[], error = '') =>
@@ -334,7 +334,7 @@ export class LlmService implements LlmApi {
             const timeout = Math.min(remaining, opts.timeoutMs ?? (effort === 'off' ? 300_000 : 600_000));
             dispatched = true;
             return this.generate({
-              model: p.languageModel(id), schema, system, prompt, longPlan, strictCompletion,
+              model: p.languageModel(id), schema, system, prompt, streamed, strictCompletion,
               ...(temperature === undefined ? {} : { temperature }),
               maxOutputTokens, maxRetries: 0,
               abortSignal: AbortSignal.timeout(timeout),
@@ -370,8 +370,8 @@ export class LlmService implements LlmApi {
           rec('error', (e as { usage?: TokenUsage }).usage, undefined, `${kind}: ${reason}${String((lastErr as Error)?.message ?? lastErr).slice(0, 280)}`);
           if (kind === 'auth') throw (lastErr instanceof Error ? lastErr : new Error(String(lastErr)));
           if (filtered || e instanceof IncompleteReply || (labelChain && kind === 'other')) throw e;
-          // 长计划若在网关被中断，没有可复用的完成信号。留给调度器按原业务日补跑。
-          if (longPlan && (status === 504 || kind === 'timeout' || kind === 'network' || kind === 'other')) throw e;
+          // 流式计划和终审若在网关被中断，保留断点，不能在客户端立即重发。
+          if (streamed && (status === 504 || kind === 'timeout' || kind === 'network' || kind === 'other')) throw e;
           // 动作超时已有按案断点恢复，避免每次重入时又在客户端连发三次相同请求。
           if (investigation && !hasNext && (kind === 'timeout' || (capacityDelay(e, this.now()) ?? 0) > 120_000)) throw e;
 
@@ -383,7 +383,7 @@ export class LlmService implements LlmApi {
           if (agent && kind === 'schema') {
             // 只对结构不符追加一次字段约束。不得补全被截断的动作，也不把失败原文再次拼入指令。
             prompt = user + '\n严格按下列结构重写。只返回一个完整对象，字段不得超长、增补或改名。' + schemaPrompt(schema);
-          } else if (!longPlan && kind === 'schema' && effort !== 'off' && (!(NoObjectGeneratedError.isInstance(e) && e.text) || (NoObjectGeneratedError.isInstance(e) && e.finishReason === 'length'))) {
+          } else if (!streamed && kind === 'schema' && effort !== 'off' && (!(NoObjectGeneratedError.isInstance(e) && e.text) || (NoObjectGeneratedError.isInstance(e) && e.finishReason === 'length'))) {
             effort = 'off';
           }
           if (capacityDelay(e,this.now()) === null && (kind === 'server' || kind === 'network')) {
@@ -397,9 +397,9 @@ export class LlmService implements LlmApi {
     throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
   }
 
-  protected async generate({ longPlan, strictCompletion, ...args }: GenArgs): Promise<GenResult> {
+  protected async generate({ streamed, strictCompletion, ...args }: GenArgs): Promise<GenResult> {
     // 在 SDK 边界检查结束原因。结构恰好完整也不能采纳内容过滤或输出截断前留下的前缀。
-    if (!longPlan) {
+    if (!streamed) {
       const result = await generateObject(args as Parameters<typeof generateObject>[0]);
       if (strictCompletion && result.finishReason !== 'stop') throw new IncompleteReply(result.finishReason, result.usage);
       return { object:result.object, usage:result.usage, warnings:result.warnings };
@@ -460,7 +460,7 @@ function reportedUsage(u?: TokenUsage): TokenUsage | undefined {
 }
 export function cachedIn(u?: TokenUsage): number { return u?.inputTokenDetails?.cacheReadTokens ?? u?.cachedInputTokens ?? 0; }
 export function reasoningOut(u?: TokenUsage): number { return u?.outputTokenDetails?.reasoningTokens ?? u?.reasoningTokens ?? 0; }
-export type GenArgs = { longPlan?: boolean; strictCompletion?: boolean; model: unknown; schema: unknown; system: string; prompt: string; temperature?: number; maxOutputTokens: number; maxRetries: number; abortSignal: AbortSignal; providerOptions: Record<string, unknown> };
+export type GenArgs = { streamed?: boolean; strictCompletion?: boolean; model: unknown; schema: unknown; system: string; prompt: string; temperature?: number; maxOutputTokens: number; maxRetries: number; abortSignal: AbortSignal; providerOptions: Record<string, unknown> };
 export type GenResult = { object: unknown; usage?: TokenUsage; warnings?: unknown[] };
 
 export function warnLine(warnings?: unknown[]): string {

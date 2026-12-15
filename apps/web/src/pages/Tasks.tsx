@@ -271,6 +271,7 @@ function TaskLine({ t, busy, onRun }: { t: Task; busy: boolean; onRun: () => voi
             {Boolean(output.rejected) && <p>报错中有 {output.rejected} 项的请求被模型服务拒绝。本轮未原样重发，材料保留待查。</p>}
             {Array.isArray(output.recoveryChecks) && output.recoveryChecks.length > 0 &&
               <p>网关长时间繁忙后，用本轮尚未深查的材料核查 {output.recoveryChecks.length} 次，其中 {output.recoveryChecks.filter((c) => c.recovered).length} 次恢复处理。</p>}
+            {Boolean(output.awaitingReview) && <p>其中 {output.awaitingReview} 项已完成取证，最终复核未完成，暂未交付。</p>}
             {Boolean(output.rejectionHeld) && <p>待续中有 {output.rejectionHeld} 项仍是上游拒绝过的相同请求。本轮未重新发送。</p>}
             {Boolean(output.restrictedSupplemental) && <p>另有 {output.restrictedSupplemental} 条补证只供本案核验。未授权自动开展独立调查。</p>}
             {typeof output.reused === 'number' && <p>复用已提取的材料 {output.reused} 项，本轮尝试恢复 {output.resumed ?? 0} 项。{typeof output.resolvedOnRetry === 'number' && `其中 ${output.resolvedOnRetry} 项已处理。`}</p>}

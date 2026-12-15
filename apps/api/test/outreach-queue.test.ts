@@ -6,7 +6,7 @@ import { GlasserService } from '../src/collectors/glasser';
 import type { AppConfig } from '../src/config/config';
 import { IntelJobsService } from '../src/intel/intel-jobs.service';
 import { BuyerInquiry } from '../src/leads/buyer-inquiry.service';
-import { queueTotals, supportingContext, type WorkState } from '../src/leads/outreach.queue';
+import { queueTotals, resumeReviews, supportingContext, type WorkState } from '../src/leads/outreach.queue';
 import { ScanBatch } from '../src/leads/outreach.rules';
 import { interleaveOrigins, OutreachService, screenAhead } from '../src/leads/outreach.service';
 import { LlmService, ModelRequestRejected, type GenArgs, type GenResult } from '../src/llm/llm.service';
@@ -400,5 +400,36 @@ test('社区检索结束后产品工作可独立完成，父任务仍等待调�
     const finished=await result;
     expect(finished.outreach).toMatchObject({remaining:0});
     expect(order.indexOf('resume')).toBeGreaterThan(order.indexOf('product'));
+  }finally{await db.command('DROP DATABASE IF EXISTS '+name);await mod.close();}
+});
+
+test('优先恢复上轮停在最终核验的项目，其余位置仍轮转普通候选，不能按行业抽取',()=>{
+  const q=Array.from({length:23},(_,i)=>i);
+  const advanced=new Set([16,19,20]);
+  const out=resumeReviews(q,(r)=>advanced.has(r));
+  expect(out.slice(0,11)).toEqual([16,0,1,2,3,19,4,5,6,7,20]);
+  expect(out.filter((r)=>!advanced.has(r))).toEqual(q.filter((r)=>!advanced.has(r)));
+  expect(resumeReviews(q,()=>false)).toEqual(q);
+  expect(resumeReviews(q,()=>true)).toEqual(q);
+});
+
+test('同一个案连续超时不能单独让其他案件全部停查',async()=>{
+  const name='radar_test_isolated_timeout';
+  const llm=new FakeLlm((_s,raw)=>{
+    const data=JSON.parse(raw);
+    if (Array.isArray(data)) return {items:data.map((v)=>({id:v.id,request:v.text,kind:'watch',reason:'核对流程'}))};
+    throw new Error('same request timed out');
+  });
+  const mod=await coreModule(name,llm);
+  const db=mod.get(ClickHouseService);
+  try{
+    await mod.get(IntelJobsService).seedBaseline();
+    const svc=mod.get(OutreachService);
+    await svc.start();
+    await mod.get(StoreService).upsertMentions([job(96,'We update these guides twice every year.')]);
+    const sleep=jest.fn(async()=>{});
+    await expect(svc.run('one-error',{},undefined,{deadline:Date.now()+2_000_000,sleep,recoveryMins:[15]})).rejects.toThrow('有项目待恢复');
+    expect(sleep).not.toHaveBeenCalled();
+    expect(llm.calls.filter(r=>r.opts.task==='buyer_action')).toHaveLength(2);
   }finally{await db.command('DROP DATABASE IF EXISTS '+name);await mod.close();}
 });

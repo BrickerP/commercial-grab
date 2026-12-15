@@ -61,7 +61,8 @@ function jsonReply() {
     choices:[{ index:0, message:{role:'assistant',content:text}, finish_reason:'stop' }], usage });
 }
 
-test.each(['search_plan','discovery_review'])('%s 完整消费 Astra 流，忽略推理增量，按末帧真实用量只记一笔', async (task) => {
+test.each(['search_plan','discovery_review','buyer_review'])('%s 完整消费 Astra 流，忽略推理增量，按末帧真实用量只记一笔', async (task) => {
+  const effort = task === 'buyer_review' ? 'max' : 'high';
   const { run, sent, llm, state } = scenario(() => events([
     chunk({ role:'assistant', reasoning_content:'内部步骤，不属于结果' }),
     chunk({ content:text.slice(0,13) }), chunk({ content:text.slice(13) }), chunk({},'stop'),
@@ -71,10 +72,10 @@ test.each(['search_plan','discovery_review'])('%s 完整消费 Astra 流，忽�
   expect(result.value).toEqual(plan);
   expect(sent).toHaveLength(1);
   expect(sent[0]).toMatchObject({ model:astra, stream:true, stream_options:{include_usage:true},
-    reasoning_effort:'high', max_tokens:10000, response_format:{type:'json_object'} });
+    reasoning_effort:effort, max_tokens:10000, response_format:{type:'json_object'} });
   expect(sent[0]).not.toHaveProperty('thinking');
   expect(state.calls).toHaveLength(1);
-  expect(state.calls[0]).toMatchObject({ model:astra, task, outcome:'ok', effort:'high',
+  expect(state.calls[0]).toMatchObject({ model:astra, task, outcome:'ok', effort,
     tokens_in:1000, tokens_out:200, cached_in:800, reasoning_out:120 });
   expect(state.calls[0].warnings).not.toContain('usage_not_reported');
   expect(state.llm_cost_usd).toBe(llm.cost(1000,200,800,new Date(llm.now()),'heavy',astra));
@@ -82,7 +83,7 @@ test.each(['search_plan','discovery_review'])('%s 完整消费 Astra 流，忽�
 });
 
 test.each([
-  ['buyer_action',astra,'low'], ['buyer_review',astra,'max'], ['search_plan','gpt-6.2-sol','high'],
+  ['buyer_action',astra,'low'], ['buyer_review','gpt-6.2-sol','max'], ['search_plan','gpt-6.2-sol','high'],
 ])('%s 使用 %s 时保留单次 JSON 传输与对应推理强度', async (task, model, effort) => {
   const { run, sent } = scenario(jsonReply,model);
   expect((await run(task)).value).toEqual(plan);
@@ -161,7 +162,7 @@ test.each(['buyer_action','buyer_review','buyer_scan'])('%s 非流式返回完�
   for (const finishReason of ['length','content_filter','tool_calls','insufficient_system_resource',null]) {
     const { run, state, sent } = scenario(() => Response.json({
       choices:[{index:0,message:{role:'assistant',content:text},finish_reason:finishReason}], usage,
-    }));
+    }),task === 'buyer_review' ? 'gpt-6.2-sol' : astra);
     const err = await run(task).then(() => null, (e: unknown) => e);
     expect(err).toBeDefined();
     expect(err).not.toBeNull();
@@ -179,9 +180,9 @@ test.each(['buyer_action','buyer_review','buyer_scan'])('%s 非流式返回完�
 });
 
 test.each(['buyer_action','buyer_review','buyer_scan'])('%s 过滤的残缺响应不能宽松修复或重发', async (task) => {
-  const { run, state, sent } = scenario(() => Response.json({
-    choices:[{index:0,message:{role:'assistant',content:text.slice(0,-2)},finish_reason:'content_filter'}], usage,
-  }));
+  const { run, state, sent } = scenario(() => task === 'buyer_review'
+    ? events([chunk({content:text.slice(0,-2)},'content_filter'),{choices:[],usage}])
+    : Response.json({choices:[{index:0,message:{role:'assistant',content:text.slice(0,-2)},finish_reason:'content_filter'}],usage}));
   await expect(run(task)).rejects.toMatchObject({code:'content_filter'});
   expect(sent).toHaveLength(1);
   expect(state.calls[0]).toMatchObject({outcome:'error',tokens_in:1000,tokens_out:200});
@@ -251,9 +252,9 @@ test('首发前的同步拒绝原样冒泡，零排队、零网络、零费用',
 });
 
 test.each(['buyer_scan','buyer_action','buyer_review'])('%s 结构校验耗尽仍保留原错误类别且只检查一次派发前条件', async (task) => {
-  const { llm, ctx, state, sent } = scenario(() => Response.json({
-    choices:[{index:0,message:{role:'assistant',content:'{"paths":[]}'},finish_reason:'stop'}], usage,
-  }));
+  const { llm, ctx, state, sent } = scenario(() => task === 'buyer_review'
+    ? events([chunk({content:'{"paths":[]}'},'stop'),{choices:[],usage}])
+    : Response.json({choices:[{index:0,message:{role:'assistant',content:'{"paths":[]}'},finish_reason:'stop'}],usage}));
   const check = jest.fn();
   const error = await ctx.run(state,() => llm.object(schema,'system','prompt',{task,beforeRequest:check}))
     .then(() => null,(e:unknown) => e);

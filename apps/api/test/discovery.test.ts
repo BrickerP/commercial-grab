@@ -158,7 +158,8 @@ test('三次独立业务日从公开信号生成下一版、实际请求且同�
 });
 
 
-test.each([false,true])('无档案招聘取得独立证据可交付间接项目；建档后复核中断 %s，已完成动作不重买', async (interruptReview) => {
+test.each(['none','deadline','timeout'])('无档案招聘取得独立证据可交付间接项目。复核中断 %s，已完成动作不重买', async (mode) => {
+  const interruptReview = mode !== 'none';
   const { coreModule, FakeGlasser, FakeLlm } = await import('./helpers');
   const { BuyerResearch } = await import('../src/leads/outreach.research');
   const { OutreachService } = await import('../src/leads/outreach.service');
@@ -170,7 +171,7 @@ test.each([false,true])('无档案招聘取得独立证据可交付间接项目�
   const { StrategyService } = await import('../src/strategy/strategy.service');
   const org = 'Fixture Orchard', hiring = 'We need an editor for social campaigns.';
   const workflow = 'Our producers re-record training modules for every new client.';
-  let interruption = true, hold = interruptReview;
+  let interruption = mode !== 'timeout', hold = interruptReview;
   const model = new FakeLlm((_sys, user) => {
     const input = JSON.parse(user);
     if (Array.isArray(input)) return { items: input.map((r) => r.supplement ?
@@ -181,7 +182,11 @@ test.each([false,true])('无档案招聘取得独立证据可交付间接项目�
       const action = ['identify','visit','contact','decide'][input.history.length];
       return { action, ref: action === 'visit' ? 'p1' : action === 'contact' ? 'p2' : '', reason: '确认入口与版本工作' };
     }
-    if (hold) { hold = false; throw new DispatchDeadline(); }
+    if (hold) {
+      hold = false;
+      if (mode === 'timeout') throw Object.assign(new Error('timeout'),{name:'TimeoutError'});
+      throw new DispatchDeadline();
+    }
     return { decision: '可询问', opportunities: [{
       kind: 'partner', direct: false, topic: 'presenter', project: '培训更新', route: 'r1', who: org,
       headline: '团队在招募制作人员', context: '按客户重复制作培训内容', angle: '问改稿后需不需要重录', unknown: '讲师许可',
@@ -215,15 +220,16 @@ test.each([false,true])('无档案招聘取得独立证据可交付间接项目�
       published_at: new Date(Date.now() - 86400000) })]);
     const run = (id: string) => mod.get(OutreachService).run(id,{},undefined,{ deadline:Date.now()+60_000,sleep:async () => {} });
     const first = await run('isolated-inquiry');
-    expect(first).toMatchObject({ resumed:1, evidenceOnly:1, queue:{supplemental:{arrived:1,screened:1}} });
+    expect(first).toMatchObject({ resumed:mode==='timeout'?0:1, evidenceOnly:1, queue:{supplemental:{arrived:1,screened:1}} });
     if (interruptReview) {
-      expect(first).toMatchObject({ deadlineHeld:1,remaining:1,qualified:0 });
+      expect(first).toMatchObject({ deadlineHeld:mode==='deadline'?1:0,remaining:1,qualified:0,awaitingReview:1 });
+      expect(model.calls.filter((a) => a.opts.task === 'buyer_review')).toHaveLength(1);
       expect(await mod.get(OutreachStore).all()).toHaveLength(0);
     }
     const stats = interruptReview ? await run('resume-after-attach') : first;
     expect(stats).toMatchObject({ qualified: 1, researched: 1, incomplete: 0 });
     expect(api.calls).toHaveLength(1);
-    expect(model.calls.filter((a) => a.opts.task === 'buyer_action')).toHaveLength(5);
+    expect(model.calls.filter((a) => a.opts.task === 'buyer_action')).toHaveLength(mode==='timeout'?4:5);
     expect(model.calls.filter((a) => a.opts.task === 'buyer_review')).toHaveLength(interruptReview ? 2 : 1);
     const output = await mod.get(OutreachStore).all();
     expect(output[0].data.proposal.direct).toBe(false);

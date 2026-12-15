@@ -56,16 +56,24 @@ export function newestFirst<T>(incoming: T[], previous: T[]) {
   return result;
 }
 
+/** 为已完成取证而被中断的项目保留一次首发，随后每五项轮到一次。其余名额沿用原来顺序。 */
+export function resumeReviews<T>(queue: T[], waiting: (row: T) => boolean) {
+  const ready: T[] = [], other: T[] = [];
+  for (const row of queue) (waiting(row) ? ready : other).push(row);
+  if (!ready.length) return queue;
+  return [ready[0],...newestFirst(other,ready.slice(1))];
+}
+
 /** 一轮内一个原文键只占一个位置。抽取、复用、调查都不是已判，只有写入决定才结算。 */
 export type WorkState = {
   followup: boolean; arrived: boolean; selected: boolean; extracted: boolean; reused: boolean;
   outcome?: 'reviewed' | 'evidence' | 'error';
-  checked?: boolean; qualified?: number; deadlineHeld?: boolean; rejected?: boolean; rejectionHeld?: boolean;
+  checked?: boolean; qualified?: number; atReview?:boolean; deadlineHeld?: boolean; rejected?: boolean; rejectionHeld?: boolean;
 };
 
 export function queueTotals(items: readonly WorkState[]) {
   const count = () => ({ pending: 0, arrived: 0, selected: 0, unselected: 0, extracted: 0, reused: 0, screened: 0,
-    researched: 0, qualified: 0, evidenceOnly: 0, errors: 0, rejected: 0, rejectionHeld: 0, deferred: 0, deadlineHeld: 0, remaining: 0 });
+    researched: 0, qualified: 0, evidenceOnly: 0, errors: 0, rejected: 0, rejectionHeld: 0, deferred: 0, deadlineHeld: 0, awaitingReview: 0, remaining: 0 });
   const primary = count(), supplemental = count();
   for (const item of items) {
     const n = item.followup ? supplemental : primary;
@@ -81,6 +89,7 @@ export function queueTotals(items: readonly WorkState[]) {
       n.qualified += item.qualified ?? 0;
     } else {
       n.remaining++;
+      if (item.atReview) n.awaitingReview++;
       if (item.deadlineHeld) n.deadlineHeld++;
       if (item.rejectionHeld) n.rejectionHeld++;
       if (!item.selected) n.unselected++;

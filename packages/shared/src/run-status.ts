@@ -4,7 +4,7 @@ import type { SearchChannel } from './discovery';
 type Run = { input?: string; kind: string; status: string; output: string; error: string };
 type Counts = {
   pending?: number; selected?: number; screened?: number; unselected?: number; deferred?: number; remaining?: number;
-  researched?: number; rejected?: number; rejectionHeld?:number; restrictedSupplemental?: number; qualified?: number; evidenceOnly?: number; errors?: number; reused?: number; resumed?: number;
+  researched?: number; awaitingReview?:number; rejected?: number; rejectionHeld?:number; restrictedSupplemental?: number; qualified?: number; evidenceOnly?: number; errors?: number; reused?: number; resumed?: number;
 };
 
 type Scope = 'incremental' | 'history' | 'backfill' | 'origin';
