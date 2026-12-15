@@ -703,6 +703,18 @@ describe('单轮打标不重复消费失败行', () => {
     }
   });
 
+  test('单批鉴权错误会停止下一轮，已成功的并发批次照常保留', async () => {
+    const { svc } = pending([]);
+    const judge = svc.judge;
+    svc.judge = async (rows) => {
+      if (rows[0].external_id === '0') throw Object.assign(new Error('unauthorized'), { statusCode: 401 });
+      return judge(rows);
+    };
+    expect(await svc.labelPending()).toMatchObject({ attempted: 3, labeled: 4, deferred: 2, remaining: 26 });
+    svc.judge = judge;
+    expect(await svc.labelPending()).toMatchObject({ labeled: 26, remaining: 0 });
+  });
+
   test('整轮失败立即停，失败批次也占用批次预算', async () => {
     expect(await pending([0, 2, 4]).svc.labelPending()).toMatchObject({ attempted: 3, labeled: 0, remaining: 30 });
     expect(await pending([0]).svc.labelPending(4)).toMatchObject({ attempted: 4, labeled: 6, remaining: 24 });

@@ -31,7 +31,7 @@ export function termHit(row: Row, terms: readonly string[]): boolean {
 
 /** 预发布构建、子包版本这类发布噪音的规则标签（采集时已经跳过，这里兜住采集改动之前入库、换提示词版本后又被翻出来重判的存量）。 */
 export const RULE_RELEASE_NOISE_MODEL = 'rule/release-noise';
-// 每个模型最多等 100 秒。三档各试一次，首轮请求合计最多等约 300 秒。
+// 默认链中每个模型一次，单次请求的超时不含排队等待。
 export const LABEL_TIMEOUT_MS = 100_000;
 /** 思考与正文共用输出额度，20 条时是 18,000 token。 */
 export const labelTokens = (n: number) => Math.min(32000, 400 * n + 10000);
@@ -266,7 +266,7 @@ export class LabelingService {
 
   /**
    * 判一批并把漏掉的补上：模型没返回的条目（输出被截断时一批里靠后的几条会这样）单独再送一次，
-   * 第二次仍没返回的才写占位标签，避免死循环重复送。只补一次，所以一批最多多花一次调用。
+   * 第二次仍没返回的才写占位标签。补判只提交一次，也使用打标的备用链。
    */
   async judge(rows: Row[]): Promise<[Label[], Record<string, number>]> {
     const keyOf = (r: { platform?: unknown; external_id?: unknown }) => `${String(r.platform)}:${String(r.external_id)}`;
