@@ -17,7 +17,8 @@ export type LearningPage = { page: PageReceipt; pendingOrigins: string[] };
 export function learnFromReceipts(paths: Map<string, SearchPath>, receipts: LearningPage[], decisions: LearningDecision[],
   credited: Set<string>) {
   const pages = receipts.filter(({ page: r }) => r.issued && r.run && (r.type === 'trial' || r.type === 'regular')
-    && ['ok','undated'].includes(r.outcome) && paths.has(r.path));
+    && ['ok','undated'].includes(r.outcome) && paths.has(r.path)).sort(({ page:a },{ page:b }) =>
+      a.day.localeCompare(b.day) || (a.receivedAt ?? '').localeCompare(b.receivedAt ?? ''));
   const firstHint = new Map<string, PageReceipt>();
   for (const { page } of pages) {
     const route = paths.get(page.path)!;
@@ -25,10 +26,7 @@ export function learnFromReceipts(paths: Map<string, SearchPath>, receipts: Lear
     for (const h of page.hints) {
       if (h.channel !== route.channel || !h.id || !h.name) continue;
       const key = h.channel + ':' + h.id;
-      const prior = firstHint.get(key);
-      if (!prior || page.day < prior.day || page.day === prior.day && (page.receivedAt ?? '') < (prior.receivedAt ?? '')) {
-        firstHint.set(key, page);
-      }
+      if (!firstHint.has(key)) firstHint.set(key,page);
     }
   }
   const hintCounts = new Map<string,number>();
@@ -60,9 +58,9 @@ export function learnFromReceipts(paths: Map<string, SearchPath>, receipts: Lear
     const hint = child.channel === 'x_community' ? 'x_groups:' + child.target : child.parent;
     const parent = firstHint.get(hint);
     if (!parent || (child.parent !== hint && child.parent !== parent.path)) continue;
-    // 同日必须先收到目录回执，再发布带父证据的新版本并打开实际请求。
-    if (!(parent.day < page.day || (parent.day === page.day && parent.version < page.version &&
-      Date.parse(parent.receivedAt ?? '') < Date.parse(page.upper)))) continue;
+    // 必须先收到目录回执，再发布带父证据的新版本并打开实际请求。
+    if (parent.version >= page.version || !(parent.day < page.day ||
+      parent.day === page.day && Date.parse(parent.receivedAt ?? '') < Date.parse(page.upper))) continue;
     add(parent,{ kind:'directory', request:page.id, trigger:parent.id, hint, attempt:d.attempt });
   }
   const measure = (data: PageReceipt[]) => {

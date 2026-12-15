@@ -258,7 +258,7 @@ export class DiscoveryService {
     const valid = new Set(trials.filter((t) => !t.error && t.stage !== 'shared')
       .flatMap((t) => t.pages.filter((id) => pages.get(id)?.path === t.path)));
     const eligible = loaded.filter(({ page, automatic, pendingOrigins }) =>
-      automatic && (pendingOrigins.length || valid.has(page.id) || page.day < day && page.hints.length));
+      automatic && (pendingOrigins.length || valid.has(page.id) || page.day < day && page.hints.some((h) => CONTRACTS[h.channel].directory)));
     const learning = learnFromReceipts(history,eligible,allDecisions,new Set(closed.flatMap((r) => r.credits)));
     for (const credit of learning.contributions) {
       const previous = history.get(credit.path)!;
@@ -390,7 +390,8 @@ export class DiscoveryService {
 
   /** 批量回读本轮、目录以及本轮可能补判成功的真实首入回执。不重跑检索，也不把补判页交给当日计费。 */
   private async reviewPages(since: string, day: string, decisions: LearningDecision[]) {
-    const sources = [...new Set(decisions.filter((r) => r.checked && r.confirmed && !r.followup).map((r) => r.sourceId))];
+    const sources = [...new Set(decisions.filter((r) => r.sourceId && r.checked && r.confirmed && !r.followup).map((r) => r.sourceId))];
+    const directories = SEARCH_CHANNELS.filter((k) => CONTRACTS[k].directory).map((k) => `'${k}'`).join(',');
     const rows = await this.store.db.query<{ value: string; automatic: number; waiting: string[]; allPending: number }>(`
       SELECT p.value AS value, q.waiting AS waiting, q.allPending AS allPending,
       (p.key,JSONExtractString(p.value,'path')) IN (SELECT key,JSONExtractString(value,'source') FROM ${this.store.d}.state FINAL
@@ -406,11 +407,11 @@ export class DiscoveryService {
           AND JSONExtractUInt(value,'score','issued')>0 AND JSONExtractUInt(value,'score','fresh')>0
           AND JSONExtractUInt(value,'score','pending')>0 AND JSONExtractUInt(value,'score','subjects')=0
           AND NOT JSONExtractBool(value,'score','failed')) AS q ON p.key=q.request AND JSONExtractString(p.value,'path')=q.path
-      WHERE p.key>='${esc(since)}:' OR JSONLength(p.value,'hints')>0 OR q.request!=''
+      WHERE p.key>='${esc(since)}:' OR JSONExtractString(p.value,'hints',1,'channel') IN (${directories}) OR q.request!=''
       ORDER BY p.key`);
     return rows.map((r) => {
       const page = JSON.parse(r.value) as PageReceipt;
-      return { page, automatic:!!r.automatic, pendingOrigins:r.allPending ? page.freshOrigins : r.waiting };
+      return { page, automatic:!!r.automatic, pendingOrigins:r.allPending ? page.freshOrigins : r.waiting ?? [] };
     });
   }
 
