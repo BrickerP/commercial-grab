@@ -4,7 +4,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { PROMPT_EFFORT, PROMPT_TIER, type Budget, type ModelTier } from '@medo-radar/shared';
-import { generateObject, NoObjectGeneratedError } from 'ai';
+import { generateObject, NoObjectGeneratedError, Output, streamText, type LanguageModel } from 'ai';
 import { z } from 'zod';
 import { APP_CONFIG, type AppConfig } from '../config/config';
 import { DispatchDeadline, timeLeft } from '../common/dispatch-deadline';
@@ -255,7 +255,8 @@ export class LlmService implements LlmApi {
       const p = chain[ci];
       const id = opts.model || p.model;
       const hasNext = ci < chain.length - 1;
-      const maxAttempts = labelChain ? 1 : hasNext || investigation ? 2 : MAX_ATTEMPTS;
+      const longPlan = id.toLowerCase() === 'gpt-6.3-astra' && (opts.task === 'search_plan' || opts.task === 'discovery_review');
+      const maxAttempts = labelChain ? 1 : hasNext || investigation || longPlan ? 2 : MAX_ATTEMPTS;
       // MiniMax 的 off 会由网关适配为 low。重活任务与显式指定模型的评测不受影响。
       let effort: LlmEffort = labelChain && ci > 0 ? 'off' : effortOf(opts);
       const prompt = p.schemaInPrompt ? `${system}\n\n---\n输入数据：\n${user}${schemaPrompt(schema)}` : user;
@@ -273,7 +274,7 @@ export class LlmService implements LlmApi {
             const timeout = Math.min(remaining, opts.timeoutMs ?? (effort === 'off' ? 300_000 : 600_000));
             dispatched = true;
             return this.generate({
-              model: p.languageModel(id), schema, system, prompt,
+              model: p.languageModel(id), schema, system, prompt, longPlan,
               ...(effort === 'off' ? { temperature: opts.temperature ?? 0.1 } : {}),
               maxOutputTokens: opts.maxOutputTokens ?? 8000, maxRetries: 0,
               abortSignal: AbortSignal.timeout(timeout),
@@ -289,7 +290,7 @@ export class LlmService implements LlmApi {
           lastErr = e;
           const kind = classifyErr(e);
           const filtered = NoObjectGeneratedError.isInstance(e) && e.finishReason === 'content-filter';
-          if (!filtered && kind === 'schema' && NoObjectGeneratedError.isInstance(e) && e.text) {
+          if (!longPlan && !filtered && kind === 'schema' && NoObjectGeneratedError.isInstance(e) && e.text) {
             try {
               const parsed = schema.safeParse(extractJson(e.text));
               if (parsed.success) return { value: parsed.data, usage: rec('ok_loose', e.usage), seq: this.ctx.current()?.calls.length };
@@ -301,6 +302,8 @@ export class LlmService implements LlmApi {
           rec('error', (e as { usage?: TokenUsage }).usage, undefined, `${kind}: ${reason}${String((lastErr as Error)?.message ?? lastErr).slice(0, 280)}`);
           if (kind === 'auth') throw (lastErr instanceof Error ? lastErr : new Error(String(lastErr)));
           if (filtered || (labelChain && kind === 'other')) throw e;
+          // 长计划若在网关被中断，没有可复用的完成信号。留给调度器按原业务日补跑。
+          if (longPlan && (status === 504 || kind === 'timeout' || kind === 'network' || kind === 'other')) throw e;
           // 动作超时已有按案断点恢复，避免每次重入时又在客户端连发三次相同请求。
           if (investigation && !hasNext && (kind === 'timeout' || (capacityDelay(e, this.now()) ?? 0) > 120_000)) throw e;
 
@@ -309,7 +312,7 @@ export class LlmService implements LlmApi {
             break;
           }
           if (attempt === maxAttempts) throw (lastErr instanceof Error ? lastErr : new Error(String(lastErr)));
-          if (kind === 'schema' && effort !== 'off' && (!(NoObjectGeneratedError.isInstance(e) && e.text) || (NoObjectGeneratedError.isInstance(e) && e.finishReason === 'length'))) {
+          if (!longPlan && kind === 'schema' && effort !== 'off' && (!(NoObjectGeneratedError.isInstance(e) && e.text) || (NoObjectGeneratedError.isInstance(e) && e.finishReason === 'length'))) {
             effort = 'off';
           }
           if (capacityDelay(e,this.now()) === null && (kind === 'server' || kind === 'network')) {
@@ -323,12 +326,35 @@ export class LlmService implements LlmApi {
     throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
   }
 
-  protected generate(args: GenArgs): Promise<GenResult> {
-    return generateObject(args as Parameters<typeof generateObject>[0]) as unknown as Promise<GenResult>;
+  protected async generate({ longPlan, ...args }: GenArgs): Promise<GenResult> {
+    if (!longPlan) return generateObject(args as Parameters<typeof generateObject>[0]) as unknown as Promise<GenResult>;
+    // 先接收网关的流式分帧，只有请求完整结束且最终对象过校验时才允许落地。中途不执行任何动作。
+    const { model, schema, providerOptions, ...options } = args;
+    let failure: unknown;
+    const stream = streamText({
+      ...options, model: model as LanguageModel,
+      providerOptions: providerOptions as Parameters<typeof streamText>[0]['providerOptions'],
+      output: Output.object({ schema: schema as z.ZodType }),
+      onError: ({ error }) => { failure ??= error; },
+    });
+    try {
+      const step = await stream.finalStep;
+      args.abortSignal.throwIfAborted();
+      if (failure) throw failure;
+      if (step.finishReason !== 'stop') {
+        throw Object.assign(new Error('规划流未正常结束'), { usage:step.usage });
+      }
+      const object = await stream.output;
+      return { object, usage:step.usage, warnings:step.warnings };
+    } catch (err) {
+      // SDK 在没有产出时可能只抛通用错误；保留原始限流状态和 Retry-After。
+      args.abortSignal.throwIfAborted();
+      throw failure ?? err;
+    }
   }
 
   private record(c: { outcome: LlmCall['outcome']; id: string; tier: ModelTier; effort: string; attempt: number; sha: string; usage: TokenUsage | undefined; t0: number; at: Date; task?: string; warnings?: unknown[]; error?: string; lessonIds?: string[] }): LlmUsage {
-    const usage = c.usage;
+    const usage = reportedUsage(c.usage);
     const tokens_in = usage?.inputTokens ?? 0, tokens_out = usage?.outputTokens ?? 0, cached_in = cachedIn(usage);
     const u: LlmUsage = { model: c.id, tokens_in, cached_in, tokens_out, reasoning_out: reasoningOut(usage), cost_usd: this.cost(tokens_in, tokens_out, cached_in, c.at, c.tier, c.id), ms: Date.now() - c.t0 };
     const unknown = !Number.isFinite(usage?.inputTokens) || !Number.isFinite(usage?.outputTokens);
@@ -340,12 +366,25 @@ export class LlmService implements LlmApi {
 }
 
 type TokenUsage = {
+  raw?: Record<string,unknown>;
   inputTokens?: number; outputTokens?: number; cachedInputTokens?: number; reasoningTokens?: number;
   inputTokenDetails?: { cacheReadTokens?: number }; outputTokenDetails?: { reasoningTokens?: number };
 };
+// 提供商兼容层可能把只上报一侧的用量补成 0。实际回执缺失时不把它当成完整账单。
+function reportedUsage(u?: TokenUsage): TokenUsage | undefined {
+  const raw = u?.raw;
+  if (!raw || !('prompt_tokens' in raw || 'completion_tokens' in raw || 'total_tokens' in raw)) return u;
+  const n = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
+  const inputTokens = n(raw.prompt_tokens), outputTokens = n(raw.completion_tokens);
+  const cached = n(raw.prompt_cache_hit_tokens) ?? n((raw.prompt_tokens_details as {cached_tokens?:number})?.cached_tokens)
+    ?? n(raw.cache_read_input_tokens) ?? cachedIn(u);
+  const reason = n((raw.completion_tokens_details as {reasoning_tokens?:number})?.reasoning_tokens)
+    ?? n(raw.thoughts_tokens) ?? reasoningOut(u);
+  return { inputTokens, outputTokens, cachedInputTokens:Math.min(cached,inputTokens ?? 0), reasoningTokens:reason };
+}
 export function cachedIn(u?: TokenUsage): number { return u?.inputTokenDetails?.cacheReadTokens ?? u?.cachedInputTokens ?? 0; }
 export function reasoningOut(u?: TokenUsage): number { return u?.outputTokenDetails?.reasoningTokens ?? u?.reasoningTokens ?? 0; }
-export type GenArgs = { model: unknown; schema: unknown; system: string; prompt: string; temperature?: number; maxOutputTokens: number; maxRetries: number; abortSignal: AbortSignal; providerOptions: Record<string, unknown> };
+export type GenArgs = { longPlan?: boolean; model: unknown; schema: unknown; system: string; prompt: string; temperature?: number; maxOutputTokens: number; maxRetries: number; abortSignal: AbortSignal; providerOptions: Record<string, unknown> };
 export type GenResult = { object: unknown; usage?: TokenUsage; warnings?: unknown[] };
 
 export function warnLine(warnings?: unknown[]): string {

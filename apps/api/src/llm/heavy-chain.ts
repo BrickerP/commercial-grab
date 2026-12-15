@@ -58,8 +58,8 @@ export const unifiedOpenAiGatewayFetch: typeof fetch = async (input, init) => {
         delete req.thinking;
         req.reasoning_effort = normalizeEffortForModel(model, 'off');
       } else if (req.thinking?.type === 'enabled') {
-        // Neon / Kimi / MiniMax 走标准 reasoning_effort，不认 DeepSeek 私有 thinking 字段
-        if (/neon|gemini|kimi|minimax/i.test(model)) delete req.thinking;
+        // OpenAI 兼容模型只发送标准 reasoning_effort，避免同时发出互相冲突的私有参数。
+        if (/neon|gemini|kimi|minimax|^gpt-/i.test(model)) delete req.thinking;
       }
       if (req.reasoning_effort === 'none' && /minimax/i.test(model)) {
         req.reasoning_effort = 'low';
@@ -85,7 +85,7 @@ export const unifiedOpenAiGatewayFetch: typeof fetch = async (input, init) => {
       if (typeof hit === 'number') u.prompt_cache_hit_tokens = hit;
     }
     if (u.completion_tokens_details?.reasoning_tokens == null && typeof u.thoughts_tokens === 'number') {
-      u.completion_tokens_details = { ...(u.completion_tokens_details ?? {}), reasoning_tokens: u.thoughts_tokens };
+      u.completion_tokens_details = { ...u.completion_tokens_details, reasoning_tokens: u.thoughts_tokens };
     }
   }
   const headers = new Headers(res.headers);

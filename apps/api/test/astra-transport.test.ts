@@ -1,0 +1,133 @@
+// 只替换 HTTP 边界，真实走模型选择、SDK 请求序列化、事件解码、校验与计费。
+import { z } from 'zod';
+import type { AppConfig } from '../src/config/config';
+import { LlmService } from '../src/llm/llm.service';
+import { TaskContext, newRunState } from '../src/tasks/task-context';
+
+const astra = 'gpt-6.3-astra';
+const endpoint = 'https://gateway.example.invalid/v1';
+const originalFetch = globalThis.fetch;
+const schema = z.object({ paths: z.array(z.object({ term: z.string() })).min(1) });
+const plan = { paths: [{ term: '多语内容更新' }] };
+const text = JSON.stringify(plan);
+const usage = {
+  prompt_tokens: 1000, completion_tokens: 200, prompt_tokens_details: { cached_tokens: 800 },
+  completion_tokens_details: { reasoning_tokens: 120 },
+};
+
+afterEach(() => { globalThis.fetch = originalFetch; });
+
+function scenario(answer: () => Response, model = astra) {
+  const sent: Record<string, unknown>[] = [];
+  globalThis.fetch = async (url, init) => {
+    if (String(url) !== endpoint + '/chat/completions') throw new Error('测试只能访问模拟地址');
+    sent.push(JSON.parse(String(init?.body)));
+    return answer();
+  };
+  const ctx = new TaskContext();
+  const state = newRunState('transport', 'discovery_search');
+  const llm = new LlmService({
+    MEDO_RADAR_LLM_API_KEY: 'fixture', MEDO_RADAR_LLM_ENDPOINT: endpoint, MEDO_RADAR_LLM_MODEL: 'fast',
+    MEDO_RADAR_LLM_HEAVY_API_KEY: 'fixture', MEDO_RADAR_LLM_HEAVY_ENDPOINT: endpoint,
+    MEDO_RADAR_LLM_HEAVY_MODELS: model,
+  } as AppConfig, ctx);
+  let clock = Date.parse('2026-12-10T12:00:00Z');
+  llm.now = () => clock;
+  llm.sleep = async (ms) => { clock += ms; };
+  const run = (task: string) => ctx.run(state, () =>
+    llm.object(schema, '给出检索计划', '{}', { task, maxOutputTokens: 10000 }));
+  return { run, sent, state, llm };
+}
+
+const chunk = (delta: Record<string, string>, finish: string | null = null) =>
+  ({ object:'chat.completion.chunk', choices:[{ index:0, delta, finish_reason:finish }] });
+
+function events(frames: unknown[], done = true) {
+  const body = frames.map((value) => 'data: ' + JSON.stringify(value) + '\n\n').join('') + (done ? 'data: [DONE]\n\n' : '');
+  const bytes = new TextEncoder().encode(body);
+  // 真实网络块和事件边界不相同，特意把第一个非 ASCII 字符拆在两个块里。
+  const cut = Math.max(1, bytes.findIndex((v) => v >= 128) + 1);
+  return new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes.slice(0, cut));
+      controller.enqueue(bytes.slice(cut));
+      controller.close();
+    },
+  }), { headers: { 'content-type':'text/event-stream; charset=utf-8' } });
+}
+
+function jsonReply() {
+  return Response.json({ object:'chat.completion',
+    choices:[{ index:0, message:{role:'assistant',content:text}, finish_reason:'stop' }], usage });
+}
+
+test.each(['search_plan','discovery_review'])('%s 完整消费 Astra 流，忽略推理增量，按末帧真实用量只记一笔', async (task) => {
+  const { run, sent, llm, state } = scenario(() => events([
+    chunk({ role:'assistant', reasoning_content:'内部步骤，不属于结果' }),
+    chunk({ content:text.slice(0,13) }), chunk({ content:text.slice(13) }), chunk({},'stop'),
+    { choices:[], usage },
+  ]));
+  const result = await run(task);
+  expect(result.value).toEqual(plan);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ model:astra, stream:true, stream_options:{include_usage:true},
+    reasoning_effort:'high', max_tokens:10000, response_format:{type:'json_object'} });
+  expect(sent[0]).not.toHaveProperty('thinking');
+  expect(state.calls).toHaveLength(1);
+  expect(state.calls[0]).toMatchObject({ model:astra, task, outcome:'ok', effort:'high',
+    tokens_in:1000, tokens_out:200, cached_in:800, reasoning_out:120 });
+  expect(state.calls[0].warnings).not.toContain('usage_not_reported');
+  expect(state.llm_cost_usd).toBe(llm.cost(1000,200,800,new Date(llm.now()),'heavy',astra));
+  expect(llm.limiter.stats().heavy).toMatchObject({inFlight:0,waiting:0});
+});
+
+test.each([
+  ['buyer_action',astra,'low'], ['buyer_review',astra,'max'], ['search_plan','gpt-6.2-sol','high'],
+])('%s 使用 %s 时保留单次 JSON 传输与对应推理强度', async (task, model, effort) => {
+  const { run, sent } = scenario(jsonReply,model);
+  expect((await run(task)).value).toEqual(plan);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({model,reasoning_effort:effort});
+  expect(sent[0].stream).not.toBe(true);
+  expect(sent[0]).not.toHaveProperty('thinking');
+});
+
+test.each([429,504])('HTTP %i 不丢失原始状态，每次发出均有独立失败记录', async (status) => {
+  const { run, sent, state, llm } = scenario(() => Response.json(
+    { error:{ message:'网关暂时繁忙',code:status } },
+    { status, headers:status === 429 ? {'retry-after':'41'} : {} },
+  ));
+  await expect(run('search_plan')).rejects.toMatchObject({statusCode:status});
+  expect(sent.length).toBeGreaterThan(0);
+  expect(state.calls).toHaveLength(sent.length);
+  expect(state.calls.every((v) => v.outcome === 'error' && v.error.includes('HTTP ' + status) &&
+    v.warnings.includes('usage_not_reported'))).toBe(true);
+  expect(llm.limiter.stats().heavy).toMatchObject({inFlight:0,waiting:0});
+});
+
+test.each([
+  { name:'无结束帧', reply:() => events([chunk({content:text})],false) },
+  { name:'达到长度上限', reply:() => events([chunk({content:text},'length'),{choices:[],usage}]) },
+  { name:'内容被过滤', reply:() => events([chunk({content:text},'content_filter')]) },
+  { name:'JSON 截断但可补齐', reply:() => events([chunk({content:text.slice(0,-2)},'stop')]) },
+  { name:'结构校验未通过', reply:() => events([chunk({content:'{"paths":[]}'},'stop'),{choices:[],usage}]) },
+  { name:'已收到完整 JSON 随后返回流内错误', reply:() => events([
+    chunk({content:text}), { error:{type:'rate_limit_error',message:'上游繁忙'} }, chunk({},'stop'),
+  ]) },
+])('规划输出异常必须保留失败，不采纳部分结果：$name', async ({reply}) => {
+  const { run, sent, state } = scenario(reply);
+  await expect(run('discovery_review')).rejects.toBeDefined();
+  expect(sent.length).toBeGreaterThan(0);
+  expect(state.calls).toHaveLength(sent.length);
+  expect(state.calls.every((v) => v.outcome === 'error')).toBe(true);
+});
+
+test.each([
+  { name:'没有用量尾包', frames:[] },
+  { name:'只提供输入用量', frames:[{ choices:[],usage:{ prompt_tokens:1000 } }] },
+])('结构完整但$name时，明确标记费用未知', async ({frames}) => {
+  const { run, state } = scenario(() => events([chunk({content:text},'stop'),...frames]));
+  expect((await run('search_plan')).value).toEqual(plan);
+  expect(state.calls).toHaveLength(1);
+  expect(state.calls[0].warnings).toContain('usage_not_reported');
+});

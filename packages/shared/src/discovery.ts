@@ -7,7 +7,7 @@ export const SEARCH_CHANNELS = [
 ] as const;
 export type SearchChannel = typeof SEARCH_CHANNELS[number];
 export const SearchTerm = z.string().trim().min(2).max(160)
-  .refine((s) => !/@|:\/\/|[\u0000-\u001f]|\b(?:site|from|subreddit|author|since|until):|\d{9}/i.test(s), '查询不能带账号、地址或执行参数');
+  .refine((s) => ![...s].some((ch) => ch.charCodeAt(0) < 32) && !/@|:\/\/|\b(?:site|from|subreddit|author|since|until):|\d{9}/i.test(s), '查询不能带账号、地址或执行参数');
 export const SearchSpec = z.object({
   channel: z.enum(SEARCH_CHANNELS), term: SearchTerm,
   target: z.string().regex(/^[A-Za-z0-9_.-]{0,160}$/).default(''),

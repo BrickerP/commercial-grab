@@ -102,7 +102,7 @@ const slug = (s: string) => s.toLowerCase().replace(/^https?:\/\/(www\.)?/, '').
 /** 关键参数含非 ASCII（泰语、中文等会被 slug 吃掉）或过长时，带上 8 位摘要防撞 */
 const wzId = (type: SourceType, key: string): string => {
   const base = slug(key);
-  if (base && base.length < 48 && !/[^\x00-\x7f]/.test(key) && type.length + 1 + base.length <= 61) return `${type}-${base}`;
+  if (base && base.length < 48 && !/\P{ASCII}/u.test(key) && type.length + 1 + base.length <= 61) return `${type}-${base}`;
   return `${type}-${base.slice(0, Math.max(0, 50 - type.length - 1))}-${createHash('sha1').update(key).digest('hex').slice(0, 8)}`.replace(/--+/g, '-');
 };
 type WzOpt = { dataset?: DatasetId; schedule?: SourceSchedule; track?: string; language?: string; product?: string; cap?: number; note?: string; key?: string };
@@ -150,7 +150,7 @@ const EXTENDED: { product: string; name: string; track: string }[] = [
   ...['Captions', 'Hedra', 'Arcads', 'Creatify', 'Argil', 'Vidnoz', 'Jogg', 'Pippit', 'Topview'].map((name) => ({ name, track: 'avatar_video' })),
   ...['Sora', 'Pika', 'Hailuo', 'Vidu', 'PixVerse', 'Higgsfield', 'Wan', 'OpenArt', 'Pollo AI', 'DeeVid AI', 'Leonardo.Ai', 'invideo AI', 'Flova'].map((name) => ({ name, track: 'video_gen' })),
   ...['Rask', 'ElevenLabs Dubbing', 'Vozo', 'Perso.ai'].map((name) => ({ name, track: 'other_virtual' })),
-].map((x) => ({ ...x, product: /[^\x00-\x7f]/.test(x.name) ? ({ 硅基智能: 'guiji', 腾讯智影: 'zenvideo' } as Record<string, string>)[x.name] : slug(x.name) }));
+].map((x) => ({ ...x, product: /\P{ASCII}/u.test(x.name) ? ({ 硅基智能: 'guiji', 腾讯智影: 'zenvideo' } as Record<string, string>)[x.name] : slug(x.name) }));
 /** 扩展监控产品名后面跟的限定词：名字是常用词的（Captions、Wan、Sora…）不加限定会抓回大量无关新闻 */
 const EXT_QUALIFIER = '(AI video OR avatar OR "AI live")';
 
@@ -373,7 +373,7 @@ const WIZSTAR_INITIAL_SOURCES: Source[] = [
   ...['ID', 'TH', 'VN', 'MY', 'PH'].map((country) => mon(`TikTok 热门广告 · ${country}`, 'everyinfra', '/tiktok/top_ads', { country, time_window: '7d' }, 'tiktok', '广告', { track: 'video_gen' })),
   // 行业媒体与新品：Google News 关键词（每种采集语言分别订阅）
   ...COMPETITORS.map((c) => gnews(c.query.replace(/\s*@\w+/g, '').replace(/\bOR\s*\)/g, ')').replace(/\(\s*OR\s+/g, '('), 'en', { product: c.product, track: c.track })),
-  ...EXTENDED.map((e) => gnews(`"${e.name}" ${EXT_QUALIFIER}`, /[^\x00-\x7f]/.test(e.name) ? 'zh-CN' : 'en', { product: e.product, track: e.track })),
+  ...EXTENDED.map((e) => gnews(`"${e.name}" ${EXT_QUALIFIER}`, /\P{ASCII}/u.test(e.name) ? 'zh-CN' : 'en', { product: e.product, track: e.track })),
   ...LEAD_TERMS.flatMap((t) => t.news.map((q) => gnews(q, t.language, { track: 'live_avatar' }))),
   // AI 搜索答案：只把答案引用的原文入库
   ...AI_QUESTIONS.flatMap(([track, language, q]) => [
@@ -446,15 +446,13 @@ const adSource = (product: string, advertiser: string, params: Record<string, st
  * 主页 id 用 /facebook.ads_search（searchType keyword_exact_phrase）反查，再按主页 id 查在投广告核对主页名与落地页后加（2026-12-07 核实了下面五家）。
  * Google 广告透明度中心按域名查。
  */
-export const AD_SOURCES: Source[] = [
-  ...([
-    ['heygen.com', 'heygen', 'HeyGen'], ['synthesia.io', 'synthesia', 'Synthesia'], ['d-id.com', 'd-id', 'D-ID'], ['akool.com', 'akool', 'Akool'],
-    ['tavus.io', 'tavus', 'Tavus'], ['colossyan.com', 'colossyan', 'Colossyan'], ['aistudios.com', 'deepbrain', 'DeepBrain AI'],
-    ['runwayml.com', 'runway', 'Runway'], ['lumalabs.ai', 'luma', 'Luma'], ['klingai.com', 'kling', 'Kling'],
-    ['anymindgroup.com', 'anylive', 'AnyLive'], ['byteplus.com', 'byteplus-ai-live', 'BytePlus AI Live'],
-    ['arcads.ai', 'arcads', 'Arcads'], ['creatify.ai', 'creatify', 'Creatify'], ['vidnoz.com', 'vidnoz', 'Vidnoz'],
-  ] as const).map(([domain, product, advertiser]) => adSource(product, advertiser, { network: 'google', domain })),
-];
+export const AD_SOURCES: Source[] = ([
+  ['heygen.com', 'heygen', 'HeyGen'], ['synthesia.io', 'synthesia', 'Synthesia'], ['d-id.com', 'd-id', 'D-ID'], ['akool.com', 'akool', 'Akool'],
+  ['tavus.io', 'tavus', 'Tavus'], ['colossyan.com', 'colossyan', 'Colossyan'], ['aistudios.com', 'deepbrain', 'DeepBrain AI'],
+  ['runwayml.com', 'runway', 'Runway'], ['lumalabs.ai', 'luma', 'Luma'], ['klingai.com', 'kling', 'Kling'],
+  ['anymindgroup.com', 'anylive', 'AnyLive'], ['byteplus.com', 'byteplus-ai-live', 'BytePlus AI Live'],
+  ['arcads.ai', 'arcads', 'Arcads'], ['creatify.ai', 'creatify', 'Creatify'], ['vidnoz.com', 'vidnoz', 'Vidnoz'],
+] as const).map(([domain, product, advertiser]) => adSource(product, advertiser, { network: 'google', domain }));
 
 /** Wizstar 出厂名单的批次号：每个环境只自动补一次（见 PipelineService.seedOnce），之后人删掉的不会再被加回来。 */
 export const DEFAULT_SOURCES: Source[] = [...WIZSTAR_SOURCES, ...AD_SOURCES];
