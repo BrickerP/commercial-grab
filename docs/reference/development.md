@@ -49,7 +49,8 @@ pnpm lint && pnpm typecheck && pnpm build      # 提交前必过；lint 里含�
 | `MEDO_RADAR_READER_USER` `MEDO_RADAR_READER_PASS` | `/v1/sql` 用的只读账号；不配则 SQL 接口返回 503 |
 | `MEDO_RADAR_OFFICE_HOSTS` | 允许匿名读 `/v1` 的主机名（逗号分隔），默认空：`/v1` 一律要 Key |
 | `MEDO_RADAR_LLM_API_KEY` `MEDO_RADAR_LLM_ENDPOINT` | 模型服务（企业模型平台 Databricks AI Gateway）的 Key 与 OpenAI 兼容端点（带 `/v1`）；为空时调用模型直接报错。工作区域名不进仓库 |
-| `MEDO_RADAR_LLM_MODEL` | 模型名，默认 `system.ai.deepseek-v4-1-flash-1017`；不设兜底模型 |
+| `MEDO_RADAR_LLM_MODEL` | 快速档主模型，默认 `system.ai.deepseek-v4-1-flash-1017` |
+| `MEDO_RADAR_LLM_LABEL_FALLBACK_MODELS` | 打标备用模型，按顺序用逗号分隔。显式置空关闭备用链，默认值见 `apps/api/src/config/config.ts` |
 | `MEDO_RADAR_ADMIN_USER` `MEDO_RADAR_ADMIN_PASSWORD` | 首个管理员的邮箱与密码：`members` 表里没有启用的管理员时启动建号，之后改密码在页面上做，不再读这两项 |
 | `MEDO_RADAR_SESSION_SECRET` | 会话签名；`MEDO_RADAR_COOKIE_SECURE=1` 时会话 cookie 带 Secure（经 https 隧道对外时开） |
 | `MEDO_RADAR_TRUST_PROXY` | Express 的 `trust proxy`，默认关；前面没有反向代理时开着，伪造 `X-Forwarded-For` 就能绕过登录锁定 |

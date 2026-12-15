@@ -1,3 +1,4 @@
+import type { LlmService } from '../src/llm/llm.service';
 import type { TestingModule } from '@nestjs/testing';
 import { coreModule, FakeLlm } from './helpers';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
@@ -294,6 +295,25 @@ describe('db-backed', () => {
     expect(await st.prompt('review')).toContain('并发');
   });
 
+  test('零个可对应的编号会让整批失败，部分有效时只补缺失项', async () => {
+    const svc = mod.get(LabelingService);
+    const rows = ['one', 'two', 'three'].map((text) => ({ platform: 'x', external_id: text, text }));
+    for (const items of [[], [{ id: 'm4' }]]) {
+      llm.handler = () => ({ items });
+      await expect(svc.labelBatch(rows)).rejects.toThrow('未返回任何本批编号');
+    }
+    const requests: string[][] = [];
+    llm.handler = (_system, user) => {
+      const batch = JSON.parse(user) as { id: string; text: string }[];
+      requests.push(batch.map((r) => r.text));
+      return { items: batch.filter((r) => r.text !== 'two' || batch.length === 1).map(({ id }) => ({ id, relevant: true })) };
+    };
+    const [labels, usage] = await svc.judge(rows);
+    expect(requests).toEqual([['one', 'two', 'three'], ['two']]);
+    expect(usage).toMatchObject({ retried: 1, missed: 0 });
+    expect(labels).toHaveLength(3);
+  });
+
   test('长招聘 ID 只在本批映射，乱序、重复和未知编号不会串写原文', async () => {
     const prefix = 'a'.repeat(199);
     const rows = ['1', '2'].map((suffix) => ({ platform: 'jobs', external_id: prefix + suffix, text: `job ${suffix}` }));
@@ -533,13 +553,13 @@ describe('db-backed', () => {
     const before = llm.calls.length;
     await tasks.run('label', 'test', {}, () => mod.get(LabelingService).labelPending());
     await tasks.run('cluster', 'test', {}, () => mod.get(TopicsService).clusterPending());
-    // 档位：打标、归并都开 high
+    // 打标用 high，归并沿用 max
     const efforts = llm.calls.slice(before).map((c) => [c.opts.task, c.opts.thinking]);
-    expect(efforts).toEqual(expect.arrayContaining([['label', 'max'], ['cluster', 'max']]));
+    expect(efforts).toEqual(expect.arrayContaining([['label', 'high'], ['cluster', 'max']]));
     const rows = await db.query<{ kind: string; task: string; effort: string; outcome: string; seq: string; prompt_sha: string; ms: string }>(
       `SELECT kind, task, effort, outcome, seq, prompt_sha, ms FROM ${db.database}.llm_calls ORDER BY kind, seq`);
     // 前面用例留下的内容会让打标 / 归并多跑几批，这里只看每类调用的档位与结果
-    expect([...new Set(rows.map((r) => [r.kind, r.task, r.effort, r.outcome].join('|')))]).toEqual(['cluster|cluster|max|ok', 'label|label|max|ok']);
+    expect([...new Set(rows.map((r) => [r.kind, r.task, r.effort, r.outcome].join('|')))]).toEqual(['cluster|cluster|max|ok', 'label|label|high|ok']);
     expect(rows[0].prompt_sha).toBe('faketest');
     expect(Number(rows[0].seq)).toBe(1);
     // 模型费用按任务种类记到它的数据集：打标、归并都是产品情报
@@ -634,5 +654,57 @@ describe('去重的方向护栏：专属话题不并进泛称，两个泛称交�
     expect(mergeGate(t('Codex 额度消耗过快', ['codex', 'chatgpt', 'openai', 'industry']), generic, named)).toBe('keep');
     expect(mergeGate(generic, t('Codex 额度消耗过快', ['codex', 'chatgpt', 'openai', 'industry'], 90), named)).toBe('keep');
     expect(mergeGate(t('AI 工具额度消耗过快', ['replit', 'cursor', 'codex']), generic, named)).toBe('check');
+  });
+});
+
+test('Reddit 的 digital presenter 表述能够进入模型预筛', () => {
+  const [kept] = rulePrefilter([{ platform: 'reddit', external_id: 'p', text: 'Digital presenter training clips need a second language.' }]);
+  expect(kept).toHaveLength(1);
+});
+
+describe('单轮打标不重复消费失败行', () => {
+  function pending(fail: number[], budget = { label_batch: 2, label_concurrency: 3, label_gap_ms: 0, llm_fast_concurrency: 4 }) {
+    const rows = Array.from({ length: 30 }, (_, i) => ({ platform: 'x', external_id: String(i) }));
+    const seen: string[] = [];
+    const done = new Set<string>();
+    const store = {
+      unlabeled: async (n: number) => rows.filter((r) => !done.has(r.external_id)).slice(0, n),
+      upsertLabels: async (labels: ReturnType<typeof label>[]) => {
+        for (const l of labels) done.add(l.external_id);
+        return labels.length;
+      },
+      unlabeledCount: async () => rows.length - done.size,
+    };
+    const strategy = { products: async () => [], budget: async () => budget };
+    const svc = new LabelingService(store as unknown as StoreService, {} as LlmService, strategy as unknown as StrategyService);
+    svc.judge = async (group) => {
+      seen.push(...group.map((r) => String(r.external_id)));
+      if (group.some((r) => fail.includes(Number(r.external_id)))) throw new Error('fetch failed');
+      return [group.map((r) => label({ platform: 'x', external_id: String(r.external_id), model: 'model' })),
+        { tokens_in: 1, tokens_out: 1, cost_usd: 0, retried: 0, missed: 0 }];
+    };
+    return { svc, seen };
+  }
+
+  test('连续多轮有少数失败，继续处理后面的行。下次只补失败行', async () => {
+    const fail = [0, 6, 12, 18];
+    const { svc, seen } = pending(fail);
+    expect(await svc.labelPending()).toMatchObject({ attempted: 15, batches: 11, labeled: 22, deferred: 8, remaining: 8 });
+    expect(new Set(seen).size).toBe(seen.length);
+    fail.length = 0;
+    expect(await svc.labelPending()).toMatchObject({ labeled: 8, remaining: 0 });
+  });
+
+  test('默认每批 20 条。打标并发给其他快速任务留一个位置，单并发仍可运行', async () => {
+    expect(DEFAULT_BUDGET).toMatchObject({ label_batch: 20, label_concurrency: 3, llm_fast_concurrency: 4, label_gap_ms: 300 });
+    for (const [limit, expected] of [[4, 3], [3, 2], [1, 1]]) {
+      const { svc } = pending([0, 2, 4, 6], { label_batch: 2, label_concurrency: 4, label_gap_ms: 0, llm_fast_concurrency: limit });
+      expect(await svc.labelPending()).toMatchObject({ attempted: expected, deferred: expected * 2 });
+    }
+  });
+
+  test('整轮失败立即停，失败批次也占用批次预算', async () => {
+    expect(await pending([0, 2, 4]).svc.labelPending()).toMatchObject({ attempted: 3, labeled: 0, remaining: 30 });
+    expect(await pending([0]).svc.labelPending(4)).toMatchObject({ attempted: 4, labeled: 6, remaining: 24 });
   });
 });

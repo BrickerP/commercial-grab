@@ -12,10 +12,11 @@ status: active
 
 ## 打标
 
-- 一个请求判一批：一批 10 条（策略里的 `label_batch`），一次只发一批（`label_concurrency` = 1），批间停 2 秒（`label_gap_ms`），每轮最多 `label_max_batches_per_run` 批。默认值在 `apps/api/src/strategy/defaults.ts` 的预算段。
-- 为什么串行小批：积压最多时并发高会变慢（2026-10-26 ～ 11-02 旧中转约 125 秒断开，失败率到过一半），所以不抢并发；一批条数太多，输出会被截断。
-- 输出：相关 → 有用 → 来源角色 → 信号类型 → 产品与赛道，附话题短句、中文摘要、原文引用、情绪与模块（schema 在 `apps/api/src/labeling/labeling.service.ts`）。打标开中档思考（`EFFORT_MID`，2026-12-09 起；评测见 `apps/api/evals/README.md`）。
-- 一批里模型没返回的条目自动单独再送一次，仍没返回的写占位标签 `rule/model-missing`；`label` 任务带 `{"missed": true}` 把近几天的占位重判一遍。
+- 调度器和手动任务均调用 `LabelingService.labelPending`。`apps/api/src/strategy/defaults.ts` 的 `DEFAULT_BUDGET` 默认每批 20 条，每轮最多 3 批并发，轮间隔 300 毫秒。快速档有多个并发位时，打标至少让出 1 个给其他任务。只有 1 个并发位时串行。每次任务的 `label_max_batches_per_run` 同时计算成功批和失败批。
+- 已有实例沿用策略快照。在策略中心的预算里只更新 `label_batch` 和 `label_concurrency`，核对 `label_gap_ms` 和 `llm_fast_concurrency`。保存后回读最新版本，其他预算和信源不变。
+- 打标按相关性、有用性、来源角色、信号类型、产品与赛道给出判断，保留原文引用。`apps/api/src/labeling/labeling.service.ts` 的 `LABEL_TIMEOUT_MS` 限制单次请求为 100 秒。`labelTokens` 为 20 条输入分配 18,000 个输出 token，包含思考。主模型取 `LABEL_EFFORT`，切换规则见 `docs/design/core/architecture.md`「模型服务」。
+- 返回空数组或没有任何本批编号时触发模型切换。乱序响应按本批短编号匹配，忽略未知及重复编号。部分缺失只补判缺失项一次，仍缺失则写 `rule/model-missing`，可用 `label` 任务的 `missed` 参数重新判断。
+- 整批失败时保留原始待处理状态，当前任务跳过这些条目，下一次任务重新读取。整轮全部失败或遇到鉴权错误时停止取数。任务结果的 `attempted`、`deferred`、`remaining` 分别是尝试批数、因整批失败推迟的条数和总待处理量。
 - **提示词换版只重打近 `RELABEL_DAYS` 天发布的内容**，更早的保留旧标签；标签上的 `prompt_version` 就是重打游标。换版前后要做的事见 `docs/reference/prompts-and-evals.md`「改提示词的规矩」。
 - 管理员在网页上改的标签写 `label_overrides`，所有读取都以它为准，也是评测黄金集的增长来源。
 

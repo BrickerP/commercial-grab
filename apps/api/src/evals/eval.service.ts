@@ -13,8 +13,8 @@ import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc } from '../common/util';
 import { APP_CONFIG, type AppConfig } from '../config/config';
 import { ConsolidateSchema, TopicsService } from '../topics/topics.service';
-import { LabelBatchSchema, labelTokens, matchLabelItems, packItems } from '../labeling/labeling.service';
-import { EFFORT_MID, LlmService, type LlmEffort } from '../llm/llm.service';
+import { LABEL_TIMEOUT_MS, LabelBatchSchema, labelBatchSize, labelTokens, matchLabelItems, packItems } from '../labeling/labeling.service';
+import { EFFORT_MID, LABEL_EFFORT, LlmService, type LlmEffort } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
 
 export type GoldLabel = { id: string; relevant: boolean; useful: boolean; signal_type: string; note?: string };
@@ -70,7 +70,7 @@ export class EvalService {
   }
 
   /**
-   * 跑打标评测。batch 保持与线上一致（默认 40），否则比出来的不是提示词的差别而是批量大小的差别。
+   * 打标评测默认使用当前策略的批量和打标思考强度。
    * model / effort 留空时用线上配置；标注模式下可传更强的模型。
    */
   async labels(file: string, opts: { model?: string; effort?: LlmEffort; batch?: number; limit?: number } = {}) {
@@ -79,13 +79,15 @@ export class EvalService {
     const missing = gold.filter((g) => !byId.has(g.id)).map((g) => g.id);
     const usable = gold.filter((g) => byId.has(g.id));
     const system = this.promptFile(file).replace('{{PRODUCTS}}', await this.strategy.productLines());
-    const batch = opts.batch ?? 40;
+    const batch = opts.batch ?? labelBatchSize(await this.strategy.budget());
+    if (!Number.isInteger(batch) || batch < 1) throw new Error('评测批量必须是正整数');
+    const effort = opts.effort ?? LABEL_EFFORT;
     const pred = new Map<string, Pred>();
     let cost = 0, calls = 0;
     for (let i = 0; i < usable.length; i += batch) {
       const rows = usable.slice(i, i + batch).map((g) => byId.get(g.id)!);
       const r = await this.llm.object(LabelBatchSchema, system, packItems(rows), {
-        maxOutputTokens: labelTokens(rows.length), task: `eval:${file}`, thinking: opts.effort ?? EFFORT_MID, model: opts.model,
+        maxOutputTokens: labelTokens(rows.length), task: `eval:${file}`, thinking: effort, model: opts.model, timeoutMs: LABEL_TIMEOUT_MS,
       });
       cost += r.usage.cost_usd; calls++;
       for (const { row, item } of matchLabelItems(rows, r.value.items)) {
@@ -105,7 +107,7 @@ export class EvalService {
     const diffs = scored.filter((g) => { const p = pred.get(g.id)!; return p.relevant !== g.relevant || (g.relevant && p.useful !== g.useful) || (g.relevant && g.signal_type && p.signal_type !== g.signal_type); })
       .map((g) => { const p = pred.get(g.id)!; const m = byId.get(g.id)!; return { id: g.id, gold: { relevant: g.relevant, useful: g.useful, signal_type: g.signal_type }, pred: { relevant: p.relevant, useful: p.useful, signal_type: p.signal_type }, note: g.note ?? '', text: String(m.title || m.text).slice(0, 200) }; });
     const summary = {
-      prompt: file, model: this.llm.target(opts), effort: opts.effort ?? EFFORT_MID, batch,
+      prompt: file, model: this.llm.target(opts), effort, batch,
       n: scored.length, missing_in_db: missing.length, no_prediction: usable.length - scored.length,
       relevant: rel, useful_given_relevant: use,
       signal_accuracy: sigOn.length ? r3(sigHit / sigOn.length) : null, signal_n: sigOn.length,
