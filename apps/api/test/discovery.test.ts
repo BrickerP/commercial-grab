@@ -785,3 +785,23 @@ test('网站拒绝访问时本轮停止，单页失效、主体不符和超时�
     expect(fresh.get(host).blocked).toBe(true);
   }
 });
+
+test('同页有售后和合作渠道时按各自栏目核实用途，不给客户报价或招聘入口放行', async () => {
+  const { BuyerResearch } = await import('../src/leads/outreach.research');
+  const svc = new BuyerResearch(...[{}, {}, {}] as ConstructorParameters<typeof BuyerResearch>);
+  const host = 'studio-roles.example.org';
+  const read = (markup: string) => {
+    svc.fetchPage = async (url) => ({url, html:'<title>Studio Roles</title><body>'+markup+'</body>'});
+    return svc.inspect('https://' + host + '/contact','Studio Roles',host,now);
+  };
+  const landing = '<section>Customer support, order number <a href="mailto:contact@' + host + '">Help</a></section>';
+  const partner = '<section>General inquiries and partnerships <a href="mailto:hello@' + host + '">Write</a></section>';
+  const matched = await read(landing + partner);
+  expect(matched.routes.map((r) => r.url)).toEqual(['mailto:hello@' + host]);
+  expect(matched.purposeCheck).toBe('已验证渠道用途');
+  const no = await read(landing + '<section>Partnerships</section><section>Job application<form><textarea></textarea><button>Apply</button></form></section>');
+  expect(no.routes).toEqual([]);
+  expect(no.purposeCheck).toBe('渠道只适用于其他用途');
+  expect((await read('<section>Business inquiries<form>Request a quote <input required name="project_budget"><textarea></textarea></form></section>')).routes).toEqual([]);
+  expect((await read('<section>We do not accept sales proposals</section>'+partner)).routes).toEqual([]);
+});

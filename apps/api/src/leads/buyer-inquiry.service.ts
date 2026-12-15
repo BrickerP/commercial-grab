@@ -171,6 +171,7 @@ export class BuyerInquiry {
       step.site.fetchedAt = page.material.fetchedAt;
       step.site.verified = page.verified;
       step.site.routes = page.routes.map((r) => r.kind);
+      step.site.purposeCheck = page.purposeCheck;
       if (page.noPitch && page.verified) {
         d.routes.length = 0; d.outcome = 'stop'; d.reason = '页面明确拒绝推介'; return d.reason;
       }
@@ -190,7 +191,7 @@ export class BuyerInquiry {
           if (!d.routes.some((r) => r.url === route.url)) d.routes.push({ ...route, ref: 'r' + (d.routes.length + 1) });
         }
       }
-      return page.verified ? '已核实主体网页及其中的业务事实，合宜入口数 ' + page.routes.length : '第三方页面，仅供核实事件';
+      return page.verified ? '已核实主体网页，' + page.purposeCheck + '，合宜入口数 ' + page.routes.length : '第三方页面，仅供核实事件';
     }
     if (a.action === 'identify' && !d.company) {
       const candidate = originalOperator(d.materials[0], d.organizations ?? [], a.organization, a.roleQuote);

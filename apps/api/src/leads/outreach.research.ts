@@ -279,22 +279,38 @@ export class BuyerResearch {
     });
     const noPitch = /no solicit|not accept.{0,35}(?:proposal|sales)|do not (?:send|contact).{0,40}(?:sales|proposal)|営業.{0,25}(?:ご遠慮|お断り|勧誘)|禁止推销|谢绝推销|ไม่รับ.{0,24}(?:โฆษณา|เสนอขาย)|não (?:aceitamos|envie).{0,30}(?:publicidade|propostas)|no (?:aceptamos|enviar).{0,30}(?:comerciales|publicidad)|영업.{0,12}금지/iu.test(full);
     const purpose = /business (?:inquir|enquir)|partnership|technology partner|business development|collaborat|general (?:contact|inquir|enquir)|向けのご提案|当社へのご提案|協業|パートナーシップ|商务|合作|業務提携|liên hệ hợp tác|parcerias|propostas comerciais|alianzas|propuestas comerciales|合作伙伴|提案受付|พันธมิตร|ความร่วมมือ|kerja.sama|kemitraan|제휴|상담 제안/iu;
-    const restricted = /customer (?:support|care)|order (?:number|status)|returns? and refunds|monthly ad spend|apply for|submit (?:your )?resume|track your order|careers only|注文番号|ご購入金額|採用応募|求职|售后|退换货|order_id|résumé|job.?application|เลขที่คำสั่งซื้อ|สมัครงาน|ลูกค้าสัมพันธ์|número do pedido|vaga de emprego|nomor pesanan|lamaran kerja|주문번호|채용 지원/iu;
+    const restricted = /customer (?:support|care)|order (?:number|status)|returns? and refunds|monthly ad spend|apply for|submit (?:your )?resume|track your order|careers only|注文番号|ご購入金額|採用応募|求职|售后|退换货|order_id|résumé|job.?application|request (?:a )?quote|project budget|ad spend|book (?:a )?demo|start (?:a )?project|เลขที่คำสั่งซื้อ|สมัครงาน|ลูกค้าสัมพันธ์|número do pedido|vaga de emprego|nomor pesanan|lamaran kerja|주문번호|채용 지원/iu;
     const routes: RouteOption[] = [];
     const add = (kind: RouteOption['kind'], href: string) => routes.push({ ref: '', kind, url: href, source: url, verifiedAt: now.toISOString() });
+    let restrictedChannel = false, unclear = false;
+    const contextOf = (node: ReturnType<typeof $>) => {
+      const block = node.closest('section,article,fieldset,address,li');
+      return compactText((block.length ? block : node.parent()).text()).slice(0,1500);
+    };
     if (verified && !noPitch) {
       for (const c of parsed.contacts) {
         if (c.kind !== '商务邮箱' || !BUSINESS_INBOX.test(c.value) || !c.value.toLowerCase().endsWith('@' + domain)) continue;
-        if (/^(?:business|biz|bizdev|businessdevelopment|partnerships?|partners?|commercial|cooperation|collab)@/i.test(c.value) ||
-          (purpose.test(full) && !restricted.test(full))) add('email', 'mailto:' + c.value);
+        const address = c.value.toLowerCase();
+        const anchors = $('a[href]').filter((_,el) => ($(el).attr('href') ?? '').split('?')[0].trim().toLowerCase() === 'mailto:' + address);
+        const local = anchors.toArray().map((el) => contextOf($(el)));
+        const role = /^(?:business|biz|bizdev|businessdevelopment|partnerships?|partners?|commercial|cooperation|collab)@/i.test(address);
+        if (local.length && local.every((s) => restricted.test(s))) {
+          restrictedChannel = true;
+        } else if (local.some((s) => purpose.test(s) && !restricted.test(s)) ||
+          !restricted.test(full) && (role || purpose.test(full))) add('email', 'mailto:' + c.value);
+        else unclear = true;
       }
       if (isBusinessSection(new URL(url).pathname)) {
         for (const node of $('form').toArray()) {
           const f = $(node);
           const shape = compactText(f.text() + ' ' + f.find('input,select,textarea').map((_, el) =>
             $(el).attr('name') + ' ' + $(el).attr('placeholder')).get().join(' '));
-          if (f.find('textarea,[name*="message"],[name*="inquiry"]').length && f.find('input,button').length &&
-            purpose.test(shape + ' ' + full) && !restricted.test(shape) && (!restricted.test(full) || purpose.test(shape))) add('form', url);
+          const local = contextOf(f);
+          if (restricted.test(shape) || restricted.test(local) && !purpose.test(shape)) { restrictedChannel = true; continue; }
+          if (f.find('textarea:not([disabled]),[name*="message"]:not([disabled]),[name*="inquiry"]:not([disabled])').length &&
+            f.find('input:not([disabled]),button:not([disabled])').length &&
+            (purpose.test(shape) || purpose.test(local) || purpose.test(full) && !restricted.test(full))) add('form', url);
+          else unclear = true;
         }
       }
     }
@@ -307,10 +323,12 @@ export class BuyerResearch {
       publishedAt: published?.toISOString() ?? null, fetchedAt: now.toISOString(), sourceId: '', run: '', platform: 'company',
       kind, query: '', origin: 'site:' + urlHash(url), independentKey: sha1(text.toLowerCase()) };
     // 导航栏可能有几十个案例，联系页常在页脚。先区分用途再取样，保留两类入口。
+    const purposeCheck = !verified ? '不是已核实的官网' : noPitch ? '明确拒绝推介' : routes.length ? '已验证渠道用途' :
+      restrictedChannel ? '渠道只适用于其他用途' : unclear ? '渠道用途未确认' : '页面未见合宜的公开商务渠道';
     const offered = verified ? [...links] : [];
     const contact = offered.filter(([href, label]) => isBusinessSection(new URL(href).pathname + ' ' + label));
     const content = offered.filter((row) => !contact.includes(row));
-    return { domain, verified, noPitch, material, routes,
+    return { domain, verified, noPitch, purposeCheck, material, routes,
       links: [...contact.slice(0,8), ...content.slice(0,8), ...contact.slice(8), ...content.slice(8)].slice(0,16) };
   }
 }
