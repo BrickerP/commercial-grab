@@ -202,6 +202,7 @@ test('无档案的招聘按模型下一步查证，独立生产证据和商务�
     await db.insert('capabilities', [{ capability_id: 'voice', name: '授权口播', domain: '数字人视频', status: '官方确认', basis: '公开资料',
       entry: '', statement: '口播预览', limits: '', conflict: 0, source_url: 'https://wizstar.com/', source_type: '帮助中心',
       languages: [], verified_at: '2026-12-01', updated_at: new Date() }]);
+    await mod.get(OutreachService).start();
     await mod.get(StoreService).upsertMentions([mention({ platform: 'jobs', external_id: 'job1', source_id: 'new-board',
       source_run: 'source-run', url: 'https://example.org/jobs/job1', author: org, text: hiring, title: 'Editor', kind: '招聘',
       published_at: new Date(Date.now() - 86400000) })]);
@@ -582,6 +583,7 @@ test('跨日的单条调用失败只补该项，已完成决定按原业务日�
     mod.get(GlasserService).override = new FakeGlasser(() => ({}));
     await mod.get(IntelJobsService).seedBaseline();
     const journal = mod.get(StoreService);
+    await mod.get((await import('../src/leads/outreach.service')).OutreachService).start();
     await journal.upsertMentions([brief,'An unrelated public statement about the weather.'].map((text,i) =>
       mention({ platform: 'jobs', external_id: 'job'+i, source_id: 'first', source_run: 'provider', text, kind: '招聘',
         url: 'https://example.org/jobs/'+i, published_at: new Date(Date.now()-86400000) })));
@@ -763,6 +765,7 @@ test('模型容量已耗尽时停止提取更多原文，保存整批未完成�
     await mod.get(IntelJobsService).seedBaseline();
     const journal = mod.get(StoreService);
     const svc = mod.get(OutreachService);
+    await svc.start();
     await journal.upsertMentions(Array.from({length:12},(_,i) => mention({ platform:'jobs',external_id:'job'+i,source_id:'public-jobs',
       source_run:'provider',url:'https://example.org/jobs/'+i,kind:'招聘',published_at:new Date(Date.now()-86400000),
       text:'New editing workflow for reporting period '+i })));

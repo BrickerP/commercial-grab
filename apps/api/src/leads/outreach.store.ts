@@ -1,5 +1,5 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import type { ContactExplanation, ContactInbox, ContactOpportunity, Lead, OutreachStage } from '@medo-radar/shared';
+import type { ContactExplanation, ContactInbox, ContactOpportunity, Lead, OutreachStage, PlatformPolicy } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc, newRunId, parseDate, sha1 } from '../common/util';
 import type { MemberCtx } from '../http/roles';
@@ -37,6 +37,20 @@ export type Investigation = {
   scanHash: string;
 };
 export type Recommendation = Approved & { trace: Investigation };
+/** 旧快照包含整套政策。只有文中明确提及的平台及适用业务可以触发失效检查。 */
+export function appliesToProject(data: Recommendation, policy: Pick<PlatformPolicy,'platform'|'policy_id'|'market'>) {
+  const p = data.proposal;
+  const market = (p.region ?? '').trim().toUpperCase();
+  if (/^[A-Z]{2}$/.test(market) && policy.market !== '*' && policy.market.toUpperCase() !== market) return false;
+  const words = [p.context,p.headline,p.trigger,...(p.facts ?? []).map((f) => f.quote)].join(' ').normalize('NFKC').toLowerCase();
+  const platform = normName(policy.platform);
+  if (!platform || !normName(words).includes(platform)) return false;
+  return !['ai_live','host_approval'].includes(policy.policy_id) || p.topic === 'live' ||
+    /\blive(?:stream(?:ing)?)?\b|直播|ライブ|라이브|siaran langsung/i.test(words);
+}
+const policyIdentity = (v: Pick<PlatformPolicy,'platform'|'policy_id'|'market'>) =>
+  JSON.stringify([v.platform,v.market,v.policy_id]);
+
 type EventRow = Row & {
   opportunity_id: string; revision: string; at: string; action: 'review' | 'withdraw' | 'verify' | OutreachStage;
   actor: string; lead_id: string; source_id: string; subject: string; origin: string; snapshot: string;
@@ -219,15 +233,16 @@ export class OutreachStore {
     const [history, leads] = await Promise.all([this.rows(id), this.leads.leads()]);
     const suppressed = suppressSetOf(leads);
     const byId = new Map(leads.map((l) => [l.lead_id, l]));
-    const [links, closed, capabilities] = await Promise.all([
+    const [links, closed, capabilities, policies] = await Promise.all([
       this.db.query<{ lead_id: string; url_hash: string; irrelevant: number }>(
         `SELECT lead_id,url_hash,irrelevant FROM ${this.db.database}.lead_evidence FINAL`),
       this.db.query<{ origin: string }>(`SELECT concat(platform,':',external_id) AS origin FROM ${this.db.database}.mentions FINAL
         WHERE origin IN (SELECT origin FROM ${this.table} WHERE action='review') AND (${unavailableSql(this.db.database)})`),
-      this.leads.capabilities(),
+      this.leads.capabilities(),this.leads.policies(),
     ]);
     const closedPosts = new Set(closed.map((m) => m.origin));
-    const confirmed = new Set(capabilities.filter((c) => !c.conflict && c.status === '官方确认').map((c) => c.capability_id));
+    const confirmed = new Map(capabilities.filter((c) => !c.conflict && c.status === '官方确认').map((c) => [c.capability_id,c]));
+    const currentPolicy = new Map(policies.map((r) => [policyIdentity(r),r]));
     const blocked = new Set<string>();
     for (const e of links) {
       const linked = byId.get(e.lead_id);
@@ -250,7 +265,18 @@ export class OutreachStore {
       if (lead?.locked_fields.includes('intent') && lead.intent === '低') continue;
       const urls = [route.source, ...evidence.map((f) => f.url)];
       if (isSuppressed({ domain: lead?.domain, urls }, suppressed) || urls.some((url) => blocked.has(urlHash(url)))) continue;
-      if (closedPosts.has(item.origin) || item.data.proposal.capabilityIds.some((key) => !confirmed.has(key))) {
+      const changed = item.data.proposal.capabilityIds.some((key) => {
+        const now = confirmed.get(key);
+        const prior = item.data.trace.capabilities?.find((c) => c.id === key);
+        return !now || Boolean(prior && (prior.statement !== now.statement || prior.limits !== now.limits));
+      });
+      const prior = (item.data.trace.policies ?? []).filter((p) => appliesToProject(item.data,p));
+      const policyChanged = prior.some((p) => {
+        const now = currentPolicy.get(policyIdentity(p));
+        return !now || now.conflict !== p.conflict || now.statement !== p.statement || now.risk !== p.risk;
+      }) || policies.some((p) => (p.conflict || ['禁止','限制','需申报','需申请'].includes(p.risk))
+        && appliesToProject(item.data,p) && !prior.some((v) => policyIdentity(v) === policyIdentity(p)));
+      if (closedPosts.has(item.origin) || changed || policyChanged) {
         // 跟进过的保留可审计历史，撤下已不可使用的开场白和联系入口。
         item.withdrawn = true;
       }

@@ -8,7 +8,7 @@ import { urlHash } from '../src/leads/lead-rules';
 import { blankLead } from '../src/leads/lead-judge.service';
 import { BuyerResearch, postMatches, postReceipt } from '../src/leads/outreach.research';
 import { OutreachService } from '../src/leads/outreach.service';
-import { OutreachStore } from '../src/leads/outreach.store';
+import { OutreachStore, appliesToProject, type Recommendation } from '../src/leads/outreach.store';
 import { directLink, discoveryPriority, hasBusinessTask, hasCommercialContext, publicUrl, safePlan, validateOpportunity, type Material, type Proposal, type ReviewInput } from '../src/leads/outreach.rules';
 import { REDDIT_CLOSED, fromRedditPost, redditPostsFrom } from '../src/mentions/normalize';
 import { StoreService } from '../src/mentions/store.service';
@@ -74,6 +74,14 @@ test('有效需求要有原话、时效、核实渠道和能力，转载不能�
   const dup = { ...original, ref: 'm2', url: 'https://example.org/other' };
   expect(typeof validateOpportunity({ ...proposal, direct: false, facts: [...proposal.facts, { ...proposal.facts[0], ref: 'm2' }] },
     { ...input, materials: [original, dup], routes: [{ ...input.routes[0], kind: 'account' }] })).toBe('string');
+});
+
+test('平台或市场无关的政策不能使项目误下架，同编号的不同市场分开核对', () => {
+  const data = { proposal: { ...proposal,topic:'live',region:'ID',context:'安排 Shopee 直播排期' } } as Recommendation;
+  const rule = { policy_id:'ai_live',market:'ID',platform:'Shopee' };
+  expect(appliesToProject(data,rule)).toBe(true);
+  expect(appliesToProject(data,{...rule,market:'TH'})).toBe(false);
+  expect(appliesToProject(data,{...rule,platform:'Lazada'})).toBe(false);
 });
 
 test('新增的销售可见字段不能夹带联系入口、未经证实的数字和保证', () => {
@@ -176,6 +184,7 @@ describe('联系人从原文到人工跟进', () => {
       source_url: 'https://wizstar.com/', verified_at: '2026-12-10', confirmed_by: '', note: '', updated_by: 'test', updated_at: now,
     }]);
     const store = app.get(StoreService);
+    await app.get(OutreachService).start();
     await store.upsertMentions([mention({ ...original, platform: 'reddit', external_id: 'abc', source_id: 'buyer-source',
       source_run: 'collect-example', keyword: 'item', text: post, url, published_at: yesterday })]);
     await store.upsertLabels([label({ platform: 'reddit', external_id: 'abc', relevant: false, model: 'rule/no-term' })]);
@@ -191,6 +200,14 @@ describe('联系人从原文到人工跟进', () => {
     expect((await app.get(OutreachService).run('again')).screened).toBe(0);
     const cards: ContactOpportunity[] = (await http().get('/api/brief').set('Cookie', sales).expect(200)).body.items;
     expect(cards).toHaveLength(2);
+    const source = app.get(LeadStore);
+    const readCapabilities = source.capabilities;
+    try {
+      source.capabilities = async () => (await readCapabilities.call(source)).map((v) =>
+        v.capability_id === 'catalog' ? { ...v, limits:'能力范围已更改' } : v);
+      expect((await http().get('/api/brief').set('Cookie',sales)).body.items).toEqual([]);
+      expect(await app.get(OutreachStore).all()).toHaveLength(2);
+    } finally { source.capabilities = readCapabilities; }
     expect(details.calls).toHaveLength(1);
     expect(details.calls[0]).toMatchObject({ provider: 'anyapi', endpoint: '/reddit.post', input: { url } });
     const [card, second] = cards;

@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { auditCounts, countIssues, isQueueRun, queueSummary, taskResult, taskState, taskSummary, type BudgetDatasetStatus, type TaskKind } from '@medo-radar/shared';
+import { auditCounts, countIssues, historyReviewBounds, historyReviewRequest, historySummary, isQueueRun, outreachScope, queueSummary, taskResult, taskState, taskSummary, type BudgetDatasetStatus, type TaskKind } from '@medo-radar/shared';
 import { useState } from 'react';
 import { Empty, ErrorBox, Loading, Modal, Select } from '../components/ui';
 import { api, TASK_LABEL, SOURCE_TYPE_LABEL, type Task, type UsageView } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { fmtDateTime, fmtDuration, fmtPrice } from '../lib/format';
 
 const RUNNABLE: Record<string, TaskKind[]> = {
@@ -14,9 +15,21 @@ const RUNNABLE: Record<string, TaskKind[]> = {
 
 const labels: Record<string, string> = {
   ...TASK_LABEL, pipe_daily: '每日采集与调查', pipe_community: '社区采集与调查', pipe_morning: '历史晨间整理', source_test: '历史试抓',
-  pipe_digest: '日报与质检', lessons_distill: '提炼判断经验', lead_enrich: '修复档案', outreach: '商机调查',
+  pipe_digest: '日报与质检', lessons_distill: '提炼判断经验', lead_enrich: '修复档案', outreach: '增量商机调查',
 };
 const labelOf = (kind: string) => labels[kind] ?? '其他任务';
+const scopeLabel = {
+  incremental: '增量商机调查', history: '历史材料复核', origin: '单条复核', backfill: '回填调查',
+  legacy: '商机调查（旧记录）', window: '限定范围调查', unknown: '范围待核对',
+};
+const taskGroup = (t: Task) => {
+  const scope = outreachScope(t);
+  return scope ? 'outreach-' + scope : t.kind;
+};
+const taskLabel = (t: Task) => {
+  const scope = outreachScope(t);
+  return scope ? scopeLabel[scope] : labelOf(t.kind);
+};
 const when = (text: string) => Date.parse(/(?:Z|[+-]\d\d:?\d\d)$/.test(text) ? text : text.replace(' ', 'T') + 'Z');
 const today = () => new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
 const statusClass: Record<string, string> = {
@@ -65,18 +78,96 @@ function ReviewAudit() {
   );
 }
 
-function Queue({ rows, onRun, busy }: { rows: Task[]; onRun: () => void; busy: boolean }) {
+function HistoryReview({ busy, onClose, onDone }: { busy: boolean; onClose: () => void; onDone: (id: string) => void }) {
+  const { can } = useAuth();
+  const [days, setDays] = useState('');
+  const [limit, setLimit] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
+  const qc = useQueryClient();
+  const request = historyReviewRequest(days, limit, confirmed);
+  const review = useMutation({
+    retry: false,
+    mutationFn: async () => {
+      if (!request || busy || !can('admin')) throw new Error('请核对权限和复核范围。');
+      return api.runTask('outreach', request);
+    },
+    onSuccess: (r) => onDone(r.run_id),
+    onSettled: () => { void qc.invalidateQueries({ queryKey: ['tasks'] }); },
+  });
+  const valid = historyReviewBounds(days, limit);
+  if (!can('admin')) return null;
+  return (
+    <Modal title="限量复核历史材料" onClose={() => { if (!review.isPending) onClose(); }}>
+      <div className="manage-stack">
+        <p className="text-sm text-fg-secondary">仅从已有材料中筛选，不抓取历史原文。主动补证和模型判断可能产生费用。结果单独统计，不算自主新增客户。</p>
+        <fieldset className="manage-fields" disabled={review.isPending || busy}>
+          <label>最近多少天（1–30）
+            <input className="input" inputMode="numeric" value={days} onChange={(e) => { setDays(e.target.value); setConfirmed(false); }} />
+          </label>
+          <label>最多复核多少项（1–500）
+            <input className="input" inputMode="numeric" value={limit} onChange={(e) => { setLimit(e.target.value); setConfirmed(false); }} />
+          </label>
+        </fieldset>
+        {busy ? <p className="text-warning text-sm">已有商机调查在运行，请等该轮结束。</p> : valid ?
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-1" checked={confirmed} disabled={review.isPending} onChange={(e) => setConfirmed(e.target.checked)} />
+            我确认仅复核近 {valid.days} 天内最多 {valid.limit} 项历史材料，允许使用现有授权和预算。
+          </label> : <p className="manage-meta">请分别填写范围内的整数，最终处理量取决于现有材料和可用额度。</p>}
+        {review.error && <p className="text-sm text-danger" role="alert">{review.error.message}</p>}
+        <div className="manage-actions">
+          <button type="button" className="btn-filled" disabled={busy || !request || review.isPending} onClick={() => review.mutate()}>
+            {review.isPending ? '正在提交…' : '确认并启动复核'}
+          </button>
+          <button type="button" className="btn-ghost" disabled={review.isPending} onClick={onClose}>取消</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function HistoryQueue({ rows, busy, onOpen }: { rows: Task[]; busy: boolean; onOpen: () => void }) {
+  const { can } = useAuth();
+  const daily = rows.find(isQueueRun);
+  const snapshot = historySummary(queueSummary(rows));
+  const manual = rows.find((r) => r.status !== 'running' && outreachScope(r) === 'history');
+  const result = manual && manual.status === 'done' && !manual.error ? taskResult(manual.output) : null;
+  const last = result?.scope === 'history' ? historySummary(result) : null;
+  // 只有全量历史分桶可更新近 30 天余额。手动选定的天数窗口永远单列。
+  const newer = manual && last && (!daily || when(manual.started_at) > when(daily.started_at))
+    && (!snapshot || snapshot.activatedAt === last.activatedAt);
+  const h = newer ? last : snapshot;
+  const at = newer ? manual : daily;
+  return (
+    <details>
+      <summary>历史待复核 · {h ? `近 30 天 ${h.remaining} 项` : '余额待核对'}</summary>
+      <div className="manage-inset space-y-2">
+        {h && at ? <>
+          <p>截至 {fmtDateTime(at.finished_at || at.started_at)}，仅统计 {fmtDateTime(h.activatedAt)} 启用增量调查前收录、仍在近 30 天有效范围内的历史材料。</p>
+          <p>本轮开始时，{h.unjudged} 项未记录判断，{h.previouslyJudged} 项沿用旧判断，共 {h.pending} 项待复核。本轮已复核 {h.screened} 项。</p>
+          <p>另有 {h.delivered} 项历史已交付，{h.reactivated} 项因新证据重新进入调查，均不加到待复核量。</p>
+        </> : <p>最近的增量记录中没有可核对的完整历史快照，不能据此判定历史待复核量为零。</p>}
+        {manual && last && <p>最近一次限量复核 · {fmtDateTime(manual.finished_at || manual.started_at)}　近 {last.days} 天范围内 {last.windowPending} 项，选入 {last.selected} 项，已复核 {last.screened} 项，该范围余 {last.windowRemaining} 项。</p>}
+        <p className="manage-meta">按材料计，不能当作客户数，也不能用来还原旧版当时的积压。历史复核不计入自主新增。</p>
+        {can('admin') && <button type="button" className="btn-secondary btn-sm" onClick={onOpen} disabled={busy}>限量复核历史材料</button>}
+      </div>
+    </details>
+  );
+}
+
+function Queue({ rows, onRun, onHistory, busy }: { rows: Task[]; onRun: () => void; onHistory: () => void; busy: boolean }) {
   const [audit, setAudit] = useState(false);
   const current = queueSummary(rows);
   const last = rows.find(isQueueRun);
   const previous = last && queueSummary(rows.slice(rows.indexOf(last) + 1));
-  const delta = previous && current ? current.remaining! - previous.remaining! : null;
+  const delta = previous && current && previous.scope === current.scope && previous.history?.activatedAt === current.history?.activatedAt
+    ? current.remaining! - previous.remaining! : null;
+  const mode = current?.scope === 'incremental' ? '本轮增量调查' : '上一版调查';
   return (
     <section className="manage-focus">
       <div className="manage-row">
         <div className="manage-main">
-          <h2>{current ? current.remaining ? `商机调查还剩 ${current.remaining} 项` : '本轮商机调查已处理完'
-            : last ? '最近一次调查未能确认剩余量' : '近期尚无商机调查结果'}</h2>
+          <h2>{current ? current.remaining ? `${mode}还剩 ${current.remaining} 项` : `${mode}剩余 0 项`
+            : last ? '最近一次增量调查未能确认剩余量' : '近期尚无增量调查结果'}</h2>
           {current && <p>
             {typeof current.screened === 'number' && `本轮已处理 ${current.screened} 项。`}
             {Boolean(current.evidenceOnly) && `其中 ${current.evidenceOnly} 项只作背景佐证。`}
@@ -86,11 +177,12 @@ function Queue({ rows, onRun, busy }: { rows: Task[]; onRun: () => void; busy: b
           {current?.queue && <p>
             原始材料待处理 {current.queue.primary?.remaining ?? '未知'} 项，补证待处理 {current.queue.supplemental?.remaining ?? '未知'} 项。
           </p>}
-          {last && <small>截至 {fmtDateTime(last.finished_at || last.started_at)}，按调查项统计，不能直接换算成客户数。</small>}
+          {last && <small>截至 {fmtDateTime(last.finished_at || last.started_at)}，按调查项统计。历史待复核量另列。</small>}
         </div>
-        <button className="btn-filled" type="button" disabled={busy} onClick={onRun}>{busy ? '调查进行中' : '运行商机调查'}</button>
+        <button className="btn-filled" type="button" disabled={busy} onClick={onRun}>{busy ? '调查进行中' : '运行增量调查'}</button>
       </div>
-      <details className="mt-2" onToggle={(e) => setAudit(e.currentTarget.open)}>
+      <div className="mt-2"><HistoryQueue rows={rows} busy={busy} onOpen={onHistory} /></div>
+      <details onToggle={(e) => setAudit(e.currentTarget.open)}>
         <summary>核对自主检索、跨来源互证与采集费用</summary>
         {audit && <ReviewAudit />}
       </details>
@@ -122,7 +214,7 @@ function RunTask({ initial, running, onClose, onDone }: {
           {kind === 'backup' ? '将在当前数据库生成一次备份。' :
             kind === 'seed_defaults' ? '补齐默认名单可能重新添加此前移除的信源。' :
               '将使用当前设置执行一次任务，结果会写入系统。调用模型和付费渠道可能产生费用。'}
-          {kind === 'outreach' && '调查只核对材料与联系入口，不会发送消息。'}
+          {kind === 'outreach' && '只执行增量调查，不启动历史复核或发送消息。'}
         </p>
         {run.error && <p role="alert" className="text-sm text-danger">{run.error.message}</p>}
         <div className="manage-actions">
@@ -149,13 +241,14 @@ function TaskLine({ t, busy, onRun }: { t: Task; busy: boolean; onRun: () => voi
       <div className="manage-row">
         <div className="manage-main">
           <div className="manage-line">
-            <h3>{labelOf(t.kind)}</h3>
+            <h3>{taskLabel(t)}</h3>
             <span className={`text-sm font-medium ${statusClass[state] ?? 'text-fg-secondary'}`}>{state}</span>
             <time className="manage-meta">{fmtDateTime(t.started_at)}</time>
           </div>
           {state === '失败' && <p>{advice(t.error || output?.error || '')}</p>}
           {state === '待核对' && <p>本轮记录不完整，无法确认是否处理完毕。</p>}
           {message && <p>{message}</p>}
+          {outreachScope(t) === 'history' && <small>复核已有材料，单独计量，不计入自主新增。</small>}
           {output?.pause && <small>暂停原因　{output.pause}</small>}
         </div>
         {canRetry && <button type="button" className="btn-secondary" onClick={onRun} disabled={busy} aria-label={`再运行一次${labelOf(t.kind)}`}>再运行一次</button>}
@@ -168,7 +261,7 @@ function TaskLine({ t, busy, onRun }: { t: Task; busy: boolean; onRun: () => voi
             {t.tokens_in + t.tokens_out > 0 && ` · 已报告 ${(t.tokens_in + t.tokens_out).toLocaleString()} 个模型词元`}</p>
           {t.kind === 'outreach' && output && <>
             {typeof output.unselected === 'number' && <p>尚未选入 {output.unselected} 项，已选待续 {output.deferred ?? 0} 项，报错 {countIssues(output.errors)} 项。</p>}
-            {typeof output.reused === 'number' && <p>复用已提取的材料 {output.reused} 项，本轮恢复 {output.resumed ?? 0} 项。</p>}
+            {typeof output.reused === 'number' && <p>复用已提取的材料 {output.reused} 项，本轮尝试恢复 {output.resumed ?? 0} 项。{typeof output.resolvedOnRetry === 'number' && `其中 ${output.resolvedOnRetry} 项已处理。`}</p>}
             {typeof output.evidenceOnly === 'number' && <p>其中 {output.evidenceOnly} 项只作背景佐证。</p>}
           </>}
           {unknown && <p className="text-warning">部分请求未报告模型用量，费用不完整。</p>}
@@ -205,7 +298,7 @@ function Submitted({ id }: { id: string }) {
   const row = q.data;
   return (
     <p role="status" className="manage-inset">
-      {row ? `${labelOf(row.kind)} · ${taskState(row)} · ${fmtDateTime(row.started_at)}` : '已提交后台任务，等待读取运行状态。'}
+      {row ? `${taskLabel(row)} · ${taskState(row)} · ${fmtDateTime(row.started_at)}` : '已提交后台任务，等待读取运行状态。'}
     </p>
   );
 }
@@ -219,22 +312,30 @@ function Runs() {
   const q = useQuery({ queryKey: ['tasks', 'recent'], queryFn: () => api.tasks({ limit: 100 }), refetchInterval: 15_000 });
   const rows = q.data?.items ?? [];
   const running = [...new Set([...(q.data?.running ?? []), ...rows.filter((t) => t.status === 'running').map((t) => t.kind)])];
+  const progress = running.map((key) => {
+    const active = rows.find((r) => r.kind === key && r.status === 'running');
+    return active ? taskLabel(active) : key === 'outreach' ? '商机调查' : labelOf(key);
+  });
   const current = new Map<string, Task>();
-  for (const t of rows) if (!current.has(t.kind)) current.set(t.kind, t);
+  for (const t of rows) {
+    const group = taskGroup(t);
+    if (!current.has(group)) current.set(group, t);
+  }
   const warning = [...current.values()].filter((t) => ['失败', '待续', '待核对', '有异常'].includes(taskState(t)));
-  const shown = (state === 'attention' ? warning : rows).filter((t) => (!kind || t.kind === kind)
+  const shown = (state === 'attention' ? warning : rows).filter((t) => (!kind || taskGroup(t) === kind)
     && (!state || state === 'attention' || taskState(t) === state));
   function reset() { setKind(''); setState(''); setTake(15); }
+  function onDone(id: string) { setDialog(''); setSubmitted(id); reset(); }
   if (q.error && !q.data) return <ErrorBox error={q.error} />;
   if (!q.data) return <Loading />;
   return (
     <div className="manage-stack">
       {q.error && <ErrorBox error={q.error} />}
-      <Queue rows={rows} onRun={() => setDialog('outreach')} busy={running.includes('outreach')} />
+      <Queue rows={rows} onRun={() => setDialog('outreach')} onHistory={() => setDialog('history')} busy={running.includes('outreach')} />
       <div className="manage-row">
         <div className="manage-main">
           <h2>最近任务</h2>
-          <p>{running.length ? '正在运行 ' + running.map(labelOf).join('、') : '当前没有任务在运行。'}
+          <p>{running.length ? '正在运行 ' + progress.join('、') : '当前没有任务在运行。'}
             {warning.length > 0 && <button type="button" className="text-fg-link" onClick={() => { reset(); setState('attention'); }}>
               查看 {warning.length} 类待处理任务
             </button>}
@@ -248,7 +349,7 @@ function Runs() {
       {submitted && <Submitted id={submitted} />}
       <div className="manage-tools">
         <Select label="任务类型" value={kind} onChange={(v) => { setKind(v); setTake(15); }}
-          options={[{ value: '', label: '所有任务' }, ...[...current.keys()].map((k) => ({ value: k, label: labelOf(k) }))]} />
+          options={[{ value: '', label: '所有任务' }, ...[...current.entries()].map(([k, row]) => ({ value: k, label: taskLabel(row) }))]} />
         <Select label="任务状态" value={state} onChange={(v) => { setState(v); setTake(15); }}
           options={[{ value: '', label: '全部状态' }, { value: 'attention', label: '每类任务最近一次需处理' },
             ...['运行中', '待续', '失败', '有异常', '待核对', '已完成', '已跳过'].map((value) => ({ value, label: value }))]} />
@@ -259,9 +360,8 @@ function Runs() {
         {shown.slice(0, take).map((t) => <TaskLine key={t.run_id} t={t} busy={running.includes(t.kind)} onRun={() => setDialog(t.kind)} />)}
       </ul> : <Empty text="没有匹配的任务" />}
       {shown.length > take && <button className="btn-secondary justify-self-center" type="button" onClick={() => setTake(take + 15)}>查看更多</button>}
-      {dialog && <RunTask initial={dialog} running={running} onClose={() => setDialog('')} onDone={(id) => {
-        setDialog(''); setSubmitted(id); reset();
-      }} />}
+      {dialog === 'history' ? <HistoryReview busy={running.includes('outreach')} onClose={() => setDialog('')} onDone={onDone} />
+        : dialog && <RunTask initial={dialog} running={running} onClose={() => setDialog('')} onDone={onDone} />}
     </div>
   );
 }

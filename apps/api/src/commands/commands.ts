@@ -6,6 +6,7 @@ import type { LlmEffort } from '../llm/llm.service';
 import { BackfillService } from '../collectors/backfill.service';
 import { ClickHouseService } from '../clickhouse/clickhouse.service';
 import { EvalService } from '../evals/eval.service';
+import { OutreachService } from '../leads/outreach.service';
 import { PipelineService } from '../tasks/pipeline.service';
 import { TasksService } from '../tasks/tasks.service';
 import { TopicsService } from '../topics/topics.service';
@@ -52,13 +53,15 @@ export class EvalCommand extends CommandRunner {
 
 @Command({ name: 'backfill', description: '回灌过去 N 天：支持时间窗的源按窗口抓，其余正常抓一轮；每个源条数有上限，结束时按源输出条数与花费。选项 --days（默认 30）--dataset（product_intel / leads）--source（源 id）' })
 export class BackfillCommand extends CommandRunner {
-  constructor(private readonly tasks: TasksService, private readonly backfill: BackfillService) { super(); }
+  constructor(private readonly tasks: TasksService, private readonly backfill: BackfillService,
+    private readonly outreach: OutreachService) { super(); }
   @Option({ flags: '--days <n>', description: '回看天数，默认 30' }) days(v: string) { return Number(v); }
   @Option({ flags: '--dataset <id>', description: '只回灌这个数据集' }) dataset(v: string) { return v; }
   @Option({ flags: '--source <id>', description: '只回灌这个源' }) source(v: string) { return v; }
   async run(_: string[], o: { days?: number; dataset?: string; source?: string } = {}) {
     if (o.dataset && !(DATASET_IDS as readonly string[]).includes(o.dataset)) throw new Error(`未知数据集 ${o.dataset}，可选 ${DATASET_IDS.join(' / ')}`);
     const days = o.days || 30;
+    await this.outreach.start();
     const r = await this.tasks.run('backfill', 'manual:cli', { days, dataset: o.dataset, source: o.source }, (st) => this.backfill.backfill(st.runId, days, { dataset: o.dataset as DatasetId | undefined, source: o.source }));
     out({ run_id: r.run_id, days: r.output.days, total: r.output.total, sources: r.output.sources, ms: r.ms });
   }

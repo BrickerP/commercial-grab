@@ -35,6 +35,8 @@ import { LessonsService } from '../lessons/lessons.service';
 import { applyLessonOps, type Lesson } from '../lessons/lessons.rules';
 import { LeadStore } from '../leads/lead.store';
 import { OutreachService } from '../leads/outreach.service';
+import { intake } from '../leads/outreach.queue';
+import { ACTIVE_DAYS } from '../leads/outreach.rules';
 import { bjAt, bjDate } from './schedule';
 import { lastSlotV2, nextSlotV2, PendingFollowupTracker, PIPELINES_V2, pipelineV2Spec, type PipelineV2Name } from './schedule-v2';
 import { TaskBusyError, TasksService } from './tasks.service';
@@ -102,6 +104,7 @@ export class PipelineService {
 
   /** 商机单独留任务与断点。隔离执行也使用这段生产入口，不跑产品报表或另一套选案逻辑。 */
   async discover(trigger: string, cutoff = new Date(), resume = false): Promise<StepOut> {
+    await this.outreach.start();
     const day = bjDate(cutoff);
     const out: StepOut = {};
     const complete = await this.store.getState<{ trialAt?: string } | null>('discovery_complete',day,null);
@@ -228,6 +231,7 @@ export class PipelineService {
    * force：手动指定了源或类型时用，不按健康状态跳过（刚修好的源不用等到周一），额度照常。comments：Reddit 顺带抓已判有用帖子的评论。
    */
   async collectSources(all: Source[], opts: { force?: boolean; comments?: boolean } = {}): Promise<Record<string, unknown>> {
+    await this.outreach.start();
     const res: Record<string, unknown> = {};
     const plan = await this.sourceState.plan(all, new Date(), opts.force);
     const sources = plan.run;
@@ -301,8 +305,13 @@ export class PipelineService {
         return this.collectSources(pick([...daily, ...community].filter(isReddit)), { force, comments: Boolean(params.comments ?? true) });
       });
       case 'label': return run(() => (params.missed ? this.labeling.relabelMissed(params.days ? Number(params.days) : undefined) : this.labeling.labelPending(params.max_batches ? Number(params.max_batches) : undefined)));   // missed：把近几天模型漏判的补判一遍
-      case 'outreach': return run((runId) => this.outreach.run(runId, params));
-      case 'discovery_search': return run((id) => this.discovery.search(id));
+      case 'outreach':
+        intake(params); // 后台任务登记前先校验，避免不合法的历史范围返回“已启动”。
+        return run((runId) => this.outreach.run(runId, params));
+      case 'discovery_search': return run(async (id) => {
+        await this.outreach.start();
+        return this.discovery.search(id);
+      });
       case 'discovery_review': return run((id) => this.discovery.review(id));
       case 'lead_merge': return run(() => this.leadJudge.mergeDuplicates());
       case 'lead_enrich': return run(async () => {
@@ -325,12 +334,26 @@ export class PipelineService {
       case 'audit': return run(() => this.review.audit(params.days ? Number(params.days) : 2, params.sample ? Math.min(60, Number(params.sample)) : 20));
       case 'weekly_report': return run(() => this.weekly.build({ weekStart: params.week_start ? String(params.week_start) : undefined, force: Boolean(params.force), by }));
       case 'backup': return run(() => this.backup.run());
-      case 'backfill': return run(async (runId) => {
-        const days = Math.min(90, Math.max(1, Number(params.days) || 30));
-        const collect = await this.backfillSvc.backfill(runId, days, { dataset: params.dataset as never, source: params.source ? String(params.source) : undefined });
-        return { days, collect, outreach: await this.step('outreach', trigger, { days }, (id) => this.outreach.run(id, { days })),
-          label: await this.labeling.labelPending() };
-      });
+      case 'backfill': {
+        const days = params.days === undefined ? 30 : params.days;
+        if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > 90) throw new Error('回采天数须为 1 至 90 的整数');
+        const dataset = COLLECT_DATASETS.find((id) => id === params.dataset);
+        if (params.dataset !== undefined && !dataset) throw new Error('回采必须指定可采集的数据集');
+        const targets = [params.source,params.source_id,...sourceIds].filter((id) => id !== undefined);
+        if (targets.length > 1 || targets.some((id) => typeof id !== 'string' || !id.trim())) throw new Error('请一次指定一个回采来源');
+        const source = targets[0] as string | undefined;
+        const window = { days:Math.min(days,ACTIVE_DAYS), limit:params.limit === undefined ? 500 : params.limit };
+        intake(window,[]);
+        return run(async (runId) => {
+          await this.outreach.start();
+          const collect = await this.backfillSvc.backfill(runId, days, { dataset,source });
+          const approved = Object.keys(collect.sources);
+          const outreach = await this.step('outreach',trigger,{ ...window, scope:'backfill', source,dataset },
+            (id) => this.outreach.run(id,window,undefined,undefined,approved));
+          // 产品打标现有入口面向全库，交由原定时轮消化，避免指定一个回采来源却额外付费重算其他资料。
+          return { days, collect, outreach, label: { deferredToSchedule: true, pendingAllSources: await this.store.unlabeledCount(PROMPT_VERSION) } };
+        });
+      }
       case 'recluster': return run(async () => {
         // 换了打标提示词之后用：等标签重洗完再跑。放掉归属 → 反复归并直到没有待归并的 → 去重
         const remaining = await this.store.unlabeledCount(PROMPT_VERSION);

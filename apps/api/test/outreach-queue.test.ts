@@ -60,6 +60,7 @@ test('同轮跨过旧的百条截断，深查额度不足保留恢复键，下�
     await mod.get(IntelJobsService).seedBaseline();
     await mod.get(StrategyService).set('discovery',{ maxInvestigations: 2 },'admin');
     const source = mod.get(StoreService);
+    await mod.get(OutreachService).start();
     await source.upsertMentions(Array.from({ length: 123 }, (_, i) =>
       job(i,(i < 3 ? 'Editor wanted to prepare updates ' : 'Today the weather has changed ') + i)));
     const pipe = mod.get(PipelineService);
@@ -112,6 +113,7 @@ test('同轮新增的补证照常读取，背景不触发付费调查，独立�
       input:{body:{properties:{query:{},gl:{},hl:{},timeframe:{},limit:{},requireDirectLinks:{},max_cost_usd:{}}}},
     }) });
     const source = mod.get(StoreService);
+    await mod.get(OutreachService).start();
     await source.upsertMentions([{ ...job(1,org + ' wants to revise product videos.'), author:org }]);
     const pipe = mod.get(PipelineService);
     const first = await pipe.discover('schedule',new Date(),true);
@@ -151,6 +153,7 @@ test('定时调查容量不足只串行恢复一次，保持已抽取事实和�
   const db = mod.get(ClickHouseService);
   try {
     await mod.get(IntelJobsService).seedBaseline();
+    await mod.get(OutreachService).start();
     await mod.get(StoreService).upsertMentions(Array.from({length:4},(_,i) => job(i,'Materials to re-record next quarter ' + i)));
     const waits: number[] = [];
     const round = { deadline: Date.now()+180000, sleep: async (ms: number) => { waits.push(ms); busy=false; } };

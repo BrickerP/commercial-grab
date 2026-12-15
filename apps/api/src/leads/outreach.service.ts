@@ -18,13 +18,16 @@ import {
   normalProof, publicUrl, subjectKey, validateOpportunity,
   type ContactCandidate, type Material, type Scan,
 } from './outreach.rules';
-import { OutreachStore, opportunityId, type StoredOpportunity } from './outreach.store';
-import { queueTotals, rotateBy, supportingContext, type WorkState } from './outreach.queue';
+import { appliesToProject, OutreachStore, opportunityId, type StoredOpportunity } from './outreach.store';
+import { historyCounts, intake, newestFirst, queueTotals, rotateBy, supportingContext, type Intake, type WorkState } from './outreach.queue';
 
 const SCOPE = 'buyer_decision_v2';
 const BATCH = 10;
+type Activation = { at: string; ties: string[] };
+type Previous = { key: string; fingerprint: string; basis: string; due: string; status: string; mode: string; proof: string };
 type SearchOrigin = { run: string; task: string; parent: string; secondary: number; day: string; purpose: string; reused: number };
-type Candidate = ContactCandidate & { followup: boolean; inquiry?: SearchOrigin; freshTrial: boolean; group: string; fingerprint: string; fact: string; attempt: string; venue: string };
+type Candidate = ContactCandidate & { followup: boolean; inquiry?: SearchOrigin; freshTrial: boolean; group: string;
+  fingerprint: string; basis: string; fact: string; attempt: string; venue: string; historical?: boolean; proof?: string };
 type Work = WorkState & { candidate: Candidate; facts?: Extracted; deadlineMs?: number };
 type Round = { deadline: number; sleep: (ms: number) => Promise<void> };
 type Extracted = { scan: Scan; model: string; seq?: number; task: string };
@@ -40,6 +43,7 @@ type SourceRow = Row & {
 };
 type Context = CaseContext & {
   investigations: Set<string>; day: string;
+  intake: Intake; activation: Activation;
   scan: string; review: string; version: number; runId: string;
   profiles: Map<string, Lead>; policies: PlatformPolicy[]; evidence: Map<string, LeadEvidence[]>;
   materials: Map<string, Material[]>; existing: StoredOpportunity[]; capabilities: Capability[];
@@ -101,6 +105,21 @@ function missingSource(m: Material): SkipReason | null {
   return m.publishedAt && Date.parse(m.publishedAt) < Date.now() - ACTIVE_DAYS * 86400_000 ? 'expired' : null;
 }
 
+/** 审查依据与执行版本分开。仅换提示词不会重新购买同一材料，引用失效、主体或人工约束变化仍能唤起核查。 */
+function decisionBasis(c: Candidate, ctx: Context, ignoreNameMatch = false) {
+  const lead = ignoreNameMatch ? undefined : c.lead;
+  const identity = lead ? [lead.lead_id,lead.kind,lead.name,lead.domain,lead.contact_permission,
+    lead.locked_fields.map((k) => [k,lead[k as keyof Lead]]).sort()] : [];
+  const projects = ctx.existing.filter((r) => r.origin === c.primary.origin && !r.withdrawn);
+  if (!projects.length) return sha1(JSON.stringify([c.basis,identity]));
+  const referenced = new Set(projects.flatMap((r) => r.data.proposal.capabilityIds));
+  const caps = ctx.capabilities.filter((v) => referenced.has(v.capability_id))
+    .map((v) => [v.capability_id,v.statement,v.limits,v.languages,v.entry]).sort();
+  const policies = ctx.policies.filter((v) => projects.some((r) => appliesToProject(r.data,v)))
+    .map((v) => [v.policy_id,v.platform,v.market,v.statement,v.conflict,v.risk]).sort();
+  return sha1(JSON.stringify([c.basis,identity,caps,policies]));
+}
+
 /** 补证发现的新内容仍可独立调查。两类队列互相让出空位，连续派生页面不能占满整个批次。 */
 export function interleaveOrigins<T extends { followup: boolean; freshTrial?: boolean; group?: string; primary?: { sourceId: string } }>(ordered: readonly T[]): T[] {
   // 先轮转检索路径，再轮转发布者。同一渠道集中回来的大量相似结果不能把新路径挤到最后。
@@ -108,14 +127,7 @@ export function interleaveOrigins<T extends { followup: boolean; freshTrial?: bo
     (r) => r.primary?.sourceId), (r) => r.group);
   // 试抓与常规、历史待判交替取用，避免新流量再次淹没尚未结案的旧材料。
   const first = rotateBy(rotate(false), (r) => r.freshTrial ? 'trial' : 'other');
-  const extra = rotate(true);
-  const result: T[] = [];
-  let i = 0, j = 0;
-  while (i < first.length || j < extra.length) {
-    for (let n = 0; n < 4 && i < first.length; n++) result.push(first[i++]);
-    if (j < extra.length) result.push(extra[j++]);
-  }
-  return result;
+  return newestFirst(first, rotate(true));
 }
 
 /** 保留最多三批在途。先完成的读取任务可以继续，不等待其他主体缓慢的最终复核。 */
@@ -136,6 +148,7 @@ export async function readBatches<T>(rows: T[], run: (batch: T[]) => Promise<voi
 @Injectable()
 export class OutreachService {
   private readonly log = new Logger('outreach');
+  private activating?: Promise<Activation>;
   constructor(
     private readonly db: ClickHouseService,
     private readonly leads: LeadStore,
@@ -145,6 +158,38 @@ export class OutreachService {
     private readonly inquiry: BuyerInquiry,
     private readonly journal: StoreService,
   ) {}
+
+  /** 在任何采集请求之前固定一次。CLI 和服务同时首次启动时只认最早的快照，不覆盖另一进程的记录。 */
+  start(): Promise<Activation> {
+    this.activating ??= this.activation(true).catch((err) => {
+      this.activating = undefined;
+      throw err;
+    });
+    return this.activating;
+  }
+
+  private async activation(write: boolean): Promise<Activation> {
+    const read = async () => {
+      const rows = await this.db.query<{ value:string }>(`SELECT value FROM ${this.db.database}.state FINAL
+        WHERE scope='outreach_activation' ORDER BY key LIMIT 1`);
+      if (!rows.length) return;
+      const data = JSON.parse(rows[0].value) as Activation;
+      if (!Number.isFinite(Date.parse(data.at)) || !Array.isArray(data.ties)) throw new Error('核查起点损坏，已停止派发');
+      return data;
+    };
+    const prior = await read();
+    if (prior) return prior;
+    // 入库时间只有秒级。同一秒中早已存在的键另存摘要，随后入库的新原文不能被误分到历史。
+    const row = await this.db.queryOne<{ stamp:number; ties:string[] }>(`WITH now64(3,'UTC') AS mark
+      SELECT toUnixTimestamp64Milli(mark) AS stamp,groupUniqArray(lower(hex(SHA1(concat(platform,':',external_id))))) AS ties
+      FROM ${this.db.database}.mentions FINAL WHERE fetched_at >= toDateTime(mark)`);
+    const snapshot = { at: new Date(Number(row.stamp)).toISOString(), ties: row.ties };
+    if (!write) return snapshot;
+    await this.journal.setState('outreach_activation', snapshot.at, snapshot);
+    const saved = await read();
+    if (!saved) throw new Error('核查起点尚未持久化，已停止派发');
+    return saved;
+  }
 
   private sources(days?: number) {
     const d = this.db.database;
@@ -179,13 +224,20 @@ export class OutreachService {
   }
 
   /** 原文和经营事件进入统一调查，是否值得交付由核实结果决定。 */
-  private async candidates(days: number, ctx: Context, origin = '') {
+  private async candidates(days: number, ctx: Context) {
     const d = this.db.database;
-    const [rows, evidence, prior, accounts, ads, origins, direct] = await Promise.all([
-      this.sources(days),
+    const plan = ctx.intake ?? intake({ days });
+    const start = ctx.activation ?? await this.activation(false);
+    const startMs = Date.parse(start.at), startSec = Math.floor(startMs / 1000) * 1000;
+    const ties = new Set(start.ties);
+    const beforeStart = (m: Material) => Date.parse(m.fetchedAt) < startSec || ties.has(sha1(m.origin));
+    const history = historyCounts(start.at,plan.scope === 'incremental' ? 0 : days);
+    const [rows, evidence, prior, accounts, ads, origins, direct, earlier, last] = await Promise.all([
+      this.sources(ACTIVE_DAYS),
       this.leads.evidenceRows('1', 100000),
-      this.db.query<{ key: string; fingerprint: string; due: string }>(`SELECT key,JSONExtractString(value,'fingerprint') AS fingerprint,
-        JSONExtractString(value,'retryAt') AS due
+      this.db.query<Previous>(`SELECT key,JSONExtractString(value,'fingerprint') AS fingerprint,JSONExtractString(value,'basis') AS basis,
+        JSONExtractString(value,'retryAt') AS due,JSONExtractString(value,'status') AS status,JSONExtractString(value,'scope') AS mode,
+        JSONExtractString(value,'proof') AS proof
         FROM ${d}.state FINAL WHERE scope='${SCOPE}' AND updated_at>=now()-INTERVAL ${ACTIVE_DAYS + 1} DAY`),
       this.leads.leads(),
       this.db.query<AdRow>(`SELECT network,ad_id,title,substringUTF8(text,1,1200) AS text,landing_url,advertiser,domain,
@@ -195,20 +247,34 @@ export class OutreachService {
           i.day AS day,i.purpose AS purpose,p.key IN (SELECT JSONExtractString(value,'request') FROM ${d}.state FINAL
             WHERE scope='discovery_reuse' AND JSONExtractString(value,'type') IN ('regular','trial')) AS reused
         FROM (SELECT key,JSONExtractString(value,'run') AS provider_run FROM ${d}.state FINAL
-          WHERE scope='discovery_page' AND updated_at>=now()-INTERVAL ${days + 1} DAY) AS p
+          WHERE scope='discovery_page' AND updated_at>=now()-INTERVAL ${ACTIVE_DAYS + 1} DAY) AS p
         INNER JOIN (SELECT key,JSONExtractString(value,'task') AS task,JSONExtractString(value,'parentAttempt') AS parent,
           JSONExtractBool(value,'parentFollowup') AS secondary,JSONExtractString(value,'day') AS day,
           JSONExtractString(value,'type') AS purpose FROM ${d}.state FINAL
           WHERE scope='discovery_intent') AS i ON p.key=i.key`),
       // 原文按首次入库去重。查所有独立命中，以免把后来常规检索发现的同一条也锁为补证。
-      this.db.query<{ origin: string }>(`SELECT DISTINCT JSONExtractString(value,'origin') AS origin
-        FROM ${d}.state FINAL WHERE scope='source_hit' AND updated_at>=now()-INTERVAL ${days + 1} DAY
-        AND JSONExtractString(value,'reason') NOT IN ('outside','cap')
+      this.db.query<{ origin: string; hitAt:string }>(`SELECT JSONExtractString(value,'origin') AS origin,
+        max(JSONExtractString(value,'at')) AS hitAt
+        FROM ${d}.state FINAL WHERE scope='source_hit' AND updated_at>=now()-INTERVAL ${ACTIVE_DAYS + 1} DAY
+        AND JSONExtractString(value,'reason') NOT IN ('outside','outside_or_undated','cap')
         AND JSONExtractString(value,'request') NOT IN (SELECT key FROM ${d}.state FINAL
-          WHERE scope='discovery_intent' AND JSONExtractString(value,'type')='inquiry')`),
+          WHERE scope='discovery_intent' AND JSONExtractString(value,'type')='inquiry') GROUP BY origin`),
+      this.db.query<{ kind:string; origin:string }>(`SELECT scope AS kind,key AS origin FROM ${d}.state FINAL
+        WHERE scope='buyer_discovery' OR (scope='discovery_fact' AND JSONExtractString(value,'scope') IN ('','incremental'))
+        UNION ALL SELECT scope AS kind,arrayJoin(JSONExtract(value,'ids','Array(String)')) AS origin FROM ${d}.state FINAL
+        WHERE scope='discovery_incomplete' AND JSONExtractString(value,'step')='outreach'
+          AND JSONExtractString(value,'scope') IN ('','incremental') AND updated_at>=now()-INTERVAL ${ACTIVE_DAYS + 1} DAY`),
+      this.db.queryOne<{ lastStart: number }>(`SELECT toUnixTimestamp64Milli(max(started_at)) AS lastStart
+        FROM ${d}.tasks FINAL WHERE kind='outreach' AND status IN ('done','failed')
+          AND JSONExtractString(input,'scope') IN ('','incremental')`),
     ]);
+    const previous = new Set(earlier.filter((r) => r.kind === 'buyer_discovery').map((r) => r.origin));
+    const unfinished = new Set(earlier.filter((r) => r.kind !== 'buyer_discovery').map((r) => r.origin));
+    const delivered = new Set(ctx.existing.map((v) => v.origin));
+    const recent = Math.max(startSec,Math.floor(Number(last.lastStart)/1000)*1000);
+    const from = Date.now() - days * 86400_000;
     const search = new Map(origins.map((r) => [r.run, r]));
-    const independent = new Set(direct.map((r) => r.origin));
+    const independent = new Map(direct.map((r) => [r.origin, r.hitAt]));
     const supporting = new Set<string>();
     ctx.materials.clear();
     ctx.profiles.clear();
@@ -254,25 +320,57 @@ export class OutreachService {
       const score = discoveryPriority(m);
       if (!score) continue;
       const related = lead ? ctx.evidence.get(lead.lead_id) ?? [] : [];
-      const fingerprint = sha1(JSON.stringify([rules, Boolean(inquiry), m.title, m.text, m.publishedAt, hash,
-        lead?.locked_fields.map((k) => [k, lead[k as keyof Lead]]).sort() ?? [],
+      const basis = sha1(JSON.stringify([Boolean(inquiry), m.kind,m.author,m.companyDomain,m.language,m.title,m.text,m.publishedAt,hash,
         related.filter((e) => e.mention_id !== m.origin && (e.added_by || e.mention_id)).map((e) => [e.url_hash, e.excerpt]).sort()]));
-      const fact = sha1(JSON.stringify([ctx.scan,m.origin,m.title,m.text,m.publishedAt,hash,Boolean(inquiry)]));
+      const fact = sha1(JSON.stringify([ctx.scan,m.origin,m.kind,m.author,m.title,m.text,m.publishedAt,hash,Boolean(inquiry)]));
       // 排队轮换用发布者线索，不能凭同名自动归并档案或商机。
       const owner = (m.platform === 'jobs' || m.kind === '广告') && normName(m.author);
       const group = owner ? 'publisher:' + sha1(owner) : subject.startsWith('post:') ? m.independentKey : subject;
-      pending.push({ primary: m, group, inquiry, freshTrial, followup: !!inquiry, score, lead, subject, fingerprint, fact, attempt: '', venue: ['reddit','reddit_comment','web'].includes(m.platform) && /^[a-zA-Z0-9_]{2,24}$/.test(row.community) ? row.community : '' });
+      pending.push({ primary: m, group, inquiry, freshTrial, followup: !!inquiry, score, lead, subject, basis, fingerprint: '', fact,
+        attempt: '', venue: ['reddit','reddit_comment','web'].includes(m.platform) && /^[a-zA-Z0-9_]{2,24}$/.test(row.community) ? row.community : '' });
     }
     // 新佐证会触发重新调查，只有查询词和抓取时间变化则不重复计费。
     const todo = pending.filter((c) => {
       // 搜索摘要和回读评论仍可作为材料，但不能单独令已经完成的母案重跑。
-      const other = (ctx.materials.get(c.subject) ?? []).filter((m) => m.origin !== c.primary.origin && !supporting.has(m.origin))
-        .slice(0, 4).map((m) => m.independentKey).sort();
-      c.fingerprint = sha1(c.fingerprint + other.join('|'));
-      const prior = fingerprints.get(c.primary.origin);
+      const m = c.primary;
+      const related = (ctx.materials.get(c.subject) ?? []).filter((v) => v.origin !== m.origin && !supporting.has(v.origin));
+      const other = related.slice(0,4).map((v) => v.independentKey).sort();
+      const prior = fingerprints.get(m.origin);
       const due = !!prior?.due && Date.parse(prior.due) <= Date.now();
-      c.attempt = sha1(c.primary.origin + c.fingerprint + (due ? prior!.due : ''));
-      return origin ? c.primary.origin === origin : prior?.fingerprint !== c.fingerprint || !!due;
+      const window = (!plan.origin || plan.origin === m.origin) && (!plan.sources || plan.sources.has(m.sourceId)) &&
+        Date.parse(plan.scope === 'incremental' ? m.fetchedAt : m.publishedAt ?? m.fetchedAt) >= from;
+      if (beforeStart(m)) {
+        if (delivered.has(m.origin)) { history.delivered++; return false; }
+        // 重见旧链接、换搜索词或更新提示词都不能触发历史重算。须有新的独立命中及不同的业务材料。
+        const hit = independent.get(m.origin);
+        const proof = hit && hit > start.at ? related.filter((v) => !beforeStart(v) && v.independentKey !== m.independentKey &&
+          urlHash(v.url) !== urlHash(m.url) && !missingSource(v) && discoveryPriority(v) > 0).map((v) => v.independentKey) : [];
+        if (hit && hit > start.at && c.lead) for (const e of ctx.evidence.get(c.lead.lead_id) ?? []) {
+          if (!e.added_by && e.url_hash !== urlHash(m.url) && e.excerpt.trim() && e.observed_at &&
+              parseDate(e.updated_at).getTime() > startMs && parseDate(e.observed_at).getTime() > startMs) {
+            proof.push(sha1(e.url_hash + e.excerpt));
+          }
+        }
+        c.proof = proof.length ? sha1([...new Set(proof)].sort().join('|')) : prior?.proof;
+        const ongoing = !prior ? unfinished.has(m.origin) :
+          prior.status === 'wait' && due && (!prior.mode || prior.mode === 'incremental');
+        if (c.proof && c.proof !== prior?.proof) history.reactivated++;
+        else if (!ongoing) {
+          if (prior && !(prior.status === 'wait' && due)) return false;
+          c.historical = true;
+          history.pending++;
+          if (prior || previous.has(m.origin)) history.previouslyJudged++;
+          else history.unjudged++;
+          if (plan.scope === 'incremental' || !window) return false;
+          history.windowPending++;
+        }
+      }
+      if (!window || plan.scope === 'history' && !c.historical) return false;
+      c.basis = sha1(c.basis + other.join('|') + (c.proof ?? ''));
+      const basis = decisionBasis(c,ctx);
+      c.fingerprint = sha1(rules + basis);
+      c.attempt = sha1(m.origin + c.fingerprint + (due ? prior!.due : ''));
+      return !prior || !!due || (plan.origin ? prior.fingerprint !== c.fingerprint : prior.basis !== basis);
     });
     todo.sort((a, b) => b.score - a.score || b.primary.fetchedAt.localeCompare(a.primary.fetchedAt));
     // 每五项保留一次轮转阅读，避免长尾原文在持续有新资料时永远等不到调查。
@@ -281,7 +379,9 @@ export class OutreachService {
     const positions = new Map(randomRows.map((v,i) => [v, i]));
     const order = new Map(todo.map((v,i) => [v, Math.min(i + Math.floor(i / 4), positions.get(v)! * 5 + 4)]));
     todo.sort((a,b) => order.get(a)! - order.get(b)!);
-    return { pending: interleaveOrigins(todo), inspected: rows.length };
+    const ordered = interleaveOrigins(todo);
+    const fresh = (c: Candidate) => !c.historical && !beforeStart(c.primary) && Date.parse(c.primary.fetchedAt) >= recent;
+    return { pending: newestFirst(ordered.filter(fresh),ordered.filter((c) => !fresh(c))), inspected: rows.length, history };
   }
 
   private async review(c: Candidate, scan: Scan, scanModel: string, scanSeq: number | undefined, ctx: Context, scanRunId: string): Promise<ScanResult> {
@@ -311,6 +411,7 @@ export class OutreachService {
       c.lead?.contact_permission === '仅观察' && c.lead.locked_fields.includes('contact_permission')) return result('不允许联系');
     if (!includesQuote(m, scan.request)) throw new Error('原文锚点缺失或失配');
     await this.journal.setState('discovery_fact', m.origin, {
+      scope: ctx.intake.scope,
       operation: publicSnippet(scan.operation || scan.request), gap: publicSnippet(scan.gap), source: m.sourceId,
       trigger: publicSnippet(scan.trigger,120), constraint: publicSnippet(scan.constraint,120), kind: scan.kind,
       locale: m.language, venue: c.venue, anchor: sha1(scan.request), version: ctx.version,
@@ -520,9 +621,11 @@ export class OutreachService {
     const r = await this.review(c, scan, model, seq, { ...ctx, sealedSearch: c.followup, deadlineMs: w.deadlineMs }, task);
     if (r.outcome === '留待本轮后续调查') return;
     const value = JSON.stringify({
-      day: ctx.day, followup: c.followup, parentAttempt: c.inquiry?.parent, secondary: !!c.inquiry?.secondary,
+      day: ctx.day, scope: ctx.intake.scope, proof: c.proof,
+      followup: c.followup, parentAttempt: c.inquiry?.parent, secondary: !!c.inquiry?.secondary,
       checked: r.checked, cross: r.cross, corroborated: r.corroborated, entity: r.entity,
-      fingerprint: c.fingerprint, runId: ctx.runId, sourceId: c.primary.sourceId, attempt: c.attempt,
+      basis: decisionBasis(c,ctx,!!c.nameMatch && !r.confirmed), fingerprint: c.fingerprint,
+      runId: ctx.runId, sourceId: c.primary.sourceId, attempt: c.attempt,
       kind: scan.kind, reason: scan.reason, result: r.outcome, model, seq, fact: c.fact, scanRunId: task,
       origin: r.id, subject: r.subject, confirmed: r.confirmed, status: r.disposition, retryAt: r.retryAt,
       version: ctx.version, opportunities: [...r.accepted],
@@ -536,23 +639,28 @@ export class OutreachService {
     return { updates, w, r };
   }
 
-  async run(runId: string, params: Record<string, unknown> = {}, businessDay = bjDate(new Date()), round?: Round) {
-    const days = Math.max(1, Math.min(ACTIVE_DAYS, Math.trunc(Number(params.days) || ACTIVE_DAYS)));
-    const limit = params.limit === undefined ? undefined : Math.max(1, Math.min(500, Math.trunc(Number(params.limit) || 1)));
+  async run(runId: string, params: Record<string, unknown> = {}, businessDay = bjDate(new Date()), round?: Round,
+    backfill?: readonly string[]) {
+    const plan = intake(params, backfill);
+    const { days, limit, scope } = plan;
+    const activation = await this.start();
     const [pinned, existing, caps, policies] = await Promise.all([
       this.strategy.pinned(), this.store.all(), this.leads.capabilities(), this.leads.policies(),
     ]);
+    if (plan.dataset) {
+      const ids = pinned.strategy.sources.filter((s) => s.dataset === plan.dataset && s.enabled).map((s) => s.id);
+      if (plan.dataset === 'leads') ids.push(...(pinned.strategy.paths ?? []).map((s) => s.id));
+      plan.sources = new Set(ids.filter((id) => !plan.sources || plan.sources.has(id)));
+    }
     const prompt = (k: string) => pinned.strategy.prompts?.[k]?.trim() || this.strategy.promptDefault(k);
     const ctx: Context = { pageReads: new Map(), sites: new Map(), day: businessDay, deadlineMs: round?.deadline,
+      intake: plan, activation,
       scan: prompt('buyer_scan'), review: prompt('buyer_review'), action: prompt('buyer_action'),
       policy: pinned.strategy.discovery!, version: pinned.version, investigations: new Set(), runId, existing, policies, profiles: new Map(), evidence: new Map(), materials: new Map(),
       capabilities: caps.filter((c) => c.status === '官方确认' && !c.conflict) };
     if (!ctx.capabilities.length) throw new Error('没有可用的官方能力基线');
-    if (params.origin !== undefined && (typeof params.origin !== 'string' || !/^[a-z0-9_]+:.{1,200}$/i.test(params.origin))) {
-      throw new Error('单条复核需填写完整的 platform:external_id');
-    }
-    const { pending, inspected } = await this.candidates(days, ctx, params.origin);
-    const refresh = params.origin ? undefined : await this.refreshPosts(ctx);
+    const { pending, inspected, history } = await this.candidates(days, ctx);
+    const refresh = scope === 'incremental' ? await this.refreshPosts(ctx) : undefined;
     const work = new Map<string, Work>();
     const enqueue = (items: Candidate[], arrived: boolean) => {
       const fresh: Work[] = [];
@@ -694,12 +802,14 @@ export class OutreachService {
       }
     };
 
-    let wave = enqueue(pending, false).slice(0, limit);
+    // 手工确认范围之外的存量只在历史余额里展示，不能进入本任务的自动恢复键。
+    const authorized = scope === 'incremental' ? pending : pending.slice(0,limit);
+    let wave = enqueue(authorized, false).slice(0, limit);
     // 首发、补证都在相同的核验链内。只追加本轮新产生且尚未读过的材料，避免把同步采集和自身旧证据反复重算。
     for (;;) {
       const before = ctx.investigations.size;
       await drain(wave);
-      if (!round || params.origin || limit !== undefined ||
+      if (!round || scope !== 'incremental' || limit !== undefined ||
         (before === ctx.investigations.size && !(before === 0 && (refresh?.checked || refresh?.failed)))) break;
       const more = await this.candidates(days, ctx);
       wave = enqueue(more.pending.filter((c) => c.inquiry?.task === runId), true);
@@ -709,6 +819,11 @@ export class OutreachService {
     const all = [...work.values()];
     if (expired()) for (const w of all) if (!w.outcome) w.deadlineHeld = true;
     const counts = queueTotals(all);
+    const historical = all.filter((w) => w.candidate.historical);
+    history.selected = historical.length;
+    history.screened = historical.filter((w) => w.outcome === 'reviewed' || w.outcome === 'evidence').length;
+    history.remaining = history.pending - history.screened;
+    history.windowRemaining = history.windowPending - history.screened;
     const ids = all.filter((w) => !w.outcome || w.outcome === 'error').map((w) => w.candidate.primary.origin);
     const pause = !ids.length ? '' : denied ? '授权异常' : expired() ? '已到本轮处理时限' :
       paused || (counts.deadlineHeld ? '调查时间不足，保留未派发项' : scanPaused ? '快速模型容量不足' : scanErrors >= 3 ? '批量提取连续失败' :
@@ -720,13 +835,14 @@ export class OutreachService {
     });
     if (resumed.length) await this.journal.setState('discovery_resumed', runId, { day: businessDay, ids: resumed, restored });
     if (ids.length) await this.journal.setState('discovery_incomplete', runId, {
-      day: businessDay, ids, step: 'outreach', pause, queue: counts.queue,
+      day: businessDay, scope, ids, step: 'outreach', pause, queue: counts.queue,
       deadlineHeld: all.filter((w) => w.deadlineHeld).map((w) => w.candidate.primary.origin),
     });
     if (ids.length && !counts.screened && (denied || paused || counts.errors)) {
       throw new Error(`本次需求核验未完成（${ids.length} 条），保留原有游标：${pause}`);
     }
-    return { inspected, refresh, ...counts, reasons, resumed: resumed.length, resolvedOnRetry: restored.length,
+    return { inspected, refresh, scope, history, outsideBatch: pending.length - authorized.length,
+      ...counts, reasons, resumed: resumed.length, resolvedOnRetry: restored.length,
       capacityProbe, recovered: capacityProbe && !paused && restored.length > 0, pause,
       incomplete: ids.length, recovery: ids.length ? runId : '' };
   }

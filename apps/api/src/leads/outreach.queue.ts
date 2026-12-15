@@ -1,4 +1,60 @@
-import type { Scan } from './outreach.rules';
+import { COLLECT_DATASETS } from '@medo-radar/shared';
+import { ACTIVE_DAYS, type Scan } from './outreach.rules';
+
+export type IntakeScope = 'incremental' | 'history' | 'origin' | 'backfill';
+export type Intake = {
+  scope: IntakeScope; days: number; limit?: number; origin?: string; sources?: Set<string>; dataset?: typeof COLLECT_DATASETS[number];
+};
+
+/** 只有显式历史复核或回采任务才能选择存量，普通手动核验传了天数、条数也仍是增量。 */
+export function intake(params: Record<string, unknown>, backfill?: readonly string[]): Intake {
+  const origin = params.origin;
+  if (origin !== undefined && (typeof origin !== 'string' || !/^[a-z0-9_]+:.{1,200}$/i.test(origin))) {
+    throw new Error('单条复核需填写完整的 platform:external_id');
+  }
+  if (params.scope !== undefined && params.scope !== 'incremental' && params.scope !== 'history') throw new Error('未知核查范围');
+  if (params.scope === 'incremental' && origin) throw new Error('单条复核不能同时指定增量范围');
+  const scope = backfill ? 'backfill' : origin ? 'origin' : params.scope === 'history' ? 'history' : 'incremental';
+  const dataset = COLLECT_DATASETS.find((id) => id === params.dataset);
+  if (params.dataset !== undefined && !dataset) throw new Error('请选择已有采集授权的数据集');
+  if (params.source !== undefined || scope === 'history' && Object.keys(params).some((key) =>
+    !['scope','days','limit','origin','source_id','source_ids','dataset'].includes(key))) {
+    throw new Error('未知核查条件，指定来源请使用 source_id 或 source_ids');
+  }
+  if (scope === 'history' && (params.days === undefined || params.limit === undefined)) throw new Error('历史复核必须明确天数和条数');
+  const days = params.days === undefined ? ACTIVE_DAYS : params.days;
+  if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > ACTIVE_DAYS) {
+    throw new Error(`核查天数须为 1 至 ${ACTIVE_DAYS} 的整数`);
+  }
+  const limit = params.limit === undefined && backfill ? 500 : params.limit;
+  if (limit !== undefined && (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 500)) {
+    throw new Error('核查条数须为 1 至 500 的整数');
+  }
+  if (params.source_ids !== undefined && params.source_id !== undefined) throw new Error('只能指定一种来源范围');
+  const ids = backfill ?? (params.source_id !== undefined ? [params.source_id] : params.source_ids);
+  if (ids !== undefined && (!Array.isArray(ids) || !backfill && !ids.length || !ids.every((id) => typeof id === 'string' && id.trim()))) {
+    throw new Error('请明确核查来源');
+  }
+  return { scope, days, origin, dataset, limit: origin ? 1 : limit, sources: Array.isArray(ids) ? new Set<string>(ids) : undefined };
+}
+
+/** 历史与运行队列分别结算。过了时效的原文留在原库，不计为已经判过。 */
+export function historyCounts(activatedAt: string, days: number) {
+  return { activatedAt, days, unjudged: 0, previouslyJudged: 0, delivered: 0, reactivated: 0,
+    pending: 0, selected: 0, screened: 0, remaining: 0, windowPending: 0, windowRemaining: 0 };
+}
+
+/** 当轮信号先读，持续有新增时仍给已开启的核查保留位置。 */
+export function newestFirst<T>(incoming: T[], previous: T[]) {
+  if (!incoming.length || !previous.length) return incoming.length ? incoming : previous;
+  const result: T[] = [];
+  let newer = 0, older = 0;
+  while (newer < incoming.length || older < previous.length) {
+    for (let n = 0; n < 4 && newer < incoming.length; n++) result.push(incoming[newer++]);
+    if (older < previous.length) result.push(previous[older++]);
+  }
+  return result;
+}
 
 /** 一轮内一个原文键只占一个位置。抽取、复用、调查都不是已判，只有写入决定才结算。 */
 export type WorkState = {

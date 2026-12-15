@@ -5,7 +5,14 @@ type Counts = {
   researched?: number; qualified?: number; evidenceOnly?: number; errors?: number; reused?: number; resumed?: number;
 };
 
+type Scope = 'incremental' | 'history' | 'backfill' | 'origin';
+type History = {
+  activatedAt: string; pending: number; unjudged: number; previouslyJudged: number; delivered: number;
+  selected: number; screened: number; remaining: number; reactivated: number;
+  days: number; windowPending: number; windowRemaining: number;
+};
 type Result = Omit<Counts, 'errors'> & {
+  scope?: Scope; history?: History; resolvedOnRetry?: number;
   queue?: { primary?: Counts; supplemental?: Counts };
   errors?: number | unknown[]; pause?: string; incomplete?: number | unknown[]; llm_warnings?: string[];
   added?: number; attempted?: number; received?: number; labeled?: number; useful?: number; relevant?: number;
@@ -34,7 +41,7 @@ function childReport(kind: string, output: Result) {
   let sourceGroup: unknown = collect ? output : undefined;
   if (pipe) {
     for (const [k, step] of Object.entries<unknown>(output)) {
-      if (k === 'skipped' || !isRecord(step)) continue;
+      if (k === 'skipped' || k === 'history' || !isRecord(step)) continue;
       if (step.error) issues++;
       else if (k === 'collect') sourceGroup = step;
       else if (countIssues(step.remaining) || countIssues(step.incomplete) || countIssues(step.errors) || step.pause) pending++;
@@ -67,6 +74,13 @@ export function taskState(task: Run, output = taskResult(task.output)) {
   if (task.status === 'failed' || task.error) return '失败';
   if (task.status !== 'done' || !output) return '待核对';
   if (output.error) return '失败';
+  if (task.kind === 'outreach' && outreachScope(task) === 'history') {
+    const history = historySummary(output);
+    if (!history || !history.days) return '待核对';
+    // 本次只复核明确选入的材料。范围外余量保留给之后的人工决定。
+    return history.selected > history.screened || output.pause || countIssues(output.errors) || countIssues(output.incomplete)
+      ? '待续' : '已完成';
+  }
   const parts = childReport(task.kind, output);
   if (parts.issues) return '有异常';
   if (parts.pending || output.pause || countIssues(output.incomplete) || countIssues(output.errors) || countIssues(output.remaining)) return '待续';
@@ -81,7 +95,12 @@ export function taskSummary(kind: string, output: Result | null) {
   const parts = childReport(kind,o);
   if (parts.allSkipped) return '本轮未执行';
   const facts: [string, number | undefined][] = [];
-  if (kind === 'outreach') {
+  if (kind === 'outreach' && o.scope === 'history') {
+    const h = historySummary(o);
+    if (!h) return '未取得完整的历史复核记录';
+    facts.push([`近 ${h.days} 天可复核`, h.windowPending], ['选入', h.selected], ['已复核', h.screened],
+      ['所选范围剩余', h.windowRemaining], ['近 30 天历史余额', h.remaining]);
+  } else if (kind === 'outreach') {
     facts.push(['待判', o.pending], ['已处理', o.screened], ['其中只作佐证', o.evidenceOnly || undefined], ['深入调查', o.researched], ['待处理', o.remaining]);
   } else if (kind === 'discovery_search') {
     facts.push(['尝试路径', o.attempted], ['返回', o.received], ['新原文', o.added]);
@@ -105,20 +124,58 @@ export function taskSummary(kind: string, output: Result | null) {
   return facts.filter(([, n]) => typeof n === 'number').map(([k, n]) => k + ' ' + n).join(' · ');
 }
 
+export function outreachScope(t: Run): Scope | 'legacy' | 'window' | 'unknown' | null {
+  if (t.kind !== 'outreach') return null;
+  let input: unknown;
+  try { input = JSON.parse(t.input || '{}'); } catch { return 'unknown'; }
+  if (!isRecord(input)) return 'unknown';
+  const output = taskResult(t.output);
+  // 失败和在途任务可能还没有输出。任一侧声明了其他范围，都不能当作日常增量。
+  if (input.origin || input.scope === 'origin' || output?.scope === 'origin') return 'origin';
+  if (input.scope === 'backfill' || output?.scope === 'backfill') return 'backfill';
+  if (input.scope === 'history' || output?.scope === 'history') return 'history';
+  if ((input.scope && input.scope !== 'incremental') || (output?.scope && output.scope !== 'incremental')) return 'unknown';
+  if (input.days || input.source || input.source_id || input.source_ids) return 'window';
+  if (input.scope === 'incremental' || output?.scope === 'incremental' || t.status === 'running') return 'incremental';
+  return 'legacy';
+}
+
 export function isQueueRun(t: Run) {
-  if (t.kind !== 'outreach' || t.status === 'running') return false;
-  // 单条手工复核和指定窗口的回查都不能覆盖整轮积压。
-  if (!t.input) return true;
-  try {
-    const params = JSON.parse(t.input);
-    return !params?.origin && !params?.days;
-  } catch { return false; }
+  const scope = outreachScope(t);
+  return t.status !== 'running' && (scope === 'incremental' || scope === 'legacy');
+}
+
+/** 既有交付和被新证据唤醒的材料单列。不能用缺失、损坏或不平的回执推断没有积压。 */
+export function historySummary(output: Result | null) {
+  const h = output?.history;
+  if (!h || typeof h.activatedAt !== 'string' || !Number.isFinite(Date.parse(h.activatedAt))) return null;
+  const count = (n: number) => Number.isSafeInteger(n) && n >= 0;
+  if (![h.pending, h.unjudged, h.previouslyJudged, h.delivered, h.selected, h.screened, h.remaining, h.reactivated].every(count)
+    || h.pending !== h.unjudged + h.previouslyJudged || h.screened > h.selected
+    || h.selected > h.pending || h.remaining !== h.pending - h.screened) return null;
+  if (output?.scope === 'history' && (![h.days, h.windowPending, h.windowRemaining].every(count)
+    || h.days < 1 || h.days > 30 || h.selected > h.windowPending || h.windowPending > h.pending
+    || h.windowRemaining !== h.windowPending - h.screened)) return null;
+  return h;
+}
+
+export function historyReviewBounds(days: string, limit: string) {
+  if (typeof days !== 'string' || typeof limit !== 'string' || !/^[1-9][0-9]?$/.test(days) || !/^[1-9][0-9]{0,2}$/.test(limit)) return null;
+  if (Number(days) > 30 || Number(limit) > 500) return null;
+  return { days: Number(days), limit: Number(limit) };
+}
+
+/** 历史复核专用入口只接受明确的天数和数量，不接受主体、原文键或采集参数。 */
+export function historyReviewRequest(days: string, limit: string, confirmed: boolean) {
+  const bounds = historyReviewBounds(days, limit);
+  return confirmed === true && bounds ? { scope: 'history' as const, ...bounds } : null;
 }
 
 export function queueSummary(items: Run[]) {
   const last = items.find(isQueueRun);
   const current = last && taskResult(last.output);
-  if (!last || last.error || last.status !== 'done' || !current || typeof current.remaining !== 'number') return null;
+  if (!last || last.error || last.status !== 'done' || !current || current.error || typeof current.remaining !== 'number'
+    || !Number.isSafeInteger(current.remaining) || current.remaining < 0) return null;
   return current;
 }
 

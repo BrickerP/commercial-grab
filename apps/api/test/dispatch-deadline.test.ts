@@ -125,6 +125,7 @@ test('单案超时保留断点，不作商业否决也不立即重试。下一�
   try {
     await mod.get(IntelJobsService).seedBaseline();
     const svc=mod.get(OutreachService), store=mod.get(StoreService);
+    await svc.start();
     await store.upsertMentions([mention({ platform:'jobs', external_id:'timed', kind:'招聘',
       title:'Editor', text:'We edit the same instructions every week.',url:'https://example.org/hiring',
       source_id:'source',source_run:'run', published_at:new Date(Date.now()-86400_000) })]);

@@ -1,4 +1,4 @@
-import { auditCounts, queueSummary, taskResult, taskState, taskSummary } from '@medo-radar/shared';
+import { auditCounts, historyReviewBounds, historyReviewRequest, historySummary, isQueueRun, outreachScope, queueSummary, taskResult, taskState, taskSummary } from '@medo-radar/shared';
 
 const ended = (kind: string, output: unknown) => ({ kind, output: JSON.stringify(output), status: 'done', error: '' });
 
@@ -63,4 +63,61 @@ test('部分源按计划或预算跳过不等于整轮未执行，空返回也�
   expect(taskState(ended('collect_daily',{x:{sources:{a:'skipped: budget'}}}))).toBe('已跳过');
   expect(taskState(ended('pipe_daily',{collect:{skipped:{a:'停用'}}, label:{labeled:2}}))).toBe('已完成');
   expect(taskState(ended('weekly_report',{skipped:'exists'}))).toBe('已跳过');
+});
+
+const history = {
+  activatedAt: '2026-01-01T00:00:00Z', pending: 40, unjudged: 12, previouslyJudged: 28, delivered: 7,
+  reactivated: 3, days: 0, selected: 0, screened: 0, remaining: 40, windowPending: 0, windowRemaining: 0,
+};
+
+test('增量可独立清空，历史未判与沿用旧结论单列，已交付和唤醒不计入历史待判', () => {
+  const active = ended('outreach', { scope: 'incremental', remaining: 0, history });
+  expect(isQueueRun(active)).toBe(true);
+  expect(taskState(active)).toBe('已完成');
+  expect(queueSummary([active])?.remaining).toBe(0);
+  expect(historySummary(queueSummary([active]))?.remaining).toBe(40);
+  expect(historySummary(taskResult('{}'))).toBeNull();
+  expect(historySummary({ history: { ...history, remaining: 0 } })).toBeNull();
+  expect(historySummary({ history: { ...history, unjudged: 0 } })).toBeNull();
+  expect(historySummary({ history: { ...history, activatedAt: '未知' } })).toBeNull();
+  expect(taskState(ended('pipe_daily', { outreach: { remaining: 0, history }, history }))).toBe('已完成');
+});
+
+test('历史任务、回填、单条及限定范围复核不会挤掉最近一轮增量的真实余量', () => {
+  const active = ended('outreach', { scope: 'incremental', remaining: 31, history });
+  for (const scope of ['history', 'origin', 'backfill']) {
+    const recent = ended('outreach', { scope, remaining: 0 });
+    expect(isQueueRun(recent)).toBe(false);
+    expect(outreachScope(recent)).toBe(scope);
+    const failed = { ...recent, status: 'failed', input: JSON.stringify({ scope }), output: '' };
+    expect(queueSummary([failed, recent, active])?.remaining).toBe(31);
+    expect(queueSummary([recent])).toBeNull();
+  }
+  expect(queueSummary([{ ...active, input: '{"days":1}', output: '{"remaining":0}' }, active])?.remaining).toBe(31);
+  expect(isQueueRun({ ...active, input: '{"source_ids":["test"]}' })).toBe(false);
+  expect(isQueueRun({ ...active, input: '{"scope":"history"}' })).toBe(false);
+  expect(queueSummary([{ ...active, output: '{"remaining":-1}' }])).toBeNull();
+});
+
+test('限量复核成功仅代表已选范围完成，区分 7 天与 30 天余量', () => {
+  const window = { ...history, selected: 5, screened: 5, remaining: 35, days: 7, windowPending: 8, windowRemaining: 3 };
+  const row = ended('outreach', { scope: 'history', history: window, remaining: 0 });
+  const details = taskSummary(row.kind, taskResult(row.output));
+  expect(taskState(row)).toBe('已完成');
+  expect(details).toContain('近 7 天可复核 8');
+  expect(details).toContain('所选范围剩余 3');
+  expect(details).toContain('近 30 天历史余额 35');
+  expect(taskState(ended('outreach', { scope: 'history', history: { ...window, selected: 6 } }))).toBe('待续');
+  expect(taskState(ended('outreach', { scope: 'history', history: { ...window, windowRemaining: 0 } }))).toBe('待核对');
+});
+
+test('显式输入有效整数并确认才生成历史复核参数，无客户指定或回填开关', () => {
+  expect(historyReviewBounds('7', '20')).toEqual({ days: 7, limit: 20 });
+  expect(historyReviewRequest('7', '20', false)).toBeNull();
+  expect(historyReviewRequest('1', '1', true)).toEqual({ scope: 'history', days: 1, limit: 1 });
+  expect(historyReviewRequest('30', '500', true)).toEqual({ scope: 'history', days: 30, limit: 500 });
+  for (const [days, limit] of [['', '1'], ['1', ''], ['0', '5'], ['31', '20'], ['1', '501'], ['1', '-1'],
+    ['7', '0'], ['1.5', '20'], ['1', '2e2'], ['1', '20.5'], ['7', '20,foo']]) {
+    expect(historyReviewRequest(days, limit, true)).toBeNull();
+  }
 });
