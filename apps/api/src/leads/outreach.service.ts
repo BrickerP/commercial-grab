@@ -145,6 +145,27 @@ export async function readBatches<T>(rows: T[], run: (batch: T[]) => Promise<voi
   return rows.slice(next);
 }
 
+/** 快速提取使用自己的并发位。前一批仍在等待深入调查时，后续原文可以先读完并独立保存。
+ * 深查沿原有排序串接各组，同一时刻仍只有 investigate 管理的两个在途项目。 */
+export async function screenAhead<T>(rows: T[], prepare: (items: T[]) => Promise<void>,
+  investigate: (items: T[]) => Promise<void>, stop: () => boolean) {
+  const failures: unknown[] = [];
+  const width = BATCH * 3;
+  let pending = Promise.resolve();
+  for (let start = 0; start < rows.length && !stop() && !failures.length; start += width) {
+    const group = rows.slice(start, start + width);
+    try {
+      await readBatches(group, prepare, () => !!failures.length || stop());
+    } catch (e) { failures.push(e); break; }
+    pending = pending.then(async () => {
+      if (!failures.length) await investigate(group);
+    }).catch((err) => { failures.push(err); });
+  }
+  // 所有已派发任务都要等到写入收尾，不能在上一段还会写入费用时提前释放任务锁。
+  await pending;
+  if (failures.length) throw failures[0];
+}
+
 @Injectable()
 export class OutreachService {
   private readonly log = new Logger('outreach');
@@ -775,30 +796,24 @@ export class OutreachService {
       for (const job of jobs) if (job.status === 'rejected') throw job.reason;
     };
 
-    const drain = async (rows: Work[]) => {
-      // 分段滚动，段长只控制待查材料占用的内存。达到深查上限后仍可继续快筛。
-      const section = BATCH * 12;
-      for (let start = 0; start < rows.length && !stopRead(); start += section) {
-        const window = rows.slice(start, start + section);
-        await readBatches(window, prepare, stopRead);
-        const active = window.filter((w) => w.facts && !w.outcome);
-        if (!active.length) continue;
-        await investigate(active);
-        if (paused && round && !capacityProbe && !denied) {
-          // 网关持续拥堵后只给一次有界的串行恢复机会。沿用同一业务日、预算和已完成动作。
-          const delay = Math.max(waitMs, 60_000);
-          if (active.some((w) => !w.deadlineHeld && (!w.outcome || w.outcome === 'error') &&
-            Date.now() + delay < (w.deadlineMs ?? deadline))) {
-            capacityProbe = true;
-            await round.sleep(delay);
-            paused = '';
-            timeouts = 0;
-          }
+    const inspectReady = async (window: Work[]) => {
+      const active = window.filter((w) => w.facts && !w.outcome);
+      if (!active.length) return;
+      await investigate(active);
+      if (paused && round && !capacityProbe && !denied) {
+        // 网关持续拥堵后只给一次有界的串行恢复机会。沿用同一业务日、预算和已完成动作。
+        const delay = Math.max(waitMs, 60_000);
+        if (active.some((w) => !w.deadlineHeld && (!w.outcome || w.outcome === 'error') &&
+          Date.now() + delay < (w.deadlineMs ?? deadline))) {
+          capacityProbe = true;
+          await round.sleep(delay);
+          paused = '';
+          timeouts = 0;
         }
-        if (!denied && !paused && !expired()) {
-          const unfinished = active.filter((w) => w.outcome === 'error' || !w.outcome);
-          if (unfinished.length) await investigate(unfinished, true);
-        }
+      }
+      if (!denied && !paused && !expired()) {
+        const unfinished = active.filter((w) => w.outcome === 'error' || !w.outcome);
+        if (unfinished.length) await investigate(unfinished, true);
       }
     };
 
@@ -808,7 +823,7 @@ export class OutreachService {
     // 首发、补证都在相同的核验链内。只追加本轮新产生且尚未读过的材料，避免把同步采集和自身旧证据反复重算。
     for (;;) {
       const before = ctx.investigations.size;
-      await drain(wave);
+      await screenAhead(wave, prepare, inspectReady, stopRead);
       if (!round || scope !== 'incremental' || limit !== undefined ||
         (before === ctx.investigations.size && !(before === 0 && (refresh?.checked || refresh?.failed)))) break;
       const more = await this.candidates(days, ctx);

@@ -6,7 +6,7 @@ import { IntelJobsService } from '../src/intel/intel-jobs.service';
 import { BuyerInquiry } from '../src/leads/buyer-inquiry.service';
 import { queueTotals, supportingContext, type WorkState } from '../src/leads/outreach.queue';
 import { ScanBatch } from '../src/leads/outreach.rules';
-import { interleaveOrigins, OutreachService } from '../src/leads/outreach.service';
+import { interleaveOrigins, OutreachService, screenAhead } from '../src/leads/outreach.service';
 import { LlmService, type GenArgs, type GenResult } from '../src/llm/llm.service';
 import { StoreService } from '../src/mentions/store.service';
 import { mention } from '../src/mentions/types';
@@ -205,4 +205,40 @@ test('重试等待不占用档位。其他模型可用，调查超时把控制�
   expect(calls).toEqual(['gpt-6.3-astra','another','gpt-6.3-astra','gpt-6.3-astra']);
   expect(state.calls.map((r) => r.outcome)).toEqual(['error','ok','error']);
   expect(state.calls.at(-1)?.warnings).toContain('usage_not_reported');
+});
+
+test('重模型停在第一项时，快速提取仍能读过第 120 项，且深查顺序与队列一致', async () => {
+  const rows = Array.from({length:168},(_,i) => i);
+  const read:number[] = [], deep:number[] = [];
+  let end!: () => void;
+  const blocked = new Promise<void>((done) => { end=done; });
+  let released = false;
+  const job = screenAhead(rows,async (batch) => {
+    read.push(...batch);
+    if (read.length === rows.length) { released = true; end(); }
+  },async (batch) => {
+    if (!deep.length) {
+      expect(read.length).toBeLessThan(rows.length);
+      await blocked;
+    }
+    deep.push(...batch);
+  }, () => false);
+  await job;
+  expect(released).toBe(true);
+  expect(read).toEqual(rows);
+  expect(deep).toEqual(rows);
+});
+
+test('快筛故障要等在途调查收尾，不得继续派发失败组',async () => {
+  const read = Array.from({length:100},(_,i) => i);
+  let finished=false;
+  const job = screenAhead(read,async (batch) => {
+    if (batch[0] >= 60) throw new Error('保存失败');
+  },async (batch) => {
+    expect(batch[0]).toBe(0);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    finished = true;
+  },() => false);
+  await expect(job).rejects.toThrow('保存失败');
+  expect(finished).toBe(true);
 });

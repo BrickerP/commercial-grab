@@ -233,7 +233,12 @@ export function SourceList({ s, admin }: { s: StrategyView; admin: boolean }) {
   const [type, setType] = useState('');
   const [health, setHealth] = useState('');
   const [take, setTake] = useState(20);
-  const broken = s.sources.filter((r) => sourceHealth(s, r).issue);
+  const enabled = s.sources.filter((r) => r.enabled);
+  const broken = enabled.filter((r) => sourceHealth(s, r).issue);
+  const waiting = enabled.filter((r) => sourceHealth(s, r).health === 'unknown');
+  const headline = !enabled.length ? '暂无启用的固定信源'
+    : broken.length ? `${broken.length} 个已启用信源需核查`
+    : waiting.length ? `${waiting.length} 个已启用信源仍待评估` : '已启用信源暂未报告异常';
   const list = s.sources.filter((r) => {
     const h = sourceHealth(s, r);
     if (health === 'issue' ? !h.issue : health === 'off' ? r.enabled : health && (!r.enabled || h.health !== health)) return false;
@@ -252,9 +257,11 @@ export function SourceList({ s, admin }: { s: StrategyView; admin: boolean }) {
     <div className="manage-stack">
       <div className="manage-focus manage-row">
         <div className="manage-main">
-          <h2>{broken.length ? `${broken.length} 个已启用信源需核查` : '已启用信源暂未报告异常'}</h2>
-          <p>优先列出采集失败或停更的来源。{admin ? '可核对原文、调整采集条件或暂停。' : '可展开核对最近采集的原文。'}</p>
+          <h2>{headline}</h2>
+          {enabled.length > 0 ? <p>优先列出采集失败或停更的来源。{admin ? '可核对原文、调整采集条件或暂停。' : '可展开核对最近采集的原文。'}</p>
+            : <p>{admin ? '可新增固定信源或核对自主检索的授权范围。' : '固定信源启用并完成采集后，可在这里核对原文。'}</p>}
           {broken.length > 0 && <button type="button" className="mt-2 text-sm font-medium text-fg-link" onClick={() => { reset(); setHealth('issue'); }}>只看需要核查的信源</button>}
+          {!broken.length && waiting.length > 0 && <button type="button" className="mt-2 text-sm font-medium text-fg-link" onClick={() => { reset(); setHealth('unknown'); }}>只看待评估的信源</button>}
         </div>
         {admin && <button type="button" className="btn-filled" onClick={() => setEdit(null)}>新增信息源</button>}
       </div>
@@ -282,7 +289,7 @@ export function SourceList({ s, admin }: { s: StrategyView; admin: boolean }) {
       {version > 0 && <p className="manage-meta" role="status">信息源已保存为第 {version} 版，下一轮使用。</p>}
       {list.length ? <ul className="manage-list">
         {list.slice(0, take).map((row) => <SourceLine key={row.id} row={row} s={s} admin={admin} edit={() => setEdit(row)} />)}
-      </ul> : <Empty text="没有匹配的信息源" />}
+      </ul> : <Empty text={s.sources.length ? '没有匹配的信息源' : '尚未添加固定信源'} />}
       {list.length > take && <button className="btn-secondary justify-self-center" type="button" onClick={() => setTake(take + 20)}>继续查看</button>}
       {admin && edit !== undefined && <SourceEditor original={edit ?? undefined} strategy={s} onClose={() => setEdit(undefined)}
         onDone={(v) => { setEdit(undefined); setVersion(v); }} />}
