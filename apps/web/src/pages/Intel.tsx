@@ -258,7 +258,7 @@ function Ads() {
 
 export function Intel() {
   const [params, setParams] = useSearchParams();
-  const view = params.get('view') || 'review';
+  const view = views.find((v) => v.value === params.get('view'))?.value ?? 'review';
   const freshness = useQuery({ queryKey: ['freshness'], queryFn: api.freshness });
   const drawer = params.get('open') ?? '';
   const times = [freshness.data?.community?.label, freshness.data?.daily?.label].filter(Boolean);

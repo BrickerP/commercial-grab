@@ -78,7 +78,8 @@ function Queue({ rows, onRun, busy }: { rows: Task[]; onRun: () => void; busy: b
           <h2>{current ? current.remaining ? `商机调查还剩 ${current.remaining} 项` : '本轮商机调查已处理完'
             : last ? '最近一次调查未能确认剩余量' : '近期尚无商机调查结果'}</h2>
           {current && <p>
-            {typeof current.screened === 'number' && `本轮已判断 ${current.screened} 项。`}
+            {typeof current.screened === 'number' && `本轮已处理 ${current.screened} 项。`}
+            {Boolean(current.evidenceOnly) && `其中 ${current.evidenceOnly} 项只作背景佐证。`}
             {delta !== null && (delta === 0 ? '剩余量与上轮持平。' : `待处理量比上轮${delta > 0 ? '增加' : '减少'} ${Math.abs(delta)} 项。`)}
             {current.pause && `因${current.pause}暂停。`}
           </p>}
@@ -141,7 +142,7 @@ function TaskLine({ t, busy, onRun }: { t: Task; busy: boolean; onRun: () => voi
   const message = taskSummary(t.kind, output);
   const duration = t.finished_at && when(t.finished_at) - when(t.started_at);
   const running = state === '运行中';
-  const canRetry = (state === '待续' || state === '失败') && Object.values(RUNNABLE).some((g) => g.some((entry) => entry === t.kind));
+  const canRetry = t.kind !== 'outreach' && (state === '待续' || state === '失败') && Object.values(RUNNABLE).some((g) => g.some((entry) => entry === t.kind));
   const unknown = output?.llm_warnings?.some((v) => typeof v === 'string' && v.includes('usage_not_reported'));
   return (
     <li>

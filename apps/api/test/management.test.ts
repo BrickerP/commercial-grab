@@ -8,6 +8,7 @@ test('商机调查正常退出仍展示完整积压，未派发项不被恢复�
   expect(queueSummary([row])?.remaining).toBe(18);
   expect(taskSummary(row.kind, taskResult(row.output))).toContain('待处理 18');
   expect(taskState(ended('outreach', { remaining: 0, screened: 24 }))).toBe('已完成');
+  expect(taskSummary('outreach',{ screened:24, evidenceOnly:15 })).toContain('其中只作佐证 15');
   expect(taskState(ended('discovery_search', { incomplete: 3 }))).toBe('待续');
   expect(taskState(ended('pipe_daily', { incomplete: ['outreach'] }))).toBe('待续');
   expect(taskState(ended('label', { errors: ['不可用'], remaining: 0 }))).toBe('待续');

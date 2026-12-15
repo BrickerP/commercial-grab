@@ -369,7 +369,7 @@ export class LeadsService {
             toString(m.published_at),'') AS observed_at, toString(m.fetched_at) AS captured_at,
           if(empty(observed_at),m.fetched_at,m.published_at) AS sort_at,
           v.brand AS brand, v.products AS products, v.summary_zh AS summary, a.bindings AS bindings,
-          coalesce(nullIf(h.mark_role,''),nullIf(v.source_role,''),a.bindings[1][5]) AS role,
+          coalesce(nullIf(h.mark_role,''),nullIf(v.source_role,''),if(m.kind='搜索摘要','',a.bindings[1][5])) AS role,
           if(empty(h.mark_signal),v.signal_type,h.mark_signal) AS signal,
           if(empty(h.mark_relevant),v.relevant,toUInt8(h.mark_relevant='1')) AS relevant,
           if(empty(h.mark_useful),v.useful,toUInt8(h.mark_useful='1')) AS useful,

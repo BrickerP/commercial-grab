@@ -23,6 +23,7 @@ export function nextTrialSlot(day: string, closedAt: Date) {
 }
 
 type Window = { day: string; version: number; end: string; task: string; policy: DiscoveryPolicy; paths: SearchPath[] };
+const isDue = (p: SearchPath, w: Window) => allowed(p,w.policy) && p.next <= w.day && p.last !== w.day;
 type ObservedTrial = Trial & { publishers?: number; identified?: number; verifiedActivity?: number; distinctSubjects?: number;
   read?: number; pending?: number; undated?: number; truncated?: boolean };
 type Plan = { paths: SearchSpec[]; model: string; seq?: number; rejected: number; catalog: string[]; task: string; expand: string[] };
@@ -118,14 +119,15 @@ export class DiscoveryService {
     return data;
   }
 
-  /** 首次开通时把初始提议作为独立策略提交。随后检索任务重新读取生效版本，不在冻结窗口内插入路径。 */
+  /** 已批准且到期的路径由服务直接执行。只有无路径可运行时才需先规划，避免模型拥堵阻断已有检索。 */
   private async prepare(task: string, now: Date, deadlineMs: number) {
     const day = bjDate(now);
     if (await this.store.getState('discovery_window', day, false)) return;
     const { strategy, version } = await this.strategy.pinned();
     const policy = DiscoveryPolicy.parse(strategy.discovery ?? {});
-    if (strategy.paths?.length || !policy.channels.length || !policy.dailyCalls || !policy.exploratoryCalls) return;
-    const w = { day, version, policy, paths: [], task, end: now.toISOString() };
+    if (!policy.channels.length || !policy.dailyCalls || !policy.exploratoryCalls) return;
+    const w = { day, version, policy, paths: strategy.paths ?? [], task, end: now.toISOString() };
+    if (w.paths.some((p) => isDue(p,w))) return;
     const plan = await this.propose('search_plan', w, await this.seeds([]), [], deadlineMs);
     const initial: SearchPath[] = [];
     for (const spec of plan.paths) {
@@ -135,7 +137,7 @@ export class DiscoveryService {
       await this.store.setState('discovery_candidate', day + ':' + candidate.id, { task, version, candidate });
       initial.push(candidate);
     }
-    if (initial.length) await this.strategy.publishPaths(version, initial, day);
+    if (initial.length) await this.strategy.publishPaths(version, [...w.paths, ...initial], day);
   }
 
   async search(task: string, now = new Date()) {
@@ -143,8 +145,9 @@ export class DiscoveryService {
     await this.store.setState('discovery_started', bjDate(now), { task });
     await this.prepare(task, now, deadlineMs);
     const w = await this.freeze(task, now);
-    const plan = await this.propose('search_plan', w, await this.seeds([]), [], deadlineMs);
-    return this.execute(task, w, plan.paths.length, false, deadlineMs);
+    // 新检索词和替代来源由本日复盘结合真实回执生成。不能为了填提案计数再调用一次规划模型。
+    const plan = await this.store.getState<Plan | null>('discovery_search_plan',w.day,null);
+    return this.execute(task, w, plan?.paths.length ?? 0, false, deadlineMs);
   }
 
   /** 日复盘完成后的下一次社区轮，用新版本试抓有出处的新路径。当天不再规划或复盘。 */
@@ -165,7 +168,7 @@ export class DiscoveryService {
   }
 
   private async execute(task: string, w: Window, count: number, followup: boolean, deadlineMs: number) {
-    const due = w.paths.filter((p) => allowed(p, w.policy) && p.next <= w.day && p.last !== w.day);
+    const due = w.paths.filter((p) => isDue(p,w));
     due.sort((a, b) => a.next.localeCompare(b.next) || sha1(w.day + a.id).localeCompare(sha1(w.day + b.id)));
     const summary = { day: w.day, version: w.version, proposals: count, attempted: 0, shared: 0, incremental: 0, incomplete: 0, received: 0, added: 0 };
     for (const path of due) {

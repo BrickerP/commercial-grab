@@ -82,7 +82,7 @@ export function taskSummary(kind: string, output: Result | null) {
   if (parts.allSkipped) return '本轮未执行';
   const facts: [string, number | undefined][] = [];
   if (kind === 'outreach') {
-    facts.push(['待判', o.pending], ['已判', o.screened], ['深入调查', o.researched], ['待处理', o.remaining]);
+    facts.push(['待判', o.pending], ['已处理', o.screened], ['其中只作佐证', o.evidenceOnly || undefined], ['深入调查', o.researched], ['待处理', o.remaining]);
   } else if (kind === 'discovery_search') {
     facts.push(['尝试路径', o.attempted], ['返回', o.received], ['新原文', o.added]);
   } else if (kind === 'discovery_review') {

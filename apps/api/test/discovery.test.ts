@@ -127,6 +127,8 @@ test('三次独立业务日从公开信号生成下一版、实际请求且同�
     await svc.review('r1',day(0));
     expect((await cfg.get()).paths).toHaveLength(1);
     await svc.search('s2',day(1));
+    // 截止时段内已有核准路径。次日直接采集，不依赖新一笔规划调用。
+    expect(fake.calls.filter((x) => x.opts.task === 'search_plan')).toHaveLength(1);
     expect(mock.calls).toHaveLength(2);
     await store.setState('discovery_fact','reddit:t3_ab12',{ venue: 'PublicStudio', source: pathKey(spec), operation: 'monthly client revisions' });
     await store.setState('discovery_fact','reddit:t3_other',{ venue: 'OtherForum', source: pathKey(spec), operation: 'unrelated event' });

@@ -107,7 +107,7 @@ export function MentionCard({ item, source, filter }: { item:EvidenceItem; sourc
       <header className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-secondary">
         {cited && <span className="font-medium text-fg-link">日报引用</span>}
         <span className="font-medium text-fg-primary">{source}</span>
-        {index && !cited && <span>· 检索摘要，仅供查找</span>}
+        {index && <span>· {cited ? '已回读原文' : '检索摘要，仅供查找'}</span>}
         {item.source_label && <span>· {item.source_label}</span>}
         {item.signal && <span>· {item.signal}</span>}
         {item.profiles.some((p) => p.manual) && <span className="font-medium text-fg-link">人工补充</span>}
