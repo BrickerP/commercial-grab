@@ -157,10 +157,50 @@ export class ObserveCommand extends CommandRunner {
       seal = { started, until:options.until, seed: randomBytes(32).toString('hex'), policy, days, version, baseline: digest(bytes) };
       await this.store.setState('observation', 'seal', seal);
     }
-    const start = bjDayStart(new Date(seal.started)).getTime();
     const stamp = new Date();
     await this.tasks.sweepInterrupted(stamp);
     await this.store.setState('observation_boot', stamp.toISOString(), { version, at: stamp.toISOString() });
+    const frozen = seal;
+    await this.watch(frozen, () => this.finish(frozen,baseline,deadline));
+  }
+
+  /** 连接中断不能当成成功或新一次启动。只等原库原端口和同一封存恢复，绝不重开空库。 */
+  private async watch(seal: Seal, resume: () => Promise<void>) {
+    const localFailure = (e: unknown) => {
+      const err = e as NodeJS.ErrnoException & { address?:string; port?:number };
+      return err?.address === '127.0.0.1' && err.port === Number(process.env.MEDO_CH_PORT) &&
+        ['ECONNREFUSED','ETIMEDOUT','ECONNRESET'].includes(err.code ?? '');
+    };
+    for (let interruptions = 0; ; interruptions++) {
+      try { return await resume(); } catch (error) {
+        if (interruptions >= 3 || !localFailure(error)) throw error;
+        const at = new Date().toISOString();
+        let restored = false;
+        for (const delay of [5,15,30,60,90]) {
+          await this.pipeline.sleep(delay * 1000);
+          try {
+            const current = await this.store.getState<Seal | null>('observation','seal',null);
+            if (!current || current.version !== seal.version || current.seed !== seal.seed || current.started !== seal.started ||
+                current.policy !== seal.policy || current.baseline !== seal.baseline || current.days !== seal.days ||
+                current.until !== seal.until || await this.identity() !== seal.policy) {
+              throw new Error('恢复后库、策略或排重基线不一致，保留原封存');
+            }
+            // 最后一次写入若成功而应答丢失，收尾结果直接沿用，不能重跑当天。
+            if (await this.store.getState('observation','closed',false)) return;
+            const interrupted = await this.tasks.sweepInterrupted(new Date());
+            await this.store.setState('observation_recovery',at,{ at, resumed:new Date().toISOString(), interrupted });
+            restored = true;
+            break;
+          } catch (e) { if (!localFailure(e)) throw e; }
+        }
+        if (!restored) throw error;
+      }
+    }
+  }
+
+  private async finish(seal: Seal, baseline: z.infer<typeof Baseline>, deadline: number) {
+    const start = bjDayStart(new Date(seal.started)).getTime();
+    const { days,version,policy } = seal;
     await this.observeDays(start,days,version,policy,deadline);
     if (policy !== await this.identity()) throw new Error('观察期策略不一致');
     const paths = (await this.strategy.pinned()).strategy.paths ?? [];
@@ -204,6 +244,7 @@ export class ObserveCommand extends CommandRunner {
     const drained = last?.status === 'done' && last.remaining === 0 && !last.incomplete && !ledger.primaryUndecided && !ledger.supplementalUndecided;
     const fullDays = fullBusinessDays(new Date(seal.started),days);
     const boots = await this.api.read<{ at: string }>('observation_boot','');
+    const recoveries = await this.api.read<{ at:string; resumed:string; interrupted:number }>('observation_recovery','');
     const rebooted = boots.slice(1).some((r) => fullDays.has(bjDate(new Date(r.at))));
     type Probe = { probe: boolean; status: string; reviewed: string; score: { issued: number; fresh: number; subjects: number; failed: boolean } };
     const recoveredPaths = (await this.api.read<Probe>('discovery_result','')).filter((r) => r.probe &&
@@ -246,7 +287,7 @@ export class ObserveCommand extends CommandRunner {
        FROM ${this.store.d}.llm_calls FINAL GROUP BY 1,2,3,4 ORDER BY 1,2,3,4`);
     const unknownModelCalls = usage.reduce((n,r) => n + Number(r.unreported),0);
     const mode = fullDays.size < 7 ? 'diagnostic' : 'prospective';
-    const result = { ended: new Date().toISOString(), until:seal.until, version, total, followups: followups.length, partialDays, boots:boots.length,
+    const result = { ended: new Date().toISOString(), until:seal.until, version, total, recoveries, followups: followups.length, partialDays, boots:boots.length,
       mode, fullDays:[...fullDays], missingDays, missedTrials, manual, rebooted, probes, windowProbes, complete, metrics, diagnostic,
       financial, unknownModelCalls, usage, ledger, queues, drained, proof,
       eligibleHash: frozen, rankingHashes: order.map((r) => digest(JSON.stringify(r))) };

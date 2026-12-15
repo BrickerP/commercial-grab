@@ -153,3 +153,49 @@ test('只读核算分开列出拒联、无链接、失效、机械过滤和未�
     expect(await store.getState('buyer_decision_v2',keys[0],null)).toBeNull();
   } finally { await mod.close(); }
 });
+
+test('只有本地原端口恢复且封存完全相同时允许按断点恢复，不制造重启或重复交付',async () => {
+  const old = process.env.MEDO_CH_PORT;
+  process.env.MEDO_CH_PORT='39901';
+  try {
+    const error = Object.assign(new Error('refused'),{code:'ECONNREFUSED',address:'127.0.0.1',port:39901});
+    const data = { sources:[], discovery:{channels:['web'],dailyCalls:12,exploratoryCalls:5} };
+    const values = new Map<string,unknown>();
+    let unreachable=1;
+    const store = {
+      getState: async (_scope:string,key:string,fallback:unknown) => {
+        if (unreachable>0) { unreachable--; throw error; }
+        return values.get(key) ?? fallback;
+      },
+      setState: jest.fn(async () => {}),
+    };
+    const tasks = {sweepInterrupted:jest.fn(async () => 2)};
+    const sleep = jest.fn(async () => {});
+    const args = [store,{pinned:async () => ({strategy:data})},{},{sleep},tasks,{},{}] as unknown as ConstructorParameters<typeof ObserveCommand>;
+    const cmd = new ObserveCommand(...args);
+    const seal = {version:'v1',policy:await cmd['identity'](),baseline:'first',started:'start',seed:'random',days:1};
+    values.set('seal',seal);
+    const resume = jest.fn(async () => {}).mockRejectedValueOnce(error);
+    await cmd['watch'](seal,resume);
+    expect(sleep.mock.calls).toEqual([[5000],[15000]]);
+    expect(resume).toHaveBeenCalledTimes(2);
+    expect(store.setState).toHaveBeenCalledTimes(1);
+    expect(store.setState).toHaveBeenCalledWith('observation_recovery',expect.any(String),expect.objectContaining({interrupted:2}));
+    expect(tasks.sweepInterrupted).toHaveBeenCalledTimes(1);
+    values.set('closed',{complete:false});
+    const ended = jest.fn(async () => { throw error; });
+    await cmd['watch'](seal,ended);
+    expect(ended).toHaveBeenCalledTimes(1);
+    values.set('seal',{...seal,baseline:'changed'});
+    await expect(cmd['watch'](seal,ended)).rejects.toThrow('保留原封存');
+    const remote = Object.assign(new Error('gateway'),{...error,port:443});
+    await expect(cmd['watch'](seal,async () => { throw remote; })).rejects.toBe(remote);
+    expect(tasks.sweepInterrupted).toHaveBeenCalledTimes(1);
+    expect(sleep).toHaveBeenCalledTimes(4);
+    unreachable=9;
+    await expect(cmd['watch'](seal,ended)).rejects.toBe(error);
+    expect(sleep).toHaveBeenCalledTimes(9);
+  } finally {
+    if (old===undefined) delete process.env.MEDO_CH_PORT; else process.env.MEDO_CH_PORT=old;
+  }
+});
