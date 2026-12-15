@@ -10,9 +10,6 @@ import { applyLeadEventsState } from './lead-state';
 const JSON_COLS = ['wizstar_support', 'policy_risk', 'business_contacts'] as const;
 const parseJson = (v: unknown): unknown[] => { try { const x = JSON.parse(String(v || '[]')); return Array.isArray(x) ? x : []; } catch { return []; } };
 const list = (ids: readonly string[]) => ids.map((x) => `'${esc(x)}'`).join(',');
-/** 判过的内容记在 state 表的这个 scope 下，值里带提示词版本：换版后重判 */
-export const JUDGED_SCOPE = 'lead_judge';
-
 export function toLead(r: Row): Lead {
   const o = { ...r } as Record<string, unknown>;
   for (const c of JSON_COLS) o[c] = parseJson(r[c]);
@@ -101,6 +98,25 @@ export class LeadStore {
     });
     await this.db.insert('leads', out.map((x) => x.row));
     return out.map((x) => x.lead);
+  }
+
+  /** 只补已交叉验证且未被锁定的商务字段。并发更新时留待下轮重新核对。 */
+  async verifyBusiness(lead: Lead, domain: string, contacts: BusinessContact[]): Promise<Lead | undefined> {
+    if (!domain || normDomain(domain) !== domain || lead.kind !== 'company' || lead.suppressed ||
+      lead.merged_into || lead.status === '无效' || lead.domain && lead.domain !== domain ||
+      lead.locked_fields.some((f) => ['domain','contact_permission','business_contacts','name'].includes(f))) return;
+    const clean = sanitizeContacts([...lead.business_contacts, ...contacts], Infinity);
+    if (!clean.length) return;
+    const table = `${this.d}.leads`;
+    this.last = Math.max(this.stamp().getTime(), parseDate(lead.updated_at).getTime() + 1);
+    const at = new Date(this.last).toISOString().slice(0, 23).replace('T', ' ');
+    await this.db.command(`INSERT INTO ${table} SELECT * REPLACE (
+      '${esc(domain)}' AS domain, '商务联系' AS contact_permission,
+      '${esc(JSON.stringify(clean))}' AS business_contacts, toDateTime64('${at}',3,'UTC') AS updated_at
+    ) FROM (SELECT * FROM ${table} FINAL WHERE lead_id='${esc(lead.lead_id)}'
+      AND updated_at=toDateTime64('${esc(lead.updated_at)}',3,'UTC') AND merged_into='' AND suppressed=0)`);
+    const fresh = await this.lead(lead.lead_id);
+    return fresh && fresh.updated_at === at && !fresh.merged_into && !fresh.suppressed && fresh.status !== '无效' ? fresh : undefined;
   }
 
   /** 草稿补跑期间档案有更新时跳过，避免覆盖合并或人工改判。 */
@@ -196,13 +212,4 @@ export class LeadStore {
     try { return (await this.db.query(`SELECT * FROM ${this.d}.platform_policies FINAL`)).map((r) => ({ ...(r as unknown as PlatformPolicy), conflict: Number(r.conflict) === 1 })); } catch { return []; }
   }
 
-  /** 已用 promptVersion 判过的内容 id（platform:external_id） */
-  judgedKeysSql(promptVersion: string): string {
-    return `(SELECT key FROM ${this.d}.state WHERE scope = '${JUDGED_SCOPE}' GROUP BY key HAVING JSONExtractString(argMax(value, updated_at), 'pv') = '${esc(promptVersion)}')`;
-  }
-  async markJudged(entries: { mention_id: string; lead_id: string }[], promptVersion: string): Promise<void> {
-    if (!entries.length) return;
-    const at = new Date();
-    await this.db.insert('state', entries.map((e) => ({ scope: JUDGED_SCOPE, key: e.mention_id, value: JSON.stringify({ pv: promptVersion, lead_id: e.lead_id }), updated_at: at })));
-  }
 }

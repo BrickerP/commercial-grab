@@ -1,4 +1,4 @@
-// 线索主流程：判定 → 复核（建联草稿）→ 自动进销售待领取 → 领取 → 改状态 → 标注锁定 → 补充来源重判 → 屏蔽后不再建档。假 LLM，不出网。
+// 历史档案的重判、草稿、人工状态、锁和屏蔽。自动商机与原文幂等由 discovery 和 outreach 套件验证。
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { apiApp, FakeLlm } from './helpers';
@@ -38,6 +38,19 @@ async function seedMention(id: string, url: string, signal = '招聘采购') {
   await store.upsertLabels([label({ platform: 'reddit', external_id: id, relevant: true, signal_type: signal, source_role: 'user', summary_zh: '印尼 MCN 招 Shopee 直播运营', model: 'm', prompt_version: 'enrich_test' })]);
 }
 
+async function historicalProfile(id: string, url: string) {
+  await seedMention(id, url);
+  const leadId = 'ld_' + id;
+  const store = app.get(LeadStore);
+  const at = new Date().toISOString().slice(0, 23).replace('T',' ');
+  await store.saveLeads([blankLead(leadId,at)]);
+  await store.saveEvidence([{ lead_id: leadId, url, url_hash: urlHash(url), mention_id: 'reddit:' + id,
+    observed_at: at, updated_at: at, title: 'Solusi live Shopee', kind: '帖子', signal: '需求', source_label: '用户自述',
+    excerpt: '', language: 'id', added_by: '', irrelevant: false }]);
+  await store.addEvents([{ lead_id: leadId, action: 'created', from_status: '', to_status: '待评估', invalid_reason: '', note: '旧档案', actor: 'system' }]);
+  return leadId;
+}
+
 beforeAll(async () => {
   app = await apiApp(DB, llm);
   const db = app.get(ClickHouseService);
@@ -53,15 +66,15 @@ beforeAll(async () => {
 afterAll(async () => { await app.get(ClickHouseService).command(`DROP DATABASE IF EXISTS ${DB}`); await app.close(); });
 
 it('判定 → 复核 → 销售待领取 → 领取 → 改状态 → 标注锁定 → 补充来源重判 → 屏蔽', async () => {
-  await seedMention('m1', 'https://www.reddit.com/r/ShopeeID/comments/m1/');
+  const original = await historicalProfile('m1', 'https://www.reddit.com/r/ShopeeID/comments/m1/');
   await seedMention('noise', 'https://www.reddit.com/r/x/comments/noise/', '产品动作');   // 信号不在线索口径里，不进候选
   const judge = app.get(LeadJudgeService);
 
-  const r = await judge.run({ runId: 't1' });
-  expect(r).toMatchObject({ candidates: 1, judged: 1, rechecked: 1, merged: 0 });
+  const r = await judge.rejudgeLead(original);
+  expect(r.lead_id).toBe(original);
   expect(llm.calls.map((c) => [c.opts.task, (c.opts as { tier?: string }).tier])).toEqual([['lead_judge', 'fast'], ['lead_recheck', 'heavy']]);
   expect(llm.calls[1].system).toContain('[cap_shopee]');
-  expect((await judge.run({ runId: 't2' })).candidates).toBe(0);   // 同一条内容不重判
+  expect(await app.get(ClickHouseService).tableCount('outreach_events')).toEqual(0);
 
   const list = (await request(srv()).get('/api/leads').set('Cookie', sales)).body;
   expect(list.total).toBe(1);
@@ -123,8 +136,9 @@ it('判定 → 复核 → 销售待领取 → 领取 → 改状态 → 标注锁
   expect((await request(srv()).post(`/api/leads/${id}/suppress`).set('Cookie', admin).send({ note: '本人要求' })).body).toEqual({ ok: true });
   expect((await request(srv()).get('/api/leads').set('Cookie', sales)).body.total).toBe(0);
   await seedMention('m2', 'https://www.reddit.com/r/ShopeeID/comments/m2/');
-  const r2 = await judge.run({ runId: 't3' });
-  expect(r2).toMatchObject({ candidates: 1, judged: 0 });
+  const n = llm.calls.length;
+  await expect(judge.rejudgeLead(id)).rejects.toThrow('不可重判');
+  expect(llm.calls).toHaveLength(n);
   expect(await app.get(ClickHouseService).tableCount('leads')).toBeGreaterThan(0);
   const all = await app.get(ClickHouseService).query<{ c: number }>(`SELECT count() AS c FROM ${DB}.leads FINAL`);
   expect(Number(all[0].c)).toBe(1);
@@ -185,9 +199,9 @@ it('拒收未确认能力的草稿并重写，补跑只补活跃优先档案的�
     })) };
   };
   try {
-    await seedMention('draft_recheck', source);
+    const existing = await historicalProfile('draft_recheck', source);
     const from = llm.calls.length;
-    await judge.run({ runId: 'draft-recheck' });
+    await judge.rejudgeLead(existing);
     const calls = llm.calls.slice(from);
     expect(calls.map((c) => c.opts.task)).toEqual(['lead_judge', 'lead_recheck', 'lead_recheck']);
     expect(calls[1].system).toContain('禁止填未确认');

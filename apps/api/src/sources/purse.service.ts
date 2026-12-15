@@ -34,26 +34,26 @@ export class PurseService {
     let held = true;
     const release = () => { if (held) { held = false; this.reserved.set(ds, this.inflight(ds) - usd); } };
     try {
-      const why = await this.reason(ds, this.inflight(ds) - usd);
+      const why = await this.reason(ds, this.inflight(ds) - usd, usd);
       if (why) throw new BudgetStop(why);
       return release;
     } catch (e) { release(); throw e; }
   }
 
   /** 现在为什么不能花钱；空串表示还有额度。inflight：要一并算上的在途占位（默认本进程这个数据集的全部占位）。 */
-  async reason(ds: DatasetId, inflight = this.inflight(ds)): Promise<string> {
+  async reason(ds: DatasetId, inflight = this.inflight(ds), requested = 0): Promise<string> {
     const b = await this.strategy.budget();
     const dayCap = Number(b[DATASET_DAILY_BUDGET_KEY[ds]] ?? 0), monthCap = Number(b[DATASET_MONTHLY_BUDGET_KEY[ds]] ?? 0);
     const who = NAME[ds];
     if (!isUnlimited(dayCap)) {
       if (!(dayCap > 0)) return `${who}日预算为 0`;
       const day = (await this.store.daySpend('', ds)) + inflight;
-      if (day >= dayCap) return `${who}今天已花 $${day.toFixed(3)}，到了${who}日预算 $${dayCap}`;
+      if (day >= dayCap || day + requested > dayCap + 1e-9) return `${who}今天已花 $${day.toFixed(3)}，到了${who}日预算 $${dayCap}`;
     }
     // 月上限：-1 不限；0 沿用「不设月上限」
     if (monthCap > 0) {
       const month = (await this.store.monthSpend({ dataset: ds })) + inflight;
-      if (month >= monthCap) return `${who}本月已花 $${month.toFixed(2)}，到了${who}月上限 $${monthCap}`;
+      if (month >= monthCap || month + requested > monthCap + 1e-9) return `${who}本月已花 $${month.toFixed(2)}，到了${who}月上限 $${monthCap}`;
     }
     return '';
   }

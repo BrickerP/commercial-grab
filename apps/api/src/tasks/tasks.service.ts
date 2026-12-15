@@ -44,17 +44,30 @@ export class TasksService {
     const state: RunState = newRunState(newRunId(kind.replace(/_/g, '')), kind);
     const started = new Date();
     try { await this.write(state, 'running', trigger, input, null, '', started, null); } catch (e) { this.running.delete(kind); throw e; }
+    let written = 0;
+    let pending = Promise.resolve();
+    const append = async () => {
+      const end = state.calls.length;
+      if (end <= written) return;
+      await this.writeCalls(state,started,written,end);
+      written = end;
+    };
+    const checkpoint = () => {
+      pending = pending.then(append,append);
+      return pending;
+    };
+    if (['outreach','discovery_search','discovery_review'].includes(kind)) state.checkpoint = checkpoint;
     const body = async () => {
       try {
         const output = await this.ctx.run(state, () => fn(state));
-        if (state.llm_calls) await this.store.recordUsage(llmUsage(kind, state));
-        await this.writeCalls(state);
+        if (state.calls.length) await this.store.recordUsage(llmUsage(kind, state));
+        await checkpoint();
         await this.write(state, 'done', trigger, input, withWarnings(output, state), '', started, new Date());
         return { run_id: state.runId, output, cost_usd: state.cost_usd, ms: Date.now() - started.getTime() };
       } catch (e) {
         const msg = `${(e as Error).name}: ${String((e as Error).message).slice(0, 1000)}`;
-        if (state.llm_calls) await this.store.recordUsage(llmUsage(kind, state)).catch(() => undefined);
-        await this.writeCalls(state).catch(() => undefined);
+        if (state.calls.length) await this.store.recordUsage(llmUsage(kind, state)).catch(() => undefined);
+        await checkpoint().catch(() => undefined);
         await this.write(state, 'failed', trigger, input, null, msg, started, new Date()).catch(() => undefined);
         throw e;
       } finally {
@@ -76,17 +89,33 @@ export class TasksService {
     const rows = (await this.list(1000)).filter((t) => t.status === 'running' && String(t.started_at) < cut);
     if (!rows.length) return 0;
     const now = new Date();
+    // 只有模型明细已写、对应任务总账缺失时才重建。重启回放不调用模型或供应商。
+    const ids = rows.filter((r) => ['outreach','discovery_search','discovery_review'].includes(r.kind))
+      .map((r) => `'${esc(r.run_id)}'`).join(',');
+    if (ids) {
+      const usage = await this.db.query<{ run_id: string; n: number; cost: number; ti: number; tx: number; recorded: number }>(
+        `SELECT run_id,countIf(outcome!='error') AS n,sum(cost_usd) AS cost,sum(tokens_in) AS ti,sum(tokens_out) AS tx,
+          run_id IN (SELECT run_id FROM ${this.d}.usage FINAL WHERE provider='llm' AND run_id IN (${ids})) AS recorded
+          FROM ${this.d}.llm_calls FINAL WHERE run_id IN (${ids}) GROUP BY run_id`);
+      for (const u of usage) {
+        const r = rows.find((v) => v.run_id === u.run_id);
+        if (!r) continue;
+        r.tokens_in = Number(u.ti); r.tokens_out = Number(u.tx); r.cost_usd = Math.max(r.cost_usd,Number(u.cost));
+        if (!Number(u.recorded)) await this.store.recordUsage({ provider: 'llm', dataset: 'leads', source: r.kind, brand: '',
+          runId: r.run_id, records: Number(u.n), newRecords: 0, costUsd: Number(u.cost), tokens: [r.tokens_in,r.tokens_out],
+          occurredAt: new Date(String(r.started_at).replace(' ','T')+'Z') });
+      }
+    }
     await this.db.insert('tasks', rows.map((t) => ({ run_id: t.run_id, kind: t.kind, status: 'failed', trigger: t.trigger, input: t.input, output: t.output,
       error: INTERRUPTED_ERROR, cost_usd: t.cost_usd, tokens_in: t.tokens_in, tokens_out: t.tokens_out, started_at: t.started_at, finished_at: now, updated_at: now })));
     return rows.length;
   }
 
 
-  /** 单次调用流水落 llm_calls。失败的调用也写（它同样花了 token），任务级汇总里只算成功的。 */
-  private writeCalls(s: RunState) {
-    if (!s.calls.length) return Promise.resolve();
-    const dt = chDate(new Date());
-    return this.db.insert('llm_calls', s.calls.map((c, i) => ({ dt, run_id: s.runId, kind: s.kind, task: c.task, seq: i + 1, model: c.model, effort: c.effort,
+  /** 单次调用流水落 llm_calls。保留失败尝试。只用成功项统计产出，所有返回用量的尝试都计费。 */
+  private writeCalls(s: RunState, started: Date, from: number, end: number) {
+    const dt = chDate(started);
+    return this.db.insert('llm_calls', s.calls.slice(from,end).map((c, i) => ({ dt, run_id: s.runId, kind: s.kind, task: c.task, seq: from + i + 1, model: c.model, effort: c.effort,
       attempt: c.attempt, outcome: c.outcome, prompt_sha: c.prompt_sha, tokens_in: c.tokens_in, cached_in: c.cached_in, tokens_out: c.tokens_out,
       reasoning_out: c.reasoning_out, cost_usd: Math.round(c.cost_usd * 1e5) / 1e5, ms: c.ms, warnings: c.warnings.slice(0, 500), error: c.error.slice(0, 300), lesson_ids: c.lesson_ids ?? [], ran_at: new Date() })));
   }

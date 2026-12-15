@@ -5,8 +5,6 @@ import {
 } from '@medo-radar/shared';
 import { sha1 } from '../common/util';
 
-/** 产品情报里进线索判定的信号类型（PRD「判定流水线与模型」第 4 步；名字与 enrich 的 SIGNAL_TYPES 对齐） */
-export const LEAD_SIGNAL_TYPES = ['需求求助', '用户卡点', '招聘采购', '提及 Wizstar'] as const;
 /** 五条赛道 id（PRD「赛道与目标用户」；与 shared 的 TRACKS 对齐） */
 export const LEAD_TRACKS = ['live_avatar', 'realtime_avatar', 'avatar_video', 'video_gen', 'other_virtual'] as const;
 /** 个人资料和主页只能证明画像匹配，不能作为意向证据 */

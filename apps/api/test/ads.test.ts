@@ -36,8 +36,10 @@ test('出厂广告源：都在产品情报、挂着名单里的产品、能过�
 
 test('Google 不给文案，末次展示 7 天内算在投', () => {
   const now = new Date('2026-12-10T00:00:00Z');
-  const ads = parseAds('google', anyapi({ ads: [{ creativeId: 'g1', domain: 'lovable.dev', imageUrl: 'https://x/1.png', firstShown: '2026-11-01', lastShown: '2026-12-08' },
+  const ads = parseAds('google', anyapi({ ads: [{ creativeId: 'g1', domain: 'lovable.dev', adUrl: 'https://adstransparency.google.com/advertiser/ABC', imageUrl: 'https://x/1.png', firstShown: '2026-11-01', lastShown: '2026-12-08' },
     { creativeId: 'g2', domain: 'lovable.dev', lastShown: '2026-11-20' }] }).output, now);
+  expect(ads[0].landing_url).toBe('');
+  expect(ads[0].raw).toMatchObject({ adUrl: 'https://adstransparency.google.com/advertiser/ABC' });
   expect(ads.map((a) => [a.ad_id, a.active, a.text])).toEqual([['g1', true, ''], ['g2', false, '']]);
 });
 

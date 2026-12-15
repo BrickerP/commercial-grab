@@ -5,6 +5,7 @@ import { AnalyticsService } from '../analytics/analytics.service';
 import { ClickHouseService } from '../clickhouse/clickhouse.service';
 import { FeedbackService } from '../feedback/feedback.service';
 import { ReviewService } from '../review/review.service';
+import { DiscoveryService } from '../discovery/discovery.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { PipelineService } from '../tasks/pipeline.service';
 import { TaskBusyError, TasksService } from '../tasks/tasks.service';
@@ -18,7 +19,14 @@ import { PurseService } from '../sources/purse.service';
 export class AdminController {
   constructor(private readonly db: ClickHouseService, private readonly strategy: StrategyService, private readonly topics: TopicsService, private readonly pipeline: PipelineService,
     private readonly analytics: AnalyticsService, private readonly tasks: TasksService, private readonly review: ReviewService, private readonly feedback: FeedbackService,
-    private readonly purse: PurseService) {}
+    private readonly purse: PurseService, private readonly discovery: DiscoveryService) {}
+
+  /** 限管理员，展示偏好和实际跟进单独查询。 */
+  @Get('discovery')
+  async discoveryAudit(@Query('day') day: string) {
+    if (!/^\d{4}-\d\d-\d\d$/.test(day)) throw new BadRequestException('需要 YYYY-MM-DD');
+    return this.discovery.audit(day);
+  }
 
   // ---------- 策略 ----------
   @Put('strategy')
@@ -56,7 +64,7 @@ export class AdminController {
   @Get('tasks')
   async tasksList(@Query() q: Record<string, string>) {
     const limit = Math.min(500, Math.max(1, Number(q.limit) || 60));
-    return { items: await this.tasks.list(limit, q.kind ?? ''), running: ['pipe_daily', 'pipe_community', 'pipe_morning', 'pipe_digest', 'collect_daily', 'collect_community', 'collect_reddit', 'label', 'outreach', 'lead_judge', 'lead_enrich', 'source_state', 'cluster', 'consolidate', 'cards', 'suggest', 'digest', 'weekly_report', 'review', 'backup'].filter((k) => this.tasks.isRunning(k)) };
+    return { items: await this.tasks.list(limit, q.kind ?? ''), running: ['pipe_daily', 'pipe_community', 'pipe_morning', 'pipe_digest', 'collect_daily', 'collect_community', 'collect_reddit', 'label', 'outreach', 'discovery_search', 'discovery_review', 'lead_enrich', 'source_state', 'cluster', 'consolidate', 'cards', 'suggest', 'digest', 'weekly_report', 'review', 'backup'].filter((k) => this.tasks.isRunning(k)) };
   }
   @Get('tasks/:id')
   async task(@Param('id') id: string) { const t = await this.tasks.get(id); if (!t) throw new NotFoundException('task not found'); return t; }

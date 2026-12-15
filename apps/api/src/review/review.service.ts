@@ -39,8 +39,7 @@ export class ReviewService {
 
   async input(days = 7): Promise<Record<string, unknown>> {
     const s = await this.strategy.get();
-    // 产品相关率和真实跟进结果分别统计。对尚未获得回复的渠道保留样本量。
-    const outreach = await this.outreach.performance();
+    // 周治理模型不读联系人名单、展示、跳过或实际跟进结果。
     const own = s.sources.filter((x) => x.dataset === 'product_intel');
     const stats = await this.analytics.sourceStats(days);
     const known = new Set<string>();
@@ -69,10 +68,12 @@ export class ReviewService {
     const spend = Math.round((await this.store.monthSpend({ dataset: 'product_intel' })) * 100) / 100;
     const monthlyCap = Number(s.budget[DATASET_MONTHLY_BUDGET_KEY.product_intel] ?? 0);
     const annotationDigest: AnnotationDigest | null = this.leadStore
-      ? buildAnnotationDigest(await this.leadStore.recentAnnotations(Math.max(days, 30), 5000))
+      ? buildAnnotationDigest((await this.leadStore.recentAnnotations(Math.max(days, 30), 5000))
+        .filter((r) => r.target_type !== 'lead' && r.target_type !== 'evidence'))
       : null;
-    const activeLessons = (await this.strategy.lessons()).filter((l) => l.status === 'active');
-    return { window_days: days, outreach, budget_used_pct: monthlyCap > 0 ? Math.round((100 * spend) / monthlyCap) : null, products: s.products.map((p) => ({ name: p.name, label: p.label, aliases: p.aliases, enabled: p.enabled, is_own: p.is_own, tier: p.tier, track: p.track, tracks: p.tracks })), budget: s.budget, month_spend_usd: spend,
+    const activeLessons = (await this.strategy.lessons()).filter((l) =>
+      l.status === 'active' && l.prompt !== 'lead_judge' && l.prompt !== 'lead_recheck');
+    return { window_days: days, budget_used_pct: monthlyCap > 0 ? Math.round((100 * spend) / monthlyCap) : null, products: s.products.map((p) => ({ name: p.name, label: p.label, aliases: p.aliases, enabled: p.enabled, is_own: p.is_own, tier: p.tier, track: p.track, tracks: p.tracks })), budget: s.budget, month_spend_usd: spend,
       sources, clause_stats: clauses, pipeline_errors: (await this.analytics.pipelineErrors(days)).filter((e) => e.failing_now), emerging_products: emerging.products, emerging_communities: emerging.communities, recent_proposals: proposals, invalid_last_round: (lastRun?.rejected ?? []).slice(0, 5), visitor_feedback: visitor,
       annotation_digest: annotationDigest, active_lessons: activeLessons.map((l) => ({ lesson_id: l.lesson_id, prompt: l.prompt, scope: l.scope, body: l.body, used_count: l.used_count, annotator_count: l.annotator_count })) };
   }
@@ -106,7 +107,11 @@ export class ReviewService {
       } catch (e) { rejected.push(`${p.title}: ${String((e as Error).message).slice(0, 160)}`); }
     }
     await this.store.setState('review', 'last', { at: new Date().toISOString(), assessment: r.value.assessment, created, rejected });
-    return { assessment: r.value.assessment, proposals_expired: expired, proposals_created: created.length, proposals_invalid: rejected, usage: r.usage };
+    // 销售计数只在提案生成后本地合计，不能参与渠道改动。
+    const sales = (await this.outreach.performance()).reduce((s, r) => ({
+      contacted: s.contacted + r.contacted, replied: s.replied + r.replied, demos: s.demos + r.demos, won: s.won + r.won,
+    }), { contacted: 0, replied: 0, demos: 0, won: 0 });
+    return { assessment: r.value.assessment, sales, proposals_expired: expired, proposals_created: created.length, proposals_invalid: rejected, usage: r.usage };
   }
 
   async last(): Promise<{ at: string; assessment: string } | null> { return this.store.getState('review', 'last', null); }

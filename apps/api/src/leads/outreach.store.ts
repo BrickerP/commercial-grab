@@ -6,9 +6,15 @@ import type { MemberCtx } from '../http/roles';
 import { LeadStore } from './lead.store';
 import type { PostReceipt } from './outreach.research';
 import { isSuppressed, normName, suppressSetOf, urlHash } from './lead-rules';
-import { hasCommercialContext, unavailableSql, type Approved, type Material, type Scan } from './outreach.rules';
+import { unavailableSql, type Approved, type Material, type Scan } from './outreach.rules';
 
+export type ActionStep = {
+  site?: { domain: string; target: string; reused: boolean; content?: string; fetchedAt?: string; verified?: boolean; routes?: string[]; purposeCheck?: string };
+  action: string; question: string; result: string; refs: string[]; request?: string; model: string; seq?: number;
+};
 export type Investigation = {
+  attempt?: string;
+  actions?: ActionStep[];
   input: Material[];
   original: Material;
   postCheck?: PostReceipt;
@@ -26,6 +32,7 @@ export type Investigation = {
   capabilities: { id: string; name: string; source: string; verified: string | null; statement: string; limits: string }[];
   reviewSeq?: number;
   scanSeq?: number;
+  scanRunId?: string;
   scanModel: string;
   scanHash: string;
 };
@@ -119,14 +126,21 @@ function outcomes(items: StoredOpportunity[]) {
   return result;
 }
 
-/** 固定业务准入线；历史反馈只调整同一层次中的先后次序。 */
-function priority(item: StoredOpportunity, stats?: Outcomes) {
-  const p = item.data.proposal;
-  const evidence = p.facts.filter((f) => f.ref === 'm1' && f.role !== 'identity').map((f) => f.quote);
-  const commercial = item.subject.startsWith('web:') || hasCommercialContext(evidence);
-  const value = (commercial ? 3 : 0) + (p.kind === 'software' ? 3 : p.kind === 'partner' ? 2 : 1);
-  if (!stats || stats.shown < 5) return value;
-  return value + (stats.replied + 2 * stats.demos + 3 * stats.won - stats.skipped) / (6 * (stats.shown + 5));
+/** 排序输入只来自已核实的项目。结果只能是原 ID 的一个排列。 */
+export type DisplayWeights = { production: number; recurring: number; pressure: number; integration: number };
+const preference: DisplayWeights = { production: 2, recurring: 2, pressure: 2, integration: 2 };
+export function displayOrder(items: readonly StoredOpportunity[], weights: DisplayWeights = preference): StoredOpportunity[] {
+  const value = (item: StoredOpportunity) => {
+    const text = item.data.proposal.facts.filter((f) => f.role !== 'identity').map((f) => f.quote).join(' ');
+    const production = /video|footage|scripts?|edit(?:ors?|ing)|shoot|制作|制片|剪辑|口播|拍摄|収録|動画|sản xuất|produção|producción/iu.test(text);
+    const recurring = /weekly|every (?:week|day|month)|per (?:sku|week|month|client)|ongoing|variants?|multiple (?:markets|clients)|批量|反复|每[周月天]|継続|毎[週月]|月.{0,6}本|mensual|semanal|minggu|hàng tuần/iu.test(text);
+    const pressure = /cost|bottleneck|expense|budget|hours|rework|redo|deadline|turnaround|revision|slow|返工|工时|成本|纳期|納期|费用|工数|orçamento|biaya|chi phí|\d+\+?\s*(?:videos|ads|clips|versions|条|本)/iu.test(text);
+    const integrated = /integrat|connect|embed|plug.?in|接入|嵌入|連携|tích hợp|integrasi/iu.test(text) &&
+      /\b(?:api|sdk|pms|lms|kiosk|widget)\b|web chat|端末|终端|组件/iu.test(text);
+    return Number(production) * weights.production + Number(recurring) * weights.recurring +
+      Number(pressure) * weights.pressure + Number(integrated) * weights.integration;
+  };
+  return [...items].sort((a, b) => value(b) - value(a) || a.data.expiresAt.localeCompare(b.data.expiresAt) || a.id.localeCompare(b.id));
 }
 
 export function opportunityId(subject: string, data: Approved, original: Material, previous: StoredOpportunity[], singleTopic = true): string {
@@ -174,7 +188,7 @@ export class OutreachStore {
     await this.write(async () => {
       const prior = replay(await this.rows(id))[0];
       if (prior && prior.origin === primary.origin && prior.data.trace.promptHash === data.trace.promptHash
-        && prior.data.trace.runId === data.trace.runId) return;
+        && (prior.data.trace.runId === data.trace.runId || data.trace.attempt && prior.data.trace.attempt === data.trace.attempt)) return;
       await this.db.insert('outreach_events', [{
         opportunity_id: id, revision: newRunId('review'), at: this.stamp(), action: 'review', actor: 'system',
         lead_id: leadId, source_id: primary.sourceId, subject, origin: primary.origin, snapshot: JSON.stringify(data),
@@ -241,11 +255,14 @@ export class OutreachStore {
     return active;
   }
 
+  /** 验收按当前可联系集合封存，排序或界面翻页不影响结果。 */
+  async eligible(): Promise<StoredOpportunity[]> {
+    return (await this.visible()).filter((r) => !unavailable(r));
+  }
+
   async inbox(member: MemberCtx): Promise<ContactInbox> {
-    const items = await this.visible();
-    const stats = outcomes(items);
-    items.sort((a, b) => priority(b, stats.get(b.sourceId)) - priority(a, stats.get(a.sourceId))
-      || b.data.expiresAt.localeCompare(a.data.expiresAt) || a.id.localeCompare(b.id));
+    const frozen = await this.visible();
+    const items = displayOrder(frozen);
     return { items: items.map((row): ContactOpportunity => {
       const p = row.data.proposal;
       const expired = unavailable(row);

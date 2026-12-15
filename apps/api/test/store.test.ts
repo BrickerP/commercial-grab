@@ -125,6 +125,14 @@ test('topics: a topic whose mentions are all gone is zeroed and hidden', async (
 test('usage 的模型费用按每次调用记的费用汇总：不收费的服务商记 0，不按 token 重算', async () => {
   const tasks = mod.get(TasksService), ctx = mod.get(TaskContext);
   const call = (model: string, cost_usd: number) => ({ model, tokens_in: 100000, cached_in: 0, tokens_out: 50000, reasoning_out: 0, cost_usd, ms: 1, task: 't', effort: 'off', attempt: 1, outcome: 'ok' as const, prompt_sha: 'x', warnings: '', error: '' });
+  const failed = await tasks.run('discovery_search', 'test', {}, async () => {
+    ctx.addCall({ ...call('schema-rejected', 0.007), outcome: 'error' });
+    return {};
+  });
+  const measured = await db.queryOne<{ n: number; c: number; ti: number }>(`SELECT records AS n,cost_usd AS c,tokens_in AS ti FROM ${db.database}.usage FINAL WHERE provider='llm' AND run_id='${failed.run_id}'`);
+  expect(Number(measured.n)).toBe(0);
+  expect(Number(measured.c)).toBeCloseTo(0.007,6);
+  expect(Number(measured.ti)).toBe(100000);
   const r = await tasks.run('label', 'test', {}, async () => { ctx.addCall(call('magpie-model', 0)); ctx.addCall(call('deepseek', 0.012)); return {}; });
   const row = await db.queryOne<{ c: number; n: number; ti: number }>(`SELECT sum(cost_usd) AS c, sum(records) AS n, sum(tokens_in) AS ti FROM ${db.database}.usage WHERE provider = 'llm' AND run_id = '${r.run_id}'`);
   expect(Number(row.c)).toBeCloseTo(0.012, 6);
@@ -156,4 +164,30 @@ test('待处理超过 14 天的提案自动驳回，新提案与已裁决的不�
   expect(by.get('p-old')!.decision_note).toContain('过期');
   expect(by.get('p-new')!.status).toBe('pending');
   expect(by.get('p-done')!.status).toBe('approved');
+});
+
+test('商机长任务提前落调用流水，重启只补缺失的账单，不重复记费', async () => {
+  const tasks = mod.get(TasksService), ctx = mod.get(TaskContext);
+  const call = { model:'agent', tokens_in:12, cached_in:0, tokens_out:3,reasoning_out:0,cost_usd:0.007,ms:2,
+    task:'buyer_action',effort:'max',attempt:1,outcome:'ok' as const,prompt_sha:'test',warnings:'',error:'' };
+  const done = await tasks.run('outreach','observation',{},async (s) => {
+    ctx.addCall(call);
+    await s.checkpoint!();
+    expect((await db.query(`SELECT seq FROM ${db.database}.llm_calls WHERE run_id='${s.runId}'`)).map((r) => r.seq)).toEqual([1]);
+    ctx.addCall({ ...call,outcome:'error',cost_usd:0.002 });
+    return {};
+  });
+  const seen = await db.query(`SELECT seq FROM ${db.database}.llm_calls WHERE run_id='${done.run_id}' ORDER BY seq`);
+  expect(seen.map((r) => r.seq)).toEqual([1,2]);
+  const id = 'interrupted-agent-job';
+  const started = new Date(Date.now()-10000);
+  await db.insert('tasks',[{run_id:id,kind:'outreach',status:'running',trigger:'observation',input:'{}',output:'{}',
+    error:'',started_at:started,finished_at:null,updated_at:started,cost_usd:0,tokens_in:0,tokens_out:0}]);
+  await db.insert('llm_calls',[{...call,kind:'outreach',run_id:id,seq:1,dt:started.toISOString().slice(0,10),ran_at:started}]);
+  expect(await tasks.sweepInterrupted(new Date())).toBeGreaterThanOrEqual(1);
+  await tasks.sweepInterrupted(new Date());
+  const bill = await db.query(`SELECT cost_usd,records FROM ${db.database}.usage WHERE run_id='${id}'`);
+  expect(bill).toHaveLength(1);
+  expect(Number(bill[0].cost_usd)).toBeCloseTo(0.007,6);
+  expect(Number(bill[0].records)).toBe(1);
 });

@@ -8,7 +8,7 @@ import type { LlmCall } from '../llm/llm.service';
  * cost_usd 是任务总花费（模型 + 采集）；llm_cost_usd 只算模型，按每次调用自己记的费用累加，usage 表的 llm 行用它。
  * afterUsage：任务把模型费记进 usage 之后才执行的收尾（放掉打标先占的预算），见 TaskContext.releaseAfterUsage。
  */
-export type RunState = { runId: string; kind: string; tokens_in: number; cached_in: number; tokens_out: number; cost_usd: number; llm_cost_usd: number; llm_calls: number; calls: LlmCall[]; afterUsage: (() => void)[] };
+export type RunState = { runId: string; kind: string; tokens_in: number; cached_in: number; tokens_out: number; cost_usd: number; llm_cost_usd: number; llm_calls: number; calls: LlmCall[]; checkpoint?: () => Promise<void>; afterUsage: (() => void)[] };
 
 /** 任务级汇总的初始值，tasks.service 与测试共用，避免漏字段。 */
 export function newRunState(runId: string, kind: string): RunState {
@@ -20,16 +20,15 @@ export class TaskContext {
   private readonly als = new AsyncLocalStorage<RunState>();
   run<T>(state: RunState, fn: () => Promise<T>): Promise<T> { return this.als.run(state, fn); }
   current(): RunState | undefined { return this.als.getStore(); }
-  /**
-   * 记一次 LLM 调用。成功与失败都记（失败也花了 token），但只有成功的计入 llm_calls 与任务费用汇总，
-   * 否则重试一次会让「调用次数」和费用凭空翻倍。
-   */
+  /** 成功数与费用分别统计。结构化校验失败也可能已产生计费 token。 */
   addCall(call: LlmCall): void {
     const s = this.als.getStore();
     if (!s) return;
     s.calls.push(call);
-    if (call.outcome === 'error') return;
-    s.tokens_in += call.tokens_in; s.cached_in += call.cached_in; s.tokens_out += call.tokens_out; s.cost_usd += call.cost_usd; s.llm_cost_usd += call.cost_usd; s.llm_calls++;
+    s.tokens_in += call.tokens_in; s.cached_in += call.cached_in; s.tokens_out += call.tokens_out; s.cost_usd += call.cost_usd; s.llm_cost_usd += call.cost_usd;
+    if (call.outcome !== 'error') s.llm_calls++;
+    // 写盘失败不能触发新的模型调用。下一次入账和任务收尾都会从上个成功序号继续。
+    void s.checkpoint?.().catch(() => undefined);
   }
   addCost(usd: number): void { const s = this.als.getStore(); if (s) s.cost_usd += usd; }
   /**

@@ -14,13 +14,15 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 | --- | --- |
 | `apps/api/src/collectors` | 采集：`glasser.ts`（付费采集客户端与服务商链）、`x.service.ts`、`reddit.service.ts`、`free-sources.service.ts`（HN、Product Hunt、页面、订阅源，带条件请求） |
 | `apps/api/src/sources` | 信源运行状态与预算分配器：`source-rules.ts`（纯函数 `allocate` 与健康判定）、`source-state.service.ts`（每天重算写 `source_stats`，低产出免费源出停抓提案）、`purse.service.ts`（按数据集的花费闸门与预算状态） |
+| `apps/api/src/discovery` | 读取合同、目录发现、按业务日冻结版本、检索去重、计费回执、复盘与独立增量验收。共用 `PipelineService.discover` |
+| `apps/api/src/commands/observe.command.ts` | 对已授权的空白隔离库运行同一商机链。封存版本和排重摘要，按真实时钟读取下一轮版本 |
 | `apps/api/src/labeling` | 打标：规则预筛、重复折叠、模型两级判断、漏判补判 |
 | `apps/api/src/topics` | 话题归并、去重（`mergeGate`、`merge_check`）、重新清洗、统计重算、人工改名与合并 |
 | `apps/api/src/digest` | 日报与近 7 天简报 |
 | `apps/api/src/weekly` | 周报生成与入库前清理（`sanitize.ts`） |
 | `apps/api/src/review` | 复盘 Agent（只出提案）与质检 |
 | `apps/api/src/strategy` | 策略版本、提案、出厂默认值（`defaults.ts`：信息源、产品、博主、竞品广告源 `AD_SOURCES`、预算） |
-| `apps/api/src/leads` | `outreach.controller.ts` 输出联系人、公开依据、进度与内部审计。`outreach.service.ts` 从原文找需求，`outreach.research.ts` 补证据，`outreach.rules.ts` 做准入校验，`outreach.store.ts` 保留版本、跟进与复盘依据。档案与人工屏蔽继续由 `LeadStore` 读取。 |
+| `apps/api/src/leads` | `outreach.controller.ts` 输出联系人、公开依据、进度与内部审计。`outreach.service.ts` 从原文提取事件，`buyer-inquiry.service.ts` 每步由 Astra 决定一个调查动作，`outreach.research.ts` 核验原文、企业和合作入口，`outreach.rules.ts` 做准入校验，`outreach.store.ts` 保留版本、跟进与复盘依据。档案与人工屏蔽继续由 `LeadStore` 读取。 |
 | `apps/api/src/tasks` | 调度器、定时入口（daily、community、morning、digest 等）与单步任务分派（`pipeline.service.ts`）、任务记录、费用归集（`task-context.ts`） |
 | `apps/api/src/llm` | 模型调用：模型服务适配器与网关差异的改写（`providers.ts`）；重试、结构化输出、思考档位、计价（`llm.service.ts`） |
 | `apps/api/src/mentions` | 内容入库与读取（`store.service.ts`）、规范化 |

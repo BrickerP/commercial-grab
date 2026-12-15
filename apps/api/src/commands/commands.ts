@@ -1,5 +1,6 @@
 // 命令行：本地开发与排障用。线上由进程内定时任务驱动，同一套 PipelineService。
 import { Command, CommandRunner, Option } from 'nest-commander';
+import { ObserveCommand } from './observe.command';
 import { DATASET_IDS, type DatasetId } from '@medo-radar/shared';
 import type { LlmEffort } from '../llm/llm.service';
 import { BackfillService } from '../collectors/backfill.service';
@@ -17,7 +18,7 @@ export class DdlCommand extends CommandRunner {
   async run() { out({ applied: (await this.db.applyDdl()).length }); }
 }
 
-@Command({ name: 'run', arguments: '<kind> [json]', description: '跑一条流水线（pipe_daily / pipe_community / pipe_morning / pipe_digest）或一个任务（collect_daily / collect_community / label / lead_judge / cards / suggest / capability_diff / digest / weekly_report / review / backup / backfill 等，见 PipelineService.runOne）；json 是参数。命令行起的任务在另一个进程里，花费闸门只按 usage 里已记下的花费判，看不见服务进程里在途的占位' })
+@Command({ name: 'run', arguments: '<kind> [json]', description: '跑一条流水线（pipe_daily / pipe_community / pipe_morning / pipe_digest）或一个任务（collect_daily / collect_community / label / outreach / discovery_search / discovery_review / cards / suggest / capability_diff / digest / weekly_report / review / backup / backfill 等，见 PipelineService.runOne）；json 是参数。命令行起的任务在另一个进程里，花费闸门只按 usage 里已记下的花费判，看不见服务进程里在途的占位' })
 export class RunCommand extends CommandRunner {
   constructor(private readonly pipeline: PipelineService) { super(); }
   async run([kind, json = '{}']: string[]) {
@@ -63,4 +64,4 @@ export class BackfillCommand extends CommandRunner {
   }
 }
 
-export const COMMANDS = [DdlCommand, RunCommand, TopicsRefreshCommand, EvalCommand, BackfillCommand];
+export const COMMANDS = [ObserveCommand, DdlCommand, RunCommand, TopicsRefreshCommand, EvalCommand, BackfillCommand];
