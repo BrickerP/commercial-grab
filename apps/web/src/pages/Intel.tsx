@@ -47,8 +47,9 @@ function Review() {
   const status = params.get('status') ?? '待评审';
   const track = params.get('track') || '';
   const q = useInfiniteQuery({
-    queryKey: ['suggestions', 'review', status, track], initialPageParam: 0, getNextPageParam: (last, _pages, offset) => last.items.length === 30 ? offset + 30 : undefined,
+    queryKey: ['suggestions', 'review', status, track], initialPageParam: 0,
     queryFn: ({ pageParam }) => api.suggestions({ status: status === 'all' ? '' : status, track, limit: 30, offset: pageParam }),
+    getNextPageParam: (last, _pages, offset) => last.items.length === 30 ? offset + 30 : undefined,
   });
   const rows = q.data?.pages.flatMap((p) => p.items) ?? [];
   const items = [...new Map(rows.map((s) => [s.suggestion_id, s])).values()];
@@ -80,8 +81,9 @@ function Signals({ newcomers = false }: { newcomers?: boolean }) {
   const status = params.get('status') || (newcomers ? '观察中' : '待评估');
   const states = kind ? CARD_STATUSES[kind] : [...new Set(signalKinds.flatMap((k) => CARD_STATUSES[k]))];
   const q = useInfiniteQuery({
-    queryKey: ['cards', 'signals', kind, status, track], initialPageParam: 0, getNextPageParam: (last, _pages, offset) => last.items.length === 30 ? offset + 30 : undefined,
+    queryKey: ['cards', 'signals', kind, status, track], initialPageParam: 0,
     queryFn: ({ pageParam }) => api.cards({ kind, track, status: status === 'all' ? '' : status, limit: 30, offset: pageParam }),
+    getNextPageParam: (last, _pages, offset) => last.items.length === 30 ? offset + 30 : undefined,
   });
   const rows = q.data?.pages.flatMap((p) => p.items).filter((c) => newcomers === (c.kind === 'newcomer')) ?? [];
   const items = [...new Map(rows.map((c) => [c.card_id, c])).values()];

@@ -2,7 +2,7 @@
 import type { ContactExplanation, DailyEdition, OutreachStage, BudgetStatus, Feedback, Strategy } from '@medo-radar/shared';
 export type { BudgetStatus, Feedback };
 import type { Annotation, ApiKeyView, ApiScope, AuditReport, Budget, Capability, ChangeProposal, Change, DatasetId, EvidenceItem, IntelCard, Profile as Lead, LeadDetailView, LeadEvidence, LeadListView, Member, MeView, Mention, PlatformPolicy, Product, ProductTier, Proposal, Role, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Suggestion, Task, Topic, Track, WeeklyDoc, WeeklyMeta, FreshnessView, WizBriefItem } from '@medo-radar/shared';
-export type { Annotation, Budget, Capability, ChangeProposal, Change, DatasetId, EvidenceItem, IntelCard, Lead, LeadDetailView, LeadEvidence, LeadListView, Member, MeView, Mention, PlatformPolicy, Product, ProductTier, Proposal, Role, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Suggestion, Task, Topic, Track, WeeklyDoc, WeeklyMeta, WizBriefItem };
+export type { Annotation, AuditReport, Budget, Capability, ChangeProposal, Change, DatasetId, EvidenceItem, IntelCard, Lead, LeadDetailView, LeadEvidence, LeadListView, Member, MeView, Mention, PlatformPolicy, Product, ProductTier, Proposal, Role, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Suggestion, Task, Topic, Track, WeeklyDoc, WeeklyMeta, WizBriefItem };
 
 export class ApiError extends Error { status: number; constructor(status: number, msg: string) { super(msg); this.status = status; } }
 

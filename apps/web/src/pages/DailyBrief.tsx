@@ -54,7 +54,14 @@ function Project({ item, choose, pending }: { item: ContactOpportunity; choose: 
   const [proof, setProof] = useState(false);
   const isNew = item.stage === 'new';
   const closed = stateOf(item) === 'closed';
-  const valid = item.route && Date.parse(item.expiresAt) > Date.now();
+  const [expired, setExpired] = useState(() => Date.parse(item.expiresAt) <= Date.now());
+  useEffect(() => {
+    const ms = Date.parse(item.expiresAt) - Date.now();
+    if (ms > 2_147_000_000) return;
+    const timer = setTimeout(() => setExpired(true), Math.max(0, ms));
+    return () => clearTimeout(timer);
+  },[item.expiresAt]);
+  const valid = item.route && !expired;
   const link = valid && item.mine && !closed ? item.route : null;
   const write = can('lead_write') && item.mine;
   return (
@@ -97,6 +104,7 @@ function Project({ item, choose, pending }: { item: ContactOpportunity; choose: 
 
 function Today() {
   const [sp, setSp] = useSearchParams();
+  const { open: detail } = useDrawer();
   const [keyword,setKeyword] = useState('');
   const [confirm,setConfirm] = useState<Move | null>(null);
   const [notice,setNotice] = useState<{ text: string; undo?: Move } | null>(null);
@@ -194,7 +202,8 @@ function Today() {
           <button type="button" className="btn-filled" disabled={mutation.isPending} onClick={() => mutation.mutate(confirm)}>确认记录</button>
         </div>
       </Modal>}
-      <EntityDrawer />
+      {detail && (detail.kind === 'card' || detail.kind === 'suggestion') &&
+        data.news.some((it) => it.ref_type === detail.kind && it.ref_id === detail.id) && <EntityDrawer />}
     </>
   );
 }
