@@ -1,7 +1,7 @@
 // 策略（白盒配置）：产品名单 / 信息源 / 预算 / 提示词。每次改动写一行 strategy_versions（含完整快照，可回滚），读取取最新版本。
 // 提案（proposals）：复盘 Agent 或人提出的改动，批准时通过 applyChanges 落成新版本。
 // 提案一律等管理员批准才落地，复盘 Agent 和系统任务都只能提。
-import { Inject, Injectable } from '@nestjs/common';
+import { ConflictException, Inject, Injectable } from '@nestjs/common';
 import { DiscoveryPolicy, type SearchPath, COLLECT_DATASETS, DATASET_IDS, isDatasetId, TRACKS, TRACK_LABEL, PROMPT_FILES, isTrack, DEFAULT_TRACK, PRODUCT_TIERS, PRODUCT_TIER_LABEL, PROMPT_NAMES, SOURCE_SCHEDULES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type DatasetId, type Change, type Product, type Proposal, type Source, type SourceSchedule, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -150,8 +150,8 @@ export class StrategyService {
     const s = await this.get();
     return (s.prompts[name] ?? '').trim() || this.promptDefault(name);
   }
-  async promptsView(): Promise<{ name: string; text: string; customized: boolean }[]> {
-    const s = await this.get();
+  async promptsView(snapshot?: Strategy): Promise<{ name: string; text: string; customized: boolean }[]> {
+    const s = snapshot ?? await this.get();
     return PROMPT_NAMES.map((name) => ({ name, text: (s.prompts[name] ?? '').trim() || this.promptDefault(name), customized: Boolean((s.prompts[name] ?? '').trim()) }));
   }
 
@@ -245,7 +245,7 @@ export class StrategyService {
     const version = await this.currentVersion();
     if (!version) { await this.get(); return this.pinned(); }
     const strategy = await this.snapshot(version);
-    return { version, strategy: { ...strategy, sources: withDatasetDefaults(strategy.sources),
+    return { version, strategy: { ...strategy, products: strategy.products.map(withTracks), sources: withDatasetDefaults(strategy.sources),
       budget: knownBudget(strategy.budget), discovery: DiscoveryPolicy.parse(strategy.discovery ?? {}) } };
   }
 
@@ -259,8 +259,14 @@ export class StrategyService {
     });
   }
 
-  async set(key: StrategyKey, value: unknown, by: string, reason = ''): Promise<number> {
-    return this.writeAll(by, async () => ({ next: { ...(await this.get()), [key]: this.validate(key, value) } as Strategy, keys: [key], reason: reason || `修改 ${key}` }));
+  async set(key: StrategyKey, value: unknown, by: string, reason = '', expectedVersion?: number): Promise<number> {
+    return this.writeAll(by, async () => {
+      if (expectedVersion !== undefined && await this.currentVersion() !== expectedVersion) {
+        throw new ConflictException('策略已更新，请重新核对当前授权和变更');
+      }
+      return { next: { ...(await this.get()), [key]: this.validate(key,value) } as Strategy,
+        keys: [key], reason: reason || `修改 ${key}` };
+    });
   }
   async setMany(patch: Partial<Strategy>, by: string, reason: string): Promise<number> {
     const keys = STRATEGY_KEYS.filter((k) => patch[k] !== undefined);

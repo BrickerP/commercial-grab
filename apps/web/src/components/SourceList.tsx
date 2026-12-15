@@ -6,6 +6,7 @@ import { fmtDateTime, fmtPrice, pct, platformName, trackName } from '../lib/form
 import { Empty, ErrorBox, Loading, Modal, Select } from './ui';
 import { ExtLink } from './wiz';
 import { useStrategyEdit } from './useStrategyEdit';
+import { DiscoveryAccess } from './DiscoveryAccess';
 
 const singleField: Partial<Record<Source['type'], [string, string]>> = {
   x_search: ['query', '搜索表达'], x_account: ['handle', '账号（不含 @）'], reddit_subreddit: ['subreddit', '社区名（不含 r/）'],
@@ -257,6 +258,7 @@ export function SourceList({ s, admin }: { s: StrategyView; admin: boolean }) {
         </div>
         {admin && <button type="button" className="btn-filled" onClick={() => setEdit(null)}>新增信息源</button>}
       </div>
+      {admin && <DiscoveryAccess strategy={s} />}
       {admin && faults.length > 0 && <details className="manage-inset">
         <summary>另有 {faults.length} 类采集流程异常</summary>
         {faults.map((e) => <p key={e.step}>{e.step} · 近 7 天失败 {e.failed_runs} 次，最近一次 {fmtDateTime(e.last_error_at)} · {e.last_error}</p>)}

@@ -1,5 +1,5 @@
 // Wizstar 雷达 前端数据层：所有请求走同源 /api，带 cookie，全部要成员登录。类型与枚举来自 @medo-radar/shared。
-import type { ContactExplanation, DailyEdition, OutreachStage, BudgetStatus, Feedback, Strategy } from '@medo-radar/shared';
+import type { ContactExplanation, DailyEdition, OutreachStage, BudgetStatus, Feedback, Strategy, DiscoveryPolicy, SearchChannel } from '@medo-radar/shared';
 export type { BudgetStatus, Feedback };
 import type { Annotation, ApiKeyView, ApiScope, AuditReport, Budget, Capability, ChangeProposal, Change, DatasetId, EvidenceItem, IntelCard, Profile as Lead, LeadDetailView, LeadEvidence, LeadListView, Member, MeView, Mention, PlatformPolicy, Product, ProductTier, Proposal, Role, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Suggestion, Task, Topic, Track, WeeklyDoc, WeeklyMeta, FreshnessView, WizBriefItem } from '@medo-radar/shared';
 export type { Annotation, AuditReport, Budget, Capability, ChangeProposal, Change, DatasetId, EvidenceItem, IntelCard, Lead, LeadDetailView, LeadEvidence, LeadListView, Member, MeView, Mention, PlatformPolicy, Product, ProductTier, Proposal, Role, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Suggestion, Task, Topic, Track, WeeklyDoc, WeeklyMeta, WizBriefItem };
@@ -21,6 +21,10 @@ const post = <T,>(path: string, body?: unknown) => call<T>(path, { method: 'POST
 const id = encodeURIComponent;
 
 export type StrategyView = {
+  version: number;
+  discovery?: DiscoveryPolicy;
+  discoverySummary?: { active: number; candidate: number; trial: number; cooldown: number; paused: number; probe: number; blocked: number };
+  discoveryMaxUsd?: Record<SearchChannel,number>;
   products: Product[]; sources: Source[]; budget: Budget; prompts: { name: string; text: string; customized: boolean }[]; signal_types: readonly string[]; prompt_version: string;
   versions: StrategyVersion[]; source_stats: Record<string, SourceStat>; month_spend: number;
   /** 每个源的运行状态（健康、质量分、付费源的当日额度），每天早上重算一次 */
@@ -120,7 +124,7 @@ export const api = {
   task: (runId: string) => call<Task>(`/api/admin/tasks/${id(runId)}`),
   previewStrategy: (changes: Change[]) => post<{ next: Strategy; keys: string[] }>('/api/admin/strategy/preview', { changes }),
   tasks: (p: { limit?: number; kind?: string } = {}) => call<{ items: Task[]; running: string[] }>(`/api/admin/tasks?${qs(p)}`),
-  putStrategy: (key: string, value: unknown, reason = '') => call<{ ok: boolean; version: number }>('/api/admin/strategy', { method: 'PUT', body: JSON.stringify({ key, value, reason }) }),
+  putStrategy: (key: string, value: unknown, reason = '', expectedVersion?: number) => call<{ ok: boolean; version: number }>('/api/admin/strategy', { method: 'PUT', body: JSON.stringify({ key, value, reason, expectedVersion }) }),
   rollback: (version: number, reason = '') => post<{ ok: boolean; version: number }>('/api/admin/strategy/rollback', { version, reason }),
   sourceTest: (source: Pick<Source,'type'|'dataset'|'params'|'cap'|'product'|'language'>) => post<{ items: Partial<Mention>[]; costUsd: number }>('/api/admin/source-test', { source }),
   createProposal: (b: { title: string; reason?: string; evidence?: string; changes: Change[] }) => post<{ ok: boolean; proposal_id: string }>('/api/admin/proposals', b),

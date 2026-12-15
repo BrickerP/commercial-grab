@@ -303,7 +303,9 @@ export function decodeEntities(s: string): string {
 export const LoginSchema = z.object({ user: z.string().trim().min(1).max(100).refine((u) => !u.includes('|'), '账号不能包含 |'), password: z.string().min(1).max(200) });
 /** website 是给机器人的陷阱字段：真人看不到，填了就当垃圾丢掉 */
 export const FeedbackDecisionSchema = z.object({ feedback_id: z.string().min(1).max(64), status: z.enum(['adopted', 'dismissed', 'pending']), note: z.string().max(500).default('') });
-export const StrategyPutSchema = z.object({ key: z.enum(STRATEGY_KEYS), value: z.unknown(), reason: z.string().max(500).default('') });
+export const StrategyPutSchema = z.object({ key: z.enum(STRATEGY_KEYS), value: z.unknown(), reason: z.string().max(500).default(''),
+  expectedVersion: z.number().int().positive().optional(),
+}).refine((v) => v.key !== 'discovery' || v.expectedVersion !== undefined, '更新自主探索授权前需要核对当前版本');
 export const StrategyRollbackSchema = z.object({ version: z.number().int().positive(), reason: z.string().max(500).default('') });
 export const OverrideSchema = z.object({ platform: z.string().min(1), external_id: z.string().min(1), field: z.enum(LABEL_OVERRIDE_FIELDS), value: z.string() });
 export const TopicUpdateSchema = z.object({

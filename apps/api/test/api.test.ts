@@ -490,3 +490,22 @@ test('停用的任务只能回查历史，管理入口拒绝重跑且不会写�
     pipeline.mockRestore();
   }
 });
+
+test('探索授权只由管理员按当前版本确认，同时保存只有一次可以生效', async () => {
+  const read = (c:string) => request(srv()).get('/api/strategy').set('Cookie',c).expect(200);
+  const member = (await read(viewer)).body;
+  for (const k of ['discovery','discoverySummary','discoveryMaxUsd','paths']) expect(member).not.toHaveProperty(k);
+  const current = (await read(cookie)).body;
+  expect(current.version).toBeGreaterThan(0);
+  expect(current.discoveryMaxUsd.sft_reddit).toBe(0);
+  expect(current.discoverySummary).toMatchObject({ active:0, candidate:0, blocked:0 });
+  const change = (c:string, expectedVersion?:number) => request(srv()).put('/api/admin/strategy').set('Cookie',c)
+    .send({ key:'discovery',expectedVersion,reason:'测试收紧为仅允许读取免费目录',value:{...current.discovery,channels:['sft_reddit'],dailyUsd:0} });
+  await change(viewer,current.version).expect(403);
+  await change(cookie).expect(400);
+  const saved = await Promise.all([change(cookie,current.version),change(cookie,current.version)]);
+  expect(saved.map((x) => x.status).sort()).toEqual([200,409]);
+  const updated = (await read(cookie)).body;
+  expect(updated.version).toBe(current.version+1);
+  expect(updated.discovery).toMatchObject({channels:['sft_reddit'],dailyUsd:0});
+});

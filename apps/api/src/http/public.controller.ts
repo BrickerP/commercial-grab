@@ -1,6 +1,7 @@
 // /api/* 读接口：除健康检查外都要登录。花费、预算、任务记录只给管理员：这里按角色裁掉这些字段，任务与费用在 /api/admin 下。
 import { BadRequestException, Controller, Get, NotFoundException, Param, Query, UseGuards } from '@nestjs/common';
 import { DATASETS, STREAM_DATASETS, PROMPT_VERSION, SIGNAL_TYPES, TOPIC_KINDS, can } from '@medo-radar/shared';
+import { allowed, CONTRACTS } from '../discovery/paths';
 import { GlasserService } from '../collectors/glasser';
 import { AnalyticsService, type Range } from '../analytics/analytics.service';
 import { StoreService } from '../mentions/store.service';
@@ -64,19 +65,28 @@ export class PublicController {
       datasets: DATASETS.filter((d) => d.open).map((d) => ({ id: d.id, name: d.name, stream: (STREAM_DATASETS as readonly string[]).includes(d.id) })) };
   }
 
-  /** 策略是白盒的，成员都能看抓什么、怎么判断；预算、本月花费、每源花费只给管理员。 */
+  /** 产品可读采集与规则，只有管理员可以看到具体探索权限和费用。 */
   @Get('strategy') @UseGuards(MemberGuard) @RequirePermission('baseline_write')
   async strategyView(@CurrentMember() m: MemberCtx) {
     const admin = can(m.role, 'admin');
-    const s = await this.strategy.get();
+    const { strategy:s, version } = await this.strategy.pinned();
+    const summary = { active:0, candidate:0, trial:0, cooldown:0, paused:0, probe:0, blocked:0 };
+    if (admin) {
+      for (const path of new Map((s.paths ?? []).map((p) => [p.id,p])).values()) {
+        if (!allowed(path,s.discovery!)) summary.blocked++;
+        else summary[path.status]++;
+      }
+    }
     const stats = await this.analytics.sourceStats(7);
     const states = await this.sourceState.states();
     const own = s.products.find((p) => p.is_own)?.name ?? '';
     // 非管理员只看健康与质量：报错原文、花费、额度和额度说明（里面有预算信息）只给管理员
-    return { source_states: admin ? states : Object.fromEntries(Object.entries(states).map(([k, v]) => [k, { ...v, cost_usd: 0, last_error: '', quota: -1, cadence_days: 1, slow_since: '', note: '' }])),
+    return { version, ...(admin ? { discovery:s.discovery, discoverySummary:summary,
+      discoveryMaxUsd:Object.fromEntries(Object.entries(CONTRACTS).map(([k,c]) => [k,c.maxUsd])) } : {}),
+      source_states: admin ? states : Object.fromEntries(Object.entries(states).map(([k, v]) => [k, { ...v, cost_usd: 0, last_error: '', quota: -1, cadence_days: 1, slow_since: '', note: '' }])),
       day_spend: admin ? { glasser: Math.round((await this.store.daySpend('glasser', 'product_intel', own)) * 1000) / 1000 } : null,   // 页面上对照的是产品情报的日预算
       glasser_balance: admin ? await this.glasser.balance() : null,
-      products: s.products, sources: s.sources, budget: admin ? s.budget : {}, prompts: await this.strategy.promptsView(), signal_types: SIGNAL_TYPES, prompt_version: PROMPT_VERSION,
+      products: s.products, sources: s.sources, budget: admin ? s.budget : {}, prompts: await this.strategy.promptsView(s), signal_types: SIGNAL_TYPES, prompt_version: PROMPT_VERSION,
       versions: await this.strategy.versions(30), source_stats: admin ? stats : Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, { ...v, cost: 0, cost_per_useful: undefined, last_error: v.last_error ? '（报错原文只对管理员显示）' : '' }])),
       month_spend: admin ? Math.round((await this.store.monthSpend({ dataset: 'product_intel' })) * 100) / 100 : 0,   // 页面上对照的是产品情报的月上限与停止线
       pipeline_errors: admin ? (await this.analytics.pipelineErrors(7)).filter((e) => e.failing_now) : [] };
