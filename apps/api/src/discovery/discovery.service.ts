@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { esc, sha1 } from '../common/util';
 import { DispatchDeadline } from '../common/dispatch-deadline';
 import { LlmService } from '../llm/llm.service';
-import { comparisons, crossSource, type Decision, type Trial } from './evaluation';
+import { comparisons, crossSource, type Trial } from './evaluation';
+import { learnFromReceipts, type LearningDecision } from './learning';
 import { LeadStore } from '../leads/lead.store';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
@@ -25,6 +26,7 @@ export function nextTrialSlot(day: string, closedAt: Date) {
 type Window = { day: string; version: number; end: string; task: string; policy: DiscoveryPolicy; paths: SearchPath[] };
 const isDue = (p: SearchPath, w: Window) => allowed(p,w.policy) && p.next <= w.day && p.last !== w.day;
 type ObservedTrial = Trial & { publishers?: number; identified?: number; verifiedActivity?: number; distinctSubjects?: number;
+  deliveredSubjects?: number; unverifiedOriginals?: number; missingContactRoutes?: number; newDirectoryHints?: number;
   read?: number; pending?: number; undated?: number; truncated?: boolean };
 type Plan = { paths: SearchSpec[]; model: string; seq?: number; rejected: number; catalog: string[]; task: string; expand: string[] };
 const Recommendations = z.object({
@@ -54,7 +56,7 @@ export class DiscoveryService {
     const active = [...new Set(receipts.map((p) => p.path))];
     const selected = active.length ? `JSONExtractString(value,'source') IN (${active.map((id) => `'${esc(id)}'`).join(',')}) DESC,` : '';
     const facts = await this.store.db.query<{ origin: string; value: string }>(`SELECT key AS origin, value FROM ${this.store.d}.state FINAL
-      WHERE scope='discovery_fact' AND updated_at >= now() - INTERVAL 30 DAY
+      WHERE scope='discovery_fact' AND JSONExtractString(value,'scope') IN ('','incremental') AND updated_at >= now() - INTERVAL 30 DAY
       ORDER BY ${selected} updated_at DESC, key LIMIT 12 BY JSONExtractString(value,'source') LIMIT 480`);
     return planningEvidence(facts,receipts);
   }
@@ -86,8 +88,10 @@ export class DiscoveryService {
     const result = generated ?? await this.llm.object(Recommendations, pinned.prompts?.[kind] || this.strategy.promptDefault(kind), JSON.stringify({
       date: w.day, capabilities, channels, evidence, coverage,
       outcomes: trials.filter((t) => byPath.has(t.path)).map(({ path, hits, fresh, stage, error, publishers, identified,
-        verifiedActivity, distinctSubjects, read, pending, undated, truncated }) => ({
+        verifiedActivity, distinctSubjects, deliveredSubjects, unverifiedOriginals, missingContactRoutes, newDirectoryHints,
+        read, pending, undated, truncated }) => ({
         ref: byPath.get(path), hits, fresh, publishers, identified, verifiedActivity, distinctSubjects, read, pending, undated, truncated,
+        deliveredSubjects, unverifiedOriginals, missingContactRoutes, newDirectoryHints,
         stage: ['ok','empty','undated','unavailable','unparsed'].includes(stage) ? stage : 'blocked', error: !!error })),
     }), { task: kind, tier: 'heavy', maxOutputTokens: 10000, deadlineMs });
     if (!generated) await this.store.setState('discovery_plan_call', key, {
@@ -218,23 +222,12 @@ export class DiscoveryService {
     return summary;
   }
 
-  private async outcome(t: ObservedTrial, pages: Map<string, PageReceipt>): Promise<RouteResult> {
-    const keys = t.pages.flatMap((p) => {
-      const receipt = pages.get(p);
-      return receipt?.path === t.path ? receipt.freshOrigins : [];
-    });
-    let subjects = 0;
-    if (keys.length) {
-      const rows = await this.store.db.query<{ n: number }>(`SELECT uniqExact(JSONExtractString(value,'subject')) AS n
-        FROM ${this.store.d}.state FINAL WHERE scope='discovery_decision' AND JSONExtractBool(value,'confirmed')
-          AND JSONExtractString(value,'origin') IN (${keys.map((k) => `'${esc(k)}'`).join(',')})`);
-      subjects = Number(rows[0]?.n ?? 0);
-    }
+  private outcome(t: ObservedTrial, issued: number, subjects: number): RouteResult {
     const failed = !!t.error || t.stage === 'unavailable' || t.stage === 'unparsed';
-    const reason = failed ? (t.stage === 'unparsed' ? '解析失败或内容受限' : '端点或执行失败') : !t.hits ? '空结果' : !t.fresh ? '无净新' :
+    const reason = failed ? (t.stage === 'unparsed' ? '解析失败或内容受限' : '端点或执行失败') :
+      t.newDirectoryHints ? '新目录条目待核实业务' : !t.hits ? '空结果' : !t.fresh ? '无净新' :
       subjects ? '有已核实业务主体' : t.pending ? '新增原文仍有调查断点' : '待独立核实';
-    return { issued: t.pages.filter((id) => pages.get(id)?.path === t.path).length,
-      hits: t.hits, fresh: t.fresh, subjects, reason, failed, pending: t.pending };
+    return { issued, hits: t.hits, fresh: t.fresh, subjects, reason, failed, pending: t.pending, newDirectoryHints: t.newDirectoryHints };
   }
 
   async review(task: string, now = new Date(), recovery = '', until = Infinity) {
@@ -244,22 +237,34 @@ export class DiscoveryService {
     if (done) return { ...done, day, replay: true };
     const w = await this.store.getState<Window | null>('discovery_window', day, null);
     if (!w || !await this.store.getState('discovery_searched', day, false)) throw new Error('缺少当天检索记录');
-    const priorDay = later(day,-1);
-    const previousTrials = (await this.api.read<ObservedTrial>('discovery_trial', priorDay + ':'))
+    // 上一次完成复盘后，社区试抓和积压补判都可能跨日。按真实复盘边界续读，不假定每天都有运行。
+    const closed = await this.store.db.query<{ key: string; credits: string[] }>(`SELECT key,
+      arrayMap(v -> JSONExtractString(v,'trial'), JSONExtractArrayRaw(value,'contributions')) AS credits
+      FROM ${this.store.d}.state FINAL WHERE scope='discovery_complete' AND key<'${esc(day)}' ORDER BY key DESC`);
+    const since = closed[0]?.key ?? later(day,-1);
+    const previousTrials = (await this.api.read<ObservedTrial>('discovery_trial', since + ':'))
       .filter((t) => t.followup && t.pages.length && !t.error);
     const today = await this.api.read<ObservedTrial>('discovery_trial', day + ':');
     const trials = [...previousTrials,...today];
     const refs = new Set(trials.flatMap((t) => t.pages));
-    const currentPages = await this.api.read<PageReceipt>('discovery_page', day + ':');
-    const priorPages = previousTrials.length ? await this.api.read<PageReceipt>('discovery_page', priorDay + ':') : [];
-    const receipts = [...priorPages,...currentPages].filter((r) => refs.has(r.id) && r.type !== 'inquiry');
+    const allDecisions = await this.decisions(day,since);
+    const decisions = allDecisions.filter((d) => d.day === day);
+    const loaded = await this.reviewPages(since,day,allDecisions);
+    const receipts = loaded.map((r) => r.page).filter((r) => refs.has(r.id) && r.type !== 'inquiry');
     const pages = new Map(receipts.map((r) => [r.id,r]));
-    const decisions = await this.decisions(day);
-    const allDecisions = previousTrials.length ? [...await this.decisions(priorDay),...decisions] : decisions;
-    const read = new Set(allDecisions.map((r) => r.origin));
     const unfinished = recovery ? await this.store.getState<{ ids: string[] } | null>('discovery_incomplete',recovery,null) : null;
     const pending = new Set(unfinished?.ids ?? []);
     const history = new Map(w.paths.map((p) => [p.id, p]));
+    const valid = new Set(trials.filter((t) => !t.error && t.stage !== 'shared')
+      .flatMap((t) => t.pages.filter((id) => pages.get(id)?.path === t.path)));
+    const eligible = loaded.filter(({ page, automatic, pendingOrigins }) =>
+      automatic && (pendingOrigins.length || valid.has(page.id) || page.day < day && page.hints.length));
+    const learning = learnFromReceipts(history,eligible,allDecisions,new Set(closed.flatMap((r) => r.credits)));
+    for (const credit of learning.contributions) {
+      const previous = history.get(credit.path)!;
+      const reason = credit.kind === 'directory' ? '目录衍生路径已核实业务' : '首入原文后续调查已核实业务';
+      history.set(previous.id,advance(previous,{ contribution:credit.kind, reason },day,w.policy));
+    }
     for (const t of trials) {
       const previous = history.get(t.path);
       if (!previous) continue;
@@ -272,16 +277,15 @@ export class DiscoveryService {
         t.publishers = data[0].publishers;
         t.identified = data[0].identified;
       }
-      const observed = new Set(data.flatMap((r) => r.origins));
       const fresh = [...new Set(data.flatMap((r) => r.freshOrigins))];
-      t.read = fresh.filter((origin) => read.has(origin)).length;
-      t.pending = fresh.filter((origin) => pending.has(origin) && !read.has(origin)).length;
+      const { read, subjects, ...outcomes } = learning.measure(data);
+      Object.assign(t,outcomes);
+      t.read = read.size;
+      const pendingOrigins = fresh.filter((origin) => pending.has(origin) && !read.has(origin));
+      t.pending = pendingOrigins.length;
       t.undated = new Set(data.flatMap((r) => r.undated ?? [])).size;
       t.truncated = data.some((r) => r.truncated);
-      const score = await this.outcome(t, pages);
-      const studied = allDecisions.filter((r) => r.checked && observed.has(r.origin));
-      t.distinctSubjects = new Set(studied.map((r) => r.entity)).size;
-      t.verifiedActivity = new Set(studied.filter((r) => r.corroborated).map((r) => r.entity)).size;
+      const score = this.outcome(t,data.length,subjects);
       const probe = previous.status === 'paused' || previous.status === 'cooldown' || previous.status === 'probe';
       const observedDay = t.day ?? day;
       const next = advance(probe ? { ...previous, status: 'probe' } : previous, score, observedDay, w.policy);
@@ -293,7 +297,7 @@ export class DiscoveryService {
       }
       history.set(next.id, next);
       await this.store.setState('discovery_result', observedDay + ':' + next.id, { task, reviewed: day, version: t.version ?? w.version, path: next.id,
-        previous: previous.status, probe, status: next.status, next: next.next, score, requests: t.pages });
+        previous: previous.status, probe, status: next.status, next: next.next, score, requests: t.pages, pendingOrigins });
     }
     const seeds = await this.seeds(receipts);
     const plan = await this.store.getState<Plan | null>('discovery_search_plan', day, null);
@@ -323,10 +327,13 @@ export class DiscoveryService {
     }
     const current = await this.strategy.pinned();
     const nextScope = new Map((current.strategy.paths ?? []).map((x) => [x.id, x]));
+    const applied = new Set<string>();
     for (const old of w.paths) {
       const changed = history.get(old.id);
       if (!changed || !nextScope.has(old.id) || !allowed(old, current.strategy.discovery!)) continue;
       if (JSON.stringify(nextScope.get(old.id)) === JSON.stringify(old)) nextScope.set(old.id, changed);
+      // 发布后、完成标记前重启时，已发布的结果也须封账，不能在下一日再次追加。
+      if (JSON.stringify(nextScope.get(old.id)) === JSON.stringify(changed)) applied.add(old.id);
     }
     const asks = new Set<SearchChannel>();
     const parents = new Set(seeds.map((s) => s.origin));
@@ -366,7 +373,8 @@ export class DiscoveryService {
     const paired = comparisons(w.paths, receipts.filter((p) => p.day === day), decisions);
     await this.store.setState('discovery_comparisons', day, paired);
     const closedAt = new Date();
-    const summary = { day, version, recovery, ready, trialAt: ready.length ? nextTrialSlot(day,closedAt) : '',
+    const contributions = learning.contributions.filter((c) => applied.has(c.path));
+    const summary = { day, version, recovery, ready, contributions, trialAt: ready.length ? nextTrialSlot(day,closedAt) : '',
       closedAt: closedAt.toISOString(), carried: previousTrials.length, paired: paired.length, crossSource: crossSource(decisions),
       investigations: decisions.filter((d) => d.checked).length, qualified: new Set(decisions.flatMap((d) => d.opportunities)).size, frozen: w.version, added, candidates: menu.length, task, tried: today.length,
       requests: receipts.filter((p) => p.day === day).length, amount: receipts.filter((p) => p.day === day).reduce((sum, r) => sum + r.amount, 0), model: reflection.model };
@@ -374,10 +382,44 @@ export class DiscoveryService {
     return summary;
   }
 
-  private async decisions(day: string) {
+  private automatedTasks(kind: 'discovery_search' | 'outreach') {
+    return `SELECT run_id FROM ${this.store.d}.tasks FINAL WHERE kind='${kind}'
+      AND trigger IN ('schedule','observation','observation:followup')
+      AND JSONExtractString(input,'scope') IN ('','incremental') AND JSONExtractString(input,'origin')=''`;
+  }
+
+  /** 批量回读本轮、目录以及本轮可能补判成功的真实首入回执。不重跑检索，也不把补判页交给当日计费。 */
+  private async reviewPages(since: string, day: string, decisions: LearningDecision[]) {
+    const sources = [...new Set(decisions.filter((r) => r.checked && r.confirmed && !r.followup).map((r) => r.sourceId))];
+    const rows = await this.store.db.query<{ value: string; automatic: number; waiting: string[]; allPending: number }>(`
+      SELECT p.value AS value, q.waiting AS waiting, q.allPending AS allPending,
+      (p.key,JSONExtractString(p.value,'path')) IN (SELECT key,JSONExtractString(value,'source') FROM ${this.store.d}.state FINAL
+        WHERE scope='discovery_intent' AND NOT JSONExtractBool(value,'notSent')
+          AND JSONExtractString(value,'type') IN ('regular','trial')
+          AND JSONExtractString(value,'task') IN (${this.automatedTasks('discovery_search')})) AS automatic
+      FROM (SELECT key,value FROM ${this.store.d}.state FINAL WHERE scope='discovery_page' AND key<'${esc(later(day,1))}:') AS p
+      LEFT JOIN (SELECT arrayJoin(JSONExtract(value,'requests','Array(String)')) AS request, JSONExtractString(value,'path') AS path,
+          JSONExtract(value,'pendingOrigins','Array(String)') AS waiting,
+          JSONExtractUInt(value,'score','pending')=JSONExtractUInt(value,'score','fresh') AS allPending
+        FROM ${this.store.d}.state FINAL WHERE scope='discovery_result' AND JSONExtractString(value,'reviewed')<'${esc(day)}'
+          AND JSONExtractString(value,'path') IN (${sources.map((s) => `'${esc(s)}'`).join(',') || "''"})
+          AND JSONExtractUInt(value,'score','issued')>0 AND JSONExtractUInt(value,'score','fresh')>0
+          AND JSONExtractUInt(value,'score','pending')>0 AND JSONExtractUInt(value,'score','subjects')=0
+          AND NOT JSONExtractBool(value,'score','failed')) AS q ON p.key=q.request AND JSONExtractString(p.value,'path')=q.path
+      WHERE p.key>='${esc(since)}:' OR JSONLength(p.value,'hints')>0 OR q.request!=''
+      ORDER BY p.key`);
+    return rows.map((r) => {
+      const page = JSON.parse(r.value) as PageReceipt;
+      return { page, automatic:!!r.automatic, pendingOrigins:r.allPending ? page.freshOrigins : r.waiting };
+    });
+  }
+
+  private async decisions(day: string, since = day) {
     const data = await this.store.db.query<{ value: string }>(`SELECT value FROM ${this.store.d}.state FINAL
-      WHERE scope='discovery_decision' AND JSONExtractString(value,'day')='${esc(day)}' ORDER BY key`);
-    return data.map((r) => JSON.parse(r.value) as Decision);
+      WHERE scope='discovery_decision' AND JSONExtractString(value,'day') BETWEEN '${esc(since)}' AND '${esc(day)}'
+        AND JSONExtractString(value,'scope')='incremental'
+        AND JSONExtractString(value,'runId') IN (${this.automatedTasks('outreach')}) ORDER BY updated_at,key`);
+    return data.map((r) => JSON.parse(r.value) as LearningDecision);
   }
 
   async audit(day: string) {
@@ -389,6 +431,7 @@ export class DiscoveryService {
       comparisons: await this.store.getState('discovery_comparisons', day, []),
       discovered: await this.api.read('discovery_directory', prefix),
       contracts: await this.api.read('discovery_capability', prefix),
+      contractBlocks: await this.api.read('discovery_contract_block', prefix),
       reused: await this.api.read('discovery_reuse', prefix),
       paths: await this.api.read('discovery_result', prefix), attempts: await this.api.read('discovery_trial', prefix),
       proposals: await this.api.read('discovery_candidate', prefix), requests: await this.api.read('discovery_page', prefix),

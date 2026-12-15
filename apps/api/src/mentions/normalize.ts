@@ -94,21 +94,50 @@ export function redditPostsFrom(data: Raw): RedditPost[] {
   }).filter((p) => /^[a-z0-9]+$/.test(p.id));
 }
 
-/** 评论：AnyAPI 是平铺列表（data.comments），ScrapeCreators 是嵌套的（comments[].replies.items），一律拍平。 */
-export function redditCommentsFrom(data: Raw, postId: string): RedditComment[] {
-  const out: RedditComment[] = [];
-  const walk = (list: unknown) => {
-    for (const c of Array.isArray(list) ? (list as Raw[]) : []) {
+/** AnyAPI 评论是平铺列表，ScrapeCreators 还会在 replies.items 里给出回复。
+ * 排名沿用最外层命中，子回复继承帖号和社区，不继承时间、作者或正文。 */
+export function redditCommentPage(data: Raw, postId: string) {
+  const items: { comment: RedditComment; row: Raw; community: string; rank: number }[] = [];
+  let raw = 0;
+  const communityOf = (v: unknown) => {
+    const name = typeof v === 'string' ? v : (v as Raw | null)?.name;
+    return typeof name === 'string' && /^[a-z0-9_]{1,24}$/i.test(name) ? name : '';
+  };
+  const walk = (list: unknown, parent: string, community: string, rank = 0) => {
+    if (!Array.isArray(list)) return;
+    for (const [index, c] of list.entries()) {
+      raw++;
+      if (!c || typeof c !== 'object' || c.nsfw || c.isNsfw || c.is_nsfw || c.over_18 || c.possibly_sensitive) continue;
       const id = bare(c.id ?? c.name);
-      const body = String(c.body ?? '');
-      if (/^[a-z0-9]+$/.test(id) && body && body !== '[deleted]' && body !== '[removed]') {
-        out.push({ id, locked: c.locked === true || c.isLocked === true || data.locked === true || data.isLocked === true, archived: c.archived === true || c.isArchived === true || data.archived === true || data.isArchived === true, postId: bare(postId), text: body, author: publicHandle(c.author), url: String(c.url ?? ''), createdAt: fromUnix(c.createdUtc ?? c.created_utc), score: toInt(c.score ?? c.ups) });
+      const body = typeof c.body === 'string' ? c.body : '';
+      const link = String(c.url || c.permalink || '');
+      const url = link.startsWith('/r/') ? 'https://www.reddit.com' + link : link;
+      const parts = /^https?:\/\/(?:(?:www|old)\.)?reddit\.com\/(?:r\/([a-z0-9_]+)\/)?comments\/([a-z0-9]+)(?:\/|$)/i.exec(url);
+      const claimed = [parent, c.post_id, c.postId, c.post?.id, c.link_id, parts?.[2]].filter(Boolean).map(bare);
+      if (new Set(claimed).size > 1) continue;
+      const root = claimed[0] ?? '';
+      const sub = communityOf(c.subreddit) || communityOf(c.post?.subreddit) || communityOf(parts?.[1]) || community;
+      const position = rank || index + 1;
+      const author = publicHandle(c.author);
+      if (/^[a-z0-9]+$/.test(id) && /^[a-z0-9]+$/.test(root) && body &&
+        !['[deleted]', '[removed]'].includes(body.trim()) && !['[deleted]', '[removed]'].includes(author) &&
+        !c.isRemoved && !c.is_removed && !c.removed_by_category && !c.removedByCategory) {
+        const comment: RedditComment = {
+          id, postId: root, text: body, author, url, createdAt: fromUnix(c.createdUtc ?? c.created_utc), score: toInt(c.score ?? c.ups),
+          locked: [c, c.post, data, data.post].some((r) => r?.locked === true || r?.isLocked === true),
+          archived: [c, c.post, data, data.post].some((r) => r?.archived === true || r?.isArchived === true),
+        };
+        items.push({ comment, row: c, community: sub, rank: position });
       }
-      walk(c.replies?.items);
+      walk(c.replies?.items, root, sub, position);
     }
   };
-  walk(data.comments);
-  return out;
+  walk(data.comments, bare(postId), communityOf(data.subreddit) || communityOf(data.post?.subreddit));
+  return { raw, items };
+}
+
+export function redditCommentsFrom(data: Raw, postId: string): RedditComment[] {
+  return redditCommentPage(data, postId).items.map((r) => r.comment);
 }
 
 /** 入库 id 沿用库里已有的写法：帖子带 t3_ 前缀，评论不带前缀，评论的 parent_id 是不带前缀的帖子 id。 */

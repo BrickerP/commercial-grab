@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { type DiscoveryPolicy, type SearchSpec } from '@medo-radar/shared';
-import { GlasserError, runOk, type GlasserRun, GlasserService } from '../collectors/glasser';
+import { GlasserError, runOk, type CatalogEntry, type GlasserRun, GlasserService } from '../collectors/glasser';
 import { esc, sha1 } from '../common/util';
 import { DispatchDeadline, timeLeft } from '../common/dispatch-deadline';
 import type { IntakeScope } from '../leads/outreach.queue';
@@ -8,7 +8,7 @@ import { StoreService } from '../mentions/store.service';
 import { mentionKey, type Mention } from '../mentions/types';
 import { PurseService } from '../sources/purse.service';
 import { StrategyService } from '../strategy/strategy.service';
-import { allowed, checkCatalog, CONTRACTS, DAY_MS, parsePage, pathKey, searchInput, timeBucket, type SourceHint } from './paths';
+import { allowed, catalogBlock, CONTRACTS, DAY_MS, parsePage, pathKey, searchInput, timeBucket, type SourceHint } from './paths';
 
 type Intent = { at: string; id: string; day: string; source: string; max: number; owner: string; type: 'trial' | 'regular' | 'inquiry'; notSent?: boolean };
 export type PageReceipt = {
@@ -137,8 +137,18 @@ export class DiscoveryRequests {
       timeLeft(req.deadlineMs);
       const anomalies = await this.read<{ path: string }>('discovery_anomaly', day + ':');
       if (anomalies.some((v) => v.path === path)) throw new SearchBlocked('端点实收超出合同，停止试抓');
-      const contract = await api.inspect?.(c.provider, c.endpoint);
-      if (!contract || !checkCatalog(contract, c, input)) throw new SearchBlocked('端点参数、价格或可用状态待审批');
+      let contract: CatalogEntry | undefined;
+      try { contract = await api.inspect?.(c.provider, c.endpoint); }
+      catch (err) {
+        if (err instanceof DispatchDeadline) throw err;
+        // 目录服务错误可能含账户和任意响应正文，只保留统一诊断。
+      }
+      const failure = catalogBlock(contract, c, input);
+      if (failure) {
+        await this.store.setState('discovery_contract_block', id, { request: id, day, at, path, channel: spec.channel, ...failure });
+        if (failure.code === 'inspect_failed') throw new GlasserError(failure.reason);
+        throw new SearchBlocked(failure.reason);
+      }
       if (c.provider === 'sft') {
         const recent = await this.store.db.query<{ n: number; hour_count: number }>(`SELECT count() AS n,
           countIf(updated_at > now() - INTERVAL 1 HOUR) AS hour_count FROM ${this.store.d}.state FINAL
@@ -185,11 +195,18 @@ export class DiscoveryRequests {
       const receivedAt = new Date();
       const parsed = parsePage(spec, runOk(run) ? run.output : {}, run.id, path, cursor, receivedAt);
       const since = new Date(end.getTime() - spec.days * DAY_MS);
-      const dated = parsed.items.filter(({ post }) => post.published_at.getTime() > 0);
+      const timestamps = [...parsed.items.map((hit) => hit.post.published_at), ...(parsed.verificationOnly ?? []).map((c) => c.published)];
+      const dated = timestamps.map((v) => v.getTime()).filter((v) => v > 0);
       const bucket = (m: Mention) => timeBucket(m.published_at, since, end, receivedAt);
       const accepted = parsed.items.filter(({ post }) => bucket(post) !== 'outside');
-      const items = accepted.slice(0, 50);
-      const origins = [...new Set(items.map(({ post }) => mentionKey(post)))];
+      // 相同原文可能同时出现在回复树和搜索列表中。保留每次命中与原始排名，只占一个入库名额。
+      const unique = new Map<string, typeof accepted[number]>();
+      for (const hit of accepted) {
+        const key = mentionKey(hit.post);
+        if (!unique.has(key)) unique.set(key, hit);
+      }
+      const items = [...unique.values()].slice(0, 50);
+      const origins = items.map(({ post }) => mentionKey(post));
       const incremental = items.filter(({ post }) => bucket(post) === 'incremental').map(({ post }) => mentionKey(post));
       const undated = items.filter(({ post }) => bucket(post) === 'undated').map(({ post }) => mentionKey(post));
       const first = await this.store.getState<string[] | null>('discovery_fresh', id, null);
@@ -202,8 +219,10 @@ export class DiscoveryRequests {
         }
         await this.store.setState('discovery_fresh', id, freshOrigins);
       }
-      await this.store.recordHits(parsed.items.map((hit) => ({ ...hit, reason: !accepted.includes(hit) ? 'outside' :
-        !items.includes(hit) ? 'cap' : bucket(hit.post) === 'incremental' ? 'incremental' :
+      const admitted = new Set(origins);
+      await this.store.recordHits(parsed.items.map((hit) => ({ ...hit, reason: bucket(hit.post) === 'outside' ? 'outside' :
+        !admitted.has(mentionKey(hit.post)) ? 'cap' : unique.get(mentionKey(hit.post)) !== hit ? 'known' :
+          bucket(hit.post) === 'incremental' ? 'incremental' :
           freshOrigins.includes(mentionKey(hit.post)) ? 'included' : 'known' })), id);
       await this.store.upsertMentions(items.map((m) => m.post), false);
       const added = freshOrigins.length;
@@ -211,19 +230,31 @@ export class DiscoveryRequests {
         const author = post.author.normalize('NFKC').trim().toLowerCase();
         return !author || /^(?:\[deleted\]|\[removed\]|\[object object\]|null|unknown|anonymous)$/.test(author) ? [] : [author];
       });
-      const missingDate = parsed.items.length - dated.length;
-      const oldest = dated.length ? new Date(Math.min(...dated.map((m) => m.post.published_at.getTime()))).toISOString() : '';
+      const missingDate = timestamps.length - dated.length;
+      const oldest = dated.length ? new Date(Math.min(...dated)).toISOString() : '';
+      const comments: PageReceipt['comments'] = {};
+      if (spec.channel === 'thread') {
+        for (const { post } of items) comments[mentionKey(post)] = {
+          hash: sha1(post.text.normalize('NFKC').replace(/\s+/gu,' ').trim()),
+          published: post.published_at.getTime() ? post.published_at.toISOString() : null,
+        };
+        let slots = 50 - items.length;
+        for (const v of parsed.verificationOnly ?? []) {
+          if (slots <= 0) break;
+          if (comments[v.origin] || timeBucket(v.published,since,end,receivedAt) === 'outside') continue;
+          comments[v.origin] = { hash:v.hash, published:v.published.getTime() ? v.published.toISOString() : null };
+          slots--;
+        }
+      }
       const outcome = !runOk(run) ? 'unavailable' : !parsed.recognized ? 'unparsed' : !parsed.raw ? 'empty' :
-        !parsed.items.length && !parsed.hints.length ? 'unparsed' : !dated.length && missingDate ? 'undated' : 'ok';
+        !timestamps.length && !parsed.hints.length ? 'unparsed' : !dated.length && missingDate ? 'undated' : 'ok';
       const out: PageReceipt = {
         id, path, type: opened?.type ?? req.type, run: run.id, rank: page, issued: true, version, day, amount: run.charge,
         status: run.charge === 0 ? 'zero' : 'charged', outcome, received: parsed.raw, admitted: items.length, added,
-        ...(spec.channel === 'thread' ? { comments: Object.fromEntries(items.map(({ post }) => [mentionKey(post), {
-          hash: sha1(post.text.normalize('NFKC').replace(/\s+/gu,' ').trim()), published: post.published_at.getTime() ? post.published_at.toISOString() : null,
-        }])) } : {}),
+        ...(spec.channel === 'thread' ? { comments } : {}),
         publishers: new Set(publicAuthors).size, identified: publicAuthors.length,
         missingDate, oldest, receivedAt: receivedAt.toISOString(), incremental, undated, lower: since.toISOString(), upper: end.toISOString(), origins, freshOrigins,
-        hints: parsed.hints.slice(0, 30), cursor: parsed.cursor, truncated: items.length < accepted.length || !!parsed.cursor,
+        hints: parsed.hints.slice(0, 30), cursor: parsed.cursor, truncated: items.length < unique.size || !!parsed.cursor || (parsed.verificationOnly?.length ?? 0) + items.length > 50,
       };
       await this.store.recordUsage({ provider: 'glasser', dataset: 'leads', source: 'monid:' + c.provider + c.endpoint,
         sourceId: path, costUsd: run.charge, occurredAt: new Date(at), runId: 'discovery:' + run.id, brand: '', records: parsed.raw, newRecords: added });

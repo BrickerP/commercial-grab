@@ -60,12 +60,12 @@ export function newestFirst<T>(incoming: T[], previous: T[]) {
 export type WorkState = {
   followup: boolean; arrived: boolean; selected: boolean; extracted: boolean; reused: boolean;
   outcome?: 'reviewed' | 'evidence' | 'error';
-  checked?: boolean; qualified?: number; deadlineHeld?: boolean; rejected?: boolean;
+  checked?: boolean; qualified?: number; deadlineHeld?: boolean; rejected?: boolean; rejectionHeld?: boolean;
 };
 
 export function queueTotals(items: readonly WorkState[]) {
   const count = () => ({ pending: 0, arrived: 0, selected: 0, unselected: 0, extracted: 0, reused: 0, screened: 0,
-    researched: 0, qualified: 0, evidenceOnly: 0, errors: 0, rejected: 0, deferred: 0, deadlineHeld: 0, remaining: 0 });
+    researched: 0, qualified: 0, evidenceOnly: 0, errors: 0, rejected: 0, rejectionHeld: 0, deferred: 0, deadlineHeld: 0, remaining: 0 });
   const primary = count(), supplemental = count();
   for (const item of items) {
     const n = item.followup ? supplemental : primary;
@@ -82,6 +82,7 @@ export function queueTotals(items: readonly WorkState[]) {
     } else {
       n.remaining++;
       if (item.deadlineHeld) n.deadlineHeld++;
+      if (item.rejectionHeld) n.rejectionHeld++;
       if (!item.selected) n.unselected++;
       else if (item.outcome === 'error') {
         n.errors++;

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { auditCounts, countIssues, historyReviewBounds, historyReviewRequest, historySummary, isQueueRun, outreachScope, queueSummary, taskResult, taskState, taskSummary, type BudgetDatasetStatus, type TaskKind } from '@medo-radar/shared';
+import { SEARCH_CHANNEL_LABEL, auditCounts, countIssues, historyReviewBounds, historyReviewRequest, historySummary, isQueueRun, outreachScope, queueSummary, taskResult, taskState, taskSummary, type BudgetDatasetStatus, type TaskKind } from '@medo-radar/shared';
 import { useState } from 'react';
 import { Empty, ErrorBox, Loading, Modal, Select } from '../components/ui';
 import { api, ApiError, type StrategyView, TASK_LABEL, SOURCE_TYPE_LABEL, type Task, type UsageView } from '../lib/api';
@@ -57,7 +57,7 @@ function ReviewAudit() {
         <button className="btn-secondary btn-sm" type="button" disabled={!day || q.isFetching} onClick={() => void q.refetch()}>刷新</button>
       </label>
       {q.error ? <ErrorBox error={q.error} /> : !day ? <p>请选择核对日期。</p> : !d || !stats ? <Loading lines={2} />
-        : !d.complete && !d.attempts.length && !d.intents.length && !stats.returned && !cross?.required
+        : !d.complete && !d.attempts.length && !d.intents.length && !stats.returned && !stats.blocked && !cross?.required
           ? <p className="mt-3 text-fg-secondary">当天暂无商机检索或调查记录。</p>
           : <div className="mt-4 space-y-2">
             <p>检索新增原文 <b>{stats.raw}</b> 条，另收到 {stats.inquiry} 份补证回执。
@@ -70,6 +70,12 @@ function ReviewAudit() {
                 : d.complete?.trialAt && `计划试抓时间为 ${fmtDateTime(d.complete.trialAt)}，尚无试抓回执。`}</p>
             <p>Monid 已核对 {stats.returned} 份回执，合计 <b>{stats.collected.toFixed(6)}</b> 美元，不含模型费用。
               {stats.pending > 0 && <span className="text-warning">另有 {stats.pending} 次请求待核账。</span>}</p>
+            {stats.blocked > 0 && <details>
+              <summary>有 {stats.blocked} 次请求在付费前被拦截，查看原因</summary>
+              <ul className="mt-2 space-y-1">{stats.blockReasons.map((b) =>
+                <li key={b.channel+':'+b.reason}>{SEARCH_CHANNEL_LABEL[b.channel]} · {b.reason}（{b.count} 次）</li>)}</ul>
+              <p className="manage-meta">这些请求未发出，不计入费用或空结果。接口恢复后可在下一轮核对。</p>
+            </details>}
             {(stats.failed > 0 || stats.unavailable > 0) && <p className="text-warning">
               {stats.failed} 条路径报错，{stats.unavailable} 份回执不可用或未成功解析。
             </p>}
@@ -263,6 +269,7 @@ function TaskLine({ t, busy, onRun }: { t: Task; busy: boolean; onRun: () => voi
           {t.kind === 'outreach' && output && <>
             {typeof output.unselected === 'number' && <p>尚未选入 {output.unselected} 项，已选待续 {output.deferred ?? 0} 项，报错 {countIssues(output.errors)} 项。</p>}
             {Boolean(output.rejected) && <p>报错中有 {output.rejected} 项的请求被模型服务拒绝。本轮未原样重发，材料保留待查。</p>}
+            {Boolean(output.rejectionHeld) && <p>待续中有 {output.rejectionHeld} 项仍是上游拒绝过的相同请求。本轮未重新发送。</p>}
             {Boolean(output.restrictedSupplemental) && <p>另有 {output.restrictedSupplemental} 条补证只供本案核验。未授权自动开展独立调查。</p>}
             {typeof output.reused === 'number' && <p>复用已提取的材料 {output.reused} 项，本轮尝试恢复 {output.resumed ?? 0} 项。{typeof output.resolvedOnRetry === 'number' && `其中 ${output.resolvedOnRetry} 项已处理。`}</p>}
             {typeof output.evidenceOnly === 'number' && <p>其中 {output.evidenceOnly} 项只作背景佐证。</p>}

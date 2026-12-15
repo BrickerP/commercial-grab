@@ -32,6 +32,7 @@ test('损坏或缺失的调查结果显示待核对，不能把上次队列当�
 test('按请求回执核算探索成本与独立试抓，排除补证、共享和没有回执的请求', () => {
   const first = { id: '1', amount: 0.25, added: 4, path: 'a', outcome: 'ok' };
   const actual = auditCounts({
+    contractBlocks:['1','4','5','5','6'].map((request) => ({request,channel:'jobs',reason:'供应商暂时不可用'})),
     requests: [first, first, { ...first, id: '2', added: 15, path: 'b' }, { ...first, id: '3', path: 'c', added: 5 }],
     intents: [{ id: '1', type: 'regular' }, { id: '2', type: 'inquiry' }, { id: '3', type: 'trial' }, { id: '4', type: 'trial' }],
     attempts: [
@@ -39,7 +40,8 @@ test('按请求回执核算探索成本与独立试抓，排除补证、共享�
       { path: 'd', followup: true, pages: ['1'], error: '' }, { path: 'e', followup: true, pages: [], error: '暂不可用' },
     ],
   });
-  expect(actual).toMatchObject({ returned: 3, pending: 1, collected: 0.75, raw: 9, inquiry: 1, trial: 1, failed: 1 });
+  expect(actual).toMatchObject({ returned: 3, pending: 1, collected: 0.75, raw: 9, inquiry: 1, trial: 1, failed: 1,
+    blocked:2, blockReasons:[{channel:'jobs',reason:'供应商暂时不可用',count:2}] });
 });
 
 test('整轮核对到具体采集源，分页异常只计一次，调查余量单列待续', () => {

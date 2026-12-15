@@ -143,7 +143,7 @@ const isObj = (v: unknown): v is Raw => Boolean(v) && typeof v === 'object' && !
 const str = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '');
 
 /** 下一页的游标：页码类按本页的页码 + 1；其余在返回里找常见的游标字段。没有下一页返回 undefined。 */
-export function monidNext(e: MonidEndpoint, output: unknown, page: number | string | undefined): string | number | undefined {
+export function monidNext(e: Pick<MonidEndpoint, 'provider' | 'endpoint' | 'cursor'>, output: unknown, page: number | string | undefined): string | number | undefined {
   if (!e.cursor) return undefined;
   if (e.endpoint === '/google.search') {
     // Google 不足一页时仍可能带 nextCursor，继续请求空页会产生 502。
@@ -154,7 +154,9 @@ export function monidNext(e: MonidEndpoint, output: unknown, page: number | stri
   const o = unwrap(output);
   for (const x of [o, o.pagination, o.litescrape_pagination, o.serpapi_pagination]) {
     if (!isObj(x)) continue;
-    for (const k of ['nextCursor', 'next_cursor', 'next_page_token', 'nextPageToken', 'cursor']) {
+    const keys = e.cursor === 'after' ? ['after','nextCursor','next_cursor'] :
+      ['nextCursor','next_cursor','next_page_token','nextPageToken','cursor'];
+    for (const k of keys) {
       const v = x[k];
       if ((typeof v === 'string' && v) || typeof v === 'number') return v;
     }
@@ -222,6 +224,17 @@ export function parseWhen(v: unknown, now = new Date()): Date | null {
   return d;
 }
 
+/** 只读指向原始事件的时间。空值或损坏字段不能挡住后续可解析字段，缺失时由调用方区分收录时间。 */
+export function publicationDate(row: Record<string, unknown>, now: Date): Date | null {
+  for (const field of ['createdUtc', 'created_utc', 'created_at_iso', 'postedAt', 'start_date', 'datePublished',
+    'publishedUtc', 'published_at', 'publishedAt', 'created_at', 'posted_on', 'posted_at', 'published_date',
+    'publishTime', 'creation_time', 'review_date', 'createdAt', 'firstShownUtc', 'startTime', 'timestamp', 'date', 'created']) {
+    const d = parseWhen(row[field], now);
+    if (d) return d;
+  }
+  return null;
+}
+
 /** 「41 views」「1.2K」「3,400」→ 数字 */
 export function parseCount(v: unknown): number | undefined {
   if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
@@ -267,7 +280,7 @@ export function monidMention(rec: Raw, ctx: MonidMentionCtx, now = new Date()): 
   const author = nameOf(first(r, ['author', 'authorName', 'user', 'channel', 'company_name', 'company', 'brandName', 'brand_name', 'advertiser', 'username']));
   const authorId = str(first(r, ['authorId', 'authorUserId', 'author_id'])) || (isObj(r.author) ? str(first(r.author, ['id', 'url'])) : '') || (isObj(r.channel) ? str(first(r.channel, ['channel_id', 'id'])) : '') || (isObj(r.user) ? str(first(r.user, ['id', 'uniqueId'])) : '');
   const id = str(first(r, ['id', 'post_id', 'postId', 'video_id', 'job_id', 'adId', 'ad_id', 'review_id', 'activityUrn', 'share_urn', 'urn', 'page_id', 'shop_id']));
-  const published = parseWhen(first(r, ['createdUtc', 'publishedUtc', 'datePublished', 'posted_on', 'published_at', 'publishTime', 'creation_time', 'posted_at', 'published_date', 'review_date', 'date', 'created_at', 'createdAt', 'firstShownUtc', 'startTime', 'timestamp']), now);
+  const published = publicationDate(r, now);
   return {
     platform: ctx.platform, external_id: (id || sha1(url || `${title}|${text}`).slice(0, 24)).slice(0, 200), kind: ctx.kind, brand_hint: ctx.brand, keyword: ctx.keyword.slice(0, 200), source_id: ctx.sourceId,
     author: author.slice(0, 200), author_id: authorId.slice(0, 200), title, text, url, lang: ctx.lang || str(r.language).slice(0, 10), community: ctx.community.slice(0, 80),

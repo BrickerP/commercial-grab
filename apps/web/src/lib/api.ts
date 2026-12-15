@@ -1,5 +1,5 @@
 // Wizstar 雷达 前端数据层：所有请求走同源 /api，带 cookie，全部要成员登录。类型与枚举来自 @medo-radar/shared。
-import type { ContactExplanation, DailyEdition, OutreachStage, BudgetStatus, Feedback, Strategy, StrategyEdit, DiscoveryPolicy, SearchChannel } from '@medo-radar/shared';
+import type { ContactExplanation, DailyEdition, OutreachStage, BudgetStatus, Feedback, Strategy, StrategyEdit, DiscoveryPolicy, SearchChannel, ContractBlockSummary } from '@medo-radar/shared';
 export type { BudgetStatus, Feedback };
 import type { Annotation, ApiKeyView, ApiScope, AuditReport, Budget, Capability, ChangeProposal, Change, DatasetId, EvidenceItem, IntelCard, Profile as Lead, LeadDetailView, LeadEvidence, LeadListView, Member, MeView, Mention, PlatformPolicy, Product, ProductTier, Proposal, Role, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Suggestion, Task, Topic, Track, WeeklyDoc, WeeklyMeta, FreshnessView, WizBriefItem } from '@medo-radar/shared';
 export type { Annotation, AuditReport, Budget, Capability, ChangeProposal, Change, DatasetId, EvidenceItem, IntelCard, Lead, LeadDetailView, LeadEvidence, LeadListView, Member, MeView, Mention, PlatformPolicy, Product, ProductTier, Proposal, Role, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Suggestion, Task, Topic, Track, WeeklyDoc, WeeklyMeta, WizBriefItem };
@@ -39,6 +39,7 @@ export type StrategyView = {
 export type MetaView = { products: { name: string; label: string; is_own: boolean; website: string; tier: ProductTier; track: Track; tracks: Track[] }[]; signal_types: readonly string[]; datasets: { id: DatasetId; name: string; stream: boolean }[] };
 export type UsageView = { month: string; total_cost: number; llm_cost: number; missing_calls: number; by_source: { provider: string; source: string; source_id: string; records: number; new_records: number; cost: number }[]; daily: { dt: string; provider: string; cost: number; records: number }[]; budget: Budget };
 export type DiscoveryAudit = {
+  contractBlocks:ContractBlockSummary[];
   complete: { added: number; qualified: number; closedAt: string; trialAt?: string } | null;
   followup: { attempted: number; added: number } | null;
   crossSource: { supported: number; required: number };

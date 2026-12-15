@@ -4,19 +4,19 @@ import { adLanding } from '../ads/normalize';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc, parseDate, sha1 } from '../common/util';
 import { DispatchDeadline, timeLeft } from '../common/dispatch-deadline';
-import { capacityDelay, classifyErr, LlmService } from '../llm/llm.service';
+import { capacityDelay, classifyErr, LlmService, ModelRequestRejected } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { isSuppressed, normDomain, normName, suppressSetOf, urlHash } from './lead-rules';
 import { LeadStore } from './lead.store';
 import { StoreService } from '../mentions/store.service';
-import { publicSnippet } from '../discovery/paths';
+import { later, publicSnippet } from '../discovery/paths';
 import { bjDate } from '../tasks/schedule';
 import { IncompleteTask } from '../tasks/task-context';
 import { BuyerInquiry, businessName, type CaseContext } from './buyer-inquiry.service';
 import { needsPostCheck, postMatches, postReceipt } from './outreach.research';
 import {
   ACTIVE_DAYS, unavailableSql, ReviewBatch, ScanBatch, compactText, discoveryExclusion, discoveryPriority, includesQuote, jobOnly,
-  normalProof, publicUrl, subjectKey, validateOpportunity,
+  corroboration, linkedActivity, normalProof, proposalSupport, publicUrl, subjectKey, validateOpportunity,
   type ContactCandidate, type Material, type Scan,
 } from './outreach.rules';
 import { appliesToProject, OutreachStore, opportunityId, type StoredOpportunity } from './outreach.store';
@@ -30,7 +30,10 @@ type SearchOrigin = { run: string; task: string; parent: string; secondary: numb
   reused: number; restricted: number; fresh: string[] };
 type Candidate = ContactCandidate & { followup: boolean; inquiry?: SearchOrigin; freshTrial: boolean; group: string;
   fingerprint: string; basis: string; fact: string; rules: string; retry: string; attempt: string; venue: string; historical?: boolean; proof?: string };
-type Work = WorkState & { candidate: Candidate; facts?: Extracted; deadlineMs?: number };
+type Declined = { attempt: string; first: string; actual: string; code:string; nextDay:string; run:string };
+type Work = WorkState & { candidate: Candidate; facts?: Extracted; deadlineMs?: number;
+  declined?:Declined; first?:string; invalidOutput?:boolean };
+class WaitForNewRequest extends Error {}
 type Round = { deadline: number; sleep: (ms: number) => Promise<void> };
 type Extracted = { scan: Scan; model: string; seq?: number; task: string;
   resume?: { expected: string; attempt: string } };
@@ -51,7 +54,7 @@ type Context = CaseContext & {
   profiles: Map<string, Lead>; policies: PlatformPolicy[]; evidence: Map<string, LeadEvidence[]>;
   materials: Map<string, Material[]>; existing: StoredOpportunity[]; capabilities: Capability[];
 };
-type ScanResult = { cross: boolean; corroborated: boolean; entity: string; id: string; outcome: string; accepted: Set<string>; checked: boolean; retryAt: string; disposition: string; subject: string; confirmed: boolean };
+type ScanResult = { unverifiedOriginal:boolean; missingContactRoute:boolean; cross: boolean; corroborated: boolean; entity: string; id: string; outcome: string; accepted: Set<string>; checked: boolean; retryAt: string; disposition: string; subject: string; confirmed: boolean };
 const append = <T>(map: Map<string, T[]>, key: string, value: T) => {
   const items = map.get(key) ?? [];
   items.push(value);
@@ -445,12 +448,15 @@ export class OutreachService {
     const m = c.primary;
     const acceptedIds = new Set<string>();
     let disposition = 'stop', retryAt = '', confirmed = false, corroborated = false;
+    let unverifiedOriginal = false, missingContactRoute = false;
     let name = normName(businessName(m, scan));
     let verifiedDomain = c.lead?.domain ?? '';
     let cross = Boolean(name || c.lead?.kind === 'company' || ['service','watch','partner'].includes(scan.kind));
     const result = (outcome: string, checked = false): ScanResult => ({ id: m.origin, outcome, checked, accepted: acceptedIds,
       disposition: acceptedIds.size ? 'qualified' : disposition, retryAt: acceptedIds.size ? '' : retryAt,
       subject: c.subject, confirmed: confirmed || acceptedIds.size > 0, cross, corroborated,
+      unverifiedOriginal: unverifiedOriginal && !acceptedIds.size && disposition === 'wait',
+      missingContactRoute: missingContactRoute && !acceptedIds.size && disposition === 'wait',
       entity: verifiedDomain ? 'web:' + verifiedDomain : name ? 'org:' + sha1(name) : c.subject });
     if (scan.kind === 'exclude') return result(scan.kind);
     if (supportingContext(c.followup, scan)) {
@@ -467,17 +473,23 @@ export class OutreachService {
     if (c.lead?.suppressed || c.lead?.status === '无效' ||
       c.lead?.contact_permission === '仅观察' && c.lead.locked_fields.includes('contact_permission')) return result('不允许联系');
     if (!includesQuote(m, scan.request)) throw new Error('原文锚点缺失或失配');
-    await this.journal.setState('discovery_fact', m.origin, {
-      scope: ctx.intake.scope,
-      operation: publicSnippet(scan.operation || scan.request), gap: publicSnippet(scan.gap), source: m.sourceId,
-      trigger: publicSnippet(scan.trigger,120), constraint: publicSnippet(scan.constraint,120), kind: scan.kind,
-      locale: m.language, venue: c.venue, anchor: sha1(scan.request), version: ctx.version,
-    });
+    // 指定单条、历史复核与回采的事实沿用原案的提取和决定。不能覆盖自动检索已引用的原文锚点。
+    if (ctx.intake.scope === 'incremental' && !ctx.intake.sources) {
+      await this.journal.setState('discovery_fact', m.origin, {
+        scope: ctx.intake.scope,
+        operation: publicSnippet(scan.operation || scan.request), gap: publicSnippet(scan.gap), source: m.sourceId,
+        trigger: publicSnippet(scan.trigger,120), constraint: publicSnippet(scan.constraint,120), kind: scan.kind,
+        locale: m.language, venue: c.venue, anchor: sha1(scan.request), version: ctx.version,
+      });
+    }
     if (!ctx.investigations.has(c.attempt) && ctx.investigations.size >= ctx.policy.maxInvestigations) return result('留待本轮后续调查');
     timeLeft(ctx.deadlineMs);
     ctx.investigations.add(c.attempt);
-    const related = (ctx.materials.get(c.subject) ?? []).filter((r) => r.origin !== m.origin);
     const evidence = c.lead ? ctx.evidence.get(c.lead.lead_id) ?? [] : [];
+    const company = c.lead?.kind === 'company' && !c.nameMatch ? c.lead.domain : '';
+    const linked = new Set(evidence.filter((e) => !e.irrelevant && e.added_by !== 'system:search').map((e) => e.mention_id).filter(Boolean));
+    const related = (ctx.materials.get(c.subject) ?? []).filter((r) => r.origin !== m.origin)
+      .map((r) => company && linked.has(r.origin) ? { ...r, attributedTo:company } : r);
     const now = new Date();
     const investigated = await this.inquiry.investigate(c, scan, related, evidence, ctx, c.attempt);
     const { materials, routes, checks, actions } = investigated;
@@ -510,14 +522,18 @@ export class OutreachService {
         }
       }
     }
+    unverifiedOriginal = materials[0].kind === '搜索摘要' || !materials[0].publishedAt;
+    missingContactRoute = !routes.length;
     disposition = investigated.outcome === 'stop' ? 'stop' : 'wait';
     retryAt = disposition === 'stop' ? '' : investigated.retryAt || new Date(Date.now() + 3 * 86400000).toISOString();
-    if (investigated.support && !c.lead?.suppressed && investigated.outcome !== 'stop') {
-      corroborated = true;
-      await this.journal.setState('discovery_corroboration', c.attempt, {
-        origin: m.origin, entity: investigated.domain, anchor: investigated.support.anchor, support: investigated.support, task: ctx.runId,
+    const remember = async (support: ReturnType<typeof corroboration>) => {
+      if (!support || corroborated || c.lead?.suppressed || investigated.outcome === 'stop') return;
+      await this.journal.setState('discovery_corroboration',c.attempt,{
+        origin:m.origin, entity:investigated.domain, anchor:support.anchor, support, task:ctx.runId,
       });
-    }
+      corroborated = true;
+    };
+    await remember(investigated.support);
     if (c.nameMatch && !confirmed && routes.some((r) => ['email','form'].includes(r.kind))) return result('同名主体仍待核实', true);
     if (materials[0].kind === '搜索摘要') return result('尚未核实首发原文', true);
     if (investigated.outcome !== 'decide') return result(investigated.reason || '待查', true);
@@ -534,7 +550,8 @@ export class OutreachService {
       policies: policies.map(({ market, platform, statement, risk, conflict }) => ({ market, platform, statement, risk, conflict })),
       materials: materials.map((r) => ({ ref: r.ref, platform: r.platform, title: publicSnippet(r.title),
         text: publicSnippet(r.text, 3000), language: r.language, sameAuthor: Boolean(r.author && r.author === m.author),
-        kind: r.kind, publishedAt: r.publishedAt })),
+        kind: r.kind, publishedAt: r.publishedAt,
+        linked: linkedActivity(r,investigated.domain) })),
       routes: routes.map(({ ref, kind }) => ({ ref, kind })),
       capabilities: ctx.capabilities.map((cap) => ({ id: cap.capability_id, name: cap.name, statement: cap.statement.slice(0, 200), limits: cap.limits.slice(0, 100) })),
       existing: previous().slice(-15).map((x) => ({ id: x.id, topic: x.data.proposal.topic })),
@@ -545,7 +562,7 @@ export class OutreachService {
       if (prior) return prior;
       const response = await this.llm.object(ReviewBatch, ctx.review, JSON.stringify({ ...input, correction }), {
         tier: 'heavy', task: 'buyer_review', maxOutputTokens: 10000,
-        timeoutMs: 180_000, deadlineMs: ctx.deadlineMs,
+        timeoutMs: 180_000, deadlineMs: ctx.deadlineMs, beforeRequest:ctx.beforeRequest,
       });
       const log = { value: response.value, usage: { model: response.usage.model }, seq: response.seq, task: ctx.runId };
       await this.journal.setState('discovery_review_call', key, log);
@@ -572,7 +589,7 @@ export class OutreachService {
         accepted.route.verifiedAt = check.at;
       }
       const p = accepted.proposal;
-      if (!p.direct && confirmed) corroborated = true;
+      if (!p.direct) await remember(proposalSupport(p,materials,investigated.domain));
       const id = opportunityId(c.subject, accepted, m, previous(), review.value.opportunities.filter((o) => o.topic === p.topic).length === 1);
       if (acceptedIds.has(id)) continue;
       const trace = {
@@ -622,7 +639,7 @@ export class OutreachService {
   private async extract(batch: Work[], ctx: Context, interrupted: (error: unknown) => void) {
     const states = await this.db.query<{ scope: string; key: string; value: string }>(
       `SELECT scope,key,value FROM ${this.db.database}.state FINAL WHERE
-       (scope='discovery_extract' AND key IN (${batch.map((w) => "'" + w.candidate.fact + "'").join(',')}))
+       (scope IN ('discovery_extract','discovery_declined') AND key IN (${batch.map((w) => "'" + w.candidate.fact + "'").join(',')}))
        OR (scope='discovery_decision' AND key IN (${batch.map((w) => "'" + w.candidate.attempt + "'").join(',')}))`);
     const cache = new Map(states.map((s) => [s.scope + ':' + s.key, s.value]));
     const restore: Row[] = [];
@@ -639,6 +656,11 @@ export class OutreachService {
       } else if (facts) {
         w.facts = JSON.parse(facts) as Extracted;
         if (w.facts.resume?.expected === c.attempt) c.attempt = w.facts.resume.attempt;
+        const refusal = cache.get('discovery_declined:' + c.fact);
+        if (refusal) {
+          const previous: Declined = JSON.parse(refusal);
+          if (previous.attempt === c.attempt) w.declined = previous;
+        }
         w.reused = true;
         w.extracted = true;
       }
@@ -685,12 +707,22 @@ export class OutreachService {
     // 补证仍能发现独立的业务活动，但不能自行扩张下一棵搜索树。独立路径命中后移除这一约束。
     // 预算从首次进入单案调查计算。重试、修正草稿和最终复核共用，在本轮不能重置。
     w.deadlineMs ??= Math.min(ctx.deadlineMs ?? Infinity, Date.now() + ctx.policy.maxSeconds * 1000);
-    const r = await this.review(c, scan, model, seq, { ...ctx, sealedSearch: c.followup, deadlineMs: w.deadlineMs }, task);
+    const beforeRequest = (fingerprint: string) => {
+      const prior = w.declined;
+      if (prior) {
+        // 内容限制不靠定时器解除。一般拒绝先留到下个业务日，同一请求再被拒才按既有周期降频。
+        const filtered = ['content_filter','content_policy_violation','content_filter_error','moderation_blocked'].includes(prior.code);
+        if (filtered || prior.first === fingerprint && prior.nextDay > ctx.day) throw new WaitForNewRequest();
+      }
+      w.first = fingerprint;
+    };
+    const r = await this.review(c,scan,model,seq,{ ...ctx,sealedSearch:c.followup, deadlineMs:w.deadlineMs,beforeRequest },task);
     if (r.outcome === '留待本轮后续调查') return;
     const value = JSON.stringify({
       day: ctx.day, scope: ctx.intake.scope, proof: c.proof,
       followup: c.followup, parentAttempt: c.inquiry?.parent, secondary: !!c.inquiry?.secondary,
       checked: r.checked, cross: r.cross, corroborated: r.corroborated, entity: r.entity,
+      unverifiedOriginal:r.unverifiedOriginal, missingContactRoute:r.missingContactRoute,
       basis: decisionBasis(c,ctx,!!c.nameMatch && !r.confirmed), fingerprint: c.fingerprint,
       runId: ctx.runId, sourceId: c.primary.sourceId, attempt: c.attempt,
       kind: scan.kind, reason: scan.reason, result: r.outcome, model, seq, fact: c.fact, scanRunId: task,
@@ -823,6 +855,11 @@ export class OutreachService {
             await decision;
             if (w.checked) timeouts = 0;
           } catch (error) {
+            if (error instanceof WaitForNewRequest) {
+              w.rejectionHeld = true;
+              if (!w.first) ctx.investigations.delete(c.attempt);
+              continue;
+            }
             if (error instanceof DispatchDeadline) {
               w.deadlineHeld = true;
               if (error.readyAt > Date.now()) {
@@ -833,6 +870,14 @@ export class OutreachService {
             }
             w.outcome = 'error';
             w.rejected = classifyErr(error) === 'rejected';
+            w.invalidOutput = classifyErr(error) === 'schema';
+            if (error instanceof ModelRequestRejected) {
+              const first = w.first ?? error.fingerprint;
+              const retry = w.declined?.first === first ? ctx.policy.retryDays : 1;
+              await this.journal.setState('discovery_declined',c.fact,{
+                attempt:c.attempt, first, actual:error.fingerprint, code:error.code, nextDay:later(businessDay,retry), run:runId,
+              } satisfies Declined);
+            }
             fail(error);
             this.log.warn(`需求核验未完成，保留待判 ${(error as Error).name}`);
           }
@@ -850,7 +895,7 @@ export class OutreachService {
       if (paused && round && !capacityProbe && !denied) {
         // 网关持续拥堵后只给一次有界的串行恢复机会。沿用同一业务日、预算和已完成动作。
         const delay = Math.max(waitMs, 60_000);
-        if (active.some((w) => !w.deadlineHeld && (!w.outcome || w.outcome === 'error') &&
+        if (active.some((w) => !w.deadlineHeld && !w.rejectionHeld && !w.rejected && !w.invalidOutput && (!w.outcome || w.outcome === 'error') &&
           Date.now() + delay < (w.deadlineMs ?? deadline))) {
           capacityProbe = true;
           await round.sleep(delay);
@@ -859,7 +904,8 @@ export class OutreachService {
         }
       }
       if (!denied && !paused && !expired()) {
-        const unfinished = active.filter((w) => !w.rejected && (w.outcome === 'error' || !w.outcome));
+        const unfinished = active.filter((w) => !w.rejected && !w.invalidOutput && !w.rejectionHeld && !w.deadlineHeld &&
+          (w.outcome === 'error' || !w.outcome));
         if (unfinished.length) await investigate(unfinished, true);
       }
     };
@@ -894,6 +940,7 @@ export class OutreachService {
       paused || (counts.deadlineHeld ? '调查时间不足，保留未派发项' : scanPaused ? '快速模型容量不足' : scanErrors >= 3 ? '批量提取连续失败' :
         ctx.investigations.size >= ctx.policy.maxInvestigations ? '本轮调查额度用完' :
           counts.rejected ? '模型拒绝了部分请求，已保留待核查项' :
+          counts.rejectionHeld ? '相同请求仍在等候恢复，未重复发送' :
             counts.unselected ? '本次指定条数已用完' : '有项目待恢复');
     const restored = resumed.filter((key) => {
       const outcome = work.get(key)?.outcome;
@@ -904,6 +951,7 @@ export class OutreachService {
       day: businessDay, scope, ids, step: 'outreach', pause, queue: counts.queue,
       deadlineHeld: all.filter((w) => w.deadlineHeld).map((w) => w.candidate.primary.origin),
       rejected: all.filter((w) => w.rejected).map((w) => w.candidate.primary.origin),
+      rejectionHeld: all.filter((w) => w.rejectionHeld).map((w) => w.candidate.primary.origin),
     });
     const output = { inspected, refresh, scope, history, restrictedSupplemental, outsideBatch: pending.length - authorized.length,
       ...counts, reasons, resumed: resumed.length, resolvedOnRetry: restored.length,

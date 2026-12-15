@@ -1,15 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { DiscoveryPolicy, SEARCH_CHANNELS, type SearchChannel } from '@medo-radar/shared';
+import { DiscoveryPolicy, SEARCH_CHANNELS, SEARCH_CHANNEL_LABEL as channels, type SearchChannel } from '@medo-radar/shared';
 import { useState } from 'react';
 import { api, ApiError, type StrategyView } from '../lib/api';
 import { Modal } from './ui';
 
-const channels: Record<SearchChannel, string> = {
-  reddit: 'Reddit 主帖', subreddit: 'Reddit 版内', comments: 'Reddit 评论', thread: 'Reddit 原帖核查',
-  sft_reddit: 'SFT Reddit', sft_x: 'SFT X', x: 'X 动态', x_groups: 'X 社区目录', x_community: 'X 社区动态',
-  linkedin_groups: 'LinkedIn 群目录', linkedin: 'LinkedIn 动态', jobs: 'LinkedIn 招聘', projects: 'Upwork 项目',
-  forums: 'Google 论坛', semantic: 'Keenable 语义搜索', web: 'Google 网页', ads: 'Meta 广告',
-};
 const limits = [
   ['dailyCalls', '每日总请求数', 0, 500], ['exploratoryCalls', '其中试抓次数', 0, 500],
   ['perCompany', '单个主体读取上限', 0, 8], ['maxInvestigations', '每轮深入调查数', 1, 200],

@@ -5,7 +5,7 @@ import { isPrivateAddress } from '../common/safe-fetch';
 import { sha1 } from '../common/util';
 import { REDDIT_CLOSED } from '../mentions/normalize';
 import { normalizeForPrefilter } from '../labeling/prefilter-v2';
-import { normalizeUrl, normName, parseBusinessUrl } from './lead-rules';
+import { normalizeUrl, normName, normDomain, parseBusinessUrl } from './lead-rules';
 
 export const OPPORTUNITY_KINDS = ['software', 'pain', 'partner', 'service', 'watch', 'exclude'] as const;
 export const TOPICS = ['ads', 'catalog', 'localization', 'presenter', 'live', 'interactive', 'api'] as const;
@@ -43,6 +43,8 @@ export type Material = {
   ref: string; url: string; title: string; text: string; author: string; language: string; companyDomain?: string;
   publishedAt: string | null; fetchedAt: string; sourceId: string; run: string; query: string;
   platform: string; kind: string; origin: string; independentKey: string;
+  /** 仅由服务端根据有效档案关联或已核官网明确给出的链接填入。 */
+  attributedTo?: string;
 };
 export type ContactCandidate = {
   primary: Material; score: number; lead?: Lead; subject: string; nameMatch?: boolean;
@@ -90,7 +92,17 @@ export function publicUrl(value: string): URL | undefined {
   return url;
 }
 
+function marketplaceProject(u: URL) {
+  return /(?:^|\.)(?:upwork\.com|workana\.com|freelancer\.com|crowdworks\.jp|lancers\.jp|coconala\.com)$/i.test(u.hostname)
+    && /\/(?:jobs?|projects?|work\/detail|public\/jobs|requests)\/[^/]+/i.test(u.pathname);
+}
+
 export function jobOnly(m: Material): boolean {
+  // 采购平台的委托标题也可能写 Hiring。仅允许它接受公开项目页的申请状态核验。
+  if (m.kind === '采购' && m.platform === 'web') {
+    const url = publicUrl(m.url);
+    if (url && marketplaceProject(url)) return false;
+  }
   const title = normalizeForPrefilter(m.title).replace(/\b(?:instead of|without|avoid(?:ing)?|rather than|before|cost of|not)\s+hiring\b/gi, '');
   return m.platform === 'jobs' || m.kind === '招聘' || hiring.test(title);
 }
@@ -136,8 +148,7 @@ export function directLink(m: Material): ContactRoute['kind'] | undefined {
   if (/(^|\.)facebook\.com$/.test(host) && /\/(?:posts|permalink)\/|^\/(?:story|permalink)\.php/.test(path)) return 'reply';
   if (host === 'news.ycombinator.com' && path === '/item' && /^\d+$/.test(url.searchParams.get('id') || '')) return 'reply';
   if (['community.n8n.io', 'community.make.com'].includes(host) && /^\/t\/[^/]+\/\d+/.test(path)) return 'reply';
-  if (/(?:^|\.)(?:upwork\.com|workana\.com|freelancer\.com|crowdworks\.jp|lancers\.jp|coconala\.com)$/.test(host)
-    && /\/(?:jobs?|projects?|work\/detail|public\/jobs|requests)\/[^/]+/.test(path)) return 'project';
+  if (marketplaceProject(url)) return 'project';
   if ((/(^|\.)tiktok\.com$/.test(host) && /\/video\/\d+/.test(path)) ||
       (/(^|\.)youtube\.com$/.test(host) && (url.searchParams.has('v') || path.startsWith('/shorts/')))) return 'reply';
 }
@@ -163,9 +174,39 @@ export function includesQuote(m: Material, text: string): boolean {
 }
 
 export function sameOrigin(a: Material, b: Material): boolean {
-  if (normalizeUrl(a.url) === normalizeUrl(b.url) || a.independentKey === b.independentKey) return true;
-  const left = normName(a.title), right = normName(b.title);
-  return Boolean(left && left.length >= 12 && left === right) || normalProof(a.text) === normalProof(b.text);
+  if (normalizeUrl(a.url) === normalizeUrl(b.url) || a.independentKey && a.independentKey === b.independentKey) return true;
+  const x = normalProof(a.text), y = normalProof(b.text);
+  // 同站的业务页可能共用品牌标题。缺少正文时保守去重，其他情况核对正文和引用。
+  if (!x || !y) return normName(a.title) === normName(b.title);
+  return x === y || Math.min(x.length,y.length) >= 120 && (x.includes(y) || y.includes(x));
+}
+
+export function linkedActivity(fact: Material, domain: string) {
+  if (!domain || !publicUrl(fact.url)) return false;
+  const official = (fact.platform === 'company' || fact.kind === '广告') && normDomain(fact.url) === domain;
+  const attributed = fact.attributedTo === domain && (fact.platform === 'company' || Boolean(fact.publishedAt && fact.run));
+  return official || attributed;
+}
+
+/** 互证按归属、原文、非重复的业务细节核验。交付标签、机构名称和联系方式本身都不算互证。 */
+export function corroboration(primary: Material, anchor: string, fact: Material | undefined, quote: string, domain: string) {
+  if (!domain || !primary.publishedAt || primary.kind === '搜索摘要' || !includesQuote(primary,anchor) || !fact ||
+      !publicUrl(fact.url) || !includesQuote(fact,quote) || includesQuote(primary,quote) || sameOrigin(primary,fact) ||
+      jobOnly(fact) || ['商务联系页','资料','LinkedIn 资料','目录','引用','搜索摘要'].includes(fact.kind)) return;
+  if (!linkedActivity(fact,domain)) return;
+  return { ref:fact.ref, quote, url:fact.url, at:fact.fetchedAt, origin:fact.origin, anchor };
+}
+
+export function proposalSupport(p: Pick<Proposal,'facts'>, materials: Material[], domain: string) {
+  const primary = materials[0];
+  const activity = p.facts.filter((f) => f.role === 'constraint' || f.role === 'operation');
+  const anchor = activity.find((f) => f.ref === primary.ref)?.quote;
+  if (!anchor) return;
+  for (const fact of activity) {
+    if (fact.ref === primary.ref) continue;
+    const proof = corroboration(primary,anchor,materials.find((m) => m.ref === fact.ref),fact.quote,domain);
+    if (proof) return proof;
+  }
 }
 
 const unsafeCopy = /(?:https?:\/\/|www\.|mailto:|[\w.+-]+@[\w.-]+|(?:\+\d{1,3}[\s.-]?)?\d[\d -]{8,}\d|\[(?:name|company|姓名|公司)\]|\{\{[^}]+\}\})/i;
@@ -217,12 +258,7 @@ export function validateOpportunity(p: Proposal, input: ReviewInput): Approved |
     if (input.lead?.kind !== 'company' || !input.lead.domain || input.lead.contact_permission !== '商务联系') return '未核实合作主体';
     const host = publicUrl(route.source)?.hostname.replace(/^www\./, '');
     if (!host || (host !== input.lead.domain && !host.endsWith('.' + input.lead.domain))) return '商务入口与主体不符';
-    const support = p.facts.filter((f) => f.role === 'constraint' || f.role === 'operation');
-    if (!support.some((f) => f.ref === primary.ref) || !support.some((f) => {
-      const m = input.materials.find((x) => x.ref === f.ref)!;
-      return !sameOrigin(primary, m) && !jobOnly(m) && !['商务联系页','资料','LinkedIn 资料','目录','引用','搜索摘要'].includes(m.kind)
-        && !support.some((a) => a.ref === primary.ref && normalProof(a.quote) === normalProof(f.quote));
-    })) return '缺少独立业务事实';
+    if (!proposalSupport(p,input.materials,input.lead.domain)) return '缺少可归属的独立业务事实';
   }
   if (route.kind === 'reply' || route.kind === 'project') {
     if (!direct || route.url !== primary.url || route.kind !== directLink(primary)) return '原帖与渠道不符';

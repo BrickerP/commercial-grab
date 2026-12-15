@@ -1,6 +1,6 @@
 import { DiscoveryPolicy, SearchSpec, type SearchPath } from '@medo-radar/shared';
 import { GlasserClient } from '../src/collectors/glasser';
-import { advance, allowed, checkCatalog, CONTRACTS, parsePage, parsePath, pathKey, searchInput } from '../src/discovery/paths';
+import { advance, allowed, catalogBlock, CONTRACTS, parsePage, parsePath, pathKey, searchInput } from '../src/discovery/paths';
 import { directLink, discoveryPriority, jobOnly, type Material } from '../src/leads/outreach.rules';
 import { displayOrder, type StoredOpportunity } from '../src/leads/outreach.store';
 import { expiredBackups } from '../src/tasks/backup.service';
@@ -29,9 +29,9 @@ test('零授权与涨价均不能执行，按日降频和再探测不会抹掉�
   expect(allowed(spec, { ...policy, disabled: [pathKey(spec)] })).toBe(false);
   const entry = { provider: 'sft', endpoint: '/free/reddit/search', tags: ['free'],
     price: { type: 'PER_CALL', amount: { value: 0, currency: 'USD' } }, input: { body: { properties: { query: {} } } } };
-  expect(checkCatalog(entry, CONTRACTS.sft_reddit, { query: 'editing' })).toBe(true);
+  expect(catalogBlock(entry, CONTRACTS.sft_reddit, { query: 'editing' })).toBeNull();
   entry.price.amount.value = 0.001;
-  expect(checkCatalog(entry, CONTRACTS.sft_reddit, { query: 'editing' })).toBe(false);
+  expect(catalogBlock(entry, CONTRACTS.sft_reddit, { query: 'editing' })?.code).toBe('price');
   const original: SearchPath = { ...spec, id: pathKey(spec), successes: 0, misses: 1, status: 'trial', next: '', reason: '' };
   const result = { issued: 1, hits: 4, fresh: 0, subjects: 0, failed: false, reason: '重复' };
   const timed = advance(original, result, '2026-12-14', policy);

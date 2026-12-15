@@ -54,6 +54,7 @@ test.each(['history','origin','backfill'])('%s 的新补证只归母案，独立
     const result = scope === 'backfill' ? await svc.run('parent',selection,undefined,undefined,['board'])
       : await svc.run('parent',scope === 'origin' ? {origin:'jobs:vacancy'} : {...selection,scope});
     expect(result).toMatchObject({scope,selected:1,screened:1,remaining:0,restrictedSupplemental:2});
+    expect(await store.getState('discovery_fact','jobs:vacancy',null)).toBeNull();
     expect(scanned).toHaveLength(1);
     const requests=await db.query("SELECT JSONExtractString(value,'intakeScope') AS kind FROM " + store.d +
       ".state FINAL WHERE scope='discovery_intent'");

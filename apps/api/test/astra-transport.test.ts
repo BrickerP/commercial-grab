@@ -1,7 +1,7 @@
 // 只替换 HTTP 边界，真实走模型选择、SDK 请求序列化、事件解码、校验与计费。
 import { z } from 'zod';
 import type { AppConfig } from '../src/config/config';
-import { LlmService } from '../src/llm/llm.service';
+import { LlmService, ModelRequestRejected, classifyErr } from '../src/llm/llm.service';
 import { TaskContext, newRunState } from '../src/tasks/task-context';
 
 const astra = 'gpt-6.3-astra';
@@ -36,7 +36,7 @@ function scenario(answer: () => Response, model = astra) {
   llm.sleep = async (ms) => { clock += ms; };
   const run = (task: string) => ctx.run(state, () =>
     llm.object(schema, '给出检索计划', '{}', { task, maxOutputTokens: 10000 }));
-  return { run, sent, state, llm };
+  return { run, sent, state, llm, ctx };
 }
 
 const chunk = (delta: Record<string, string>, finish: string | null = null) =>
@@ -155,4 +155,111 @@ test('调查不接受被截断的动作，第二次必须补全输出约束并�
   expect(sent.every((r) => r.model === astra && r.reasoning_effort === 'low')).toBe(true);
   expect(JSON.stringify(sent[1].messages)).toContain('字段不得超长、增补或改名');
   expect(state.calls.map((v) => v.outcome)).toEqual(['error','ok']);
+});
+
+test.each(['buyer_action','buyer_review','buyer_scan'])('%s 非流式返回完整对象也必须正常结束，失败照计用量', async (task) => {
+  for (const finishReason of ['length','content_filter','tool_calls','insufficient_system_resource',null]) {
+    const { run, state, sent } = scenario(() => Response.json({
+      choices:[{index:0,message:{role:'assistant',content:text},finish_reason:finishReason}], usage,
+    }));
+    const err = await run(task).then(() => null, (e: unknown) => e);
+    expect(err).toBeDefined();
+    expect(err).not.toBeNull();
+    if (finishReason === 'content_filter') {
+      expect(err).toBeInstanceOf(ModelRequestRejected);
+      expect(err).toMatchObject({code:'content_filter'});
+      expect(classifyErr(err)).toBe('rejected');
+    }
+    expect(sent).toHaveLength(1);
+    expect(state.calls).toHaveLength(1);
+    expect(state.calls[0]).toMatchObject({outcome:'error',tokens_in:1000,tokens_out:200,cached_in:800,reasoning_out:120});
+    expect(state.llm_cost_usd).toBeGreaterThan(0);
+    expect(state.llm_calls).toBe(0);
+  }
+});
+
+test.each(['buyer_action','buyer_review','buyer_scan'])('%s 过滤的残缺响应不能宽松修复或重发', async (task) => {
+  const { run, state, sent } = scenario(() => Response.json({
+    choices:[{index:0,message:{role:'assistant',content:text.slice(0,-2)},finish_reason:'content_filter'}], usage,
+  }));
+  await expect(run(task)).rejects.toMatchObject({code:'content_filter'});
+  expect(sent).toHaveLength(1);
+  expect(state.calls[0]).toMatchObject({outcome:'error',tokens_in:1000,tokens_out:200});
+});
+
+test('拒绝摘要绑定同一请求合同及输入，只有已知错误代码可以离开 SDK 边界', async () => {
+  const { llm, ctx, state, sent } = scenario(() => Response.json({ error:{
+    message:'private upstream marker',code:'context_length_exceeded',type:'untrusted response type',
+    param:'private argument',
+  } },{status:400}));
+  const marker = 'private payload';
+  const seen: string[] = [];
+  const blocked = async (input = marker, shape: z.ZodType = schema, limit = 10000, model = astra) => {
+    const err = await ctx.run(state,() => llm.object(shape,'private system',input,{
+      task:'buyer_action', model, maxOutputTokens:limit, beforeRequest:(id) => { seen.push(id); },
+    })).then(() => null,(e:unknown) => e);
+    if (!(err instanceof ModelRequestRejected)) throw new Error('未返回结构化拒绝标记');
+    expect(err.statusCode).toBe(400);
+    expect(err.code).toBe('context_length_exceeded');
+    expect(err.fingerprint).toBe(seen.at(-1));
+    expect(err.fingerprint).toMatch(/^[a-f0-9]{16}$/);
+    expect(err.message + JSON.stringify(err)).not.toMatch(/private|untrusted|fixture/);
+    return err;
+  };
+  const first = await blocked(), repeated = await blocked(), different = await blocked('other document');
+  expect(repeated.fingerprint).toBe(first.fingerprint);
+  expect(different.contract).toBe(first.contract);
+  expect(different.inputHash).not.toBe(first.inputHash);
+  expect(different.fingerprint).not.toBe(first.fingerprint);
+  for (const changed of [await blocked(marker,z.object({ key:z.string() })),await blocked(marker,schema,4000),
+    await blocked(marker,schema,10000,'gpt-6.2-sol')]) {
+    expect(changed.inputHash).toBe(first.inputHash);
+    expect(changed.contract).not.toBe(first.contract);
+    expect(changed.fingerprint).not.toBe(first.fingerprint);
+  }
+  expect(sent).toHaveLength(6);
+  expect(state.calls).toHaveLength(6);
+  expect(JSON.stringify(state.calls)).not.toMatch(/private|untrusted|fixture/);
+});
+
+test('未知上游代码与正文不进入拒绝异常或任务日志', async () => {
+  const { run, state } = scenario(() => Response.json({error:{
+    message:'private details',code:'untrusted_code',type:'untrusted_type',
+  }},{status:422}));
+  await expect(run('buyer_action')).rejects.toMatchObject({code:'unknown',statusCode:422});
+  expect(state.calls).toHaveLength(1);
+  expect(state.calls[0].error).not.toMatch(/private|untrusted/);
+});
+
+test('首发前的同步拒绝原样冒泡，零排队、零网络、零费用', async () => {
+  const { llm, ctx, state, sent } = scenario(jsonReply);
+  const gate = jest.spyOn(llm.limiter,'run');
+  const held = new Error('上轮拒绝仍待核实');
+  const check = jest.fn((_id:string) => { throw held; });
+  try {
+    await expect(ctx.run(state,() => llm.object(schema,'system','prompt',{
+      task:'buyer_action',beforeRequest:check,
+    }))).rejects.toBe(held);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(check).toHaveBeenCalledWith(expect.stringMatching(/^[a-f0-9]{16}$/));
+    expect(gate).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(0);
+    expect(state.calls).toHaveLength(0);
+    expect(state.llm_cost_usd).toBe(0);
+    expect(state.llm_calls).toBe(0);
+  } finally { gate.mockRestore(); }
+});
+
+test.each(['buyer_scan','buyer_action','buyer_review'])('%s 结构校验耗尽仍保留原错误类别且只检查一次派发前条件', async (task) => {
+  const { llm, ctx, state, sent } = scenario(() => Response.json({
+    choices:[{index:0,message:{role:'assistant',content:'{"paths":[]}'},finish_reason:'stop'}], usage,
+  }));
+  const check = jest.fn();
+  const error = await ctx.run(state,() => llm.object(schema,'system','prompt',{task,beforeRequest:check}))
+    .then(() => null,(e:unknown) => e);
+  expect(classifyErr(error)).toBe('schema');
+  expect(check).toHaveBeenCalledTimes(1);
+  expect(sent.length).toBeGreaterThan(0);
+  expect(state.calls).toHaveLength(sent.length);
+  expect(state.calls.every((v) => v.outcome === 'error' && v.cost_usd > 0)).toBe(true);
 });

@@ -45,6 +45,12 @@ status: active
 - X 搜索经 `anyapi /twitter.search`，按 `apps/api/src/collectors/x.service.ts` 的单页 `max_cost_usd` 上限允许 AnyAPI 自动选路。Facebook 主页搜索的 `limit` 按端点最大值截断，Indeed 的 `country` 在发请求前统一为大写。
 - 预算与费用表里的服务商名仍是 `glasser`（`usage.provider`、`glasser_daily_usd`、`glasser_price_per_item`、`glasser_low_balance_usd`）：这些是已上线策略快照和历史费用行里的键，改名会让线上预算读不回来。记录中的该键对应 Monid 采集费用。
 
+### 主动检索的参数与回执
+
+- 每次首发请求前核对 Monid 的即时目录，分别识别渠道不可用、价格或计价异常、参数缺失和约束变化。待核查项保存在 `discovery_contract_block`，只记批准合同、目录价格、原因、字段名和请求摘要。请求在派发前被拦截时不记作已付款或搜索无命中。相同请求后来被派发则按最新回执核对。
+- 网页检索按原生页号取下一页。招聘只有满足返回条数与已批准页数时才可按偏移继续。评论按实际父帖和楼层解析，删除父帖不丢弃仍可核的独立回复，不以父帖时间代替评论时间。日期取首个可正确解析的真实事件字段。缺失日期继续标为未核，不能用抓取时间充当发布日期。
+- 采集记录保留实际原始排名。同页重复材料不挤占新条目的名额。样本的供应商返回量、去重入库量和实际完成判断量分别报告。计划天数不能替代实际覆盖天数。
+
 ## 试抓与归属
 
 - 管理员从「采集与判断」编辑并预览信息源。`apps/web/src/components/SourceList.tsx` 将实际的类型、数据集、产品、参数、语言和上限交给 `POST /api/admin/source-test`。采集归属限定为 `product_intel` 或 `leads`。资料缺失、参数与端点不合、价格无法确认时拒绝付费请求。

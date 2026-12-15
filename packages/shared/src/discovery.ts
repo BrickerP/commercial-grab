@@ -6,6 +6,12 @@ export const SEARCH_CHANNELS = [
   'linkedin_groups', 'linkedin', 'jobs', 'projects', 'forums', 'semantic', 'web', 'ads',
 ] as const;
 export type SearchChannel = typeof SEARCH_CHANNELS[number];
+export const SEARCH_CHANNEL_LABEL: Record<SearchChannel, string> = {
+  reddit: 'Reddit 主帖', subreddit: 'Reddit 版内', comments: 'Reddit 评论', thread: 'Reddit 原帖核查',
+  sft_reddit: 'SFT Reddit', sft_x: 'SFT X', x: 'X 动态', x_groups: 'X 社区目录', x_community: 'X 社区动态',
+  linkedin_groups: 'LinkedIn 群目录', linkedin: 'LinkedIn 动态', jobs: 'LinkedIn 招聘', projects: 'Upwork 项目',
+  forums: 'Google 论坛', semantic: 'Keenable 语义搜索', web: 'Google 网页', ads: 'Meta 广告',
+};
 export const SearchTerm = z.string().trim().min(2).max(160)
   .refine((s) => ![...s].some((ch) => ch.charCodeAt(0) < 32) && !/@|:\/\/|\b(?:site|from|subreddit|author|since|until):|\d{9}/i.test(s), '查询不能带账号、地址或执行参数');
 export const SearchSpec = z.object({

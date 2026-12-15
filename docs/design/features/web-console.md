@@ -18,7 +18,7 @@ status: active
 | 原文证据 `/evidence` | 统一查询原文、档案证据和人工补充，按来源、时间、平台、产品、信号及关键词筛选，展开原文、查看归属并纠偏 | `GET /api/evidence` 分页读取，`POST /api/evidence` 给明确的档案补充公开材料，`POST /api/annotations` 记录纠偏。保存证据与重判结果分别显示 |
 | 采集与判断 `/discovery` | 核对信源及最近结果、跟踪产品、判断规则和版本记录。管理员能试抓、核对变更影响、处理提案与历史反馈、回滚 | `GET /api/strategy`、`GET /api/strategy/versions/:v`，管理员使用策略预演、审批和试抓接口。信源和产品只提交当前项，版本冲突时重新核对。试抓可能产生费用，详见 [试抓与归属](collection.md#试抓与归属) |
 | 能力与政策 `/standards` | 分别核对 Wizstar 能力与平台政策的适用条件、出处和冲突，原地维护并处理变更建议 | `/api/capabilities`、`/api/policies`、`/api/change-proposals` |
-| 运行与费用 `/operations` | 区分运行中、待续、报错和已完成，查看分项积压和按日检索审计。手工触发后按运行编号回读结果。费用、额度、缺少用量的请求和预算在同页核对 | `/api/admin/tasks`、`/api/admin/discovery`、`/api/admin/usage`、`/api/admin/budget-status` |
+| 运行与费用 `/operations` | 区分运行中、待续、报错和已完成，查看分项积压和按日检索审计。手工触发后按运行编号回读结果。费用、额度、缺少用量的请求和预算在同页核对。展开按日核查可区分派发前被拦、已发未结与空结果 | `/api/admin/tasks`、`/api/admin/discovery`、`/api/admin/usage`、`/api/admin/budget-status` |
 | 访问管理 `/access` | 搜索、维护成员与角色，重置密码。发放和吊销对外密钥，核对权限、限额和使用情况 | `/api/admin/members`、`/api/admin/api-keys`。密钥原文仅创建时可见 |
 
 ## 成员与跟进

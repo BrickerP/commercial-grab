@@ -48,6 +48,8 @@ export type LlmOpts = {
   timeoutMs?: number;
   /** 业务的绝对截止时间。包含排队、冷却以及本次模型调用的全部尝试。 */
   deadlineMs?: number;
+  /** 仅第一次派发前核对已有拒绝记录。抛出时不进入队列、不记调用流水。 */
+  beforeRequest?: (fingerprint: string) => void;
   /** 本次调用注入的经验条目 id（落进 llm_calls.lesson_ids，便于追溯与统计） */
   lessonIds?: string[];
 };
@@ -94,9 +96,58 @@ export function extractJson(text: string): unknown {
   }
 }
 
+const shortHash = (value: string) => createHash('sha256').update(value).digest('hex').slice(0,16);
+function requestIdentity(schema: z.ZodType<unknown>, system: string, prompt: string, settings: {
+  task: string; model: string; effort: string; maxOutputTokens: number; temperature?: number; stream: boolean;
+}) {
+  const shape = JSON.stringify(z.toJSONSchema(schema, { unrepresentable:'any', io:'input' }));
+  const contract = shortHash(JSON.stringify([settings,system,shape]));
+  const inputHash = shortHash(prompt);
+  const size = Math.ceil((Buffer.byteLength(system) + Buffer.byteLength(prompt) + Buffer.byteLength(shape)) / 1024);
+  return { contract, inputHash, size, fingerprint:shortHash(contract + inputHash) };
+}
+
+const SAFE_CODES = new Set([
+  'invalid_request_error','invalid_request','invalid_parameter','invalid_value','invalid_type','invalid_json',
+  'missing_required_parameter','unsupported_parameter','unsupported_value','unsupported_model','model_not_found',
+  'context_length_exceeded','input_too_long','request_too_large','invalid_prompt','invalid_json_schema',
+  'content_policy_violation','content_filter','content_filter_error','moderation_blocked',
+]);
+
+function rejectionCode(e: unknown) {
+  const error = e as { code?: unknown; data?: { error?: { code?: unknown; type?: unknown } } };
+  for (const code of [error?.data?.error?.code, error?.code, error?.data?.error?.type]) {
+    if (typeof code === 'string' && SAFE_CODES.has(code)) return code;
+  }
+  return 'unknown';
+}
+
+/** 仅安全枚举和摘要可以进入任务记录，不把上游响应、请求或凭据挂到异常上。 */
+export class ModelRequestRejected extends Error {
+  readonly fingerprint: string;
+  readonly contract: string;
+  readonly inputHash: string;
+  constructor(readonly statusCode: number | undefined, readonly code: string, id: ReturnType<typeof requestIdentity>) {
+    super((statusCode ? 'HTTP ' + statusCode + ' ' : '') + '请求被上游拒绝（' + id.size + ' KiB，' + id.fingerprint +
+      '，合同 ' + id.contract + '，输入 ' + id.inputHash + '，代码 ' + code + '）');
+    this.name = 'ModelRequestRejected';
+    this.fingerprint = id.fingerprint;
+    this.contract = id.contract;
+    this.inputHash = id.inputHash;
+  }
+}
+
+class IncompleteReply extends Error {
+  constructor(readonly finishReason: string, readonly usage: TokenUsage) {
+    super('模型未正常结束');
+    this.name = 'IncompleteReply';
+  }
+}
+
 export type LlmErrKind = 'schema' | 'timeout' | 'network' | 'auth' | 'rejected' | 'rate_limit' | 'server' | 'other';
 export function classifyErr(e: unknown): LlmErrKind {
-  if (NoObjectGeneratedError.isInstance(e)) return 'schema';
+  if (e instanceof ModelRequestRejected) return 'rejected';
+  if (e instanceof IncompleteReply || NoObjectGeneratedError.isInstance(e)) return 'schema';
   const err = e as { name?: string; message?: string; statusCode?: number; status?: number };
   const status = err?.statusCode ?? err?.status;
   if (status === 401 || status === 402 || status === 403) return 'auth';
@@ -241,8 +292,9 @@ export class LlmService implements LlmApi {
     const rawChain = this.needChain(tier, opts.task);
     // 评测显式指定了 model 时，只跑那一个模型，不走降级链
     const agent = ['search_plan','buyer_action','buyer_review','discovery_review'].includes(opts.task ?? '');
+    const strictCompletion = agent || opts.task === 'buyer_scan';
     const timeoutMs = opts.timeoutMs ?? (effortOf(opts) === 'off' ? 300_000 : 600_000);
-    const deadline = agent || opts.task === 'buyer_scan'
+    const deadline = strictCompletion
       ? Math.min(opts.deadlineMs ?? Infinity, this.now() + timeoutMs) : opts.deadlineMs;
     const astra = agent && rawChain.find((p) => p.model.toLowerCase() === 'gpt-6.3-astra');
     // 启用了 Astra 的商机链不得在一次观察内悄悄切换决策模型。其余任务沿用各自的模型策略。
@@ -266,6 +318,13 @@ export class LlmService implements LlmApi {
         let dispatched = false;
         let t0 = Date.now(), at = new Date(this.now());
         const th = p.thinking(effort);
+        const maxOutputTokens = opts.maxOutputTokens ?? 8000;
+        const temperature = effort === 'off' ? opts.temperature ?? 0.1 : undefined;
+        let identity: ReturnType<typeof requestIdentity> | undefined;
+        const identify = () => identity ??= requestIdentity(schema,system,prompt,{
+          task:opts.task ?? '',model:id,effort:th.level,maxOutputTokens,temperature,stream:longPlan,
+        });
+        if (ci === 0 && attempt === 1 && opts.beforeRequest) opts.beforeRequest(identify().fingerprint);
         const rec = (outcome: LlmCall['outcome'], usage: TokenUsage | undefined, warnings?: unknown[], error = '') =>
           this.record({ outcome, id, tier, effort: th.level, attempt, sha, usage, t0, at, task: opts.task, warnings, error, lessonIds: opts.lessonIds });
         try {
@@ -275,9 +334,9 @@ export class LlmService implements LlmApi {
             const timeout = Math.min(remaining, opts.timeoutMs ?? (effort === 'off' ? 300_000 : 600_000));
             dispatched = true;
             return this.generate({
-              model: p.languageModel(id), schema, system, prompt, longPlan,
-              ...(effort === 'off' ? { temperature: opts.temperature ?? 0.1 } : {}),
-              maxOutputTokens: opts.maxOutputTokens ?? 8000, maxRetries: 0,
+              model: p.languageModel(id), schema, system, prompt, longPlan, strictCompletion,
+              ...(temperature === undefined ? {} : { temperature }),
+              maxOutputTokens, maxRetries: 0,
               abortSignal: AbortSignal.timeout(timeout),
               providerOptions: th.providerOptions,
             });
@@ -290,27 +349,27 @@ export class LlmService implements LlmApi {
           }
           lastErr = e;
           const kind = classifyErr(e);
-          const filtered = NoObjectGeneratedError.isInstance(e) && e.finishReason === 'content-filter';
-          if (!agent && !filtered && kind === 'schema' && NoObjectGeneratedError.isInstance(e) && e.text) {
+          const filtered = (NoObjectGeneratedError.isInstance(e) || e instanceof IncompleteReply) && e.finishReason === 'content-filter';
+          const status = (e as { statusCode?: number })?.statusCode ?? (e as { status?: number })?.status;
+          if (kind === 'rejected' || (strictCompletion && filtered)) {
+            const refusal = new ModelRequestRejected(status,filtered ? 'content_filter' : rejectionCode(e),identify());
+            rec('error', (e as {usage?: TokenUsage}).usage, undefined, 'rejected: ' + refusal.message);
+            throw refusal;
+          }
+          if (!agent && !filtered && kind === 'schema' && NoObjectGeneratedError.isInstance(e) && e.text &&
+              (!strictCompletion || e.finishReason === 'stop')) {
             try {
               const parsed = schema.safeParse(extractJson(e.text));
               if (parsed.success) return { value: parsed.data, usage: rec('ok_loose', e.usage), seq: this.ctx.current()?.calls.length };
               lastErr = new Error(`输出不合 schema: ${parsed.error.issues.slice(0, 3).map((x) => `${x.path.join('.')}: ${x.message}`).join('; ')}`);
             } catch (e2) { lastErr = e2; }
           }
-          const status = (e as { statusCode?: number })?.statusCode ?? (e as { status?: number })?.status;
-          if (kind === 'rejected') {
-            // 确定被拒的请求原样重发会占用容量。仅保留指纹和输入大小，不复制网关响应或业务材料。
-            const fingerprint = createHash('sha256').update(JSON.stringify([id,th.level,system,prompt])).digest('hex').slice(0,16);
-            const size = Math.ceil((Buffer.byteLength(system) + Buffer.byteLength(prompt)) / 1024);
-            const message = `HTTP ${status} 请求被上游拒绝（${size} KiB，${fingerprint}）`;
-            rec('error', (e as { usage?: TokenUsage }).usage, undefined, 'rejected: ' + message);
-            throw Object.assign(new Error(message),{statusCode:status});
-          }
+          // 解析提示不能替换 SDK 的结构错误，否则上层会把已耗尽的校验误判为可重试的未知失败。
+          if (strictCompletion && kind === 'schema') lastErr = e;
           const reason = Number.isInteger(status) ? 'HTTP ' + status + ' ' : '';
           rec('error', (e as { usage?: TokenUsage }).usage, undefined, `${kind}: ${reason}${String((lastErr as Error)?.message ?? lastErr).slice(0, 280)}`);
           if (kind === 'auth') throw (lastErr instanceof Error ? lastErr : new Error(String(lastErr)));
-          if (filtered || (labelChain && kind === 'other')) throw e;
+          if (filtered || e instanceof IncompleteReply || (labelChain && kind === 'other')) throw e;
           // 长计划若在网关被中断，没有可复用的完成信号。留给调度器按原业务日补跑。
           if (longPlan && (status === 504 || kind === 'timeout' || kind === 'network' || kind === 'other')) throw e;
           // 动作超时已有按案断点恢复，避免每次重入时又在客户端连发三次相同请求。
@@ -338,8 +397,13 @@ export class LlmService implements LlmApi {
     throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
   }
 
-  protected async generate({ longPlan, ...args }: GenArgs): Promise<GenResult> {
-    if (!longPlan) return generateObject(args as Parameters<typeof generateObject>[0]) as unknown as Promise<GenResult>;
+  protected async generate({ longPlan, strictCompletion, ...args }: GenArgs): Promise<GenResult> {
+    // 在 SDK 边界检查结束原因。结构恰好完整也不能采纳内容过滤或输出截断前留下的前缀。
+    if (!longPlan) {
+      const result = await generateObject(args as Parameters<typeof generateObject>[0]);
+      if (strictCompletion && result.finishReason !== 'stop') throw new IncompleteReply(result.finishReason, result.usage);
+      return { object:result.object, usage:result.usage, warnings:result.warnings };
+    }
     // 先接收网关的流式分帧，只有请求完整结束且最终对象过校验时才允许落地。中途不执行任何动作。
     const { model, schema, providerOptions, ...options } = args;
     let failure: unknown;
@@ -354,7 +418,7 @@ export class LlmService implements LlmApi {
       args.abortSignal.throwIfAborted();
       if (failure) throw failure;
       if (step.finishReason !== 'stop') {
-        throw Object.assign(new Error('规划流未正常结束'), { usage:step.usage });
+        throw new IncompleteReply(step.finishReason, step.usage);
       }
       const object = await stream.output;
       return { object, usage:step.usage, warnings:step.warnings };
@@ -396,7 +460,7 @@ function reportedUsage(u?: TokenUsage): TokenUsage | undefined {
 }
 export function cachedIn(u?: TokenUsage): number { return u?.inputTokenDetails?.cacheReadTokens ?? u?.cachedInputTokens ?? 0; }
 export function reasoningOut(u?: TokenUsage): number { return u?.outputTokenDetails?.reasoningTokens ?? u?.reasoningTokens ?? 0; }
-export type GenArgs = { longPlan?: boolean; model: unknown; schema: unknown; system: string; prompt: string; temperature?: number; maxOutputTokens: number; maxRetries: number; abortSignal: AbortSignal; providerOptions: Record<string, unknown> };
+export type GenArgs = { longPlan?: boolean; strictCompletion?: boolean; model: unknown; schema: unknown; system: string; prompt: string; temperature?: number; maxOutputTokens: number; maxRetries: number; abortSignal: AbortSignal; providerOptions: Record<string, unknown> };
 export type GenResult = { object: unknown; usage?: TokenUsage; warnings?: unknown[] };
 
 export function warnLine(warnings?: unknown[]): string {

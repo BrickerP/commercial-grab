@@ -9,7 +9,7 @@ import { BuyerInquiry } from '../src/leads/buyer-inquiry.service';
 import { queueTotals, supportingContext, type WorkState } from '../src/leads/outreach.queue';
 import { ScanBatch } from '../src/leads/outreach.rules';
 import { interleaveOrigins, OutreachService, screenAhead } from '../src/leads/outreach.service';
-import { LlmService, type GenArgs, type GenResult } from '../src/llm/llm.service';
+import { LlmService, ModelRequestRejected, type GenArgs, type GenResult } from '../src/llm/llm.service';
 import { StoreService } from '../src/mentions/store.service';
 import { mention } from '../src/mentions/types';
 import { StrategyService } from '../src/strategy/strategy.service';
@@ -277,4 +277,45 @@ test('拒绝的单步请求同轮不整案重发，失败余额可核对，下�
     await db.command('DROP DATABASE IF EXISTS ' + name);
     await mod.close();
   }
+});
+
+test('跨任务遇到相同的上游拒绝暂停派发，次日可试一次，重复拒绝降频，请求改变即重新判断',async () => {
+  let fingerprint = 'initial', rejected = true, sent = 0;
+  const model = new FakeLlm((_s,raw) => {
+    const data=JSON.parse(raw);
+    if (Array.isArray(data)) return {items:data.map((m) => ({id:m.id,kind:'watch',request:m.text,reason:'查证'}))};
+    sent++;
+    if (rejected) throw new ModelRequestRejected(400,'unknown',{
+      size:10, contract:'contract', inputHash:fingerprint, fingerprint:fingerprint+'-after-structure-repair',
+    });
+    return {action:'wait',reason:'等待另一处业务资料'};
+  });
+  const original = model.object.bind(model);
+  model.object = (schema,system,user,opts) => {
+    if (opts?.task==='buyer_action') opts.beforeRequest?.(fingerprint);
+    return original(schema,system,user,opts);
+  };
+  const name='radar_test_no_duplicate_model_refusal';
+  const mod=await coreModule(name,model);
+  const db=mod.get(ClickHouseService);
+  try {
+    await mod.get(IntelJobsService).seedBaseline();
+    const service = mod.get(OutreachService);
+    await service.start();
+    await mod.get(StoreService).upsertMentions([job(11,'Production team updates lessons on every release.')]);
+    const run = (id:string,day:string) => service.run(id,{},day);
+    await expect(run('first','2026-12-12')).rejects.toThrow('未完成');
+    const held = await run('second','2026-12-12');
+    expect(held).toMatchObject({screened:0,rejectionHeld:1,deferred:1,errors:0,remaining:1});
+    expect(sent).toBe(1);
+    await expect(run('next','2026-12-13')).rejects.toThrow('未完成');
+    expect(sent).toBe(2);
+    expect(await run('held-again','2026-12-14')).toMatchObject({rejectionHeld:1,errors:0,remaining:1});
+    expect(sent).toBe(2);
+    fingerprint='different';
+    rejected=false;
+    expect(await run('changed','2026-12-14')).toMatchObject({remaining:0,screened:1,rejectionHeld:0});
+    expect(sent).toBe(3);
+    expect(model.calls.filter((r) => r.opts.task==='buyer_scan')).toHaveLength(1);
+  } finally {await db.command('DROP DATABASE IF EXISTS '+name);await mod.close();}
 });

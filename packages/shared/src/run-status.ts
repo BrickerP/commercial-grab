@@ -1,8 +1,10 @@
+import type { SearchChannel } from './discovery';
+
 // 任务正常退出时也可能留下未处理材料。不能用进程状态替代业务结论。
 type Run = { input?: string; kind: string; status: string; output: string; error: string };
 type Counts = {
   pending?: number; selected?: number; screened?: number; unselected?: number; deferred?: number; remaining?: number;
-  researched?: number; rejected?: number; restrictedSupplemental?: number; qualified?: number; evidenceOnly?: number; errors?: number; reused?: number; resumed?: number;
+  researched?: number; rejected?: number; rejectionHeld?:number; restrictedSupplemental?: number; qualified?: number; evidenceOnly?: number; errors?: number; reused?: number; resumed?: number;
 };
 
 type Scope = 'incremental' | 'history' | 'backfill' | 'origin';
@@ -186,20 +188,34 @@ export function queueSummary(items: Run[]) {
   return current;
 }
 
+export type ContractBlockSummary = {
+  request:string; channel:SearchChannel; reason:string;
+};
 type Audit = {
+  contractBlocks:ContractBlockSummary[];
   requests: { id: string; path: string; amount: number; added: number; outcome: string }[];
   intents: { id: string; type: string }[];
   attempts: { followup?: boolean; path: string; pages: string[]; error: string }[];
 };
 
-export function auditCounts({ requests, intents, attempts }: Audit) {
+export function auditCounts({ requests, intents, attempts, contractBlocks }: Audit) {
   const known = new Map(requests.map((p) => [p.id, p]));
   const pending = intents.filter((i) => !known.has(i.id)).length;
+  const requested = new Set([...known.keys(), ...intents.map((i) => i.id)]);
+  // 同一个请求后续已派发或待核账时，不再重复算在派发前拦截中。
+  const blocked = new Map(contractBlocks.filter((b) => !requested.has(b.request)).map((b) => [b.request,b]));
+  const byReason = new Map<string,{channel:SearchChannel; reason:string; count:number}>();
+  for (const { channel,reason } of blocked.values()) {
+    const id = channel + ':' + reason;
+    const item = byReason.get(id) ?? { channel,reason,count:0 };
+    item.count++;
+    byReason.set(id,item);
+  }
   const inquiries = new Set(intents.filter((i) => i.type === 'inquiry').map((i) => i.id));
   const pages = [...known.values()];
   const verified = attempts.filter((a) => a.pages.some((id) => known.get(id)?.path === a.path && !inquiries.has(id)));
   return {
-    returned: pages.length,
+    returned: pages.length, blocked:blocked.size, blockReasons:[...byReason.values()],
     pending,
     collected: pages.reduce((n, p) => n + p.amount, 0),
     raw: pages.filter((p) => !inquiries.has(p.id)).reduce((n, p) => n + p.added, 0),
