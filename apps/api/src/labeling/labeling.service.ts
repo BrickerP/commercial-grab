@@ -2,14 +2,14 @@
 // 规则预筛：正文和标题都不含任何产品别名 / 领域词的 Reddit / YouTube / 订阅源记录不送模型，直接记一条 relevant=0 的规则标签，省钱。
 // 重复折叠：订阅源之间同一篇文章（同链接或同标题）只让模型判一次，其余记规则标签。
 import { Injectable } from '@nestjs/common';
-import { BLOGGER_ID_PREFIX, DATASET_MONTHLY_BUDGET_KEY, MODULES, PROMPT_VERSION, SENTIMENTS, SIGNAL_TYPES, SOURCE_ROLES, TOPIC_KINDS, TRACKS, reachScore, trackOf, type Track } from '@medo-radar/shared';
+import { BLOGGER_ID_PREFIX, DATASET_MONTHLY_BUDGET_KEY, MODULES, PROMPT_VERSION, SENTIMENTS, SIGNAL_TYPES, SOURCE_ROLES, TOPIC_KINDS, TRACKS, reachScore, trackOf, type Budget, type Track } from '@medo-radar/shared';
 import { z } from 'zod';
 import type { Row } from '../clickhouse/clickhouse.service';
-import { EFFORT_MID, LlmService } from '../llm/llm.service';
+import { LABEL_EFFORT, LlmService, classifyErr } from '../llm/llm.service';
 import { StoreService } from '../mentions/store.service';
 import { label, type Label } from '../mentions/types';
 import { isReleaseNoise } from '../collectors/free-sources.service';
-import { AMBIGUOUS_NAMES, DOMAIN_TERMS } from '../strategy/defaults';
+import { AMBIGUOUS_NAMES, DEFAULT_BUDGET, DOMAIN_TERMS } from '../strategy/defaults';
 import { formatLessonsSection, selectLessons } from '../lessons/lessons.rules';
 import { AUDIT_SAMPLE_RATE, PREFILTER_V2_PLATFORMS, normalizeForPrefilter, normalizedTermIn, shouldSampleDropped, termHitV2 } from './prefilter-v2';
 import { StrategyService } from '../strategy/strategy.service';
@@ -31,13 +31,11 @@ export function termHit(row: Row, terms: readonly string[]): boolean {
 
 /** 预发布构建、子包版本这类发布噪音的规则标签（采集时已经跳过，这里兜住采集改动之前入库、换提示词版本后又被翻出来重判的存量）。 */
 export const RULE_RELEASE_NOISE_MODEL = 'rule/release-noise';
-/**
- * 打标单次请求的超时。一批 10 条正常几十秒，150 秒还没回来就当这家不行，换下一家，不再白等 5 分钟。
- */
-/** 打标开中档思考（2026-12-09 评测：有用精确率与信号准确率明显更高）：一批 10 条约 20～30 秒，超时留到 300 秒。 */
-export const LABEL_TIMEOUT_MS = 300_000;
-/** 思考与正文共用输出额度：每条约 400 token 正文，另留 4000 给思考；和评测用的是同一个额度。 */
+// 默认链中每个模型一次，单次请求的超时不含排队等待。
+export const LABEL_TIMEOUT_MS = 100_000;
+/** 思考与正文共用输出额度，20 条时是 18,000 token。 */
 export const labelTokens = (n: number) => Math.min(32000, 400 * n + 10000);
+export const labelBatchSize = (budget: Budget) => Math.max(1, Math.trunc(budget.label_batch || DEFAULT_BUDGET.label_batch));
 const RELEASE_PLATFORMS = new Set(['changelog', 'feed']);
 
 /** 拆成 [送模型的行, 直接写规则标签的 Label]。X / 更新日志 / HN 一律送模型（本身就是按词抓的），发布噪音除外。 */
@@ -196,15 +194,21 @@ export class LabelingService {
   }
 
   /** 取 limit 条需要模型判定的记录：先规则预筛，不含任何产品 / 领域词的直接写规则标签，最多 maxRounds 轮。 */
-  async unlabeledForModel(limit = 40, maxRounds = 8): Promise<Row[]> {
+  async unlabeledForModel(limit: number, deferred: ReadonlySet<string>, maxRounds = 8): Promise<Row[]> {
     const terms = await this.terms();
     const out: Row[] = [];
     const seen = new Set<string>();
     let dup: Set<string> | undefined;
     for (let i = 0; i < maxRounds; i++) {
-      const rows = (await this.store.unlabeled(Math.max(limit * 4, 200), PROMPT_VERSION)).filter((r) => !seen.has(`${r.platform}:${r.external_id}`));
+      // 失败行仍在待打标集合顶部，多取对应的数量才能继续处理后面的行。
+      const pending = await this.store.unlabeled(Math.max(limit * 4, 200) + deferred.size, PROMPT_VERSION);
+      const rows = pending.filter((r) => {
+        const key = `${r.platform}:${r.external_id}`;
+        if (deferred.has(key) || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
       if (!rows.length) break;
-      for (const r of rows) seen.add(`${r.platform}:${r.external_id}`);
       const [hit, rules] = rulePrefilter(rows, terms, PROMPT_VERSION, AUDIT_SAMPLE_RATE);
       // 近 7 天已经判过的订阅源内容的键只查一次；本批留下的会补进同一个集合
       if (hit.some((r) => DEDUP_PLATFORMS.has(String(r.platform)))) dup ??= new Set((await this.store.labeledRecent([...DEDUP_PLATFORMS], 7, PROMPT_VERSION)).flatMap(dupKeys));
@@ -245,8 +249,10 @@ export class LabelingService {
       text: rows.map((x) => `${x.title ?? ''} ${String(x.text ?? '').slice(0, 200)}`).join(' '),
     });
     const system = baseSystem + formatLessonsSection(pickedLessons, stratVer);
-    const r = await this.llm.object(LabelBatchSchema, system, packItems(rows), {
-      maxOutputTokens: labelTokens(rows.length), task: 'label', thinking: EFFORT_MID, timeoutMs: LABEL_TIMEOUT_MS,
+    // 空数组、全是未知编号都没有可写入的结果。部分返回仍由 judge 逐条补齐。
+    const schema = LabelBatchSchema.refine((v) => matchLabelItems(rows, v.items).length > 0, '未返回任何本批编号');
+    const r = await this.llm.object(schema, system, packItems(rows), {
+      maxOutputTokens: labelTokens(rows.length), task: 'label', thinking: LABEL_EFFORT, timeoutMs: LABEL_TIMEOUT_MS,
       lessonIds: pickedLessons.map((l) => l.lesson_id),
     });
     const labels: Label[] = [];
@@ -260,7 +266,7 @@ export class LabelingService {
 
   /**
    * 判一批并把漏掉的补上：模型没返回的条目（输出被截断时一批里靠后的几条会这样）单独再送一次，
-   * 第二次仍没返回的才写占位标签，避免死循环重复送。只补一次，所以一批最多多花一次调用。
+   * 第二次仍没返回的才写占位标签。补判只提交一次，也使用打标的备用链。
    */
   async judge(rows: Row[]): Promise<[Label[], Record<string, number>]> {
     const keyOf = (r: { platform?: unknown; external_id?: unknown }) => `${String(r.platform)}:${String(r.external_id)}`;
@@ -286,7 +292,7 @@ export class LabelingService {
   /** 把近几天模型漏判的条目（占位标签）重新判一遍。输出上限变小、批次没跟着调小时会留下这类条目，调好之后手动跑一次。 */
   async relabelMissed(days = 3): Promise<Record<string, unknown>> {
     const b = await this.strategy.budget();
-    const batch = Number(b.label_batch || 20);
+    const batch = labelBatchSize(b);
     const rows = await this.store.missedRecent(days, 400);
     const stats = { found: rows.length, labeled: 0, still_missed: 0, tokens_in: 0, tokens_out: 0, cost_usd: 0, errors: [] as string[] };
     for (let i = 0; i < rows.length && stats.errors.length < 3; i += batch) {
@@ -302,35 +308,47 @@ export class LabelingService {
 
   /**
    * 把积压的全部打完：每轮取 label_batch × label_concurrency 条，切成几批同时调模型，最多 maxBatches 批；轮与轮之间停 label_gap_ms。
-   * 默认一次一批：每日采集后积压最多，并发高时单次变慢，不抢并发。
+   * 失败批次留给下一轮任务。整轮不可用或鉴权异常时停止，避免反复请求。
    */
   async labelPending(maxBatches?: number): Promise<Record<string, unknown>> {
     const b = await this.strategy.budget();
-    const batch = Number(b.label_batch || 10), max = maxBatches ?? Number(b.label_max_batches_per_run || 160), conc = Math.max(1, Math.min(8, Number(b.label_concurrency || 1)));
-    const gap = Math.max(0, Number(b.label_gap_ms ?? 2000));
+    const batch = labelBatchSize(b);
+    const max = Math.trunc(maxBatches ?? b.label_max_batches_per_run ?? DEFAULT_BUDGET.label_max_batches_per_run);
+    const fastLimit = Math.trunc(b.llm_fast_concurrency || DEFAULT_BUDGET.llm_fast_concurrency);
+    const conc = Math.max(1, Math.min(8, fastLimit - 1, Math.trunc(b.label_concurrency || DEFAULT_BUDGET.label_concurrency)));
+    const gap = Math.max(0, b.label_gap_ms ?? DEFAULT_BUDGET.label_gap_ms);
     const stats = { batches: 0, labeled: 0, relevant: 0, useful: 0, tokens_in: 0, tokens_out: 0, cost_usd: 0, retried: 0, missed: 0, errors: [] as string[] };
     // 产品情报打标只看产品情报自己的月上限与当月花费
     const cap = Number(b[DATASET_MONTHLY_BUDGET_KEY.product_intel] || 0);
     if (cap > 0 && (await this.store.monthSpend({ dataset: 'product_intel' })) >= cap) return { ...stats, skipped: 'budget', remaining: await this.store.unlabeledCount(PROMPT_VERSION) };
-    while (stats.batches < max && stats.errors.length < 3) {
-      if (stats.batches > 0 && gap) await this.sleep(gap);
-      const want = Math.min(conc, max - stats.batches);
-      const rows = await this.unlabeledForModel(batch * want);
+    const deferred = new Set<string>();
+    let attempted = 0;
+    while (attempted < max) {
+      if (attempted > 0 && gap) await this.sleep(gap);
+      const want = Math.min(conc, max - attempted);
+      const rows = await this.unlabeledForModel(batch * want, deferred);
       if (!rows.length) break;
       const chunks: Row[][] = [];
       for (let i = 0; i < rows.length; i += batch) chunks.push(rows.slice(i, i + batch));
+      attempted += chunks.length;
       const results = await Promise.allSettled(chunks.map((c) => this.judge(c)));
       for (let i = 0; i < chunks.length; i++) {
         const res = results[i];
-        if (res.status === 'rejected') { stats.errors.push(String((res.reason as Error)?.message ?? res.reason).slice(0, 300)); continue; }
+        if (res.status === 'rejected') {
+          stats.errors.push(String((res.reason as Error)?.message ?? res.reason).slice(0, 300));
+          for (const r of chunks[i]) deferred.add(`${r.platform}:${r.external_id}`);
+          continue;
+        }
         const [labels, usage] = res.value;
         stats.labeled += await this.store.upsertLabels(labels);
         stats.relevant += labels.filter((l) => l.relevant).length; stats.useful += labels.filter((l) => l.useful).length;
         stats.tokens_in += usage.tokens_in; stats.tokens_out += usage.tokens_out; stats.cost_usd += usage.cost_usd; stats.retried += usage.retried; stats.missed += usage.missed;
         stats.batches++;
       }
+      if (results.every((r) => r.status === 'rejected') ||
+          results.some((r) => r.status === 'rejected' && classifyErr(r.reason) === 'auth')) break;
     }
     stats.cost_usd = Math.round(stats.cost_usd * 1e4) / 1e4;
-    return { ...stats, remaining: await this.store.unlabeledCount(PROMPT_VERSION) };
+    return { ...stats, attempted, deferred: deferred.size, remaining: await this.store.unlabeledCount(PROMPT_VERSION) };
   }
 }

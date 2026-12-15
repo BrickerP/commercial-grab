@@ -25,6 +25,8 @@ status: active
 
 ## 评测
 
+打标评测默认读取当前策略的批量和打标主模型的思考档位。传入 `--batch`、`--effort` 或 `--model` 可以覆盖相应参数。为保证结果可归因，评测不切换到打标备用模型。
+
 - 命令、黄金集的来历与历次对比数字在 `apps/api/evals/README.md`。黄金集（`apps/api/evals/golden/`）只存键与期望结果，正文运行时从库里取，生产内容不进仓库；建议连本地镜像库跑（`docs/reference/operations.md`「查库」）。
 - 评测调真模型、要花钱（一次约 $0.02～0.05），不进 CI。和线上用同一个模型服务（Key 放本机文件，不进仓库）；`--model` 可以换别的模型当标注员或裁判。
 - 改去重逻辑或去重提示词，除了 `eval pairs` / `eval merge`，还要在本地镜像上连跑两轮去重看成员（`docs/design/features/labeling-and-topics.md`「话题去重」）。

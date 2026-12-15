@@ -1,8 +1,6 @@
 // LLM 统一入口：Vercel AI SDK，两档模型 + 进程内按档并发信号量（fast 4 / heavy 2）。
-// - 快速档（fast）：DeepSeek V4.1 Flash，单模型重试最多 3 次。
-// - 重活档（heavy）：4 级故障降级链（Gemini 4 Neon → Kimi K3.1 Pro → MiniMax-M4 → DeepSeek-V4.1-Flash）。
-//   遇 429 / 5xx / 超时 / 网络错误 / 连续 schema 失败按序切下一级；401/402/403 鉴权错立即停；
-//   llm_calls 如实记录实际命中的模型名与对应单价，且记下注入的经验条目 id（lesson_ids）。
+// 快速档的 Stream 打标可配置备用模型，每个模型只试一次，共享同一个快速档并发位。
+// 重活档保持原策略。每次调用都记录实际模型、思考档位和结果。
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { PROMPT_EFFORT, PROMPT_TIER, type Budget, type ModelTier } from '@medo-radar/shared';
@@ -17,6 +15,7 @@ import { buildProviderChains, type LlmEffort, type LlmProvider } from './provide
 export type { LlmEffort } from './providers';
 
 export const EFFORT_MID: LlmEffort = 'max';
+export const LABEL_EFFORT: LlmEffort = 'high';
 export type LlmUsage = { model: string; tokens_in: number; cached_in: number; tokens_out: number; reasoning_out: number; cost_usd: number; ms: number };
 /** seq 与 llm_calls 的任务内序号一致，便于逐条核对证据使用的实际模型。 */
 export type LlmResult<T> = { value: T; usage: LlmUsage; seq?: number };
@@ -98,6 +97,7 @@ export function classifyErr(e: unknown): LlmErrKind {
   const err = e as { name?: string; message?: string; statusCode?: number; status?: number };
   const status = err?.statusCode ?? err?.status;
   if (status === 401 || status === 402 || status === 403) return 'auth';
+  if (status === 408) return 'timeout';
   if (status === 429) return 'rate_limit';
   if (typeof status === 'number' && status >= 500) return 'server';
   const msg = String(err?.message ?? '');
@@ -135,7 +135,7 @@ export function isPeak(at: Date): boolean {
 @Injectable()
 export class LlmService implements LlmApi {
   private readonly log = new Logger('llm');
-  private readonly fastProvider: LlmProvider | null;
+  private readonly fastChain: LlmProvider[];
   private readonly heavyChain: LlmProvider[];
   /** 进程内按模型档并发信号量：默认快档 4、重活档 2，可按策略预算动态同步。 */
   readonly limiter = new TierConcurrencyLimiter();
@@ -146,12 +146,12 @@ export class LlmService implements LlmApi {
 
   constructor(@Inject(APP_CONFIG) cfg: AppConfig, private readonly ctx: TaskContext) {
     const chains = buildProviderChains(cfg);
-    this.fastProvider = chains.fast;
+    this.fastChain = chains.fast;
     this.heavyChain = chains.heavy;
   }
 
-  get ready(): boolean { return this.fastProvider !== null; }
-  readyTier(tier: ModelTier): boolean { return tier === 'heavy' ? this.heavyChain.length > 0 : this.fastProvider !== null; }
+  get ready(): boolean { return this.fastChain.length > 0; }
+  readyTier(tier: ModelTier): boolean { return tier === 'heavy' ? this.heavyChain.length > 0 : this.fastChain.length > 0; }
   /** 暴露重活降级链顺序，供诊断与日志查看。 */
   heavyModels(): string[] { return this.heavyChain.map((p) => p.model); }
 
@@ -169,11 +169,12 @@ export class LlmService implements LlmApi {
    * 若未传 model 或命中该档主模型，用策略配置的该档单价。只有实际命中 DeepSeek 时才适用峰值翻倍。
    */
   cost(tokensIn: number, tokensOut: number, cachedIn = 0, at = new Date(this.now()), tier: ModelTier = 'fast', model?: string): number {
-    const p = model && tier === 'heavy' && this.heavyChain[0] && model !== this.heavyChain[0].model
+    const primary = (tier === 'fast' ? this.fastChain : this.heavyChain)[0]?.model;
+    const p = model && primary && model !== primary
       ? (isDeepSeekModel(model) ? this.prices.fast : defaultPriceForModel(model))
       : this.prices[tier];
     const cached = Math.min(Math.max(cachedIn, 0), tokensIn);
-    const peak = (tier === 'fast' || (model ? isDeepSeekModel(model) : false)) && isPeak(at);
+    const peak = isPeak(at) && ((tier === 'fast' && (!model || model === primary)) || isDeepSeekModel(model ?? ''));
     const usd = ((tokensIn - cached) * p.in_per_1m + cached * p.cache_in_per_1m + tokensOut * p.out_per_1m) / 1e6 * (peak ? 2 : 1);
     return Math.round(usd * 1e5) / 1e5;
   }
@@ -182,12 +183,12 @@ export class LlmService implements LlmApi {
     return opts.model || this.needChain(tierOf(opts))[0].model;
   }
 
-  private needChain(tier: ModelTier): LlmProvider[] {
+  private needChain(tier: ModelTier, task?: string): LlmProvider[] {
     if (tier === 'heavy') {
       if (this.heavyChain.length) return this.heavyChain;
       throw new Error('没有可用的模型服务：重活模型 MEDO_RADAR_LLM_HEAVY_API_KEY 或 MEDO_RADAR_LLM_HEAVY_ENDPOINT 没配');
     }
-    if (this.fastProvider) return [this.fastProvider];
+    if (this.fastChain.length) return task === 'label' ? this.fastChain : [this.fastChain[0]];
     throw new Error('没有可用的模型服务：MEDO_RADAR_LLM_API_KEY 或 MEDO_RADAR_LLM_ENDPOINT 没配');
   }
 
@@ -224,7 +225,7 @@ export class LlmService implements LlmApi {
 
   async object<T>(schema: z.ZodType<T>, system: string, user: string, opts: LlmOpts = {}): Promise<LlmResult<T>> {
     const tier = tierOf(opts);
-    const rawChain = this.needChain(tier);
+    const rawChain = this.needChain(tier, opts.task);
     // 评测显式指定了 model 时，只跑那一个模型，不走降级链
     const agent = ['search_plan','buyer_action','buyer_review','discovery_review'].includes(opts.task ?? '');
     const astra = agent && rawChain.find((p) => p.model.toLowerCase() === 'gpt-6.3-astra');
@@ -233,14 +234,15 @@ export class LlmService implements LlmApi {
     const sha = createHash('sha1').update(system).digest('hex').slice(0, 8);
 
     return this.limiter.run(tier, async () => {
+      const labelChain = tier === 'fast' && chain.length > 1;
       let lastErr: unknown;
       for (let ci = 0; ci < chain.length; ci++) {
         const p = chain[ci];
         const id = opts.model || p.model;
         const hasNext = ci < chain.length - 1;
-        // 降级链非末尾单模型最多试 2 次（遇 429/5xx 立刻切下一级），链尾或单模型最多试 MAX_ATTEMPTS 次
-        const maxAttempts = hasNext ? 2 : MAX_ATTEMPTS;
-        let effort = effortOf(opts);
+        const maxAttempts = labelChain ? 1 : hasNext ? 2 : MAX_ATTEMPTS;
+        // MiniMax 的 off 会由网关适配为 low。重活任务与显式指定模型的评测不受影响。
+        let effort: LlmEffort = labelChain && ci > 0 ? 'off' : effortOf(opts);
         const prompt = p.schemaInPrompt ? `${system}\n\n---\n输入数据：\n${user}${schemaPrompt(schema)}` : user;
 
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -260,7 +262,8 @@ export class LlmService implements LlmApi {
           } catch (e) {
             lastErr = e;
             const kind = classifyErr(e);
-            if (kind === 'schema' && NoObjectGeneratedError.isInstance(e) && e.text) {
+            const filtered = NoObjectGeneratedError.isInstance(e) && e.finishReason === 'content-filter';
+            if (!filtered && kind === 'schema' && NoObjectGeneratedError.isInstance(e) && e.text) {
               try {
                 const parsed = schema.safeParse(extractJson(e.text));
                 if (parsed.success) return { value: parsed.data, usage: rec('ok_loose', e.usage), seq: this.ctx.current()?.calls.length };
@@ -271,19 +274,13 @@ export class LlmService implements LlmApi {
             const reason = Number.isInteger(status) ? 'HTTP ' + status + ' ' : '';
             rec('error', (e as { usage?: TokenUsage }).usage, undefined, `${kind}: ${reason}${String((lastErr as Error)?.message ?? lastErr).slice(0, 280)}`);
             if (kind === 'auth') throw (lastErr instanceof Error ? lastErr : new Error(String(lastErr)));
+            if (filtered || (labelChain && kind === 'other')) throw e;
 
-            // 若有下一级且当前级明确 429 / 5xx（如 Neon 限流或无可用账号），立刻切下一级，不干等 30 秒
-            if (hasNext && (kind === 'rate_limit' || kind === 'server')) {
-              this.log.warn(`重活降级 [${opts.task ?? '-'}]: ${id} (${kind}) → ${chain[ci + 1].model}`);
+            if (hasNext && shouldFallbackOn(kind) && (attempt === maxAttempts || kind === 'rate_limit' || kind === 'server')) {
+              this.log.warn(`模型切换 [${opts.task ?? '-'}]: ${id} (${kind}, ${attempt}次失败) → ${chain[ci + 1].model}`);
               break;
             }
-            if (attempt === maxAttempts) {
-              if (hasNext && shouldFallbackOn(kind)) {
-                this.log.warn(`重活降级 [${opts.task ?? '-'}]: ${id} (${kind}, ${attempt}次失败) → ${chain[ci + 1].model}`);
-                break;
-              }
-              throw (lastErr instanceof Error ? lastErr : new Error(String(lastErr)));
-            }
+            if (attempt === maxAttempts) throw (lastErr instanceof Error ? lastErr : new Error(String(lastErr)));
             if (kind === 'schema' && effort !== 'off' && (!(NoObjectGeneratedError.isInstance(e) && e.text) || (NoObjectGeneratedError.isInstance(e) && e.finishReason === 'length'))) {
               effort = 'off';
             }

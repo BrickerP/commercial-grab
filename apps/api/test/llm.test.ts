@@ -6,7 +6,7 @@ import { NoObjectGeneratedError } from 'ai';
 import { backoffMs, classifyErr, DEFAULT_PRICES, EFFORT_MID, effortOf, extractJson, isPeak, LlmService, MAX_ATTEMPTS, pricesFromBudget, tierOf, warnLine, type GenArgs, type GenResult } from '../src/llm/llm.service';
 import { anthropicGatewayFetch, gatewayFetch } from '../src/llm/providers';
 import { TaskContext, newRunState } from '../src/tasks/task-context';
-import type { AppConfig } from '../src/config/config';
+import { loadConfig, type AppConfig } from '../src/config/config';
 
 const Schema = z.object({ ok: z.boolean() });
 const cfg = { MEDO_RADAR_LLM_API_KEY: 'k', MEDO_RADAR_LLM_ENDPOINT: 'https://gateway.example/v1', MEDO_RADAR_LLM_MODEL: 'main-model' } as unknown as AppConfig;
@@ -39,6 +39,65 @@ function inRun<T>(ctx: TaskContext, fn: () => Promise<T>) {
   const state = newRunState('r1', 'label');
   return ctx.run(state, fn).then((value) => ({ value, state }), (err) => Promise.reject(Object.assign(err as Error, { state })));
 }
+
+describe('Stream 打标按顺序切换模型', () => {
+  const chainCfg = { ...cfg, MEDO_RADAR_LLM_LABEL_FALLBACK_MODELS: 'main-model,MiniMax-M4,MiniMax-M4,gpt-6.2-sol' };
+  const run = (llm: StubLlm) => llm.object(Schema, 's', 'u', { task: 'label', thinking: 'high' });
+
+  test('默认备用顺序使用快速档配置，显式清空备用名单时仍只请求主模型', async () => {
+    const env = { MEDO_RADAR_LLM_API_KEY: 'fake', MEDO_RADAR_LLM_ENDPOINT: 'https://gateway.example/v1', MEDO_RADAR_LLM_MODEL: 'DeepSeek-V4.1-Flash' };
+    const fallback = stub([httpErr(408), httpErr(503), ok], loadConfig(env));
+    await run(fallback.llm);
+    expect(hits(fallback.llm)).toEqual(['DeepSeek-V4.1-Flash', 'MiniMax-M4', 'gpt-6.2-sol']);
+    const single = stub([httpErr(503), ok], loadConfig({ ...env, MEDO_RADAR_LLM_LABEL_FALLBACK_MODELS: '' }));
+    await run(single.llm);
+    expect(hits(single.llm)).toEqual(['DeepSeek-V4.1-Flash', 'DeepSeek-V4.1-Flash']);
+  });
+
+  test('空响应、超时、成功各留一笔，调用结束后释放快速档并发位', async () => {
+    const empty = new NoObjectGeneratedError({
+      message: 'no response', text: '', finishReason: 'stop', response: { id: '1', timestamp: new Date(), modelId: 'm' },
+      usage: { inputTokens: 1, outputTokens: 0, totalTokens: 1, inputTokenDetails: { noCacheTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, outputTokenDetails: { textTokens: 0, reasoningTokens: 0 } },
+    });
+    const { ctx, llm } = stub([empty, Object.assign(new Error('timeout'), { name: 'TimeoutError' }), ok], chainCfg);
+    const result = await inRun(ctx, () => run(llm));
+    expect(result.value.usage.model).toBe('gpt-6.2-sol');
+    expect(result.state.calls.map((c) => [c.model, c.effort, c.outcome])).toEqual([
+      ['main-model', 'high', 'error'], ['MiniMax-M4', 'low', 'error'], ['gpt-6.2-sol', 'off', 'ok'],
+    ]);
+    expect(llm.limiter.stats().fast).toMatchObject({ inFlight: 0, waiting: 0 });
+    const peak = new Date('2026-12-14T02:00:00Z');
+    expect(llm.cost(1_000_000, 0, 0, peak, 'fast', 'MiniMax-M4')).toBe(0.4);
+  });
+
+  test('明确的内容过滤不解析残留文本，也不切换到其他模型', async () => {
+    const refusal = new NoObjectGeneratedError({
+      message: 'filtered', text: '{"ok":true}', finishReason: 'content-filter', response: { id: '1', timestamp: new Date(), modelId: 'm' },
+      usage: { inputTokens: 1, outputTokens: 0, totalTokens: 1, inputTokenDetails: { noCacheTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, outputTokenDetails: { textTokens: 0, reasoningTokens: 0 } },
+    });
+    const { llm } = stub([refusal, ok], chainCfg);
+    await expect(run(llm)).rejects.toThrow('filtered');
+    expect(hits(llm)).toEqual(['main-model']);
+  });
+
+  test('三次临时失败便停止，不重复链尾。无效请求和鉴权错误不切换', async () => {
+    const { llm } = stub([httpErr(429), httpErr(502), new Error('fetch failed'), ok], chainCfg);
+    await expect(run(llm)).rejects.toThrow('fetch failed');
+    expect(hits(llm)).toEqual(['main-model', 'MiniMax-M4', 'gpt-6.2-sol']);
+    for (const status of [400, 401, 402, 403]) {
+      const one = stub([httpErr(status), ok], chainCfg);
+      await expect(run(one.llm)).rejects.toThrow();
+      expect(hits(one.llm)).toEqual(['main-model']);
+    }
+  });
+
+  test('快速档其他任务和评测指定的模型均不使用打标备用链', async () => {
+    const a = stub([httpErr(502), ok, httpErr(502), ok], chainCfg);
+    await a.llm.object(Schema, 's', 'u', { task: 'cluster' });
+    await a.llm.object(Schema, 's', 'u', { task: 'label', model: 'pinned' });
+    expect(hits(a.llm)).toEqual(['main-model', 'main-model', 'pinned', 'pinned']);
+  });
+});
 
 test('thinking off 发 disabled 并带 temperature；high / max 发 reasoningEffort 且不带 temperature', async () => {
   const a = stub([ok, ok, ok]);
@@ -219,7 +278,7 @@ test('定档规则：业务默认思考档位为 max（Neon 自动映射 xhigh�
   for (const f of readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
     if (!f.endsWith('.service.ts')) continue;
     const body = readFileSync(join(dir, f), 'utf8');
-    // 业务调用点只允许 'off' 或 EFFORT_MID；评测服务的档位来自命令行，不算
+    // 业务调用点使用统一的档位常量或 off，评测服务的档位来自命令行
     if (!f.includes('evals/') && /thinking: '(low|high|max)'/.test(body)) hits.push(f);
   }
   expect(hits).toEqual([]);

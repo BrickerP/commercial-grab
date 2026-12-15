@@ -1,14 +1,9 @@
-// 模型服务：两档。
-// - 快速（fast）：DeepSeek V4.1 Flash，OpenAI 兼容端点（公司 OneAPI 或企业模型平台），沿用 DeepSeek 适配器。
-// - 重活（heavy）：公司 OneAPI 统一 OpenAI 兼容协议的 4 级故障降级链：
-//   Gemini 4 Neon → Kimi K3.1 Pro → MiniMax-M4 → DeepSeek-V4.1-Flash（2026-12-10 实测四模型全通）。
-// 仅在显式配置 Anthropic 端点且单模型名含 Opus/Claude 时保留兼容路径，默认全部走统一 OpenAI 兼容链。
+// 快速档和重活档各自构造模型链，使用各自的网关与凭据。快速档的备用模型只用于打标。
 import { randomUUID } from 'node:crypto';
 import { createAnthropic } from '@ai-sdk/anthropic';
-import { createDeepSeek } from '@ai-sdk/deepseek';
 import type { ModelTier } from '@medo-radar/shared';
 import type { AppConfig } from '../config/config';
-import { buildHeavyChain, unifiedOpenAiGatewayFetch } from './heavy-chain';
+import { buildHeavyChain, buildOpenAiCompatProvider, parseModelChain, unifiedOpenAiGatewayFetch } from './heavy-chain';
 
 /** 思考档位。off 是关掉思考；其余是业务环节要的强度。 */
 export type LlmEffort = 'off' | 'low' | 'high' | 'xhigh' | 'max';
@@ -22,10 +17,6 @@ export interface LlmProvider {
   /** 网关不执行结构化输出约束（output_config.format、强制工具调用都被忽略）时为 true：LlmService 把 JSON Schema 写进 user 消息。 */
   readonly schemaInPrompt: boolean;
 }
-
-const deepseekThinking: LlmProvider['thinking'] = (effort) => effort === 'off'
-  ? { level: 'off', providerOptions: { deepseek: { thinking: { type: 'disabled' } } } }
-  : { level: effort, providerOptions: { deepseek: { thinking: { type: 'enabled' }, reasoningEffort: effort } } };
 
 /** 保留导出名供已有测试使用：统一 OpenAI 兼容网关改写（关思考→reasoning_effort、MiniMax off→low、缓存与思考 token 归一化）。 */
 export const gatewayFetch: typeof fetch = unifiedOpenAiGatewayFetch;
@@ -47,23 +38,13 @@ export const anthropicGatewayFetch: typeof fetch = async (input, init) => {
   return new Response(JSON.stringify(data), { status: res.status, statusText: res.statusText, headers });
 };
 
-/** 构造两档模型：fast 返回单 provider，heavy 返回按优先级排序的降级链（主选在 [0]）。 */
-export function buildProviderChains(cfg: AppConfig): { fast: LlmProvider | null; heavy: LlmProvider[] } {
-  const fast = buildFast(cfg);
-  const heavy = buildHeavyProviders(cfg);
-  return { fast, heavy };
-}
-
-/** 兼容旧签名：返回各档的首选 provider。 */
-export function buildProviders(cfg: AppConfig): Record<ModelTier, LlmProvider | null> {
-  const chains = buildProviderChains(cfg);
-  return { fast: chains.fast, heavy: chains.heavy[0] ?? null };
-}
-
-function buildFast(cfg: AppConfig): LlmProvider | null {
-  if (!cfg.MEDO_RADAR_LLM_API_KEY || !cfg.MEDO_RADAR_LLM_ENDPOINT) return null;
-  const p = createDeepSeek({ apiKey: cfg.MEDO_RADAR_LLM_API_KEY, baseURL: cfg.MEDO_RADAR_LLM_ENDPOINT, fetch: gatewayFetch });
-  return { tier: 'fast', model: cfg.MEDO_RADAR_LLM_MODEL, languageModel: (id) => p(id), thinking: deepseekThinking, schemaInPrompt: false };
+export function buildProviderChains(cfg: AppConfig): Record<ModelTier, LlmProvider[]> {
+  const { MEDO_RADAR_LLM_API_KEY: apiKey, MEDO_RADAR_LLM_ENDPOINT: baseURL, MEDO_RADAR_LLM_MODEL: primary } = cfg;
+  const backups = parseModelChain(cfg.MEDO_RADAR_LLM_LABEL_FALLBACK_MODELS, []).filter((m) => m !== primary);
+  const fast = apiKey && baseURL && primary
+    ? [primary, ...backups].map((model) => buildOpenAiCompatProvider({ tier: 'fast', model, apiKey, baseURL }))
+    : [];
+  return { fast, heavy: buildHeavyProviders(cfg) };
 }
 
 function buildHeavyProviders(cfg: AppConfig): LlmProvider[] {

@@ -13,9 +13,11 @@ export const ConfigSchema = z.object({
   MEDO_CH_SECURE: bool(true),               // 本地 Docker 测试关 TLS
   // Monid 数据 API：X、Reddit、竞品广告等付费采集都经它走
   MEDO_MONID_API_KEY: z.string().default(''),
-  // 快速模型：DeepSeek V4.1 Flash 的 OpenAI 兼容端点（带 /v1；公司 OneAPI 或企业模型平台），不设兜底。Key 或端点为空时调用模型会直接报错
+  // 快速模型：DeepSeek V4.1 Flash 的 OpenAI 兼容端点（带 /v1；公司 OneAPI 或企业模型平台）。Key 或端点为空时调用模型会直接报错
   MEDO_RADAR_LLM_API_KEY: z.string().default(''),
   MEDO_RADAR_LLM_ENDPOINT: z.string().default(''),
+  // 只给 Stream 打标使用。备用模型复用快速档的端点和凭据，按逗号分隔的顺序调用。
+  MEDO_RADAR_LLM_LABEL_FALLBACK_MODELS: z.string().default('MiniMax-M4,gpt-6.2-sol'),
   MEDO_RADAR_LLM_MODEL: z.string().default('system.ai.deepseek-v4-1-flash-1017'),
   // 重活模型：公司 OneAPI 的 OpenAI 兼容 4 级故障降级链（Neon → Kimi K3.1 Pro → MiniMax-M4 → DeepSeek-V4.1-Flash）。
   // 留空 MEDO_RADAR_LLM_HEAVY_API_KEY / ENDPOINT 时复用快速档 OneAPI 凭据；显式配置 MEDO_RADAR_LLM_HEAVY_MODELS 可自定义链。

@@ -98,13 +98,13 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 
 ## 模型服务
 
-- Vercel AI SDK，只接一家模型服务（`apps/api/src/llm/providers.ts`），只暴露结构化输出一种调用（`apps/api/src/llm/llm.service.ts`）。
-- **服务商**：企业模型平台 Databricks AI Gateway 上的 DeepSeek V4.1 Flash（模型名 `system.ai.deepseek-v4-1-flash-1017`，和 DeepSeek 官方的 `deepseek-flash` 是同一版本），OpenAI 兼容端点，按 token 计费。Key、端点、模型名在 Secret 的 `MEDO_RADAR_LLM_*`；Key 或端点没配时调用模型直接报错。**不设兜底**。
+- `apps/api/src/llm/llm.service.ts` 统一通过 Vercel AI SDK 生成结构化输出。`apps/api/src/llm/providers.ts` 按档位构造模型链。
+- 快速档主模型由 `MEDO_RADAR_LLM_MODEL` 指定。仅 Stream 打标使用 `MEDO_RADAR_LLM_LABEL_FALLBACK_MODELS`，默认依次选择 MiniMax-M4、gpt-6.2-sol。它们复用快速档端点、密钥及同一并发位。网关整体不可用时保留失败批次。
 - 网关和 DeepSeek 官方接口有两处不一样，适配器在请求与返回上改过来（`gatewayFetch`，2026-12-09 实测）：网关不认 `thinking` 开关，关思考要发 `reasoning_effort: "none"`；缓存命中数放在 `prompt_tokens_details.cached_tokens`，SDK 只读官方的 `prompt_cache_hit_tokens`，不补上缓存就永远记 0、费用高估。
 - 网关不认严格 `json_schema`：实际发 `json_object`，schema 注入 system，截断 JSON 有宽松解析兜底。
-- **重试**：出错不换服务商，同一个模型最多试 3 次。429、5xx、连不上退避后再试；超时直接再试；schema 不合原样再来；Key 无效或没权限（401 / 402 / 403）不重试，直接报错。
-- **思考档位**：在模型提供的档位里取中位，不取最高档（只有 2 档取最低档；超过 2 档取中间，偶数取偏低的那档）。DeepSeek V4.1 Flash 是 `low / high / max`，取 `high`（常量 `EFFORT_MID`，有测试禁止业务服务写死档位）。全部业务调用都用 `EFFORT_MID`：打标、归并、去重、去重复核、简报、周报、复盘、质检。只有失败补救才不思考（开思考却没正文或被截断时下一次关思考；简报、周报正文为空时关思考再生成一次）。开思考时 SDK 会丢掉 `temperature`，所以不传。
-- **超时与额度**：思考时单次 600 秒、不思考 300 秒、打标 300 秒（一批 10 条开思考约 20～30 秒）。思考与正文共用输出额度，各环节的上限写在调用处（例如去重 64000、去重复核 16000；打标每条 400，另留 4000 给思考）；开思考却没返回正文时自动关思考重试。
+- 打标启用了备用链时，每个模型只请求一次。遇到网络错误、超时、429、5xx、无法解析输出或整批无匹配编号时才切换。鉴权错误、其他无效请求和明确的内容过滤都会停止切换。指定模型的评测只用指定模型，其他快速任务沿用原模型重试策略。
+- 打标主模型的思考档位由 `LABEL_EFFORT` 指定为 high，备用模型请求关闭思考，适配器对 MiniMax 改用 low。其他任务的配置见 `PROMPT_EFFORT` 及各调用点。
+- 打标的批量、超时和输出额度见 `docs/design/features/labeling-and-topics.md`「打标」。`llm_calls` 按实际模型记账，备用模型采用 `defaultPriceForModel` 的参考价。
 - `llm_calls` 每次调用一行（模型、档位、提示词 sha1、第几次尝试、结果、缓存命中与思考 token、耗时、SDK warning），排查模型问题先查它。
 
 ## 网络与凭据

@@ -481,8 +481,8 @@ export const DEFAULT_BUDGET: Budget = {
   llm_in_per_1m: 0.15, llm_out_per_1m: 0.6, llm_cache_in_per_1m: 0.003,
   llm_fast_in_per_1m: 0.15, llm_fast_out_per_1m: 0.6, llm_fast_cache_in_per_1m: 0.003,
   llm_heavy_in_per_1m: 2, llm_heavy_out_per_1m: 12, llm_heavy_cache_in_per_1m: 0.2, llm_fast_concurrency: 4, llm_heavy_concurrency: 2,
-  // 打标一次一批、每批 10 条、批与批之间停 2 秒：积压多时并发高会变慢；一批太多条输出会被截断
-  reddit_comment_posts_per_day: 20, label_batch: 10, label_max_batches_per_run: 240, label_concurrency: 4, label_gap_ms: 300,
+  // 快速档留出一个并发位给其他任务，打标按轮分批。
+  reddit_comment_posts_per_day: 20, label_batch: 20, label_max_batches_per_run: 240, label_concurrency: 3, label_gap_ms: 300,
 };
 
 /**
@@ -492,7 +492,7 @@ export const DEFAULT_BUDGET: Budget = {
  */
 export const DOMAIN_TERMS = [
   // 英语
-  'ai avatar', 'digital human', 'virtual human', 'virtual host', 'virtual presenter', 'ai host', 'ai presenter', 'ai spokesperson', 'ai actor', 'ai influencer', 'talking head', 'talking avatar', 'talking photo',
+  'ai avatar', 'digital human', 'virtual human', 'virtual host', 'virtual presenter', 'digital presenter', 'ai host', 'ai presenter', 'ai spokesperson', 'ai actor', 'ai influencer', 'talking head', 'talking avatar', 'talking photo',
   'lip sync', 'lipsync', 'lip-sync', 'interactive avatar', 'streaming avatar', 'conversational avatar', 'realtime avatar', 'real-time avatar', 'avatar api', 'kiosk avatar',
   'ai live stream', 'ai livestream', 'ai live streaming', 'ai streamer', 'virtual streamer', 'vtuber', 'live commerce', 'livestream shopping', 'live shopping', 'live selling', 'shopee live', 'tiktok live', 'tiktok shop', 'lazada live',
   'ai video', 'video generator', 'video generation', 'text to video', 'text-to-video', 'image to video', 'image-to-video', 'video model', 'ugc ads', 'ai ugc', 'faceless video', 'ai clone', 'voice clone', 'video translation', 'ai dubbing', 'video dubbing',
