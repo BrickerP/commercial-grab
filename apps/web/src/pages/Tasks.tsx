@@ -1,119 +1,430 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { auditCounts, countIssues, isQueueRun, queueSummary, taskResult, taskState, taskSummary, type BudgetDatasetStatus } from '@medo-radar/shared';
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Distribution, Empty, ErrorBox, Loading, Section, Stat } from '../components/ui';
-import { api, TASK_LABEL, type Task, type UsageView } from '../lib/api';
-import { useAuth } from '../lib/auth';
-import { fmtDateTime, fmtDuration, fmtUsd } from '../lib/format';
+import { Empty, ErrorBox, Loading, Modal, Select } from '../components/ui';
+import { api, TASK_LABEL, SOURCE_TYPE_LABEL, type Task, type UsageView } from '../lib/api';
+import { fmtDateTime, fmtDuration, fmtPrice } from '../lib/format';
 
-const RUNNABLE = ['collect_daily', 'collect_community', 'outreach', 'label', 'discovery_search', 'discovery_review', 'lead_merge', 'lessons_distill', 'cluster', 'consolidate', 'cards', 'suggest', 'capability_diff', 'digest', 'weekly_report', 'review', 'audit', 'source_state', 'seed_defaults', 'backup'] as const;
-const STATUS_CLS: Record<string, string> = { running: 'text-info', done: 'text-success', failed: 'text-danger' };
+const RUNNABLE: Record<string, string[]> = {
+  '商机调查': ['outreach', 'discovery_search', 'discovery_review', 'lead_merge'],
+  '采集与判读': ['collect_daily', 'collect_community', 'source_state', 'label', 'cluster', 'consolidate'],
+  '产品与报告': ['cards', 'suggest', 'capability_diff', 'digest', 'weekly_report'],
+  '质量与维护': ['review', 'audit', 'lessons_distill', 'seed_defaults', 'backup'],
+};
 
-function TaskRow({ t }: { t: Task }) {
-  const [open, setOpen] = useState(false);
-  const ms = t.finished_at ? new Date(t.finished_at.replace(' ', 'T') + 'Z').getTime() - new Date(t.started_at.replace(' ', 'T') + 'Z').getTime() : 0;
-  let summary = '';
-  try { const o = JSON.parse(t.output || '{}'); summary = summarize(t.kind, o); } catch { /* 非 JSON */ }
+const labels: Record<string, string> = {
+  ...TASK_LABEL, pipe_daily: '每日采集与调查', pipe_community: '社区采集与调查', pipe_morning: '晨间整理',
+  pipe_digest: '日报与质检', lessons_distill: '提炼判断经验', lead_enrich: '修复档案', outreach: '商机调查',
+};
+const labelOf = (kind: string) => labels[kind] ?? '其他任务';
+const when = (text: string) => Date.parse(/(?:Z|[+-]\d\d:?\d\d)$/.test(text) ? text : text.replace(' ', 'T') + 'Z');
+const today = () => new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+const statusClass: Record<string, string> = {
+  有异常: 'text-warning', 运行中: 'text-info', 已完成: 'text-success', 失败: 'text-danger', 待续: 'text-warning', 待核对: 'text-warning',
+};
+
+function advice(error: string) {
+  if (/timeout|timed out|超时|abort/i.test(error)) return '响应超时。先确认服务恢复，再决定是否重新运行。';
+  if (/并发|容量|限流|429|503|rate.limit/i.test(error)) return '服务容量不足。等待在途任务结束后再试。';
+  if (/授权|鉴权|401|403|unauthorized/i.test(error)) return '访问权限异常，请先核对授权。';
+  if (/额度|余额|预算/i.test(error)) return '本轮可用额度不足，请核对使用情况。';
+  return '请展开查看异常详情，确认原因后再决定是否重跑。';
+}
+
+function ReviewAudit() {
+  const [day, setDay] = useState(today);
+  const q = useQuery({ queryKey: ['discovery-audit', day], queryFn: () => api.discoveryAudit(day), enabled: Boolean(day) });
+  const d = q.data;
+  const stats = d && auditCounts(d);
+  const cross = d?.crossSource;
   return (
-    <li className="card p-4 sm:p-5">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-        <span className="font-medium">{TASK_LABEL[t.kind] ?? t.kind}</span>
-        <span className={`text-xs font-medium ${STATUS_CLS[t.status] ?? ''}`}>{t.status === 'running' ? '运行中' : t.status === 'done' ? '完成' : '失败'}</span>
-        <span className="text-xs text-fg-tertiary">{t.trigger === 'schedule' ? '定时' : t.trigger.replace('manual:', '手动 · ')}</span>
-        <span className="text-xs text-fg-tertiary tabular-nums">{fmtDateTime(t.started_at)}{ms ? ` · ${fmtDuration(ms)}` : ''}</span>
-        <span className="ml-auto text-xs text-fg-tertiary tabular-nums">{t.cost_usd ? fmtUsd(t.cost_usd) : ''}{t.tokens_in ? ` · ${((t.tokens_in + t.tokens_out) / 1000).toFixed(1)}k tok` : ''}</span>
+    <section className="manage-inset mt-1">
+      <label className="manage-line">核对日期（北京时间）
+        <input className="input max-w-44" type="date" max={today()} value={day} onChange={(e) => setDay(e.target.value)} />
+        <button className="btn-secondary btn-sm" type="button" disabled={!day || q.isFetching} onClick={() => void q.refetch()}>刷新</button>
+      </label>
+      {q.error ? <ErrorBox error={q.error} /> : !day ? <p>请选择核对日期。</p> : !d || !stats ? <Loading lines={2} />
+        : !d.complete && !d.attempts.length && !d.intents.length && !stats.returned && !cross?.required
+          ? <p className="mt-3 text-fg-secondary">当天暂无商机检索或调查记录。</p>
+          : <div className="mt-4 space-y-2">
+            <p>检索新增原文 <b>{stats.raw}</b> 条，另收到 {stats.inquiry} 份补证回执。
+              {cross?.required ? `需跨来源核实的 ${cross.required} 个主体中，${cross.supported} 个已得到互证。` : '暂无需要跨来源核实的主体。'}</p>
+            <p>{d.complete
+              ? `${fmtDateTime(d.complete.closedAt)} 完成复盘，新增 ${d.complete.added} 条路径，复盘时有 ${d.complete.qualified} 个项目通过核验。`
+              : '当天尚无复盘结果。'}
+              {d.followup || stats.trial
+                ? `后续试抓中，${stats.trial} 条路径有独立请求回执。`
+                : d.complete?.trialAt && `计划试抓时间为 ${fmtDateTime(d.complete.trialAt)}，尚无试抓回执。`}</p>
+            <p>Monid 已核对 {stats.returned} 份回执，合计 <b>{stats.collected.toFixed(6)}</b> 美元，不含模型费用。
+              {stats.pending > 0 && <span className="text-warning">另有 {stats.pending} 次请求待核账。</span>}</p>
+            {(stats.failed > 0 || stats.unavailable > 0) && <p className="text-warning">
+              {stats.failed} 条路径报错，{stats.unavailable} 份回执不可用或未成功解析。
+            </p>}
+          </div>}
+    </section>
+  );
+}
+
+function Queue({ rows, onRun, busy }: { rows: Task[]; onRun: () => void; busy: boolean }) {
+  const [audit, setAudit] = useState(false);
+  const current = queueSummary(rows);
+  const last = rows.find(isQueueRun);
+  const previous = last && queueSummary(rows.slice(rows.indexOf(last) + 1));
+  const delta = previous && current ? current.remaining! - previous.remaining! : null;
+  return (
+    <section className="manage-focus">
+      <div className="manage-row">
+        <div className="manage-main">
+          <h2>{current ? current.remaining ? `商机调查还剩 ${current.remaining} 项` : '本轮商机调查已处理完'
+            : last ? '最近一次调查未能确认剩余量' : '近期尚无商机调查结果'}</h2>
+          {current && <p>
+            {typeof current.screened === 'number' && `本轮已判断 ${current.screened} 项。`}
+            {delta !== null && (delta === 0 ? '剩余量与上轮持平。' : `待处理量比上轮${delta > 0 ? '增加' : '减少'} ${Math.abs(delta)} 项。`)}
+            {current.pause && `因${current.pause}暂停。`}
+          </p>}
+          {current?.queue && <p>
+            原始材料待处理 {current.queue.primary?.remaining ?? '未知'} 项，补证待处理 {current.queue.supplemental?.remaining ?? '未知'} 项。
+          </p>}
+          {last && <small>截至 {fmtDateTime(last.finished_at || last.started_at)}，按调查项统计，不能直接换算成客户数。</small>}
+        </div>
+        <button className="btn-filled" type="button" disabled={busy} onClick={onRun}>{busy ? '调查进行中' : '运行商机调查'}</button>
       </div>
-      {t.error && <p className="mt-2 break-words text-sm text-danger">{t.error}</p>}
-      {summary && <p className="mt-2 text-sm text-fg-secondary">{summary}</p>}
-      <button type="button" className="mt-2 text-xs text-fg-link" onClick={() => setOpen(!open)}>{open ? '收起详情' : '看详情'}</button>
-      {open && <pre className="mt-2 max-h-96 overflow-auto rounded-lg bg-surface-l1 p-3 text-xs">{pretty(t.input)}{'\n\n'}{pretty(t.output)}</pre>}
+      <details className="mt-2" onToggle={(e) => setAudit(e.currentTarget.open)}>
+        <summary>核对自主检索、跨来源互证与采集费用</summary>
+        {audit && <ReviewAudit />}
+      </details>
+    </section>
+  );
+}
+
+function RunTask({ initial, running, onClose, onDone }: {
+  initial: string; running: string[]; onClose: () => void; onDone: (id: string) => void;
+}) {
+  const [kind, setKind] = useState(initial);
+  const qc = useQueryClient();
+  const run = useMutation({
+    mutationFn: () => api.runTask(kind),
+    onSuccess: (data) => onDone(data.run_id),
+    onSettled: () => { void qc.invalidateQueries({ queryKey: ['tasks'] }); },
+  });
+  return (
+    <Modal title="手动运行任务" onClose={() => { if (!run.isPending) onClose(); }}>
+      <div className="manage-stack">
+        <label className="grid gap-2 text-sm">选择任务
+          <select className="input" value={kind} onChange={(e) => { setKind(e.target.value); run.reset(); }} disabled={run.isPending}>
+            {Object.entries(RUNNABLE).map(([group, keys]) => <optgroup label={group} key={group}>
+              {keys.map((k) => <option key={k} value={k}>{labelOf(k)}{running.includes(k) ? '（运行中）' : ''}</option>)}
+            </optgroup>)}
+          </select>
+        </label>
+        <p className="text-sm text-fg-secondary">
+          {kind === 'backup' ? '将在当前数据库生成一次备份。' :
+            kind === 'seed_defaults' ? '补齐默认名单可能重新添加此前移除的信源。' :
+              '将使用当前设置执行一次任务，结果会写入系统。调用模型和付费渠道可能产生费用。'}
+          {kind === 'outreach' && '调查只核对材料与联系入口，不会发送消息。'}
+        </p>
+        {run.error && <p role="alert" className="text-sm text-danger">{run.error.message}</p>}
+        <div className="manage-actions">
+          <button type="button" className="btn-filled" disabled={run.isPending || running.includes(kind)} onClick={() => run.mutate()}>
+            {run.isPending ? '提交中…' : '确认运行'}
+          </button>
+          <button type="button" className="btn-ghost" disabled={run.isPending} onClick={onClose}>取消</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function TaskLine({ t, busy, onRun }: { t: Task; busy: boolean; onRun: () => void }) {
+  const output = taskResult(t.output);
+  const state = taskState(t, output);
+  const message = taskSummary(t.kind, output);
+  const duration = t.finished_at && when(t.finished_at) - when(t.started_at);
+  const running = state === '运行中';
+  const canRetry = (state === '待续' || state === '失败') && Object.values(RUNNABLE).some((g) => g.includes(t.kind));
+  const unknown = output?.llm_warnings?.some((v) => typeof v === 'string' && v.includes('usage_not_reported'));
+  return (
+    <li>
+      <div className="manage-row">
+        <div className="manage-main">
+          <div className="manage-line">
+            <h3>{labelOf(t.kind)}</h3>
+            <span className={`text-sm font-medium ${statusClass[state] ?? 'text-fg-secondary'}`}>{state}</span>
+            <time className="manage-meta">{fmtDateTime(t.started_at)}</time>
+          </div>
+          {state === '失败' && <p>{advice(t.error || output?.error || '')}</p>}
+          {state === '待核对' && <p>本轮记录不完整，无法确认是否处理完毕。</p>}
+          {message && <p>{message}</p>}
+          {output?.pause && <small>暂停原因　{output.pause}</small>}
+        </div>
+        {canRetry && <button type="button" className="btn-secondary" onClick={onRun} disabled={busy} aria-label={`再运行一次${labelOf(t.kind)}`}>再运行一次</button>}
+      </div>
+      <details>
+        <summary>运行记录{t.cost_usd > 0 && ` · ${fmtPrice(t.cost_usd)}`}</summary>
+        <div className="manage-inset">
+          <p>{t.trigger === 'schedule' ? '定时执行' : t.trigger.startsWith('manual:') ? '手动执行 · ' + t.trigger.slice(7) : '系统触发'}
+            {typeof duration === 'number' && duration >= 0 && ' · 用时 ' + fmtDuration(duration)}
+            {t.tokens_in + t.tokens_out > 0 && ` · 已报告 ${(t.tokens_in + t.tokens_out).toLocaleString()} 个模型词元`}</p>
+          {t.kind === 'outreach' && output && <>
+            {typeof output.unselected === 'number' && <p>尚未选入 {output.unselected} 项，已选待续 {output.deferred ?? 0} 项，报错 {countIssues(output.errors)} 项。</p>}
+            {typeof output.reused === 'number' && <p>复用已提取的材料 {output.reused} 项，本轮恢复 {output.resumed ?? 0} 项。</p>}
+            {typeof output.evidenceOnly === 'number' && <p>其中 {output.evidenceOnly} 项只作背景佐证。</p>}
+          </>}
+          {unknown && <p className="text-warning">部分请求未报告模型用量，费用不完整。</p>}
+          {t.error && <p className="mt-2 whitespace-pre-wrap text-danger">{t.error}</p>}
+          {output?.llm_warnings?.length ? <details><summary>模型服务提示</summary>
+            {output.llm_warnings.map((v, i) => <p key={i}>{v}</p>)}
+          </details> : null}
+          <p className="manage-meta">任务编号　{t.run_id}</p>
+          {!running && !output && <p className="text-warning">未取得完整的结果记录。</p>}
+        </div>
+      </details>
     </li>
   );
 }
-// 历史导入（seed_*）不是采集，不计入本月抓取
-const crawled = (u: UsageView) => u.by_source.filter((r) => r.provider !== 'llm' && !r.source.startsWith('seed_'));
-const PROVIDER_LABEL: Record<string, string> = { glasser: 'Glasser', llm: '模型', free: '免费源' };
-const SOURCE_LABEL: Record<string, string> = { x_search: '关键词搜索', x_account: 'X 账号', x_official: '自家官号', x_mentions: 'v1 旧提及源', reddit_posts: 'Reddit 帖子', reddit_comments: 'Reddit 评论', sample: '试抓' };
-const PAID = ['glasser', 'llm'];
-/** 按服务商合计（by_source 按信息源分行，同一类有多行） */
-const byProvider = (u: UsageView) => Object.fromEntries(PAID.map((p) => [p, u.by_source.filter((r) => r.provider === p).reduce((a, r) => a + r.cost, 0)]));
-/** 按「服务商 · 来源类型」合计，同类多个信息源合成一行 */
-function byKind(u: UsageView): Record<string, number> {
-  const m = new Map<string, number>();
-  for (const r of u.by_source) {
-    if (!r.cost) continue;
-    const k = r.provider === 'llm' ? `模型 · ${TASK_LABEL[r.source] ?? r.source}` : `${PROVIDER_LABEL[r.provider] ?? '旧采集通道'} · ${SOURCE_LABEL[r.source] ?? r.source}`;
-    m.set(k, (m.get(k) ?? 0) + r.cost);
-  }
-  return Object.fromEntries([...m].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([k, v]) => [k, Math.round(v * 100) / 100]));
-}
-const pretty = (s: string) => { try { return JSON.stringify(JSON.parse(s || '{}'), null, 2); } catch { return s; } };
-function summarize(kind: string, o: any): string {
-  if (kind === 'label') return `打标 ${o.labeled ?? 0} 条（相关 ${o.relevant ?? 0}，有用 ${o.useful ?? 0}），${o.batches ?? 0} 批，还剩 ${o.remaining ?? 0}${o.errors?.length ? `，${o.errors.length} 批失败` : ''}`;
-  if (kind === 'cluster') return `待归并 ${o.pending ?? 0}，归入 ${o.assigned ?? 0}，新建话题 ${o.created ?? 0}`;
-  if (kind === 'consolidate') return `合并 ${o.groups ?? 0} 组重复话题，并掉 ${o.merged ?? 0} 个${o.errors?.length ? `，${o.errors.length} 类失败` : ''}`;
-  if (kind === 'digest' || kind === 'weekly_digest') return o.brief?.headline || (o.markdown ? '简报已生成' : '');
-  if (kind === 'audit') return `抽查 ${o.checked ?? 0} 条热点，${o.suspects?.length ?? 0} 条标题疑似与原文不符`;
-  if (kind === 'recluster') return `放掉 ${o.release?.released ?? 0} 条归属重新归并，保留人工话题 ${o.release?.kept_human_topics ?? 0} 个，去重并掉 ${o.consolidate?.merged ?? 0} 个`;
-  if (kind === 'review') return `${o.assessment ? o.assessment.slice(0, 120) : ''}${o.proposals_created !== undefined ? ` · 提案 ${o.proposals_created} 条` : ''}`;
-  if (kind.startsWith('collect')) {
-    const parts: string[] = [];
-    for (const [k, v] of Object.entries(o as Record<string, any>)) {
-      if (v?.error) { parts.push(`${k} 失败`); continue; }
-      if (v?.sources) { const n = Object.values(v.sources as Record<string, any>).reduce((a: number, s: any) => a + (Number(s?.new) || 0), 0); const f = Object.values(v.sources as Record<string, any>).filter((s: any) => s?.error).length; parts.push(`${k} 新增 ${n}${f ? `，${f} 个源失败` : ''}`); }
-      else if (v?.new !== undefined) parts.push(`${k} 新增 ${v.new}`);
-    }
-    return parts.join('；');
-  }
-  return '';
-}
 
-/** 任务与花费：只对管理员（花费只给管理员看） */
-export function TasksPanel() {
-  const { can } = useAuth();
-  if (!can('admin')) return <Empty text="这一页只对管理员开放" />;
-  return <TasksAdmin />;
-}
-
-function TasksAdmin() {
+function Submitted({ id }: { id: string }) {
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: ['tasks'], queryFn: () => api.tasks({ limit: 80 }), refetchInterval: 15_000 });
-  const usage = useQuery({ queryKey: ['usage'], queryFn: api.usage });
-  const run = useMutation({ mutationFn: (kind: string) => api.runTask(kind), onSettled: () => { qc.invalidateQueries({ queryKey: ['tasks'] }); qc.invalidateQueries({ queryKey: ['usage'] }); qc.invalidateQueries({ queryKey: ['brief'] }); } });
-  const u = usage.data;
-  const running = q.data?.running ?? [];
+  const q = useQuery({
+    queryKey: ['manual-task', id],
+    queryFn: async () => {
+      const task = await api.task(id);
+      if (task.status !== 'running') {
+        for (const key of ['tasks', 'discovery-audit', 'usage', 'budget-status', 'strategy', 'proposals', 'annotation-stats', 'daily', 'brief']) {
+          void qc.invalidateQueries({ queryKey: [key] });
+        }
+      }
+      return task;
+    },
+    refetchInterval: (query) => query.state.data?.status === 'running' ? 5_000 : false,
+  });
+  if (q.error) return <div role="alert" className="manage-inset">任务已提交，暂未读到结果。
+    <button type="button" className="btn-secondary btn-sm" onClick={() => void q.refetch()}>重新读取</button>
+  </div>;
+  const row = q.data;
   return (
-    <>
-      <p className="mb-5 text-sm text-fg-secondary">每一轮采集、打标、线索判定、卡片、简报、复盘都在这里；花了多少钱按来源和模型分开算。</p>
-      {usage.error && <ErrorBox error={usage.error} />}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label={`${u?.month ?? ''} 已花`} value={u ? fmtUsd(u.total_cost) : '—'} hint={u ? `全部数据集合计；产品情报月上限 ${fmtUsd(u.budget.monthly_cap_usd)}` : ''} />
-        <Stat label="其中 Glasser" value={u ? fmtUsd(byProvider(u).glasser) : '—'} hint={u ? `模型 ${fmtUsd(byProvider(u).llm)}` : ''} />
-        <Stat label="本月抓取" value={u ? crawled(u).reduce((a, r) => a + r.records, 0) : '—'} hint={u ? `新入库 ${crawled(u).reduce((a, r) => a + r.new_records, 0)}（不含历史导入）` : ''} />
-        <Stat label="正在运行" value={running.length ? running.map((k) => TASK_LABEL[k] ?? k).join('、') : '空闲'} />
-      </div>
-      <div className="mt-5 grid gap-5 lg:grid-cols-[1fr_20rem]">
-        <div>
-          <div className="mb-3 flex flex-wrap items-center gap-2">
-            <h2 className="text-lg font-semibold">最近任务</h2>
-            <span className="ml-auto flex flex-wrap gap-1">{RUNNABLE.map((k) => <button key={k} type="button" className="btn-secondary btn-sm" disabled={run.isPending || running.includes(k)} onClick={() => run.mutate(k)}>{TASK_LABEL[k]}</button>)}</span>
-          </div>
-          {run.error && <ErrorBox error={run.error} />}
-          {run.isPending && <p className="mb-3 text-sm text-fg-tertiary">任务在跑，采集类可能要几分钟…</p>}
-          {q.error && <ErrorBox error={q.error} />}
-          {q.isLoading ? <Loading /> : q.data?.items.length ? <ul className="space-y-3">{q.data.items.map((t) => <TaskRow key={t.run_id} t={t} />)}</ul> : <Empty text="还没跑过任务" hint="定时任务按北京时间跑，见下方时刻表" />}
-        </div>
-        <div className="space-y-4">
-          <Section title="本月花费按来源">
-            {u ? (Object.keys(byKind(u)).length ? <Distribution data={byKind(u)} wide /> : <Empty text="本月还没有花费" />) : <Loading />}
-            <p className="mt-3 text-xs text-fg-tertiary">X 与 Reddit 经 Glasser 按次实收（一页约 20 条，约 $0.0005），模型按 token；HN、更新页、RSS、Product Hunt 免费。</p>
-          </Section>
-          <div className="card p-5 text-sm text-fg-secondary">
-            <p>定时（北京时间）：00:00 每日源；01:00、07:00、13:00、19:00 社区四轮；03:00 备份；08:00 晨间流水线（话题、卡片、建议）；09:00 每日简报；周一 09:00 周报、10:00 复盘。</p>
-            <p className="mt-2">信息源与预算在 <Link to="/config/strategy" className="text-fg-link">信息源与策略</Link> 改。</p>
-          </div>
-        </div>
-      </div>
-    </>
+    <p role="status" className="manage-inset">
+      {row ? `${labelOf(row.kind)} · ${taskState(row)} · ${fmtDateTime(row.started_at)}` : '已提交后台任务，等待读取运行状态。'}
+    </p>
   );
+}
+
+function Runs() {
+  const [kind, setKind] = useState('');
+  const [state, setState] = useState('');
+  const [dialog, setDialog] = useState('');
+  const [submitted, setSubmitted] = useState('');
+  const [take, setTake] = useState(15);
+  const q = useQuery({ queryKey: ['tasks', 'recent'], queryFn: () => api.tasks({ limit: 100 }), refetchInterval: 15_000 });
+  const rows = q.data?.items ?? [];
+  const running = [...new Set([...(q.data?.running ?? []), ...rows.filter((t) => t.status === 'running').map((t) => t.kind)])];
+  const current = new Map<string, Task>();
+  for (const t of rows) if (!current.has(t.kind)) current.set(t.kind, t);
+  const warning = [...current.values()].filter((t) => ['失败', '待续', '待核对', '有异常'].includes(taskState(t)));
+  const shown = (state === 'attention' ? warning : rows).filter((t) => (!kind || t.kind === kind)
+    && (!state || state === 'attention' || taskState(t) === state));
+  function reset() { setKind(''); setState(''); setTake(15); }
+  if (q.error && !q.data) return <ErrorBox error={q.error} />;
+  if (!q.data) return <Loading />;
+  return (
+    <div className="manage-stack">
+      {q.error && <ErrorBox error={q.error} />}
+      <Queue rows={rows} onRun={() => setDialog('outreach')} busy={running.includes('outreach')} />
+      <div className="manage-row">
+        <div className="manage-main">
+          <h2>最近任务</h2>
+          <p>{running.length ? '正在运行 ' + running.map(labelOf).join('、') : '当前没有任务在运行。'}
+            {warning.length > 0 && <button type="button" className="text-fg-link" onClick={() => { reset(); setState('attention'); }}>
+              查看 {warning.length} 类待处理任务
+            </button>}
+          </p>
+        </div>
+        <div className="manage-actions">
+          <button className="btn-secondary" type="button" onClick={() => void q.refetch()} disabled={q.isFetching}>刷新</button>
+          <button className="btn-secondary" type="button" onClick={() => setDialog('collect_daily')}>运行其他任务</button>
+        </div>
+      </div>
+      {submitted && <Submitted id={submitted} />}
+      <div className="manage-tools">
+        <Select label="任务类型" value={kind} onChange={(v) => { setKind(v); setTake(15); }}
+          options={[{ value: '', label: '所有任务' }, ...[...current.keys()].map((k) => ({ value: k, label: labelOf(k) }))]} />
+        <Select label="任务状态" value={state} onChange={(v) => { setState(v); setTake(15); }}
+          options={[{ value: '', label: '全部状态' }, { value: 'attention', label: '每类任务最近一次需处理' },
+            ...['运行中', '待续', '失败', '有异常', '待核对', '已完成', '已跳过'].map((value) => ({ value, label: value }))]} />
+        <span className="manage-meta">近 {rows.length} 次中匹配 {shown.length} 次</span>
+        {(state || kind) && <button className="btn-ghost btn-sm" type="button" onClick={reset}>重置</button>}
+      </div>
+      {shown.length ? <ul className="manage-list">
+        {shown.slice(0, take).map((t) => <TaskLine key={t.run_id} t={t} busy={running.includes(t.kind)} onRun={() => setDialog(t.kind)} />)}
+      </ul> : <Empty text="没有匹配的任务" />}
+      {shown.length > take && <button className="btn-secondary justify-self-center" type="button" onClick={() => setTake(take + 15)}>查看更多</button>}
+      {dialog && <RunTask initial={dialog} running={running} onClose={() => setDialog('')} onDone={(id) => {
+        setDialog(''); setSubmitted(id); reset();
+      }} />}
+    </div>
+  );
+}
+
+const daily: Record<string, string> = {
+  glasser_daily_usd: '产品情报每日预算', monthly_cap_usd: '产品情报月上限', competitor_stop_usd: '竞品付费采集停止线',
+  leads_daily_usd: '线索每日预算', leads_monthly_usd: '线索月上限',
+  product_suggestions_daily_usd: '产品建议每日预算', product_suggestions_monthly_usd: '产品建议月上限',
+  glasser_low_balance_usd: 'Monid 余额提醒线',
+};
+const throughput: Record<string, string> = {
+  reddit_comment_posts_per_day: '每日读取 Reddit 评论的帖子数', label_batch: '每批分类条数',
+  label_max_batches_per_run: '每轮最多分类批数', label_concurrency: '同时分类批数', label_gap_ms: '批次间隔（毫秒）',
+  llm_fast_concurrency: '快速模型并发数', llm_heavy_concurrency: '深度调查模型并发数',
+};
+const rates: Record<string, string> = {
+  glasser_price_per_item: 'Monid 单条估价（仅用于分配额度）',
+  llm_fast_in_per_1m: '快速模型输入', llm_fast_out_per_1m: '快速模型输出', llm_fast_cache_in_per_1m: '快速模型缓存输入',
+  llm_heavy_in_per_1m: '深度调查输入', llm_heavy_out_per_1m: '深度调查输出', llm_heavy_cache_in_per_1m: '深度调查缓存输入',
+};
+const fields = { ...daily, ...throughput, ...rates };
+const labelCap = (n: number, zeroUnlimited: boolean) => n === -1 || (!n && zeroUnlimited) ? '不限' : fmtPrice(n);
+
+function BudgetEditor({ original, onClose }: { original: UsageView['budget']; onClose: () => void }) {
+  const qc = useQueryClient();
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [reason, setReason] = useState('');
+  const changes = Object.keys(draft).filter((k) => Number(draft[k]) !== original[k]);
+  const save = useMutation({
+    mutationFn: () => api.putStrategy('budget', {
+      ...original, ...Object.fromEntries(changes.map((key) => [key, Number(draft[key])])),
+    }, reason.trim()),
+    onSuccess: () => {
+      for (const k of ['usage', 'budget-status', 'strategy']) void qc.invalidateQueries({ queryKey: [k] });
+      onClose();
+    },
+  });
+  function inputs(group: Record<string, string>) {
+    return (
+      <div className="manage-fields my-3">
+        {Object.entries(group).filter(([k]) => k in original).map(([k, label]) => (
+          <label key={k}>{label}
+            <input className="input" required type="number" step={k in throughput ? 1 : 'any'}
+              min={k in daily && k !== 'glasser_low_balance_usd' ? -1 : k in throughput && k !== 'label_gap_ms' ? 1 : 0}
+              value={draft[k] ?? original[k]} onChange={(e) => setDraft({ ...draft, [k]: e.target.value })} />
+          </label>
+        ))}
+      </div>
+    );
+  }
+  const invalid = Object.values(draft).some((value) => !value.trim() || (Number(value) < 0 && Number(value) !== -1));
+  return (
+    <Modal title="调整预算与处理能力" onClose={onClose}>
+      <form className="manage-dialog grid gap-3" onSubmit={(e) => { e.preventDefault(); if (changes.length && !invalid && !save.isPending) save.mutate(); }}>
+        <p className="text-sm text-fg-secondary">金额以美元计。上限填 −1 表示不限。月上限填 0 表示不限。线索或产品建议的日预算填 0 会停止付费采集。</p>
+        {inputs(daily)}
+        <details>
+          <summary>处理能力与采集量</summary>
+          {inputs(throughput)}
+        </details>
+        <details>
+          <summary>估算单价</summary>
+          <p className="manage-meta">模型按每百万词元计价，实际收费以服务商账单为准。</p>
+          {inputs(rates)}
+        </details>
+        {changes.length > 0 && <div className="manage-inset">
+          <h3>本次调整</h3>
+          {changes.map((k) => <p key={k}>{fields[k]}　{original[k]} → {draft[k]}</p>)}
+        </div>}
+        <input className="input" aria-label="改动原因" placeholder="改动原因（选填）" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} />
+        {invalid && <p role="alert" className="text-sm text-danger">请填入完整数值，负数只支持用 −1 表示不限。</p>}
+        {save.error && <p role="alert" className="text-sm text-danger">{save.error.message}</p>}
+        <div className="manage-actions">
+          <button type="submit" className="btn-filled" disabled={!changes.length || invalid || save.isPending}>保存为新版本</button>
+          <button type="button" className="btn-ghost" onClick={onClose}>取消</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function BudgetRow({ row }: { row: BudgetDatasetStatus }) {
+  const stopped = row.stops.map((v) => ({ day: '达到日预算', month: '达到月上限', competitor: '达到竞品停采线' })[v]).join('、');
+  return (
+    <li className="manage-main">
+      <div className="manage-line">
+        <h3>{row.name}</h3>
+        {row.level === 'stopped' ? <span className="text-sm text-danger">{stopped || '已暂停'}</span>
+          : row.level === 'warn' && <span className="text-sm text-warning">接近月上限</span>}
+      </div>
+      <p>今天 {fmtPrice(row.day_spend)} / {labelCap(row.day_cap, row.dataset === 'product_intel')}
+       　 本月 {fmtPrice(row.month_spend)} / {labelCap(row.month_cap, true)}</p>
+      {row.level === 'stopped' && <small>
+        {row.stops.includes('competitor') ? '竞品与行业的付费采集已停。' : row.day_cap === 0 && row.stops.includes('day')
+          ? '日预算为 0，付费采集未开启。' : row.stops.includes('month') ? '月初北京时间 8 点重新计算。' : '次日北京时间 8 点重新计算。'}
+      </small>}
+    </li>
+  );
+}
+
+function totals(usage: UsageView) {
+  const costs = new Map<string, number>();
+  const sourceNames: Record<string, string> = {
+    ...SOURCE_TYPE_LABEL, reddit_posts: 'Reddit 帖子', reddit_comments: 'Reddit 评论', sample: '试抓',
+    x_official: 'X 官方账号', x_mentions: 'X 提及', monid: '其他公开渠道',
+  };
+  for (const r of usage.by_source) {
+    if (!r.cost) continue;
+    const label = r.provider === 'llm' ? '模型 · ' + labelOf(r.source)
+      : r.provider === 'glasser' ? 'Monid · ' + (sourceNames[r.source] ?? '其他公开渠道') : '其他计费渠道';
+    costs.set(label, (costs.get(label) ?? 0) + r.cost);
+  }
+  return [...costs].sort((a, b) => b[1] - a[1]);
+}
+
+function Costs() {
+  const [edit, setEdit] = useState(false);
+  const usage = useQuery({ queryKey: ['usage'], queryFn: api.usage });
+  const caps = useQuery({ queryKey: ['budget-status'], queryFn: api.budgetStatus });
+  const strategy = useQuery({ queryKey: ['strategy'], queryFn: api.strategy });
+  const u = usage.data;
+  const balance = strategy.data?.glasser_balance;
+  const amounts = caps.data?.items ?? [];
+  const pay = u?.by_source.filter((r) => r.provider === 'glasser').reduce((n, r) => n + r.cost, 0) ?? 0;
+  if (usage.error) return <ErrorBox error={usage.error} />;
+  if (!u) return <Loading />;
+  return (
+    <div className="manage-stack">
+      <div className="manage-focus manage-row">
+        <div className="manage-main">
+          <h2>{u.month} 已记录 {fmtPrice(u.total_cost)}</h2>
+          <p>Monid 已核账 {fmtPrice(pay)}，模型按已报告用量估算 {fmtPrice(u.llm_cost)}。</p>
+          <small>{u.missing_calls > 0 && <span className="text-warning">{u.missing_calls} 次模型调用未报告用量，已从估算中排除。</span>}实际费用以服务商账单为准。</small>
+          {balance != null && <p>Monid 余额 {fmtPrice(balance)}{balance < u.budget.glasser_low_balance_usd &&
+            <span className="text-warning"> · 低于提醒线</span>}</p>}
+          {strategy.error && <p>暂时无法读取采集账户余额。</p>}
+        </div>
+        <div className="manage-actions">
+          <button type="button" className="btn-secondary" disabled={usage.isFetching || caps.isFetching} onClick={() => {
+            void usage.refetch(); void caps.refetch(); void strategy.refetch();
+          }}>刷新</button>
+          <button type="button" className="btn-filled" onClick={() => setEdit(true)}>调整预算</button>
+        </div>
+      </div>
+      <section>
+        <h2 className="text-lg font-semibold">各项额度</h2>
+        <p className="manage-meta mt-1 mb-3">按北京时间 8 点换日。产品情报的日支出只计竞品与行业的付费采集，其他日支出和各月支出均含模型费用。</p>
+        {caps.error ? <ErrorBox error={caps.error} /> : caps.isLoading ? <Loading /> :
+          <ul className="manage-list">{amounts.map((r) => <BudgetRow key={r.dataset} row={r} />)}</ul>}
+      </section>
+      <details>
+        <summary>查看费用明细</summary>
+        <ul className="mt-2 divide-y divide-border-l1">
+          {totals(u).map(([name, amount]) => <li key={name} className="manage-row py-3 text-sm">
+            <span>{name}</span><b className="font-medium tabular-nums">{fmtPrice(amount)}</b>
+          </li>)}
+        </ul>
+        {!u.total_cost && <p className="manage-meta">本月暂无已记录费用。</p>}
+      </details>
+      {edit && <BudgetEditor original={u.budget} onClose={() => setEdit(false)} />}
+    </div>
+  );
+}
+
+export function TasksPanel({ view }: { view: string }) {
+  return view === 'costs' ? <Costs /> : <Runs />;
 }

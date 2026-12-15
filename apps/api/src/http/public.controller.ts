@@ -1,20 +1,13 @@
-// /api/* 读接口 + 成员建议：除健康检查外都要登录。花费、预算、任务记录只给管理员：这里按角色裁掉这些字段，任务与费用在 /api/admin 下。
-import { BadRequestException, Body, Controller, Get, HttpCode, HttpException, HttpStatus, NotFoundException, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
-import { DATASETS, STREAM_DATASETS, FeedbackSchema, PROMPT_VERSION, SIGNAL_TYPES, TOPIC_KINDS, can, type FeedbackKind } from '@medo-radar/shared';
-import type { Request } from 'express';
-import { RateLimiter } from '../common/rate-limit';
+// /api/* 读接口：除健康检查外都要登录。花费、预算、任务记录只给管理员：这里按角色裁掉这些字段，任务与费用在 /api/admin 下。
+import { BadRequestException, Controller, Get, NotFoundException, Param, Query, UseGuards } from '@nestjs/common';
+import { DATASETS, STREAM_DATASETS, PROMPT_VERSION, SIGNAL_TYPES, TOPIC_KINDS, can } from '@medo-radar/shared';
 import { GlasserService } from '../collectors/glasser';
-import { FeedbackService } from '../feedback/feedback.service';
 import { AnalyticsService, type Range } from '../analytics/analytics.service';
-import { DatasetOverviewService } from '../analytics/dataset-overview.service';
-import { DigestService } from '../digest/digest.service';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { SourceStateService } from '../sources/source-state.service';
 import { TopicsService } from '../topics/topics.service';
 import { CurrentMember, MemberGuard, type MemberCtx } from './roles';
-import { SessionService } from './session.service';
-import { ZodPipe } from './zod.pipe';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 export function rangeOf(days: number, start?: string, end?: string): Range {
@@ -30,12 +23,8 @@ const bool = (v: unknown, d: boolean) => (v === undefined || v === '' ? d : !['0
 
 @Controller('api')
 export class PublicController {
-  // 每个 IP 每小时 5 条、全站每天 300 条：挡住刷屏，正常访客碰不到
-  private readonly perIp = new RateLimiter(5, 3600_000);
-  private readonly global = new RateLimiter(300, 86400_000);
   constructor(private readonly analytics: AnalyticsService, private readonly strategy: StrategyService, private readonly store: StoreService, private readonly topics: TopicsService,
-    private readonly digest: DigestService, private readonly session: SessionService, private readonly feedback: FeedbackService, private readonly sourceState: SourceStateService, private readonly glasser: GlasserService,
-    private readonly datasets: DatasetOverviewService) {}
+    private readonly sourceState: SourceStateService, private readonly glasser: GlasserService) {}
 
   /** 唯一不要登录的 /api 接口（简报只读接口另算）。 */
   @Get('health')
@@ -52,7 +41,9 @@ export class PublicController {
 
   @Get('topics') @UseGuards(MemberGuard)
   async topicsList(@Query() q: Record<string, string>) {
-    const o = { kind: q.kind, status: q.status, q: q.q, product: q.product, limit: clampInt(q.limit, 100, 1, 500), order: (q.order as 'hot' | 'new' | 'count') || 'hot' };
+    const products = q.track ? (await this.strategy.get()).products.filter((p) =>
+      p.enabled && (p.track === q.track || p.tracks.some((t) => t === q.track))).map((p) => p.name) : undefined;
+    const o = { products, offset: clampInt(q.offset,0,0,1000000), kind: q.kind, status: q.status, q: q.q, product: q.product, limit: clampInt(q.limit, 100, 1, 500), order: (q.order as 'hot' | 'new' | 'count') || 'hot' };
     const min = clampInt(q.min_count, 0, 0, 1000);
     // 长尾：只有 1 条的话题默认收起，另给总数让页面能提示「还有 N 个单条话题」
     const items = await this.topics.list({ ...o, min_count: min });
@@ -71,18 +62,6 @@ export class PublicController {
     const s = await this.strategy.get();
     return { products: s.products.filter((p) => p.enabled).map((p) => ({ name: p.name, label: p.label, is_own: p.is_own, website: p.website, tier: p.tier, track: p.track, tracks: p.tracks })), signal_types: SIGNAL_TYPES,
       datasets: DATASETS.filter((d) => d.open).map((d) => ({ id: d.id, name: d.name, stream: (STREAM_DATASETS as readonly string[]).includes(d.id) })) };
-  }
-
-  /** 首页「数据底座总览」：每个已开放数据集一张卡。待打标与本月花费只给管理员。 */
-  @Get('datasets') @UseGuards(MemberGuard)
-  async datasetCards(@CurrentMember() m: MemberCtx) {
-    return { items: await this.datasets.cards(can(m.role, 'admin')) };
-  }
-
-  @Get('reports') @UseGuards(MemberGuard)
-  async reports(@CurrentMember() m: MemberCtx, @Query() q: Record<string, string>) {
-    const items = await this.digest.list(q.report_type ?? '', clampInt(q.limit, 30, 1, 100));
-    return { items: can(m.role, 'admin') ? items : items.map((r) => ({ ...r, stats: stripCost(r.stats) })) };
   }
 
   /** 策略是白盒的，成员都能看抓什么、怎么判断；预算、本月花费、每源花费只给管理员。 */
@@ -105,18 +84,11 @@ export class PublicController {
   @Get('strategy/versions/:v') @UseGuards(MemberGuard)
   async snapshot(@CurrentMember() m: MemberCtx, @Param('v') v: string) {
     const snap = await this.strategy.snapshot(Number(v));
-    return can(m.role, 'admin') ? snap : { ...snap, budget: {} };
+    if (can(m.role, 'admin')) return snap;
+    const { discovery: _contracts, paths: _paths, budget: _budget, ...publicVersion } = snap;
+    return publicVersion;
   }
 
-  /** 成员建议：限流、带机器人陷阱字段。只写不读，列表只对管理员开放。 */
-  @Post('feedback') @HttpCode(200) @UseGuards(MemberGuard)
-  async submitFeedback(@Body(new ZodPipe(FeedbackSchema)) body: { kind: FeedbackKind; text: string; url: string; contact: string; website: string }, @Req() req: Request) {
-    const key = this.session.ipKey(req);
-    if (this.perIp.blocked(key) || this.global.blocked('all')) throw new HttpException('提交太频繁了，过一会儿再试', HttpStatus.TOO_MANY_REQUESTS);
-    this.perIp.hit(key); this.global.hit('all');
-    if (body.website) return { ok: true }; // 机器人填了陷阱字段：假装成功，不入库
-    return { ok: true, feedback_id: await this.feedback.create(body, key) };
-  }
 }
 
 /** /v1 调用方看不到具体是谁改的：成员账号是邮箱，对外一律显示「管理员」；system / agent:review 这类系统身份照常显示。 */

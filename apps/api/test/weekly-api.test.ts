@@ -72,12 +72,9 @@ test('任务生成 → 公开读列表与正文 → 下载单文件 → 管理�
 
 test('简报页要成员登录；数字员工接口只放行本机直连，经代理的请求一律拒绝', async () => {
   expect((await request(srv()).get('/api/brief')).status).toBe(401);
-  const page = await request(srv()).get('/api/brief?type=weekly').set('Cookie', cookie);
-  expect(page.status).toBe(200);
-  expect(page.body.weekly).toMatchObject({ doc_id: 'w-2026-11-09', version: 2 });
-  expect(page.body.weekly.data).toBeUndefined();
   const daily = await request(srv()).get('/api/brief').set('Cookie', cookie);
-  expect(daily.body).toMatchObject({ brief: null, weekly: { doc_id: 'w-2026-11-09' } });
+  expect(daily.body).toMatchObject({ items: [], news: [], generatedAt: null, newsUnavailable: false });
+  expect(daily.body).not.toHaveProperty('weekly');
 
   const latest = await request(srv()).get('/api/digest/latest');
   expect(latest.status).toBe(200);

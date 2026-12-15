@@ -88,15 +88,20 @@ const forward: Record<OutreachStage, OutreachStage[]> = {
   replied: ['demo', 'won', 'skipped'], demo: ['won', 'skipped'], won: [], skipped: [],
 };
 
-// 回退只回到实际走过的阶段，撤销的记录留在审计里但不进入反馈统计。
-function progress(item: StoredOpportunity) {
-  const stages: OutreachStage[] = ['new'];
-  for (const event of item.history) {
-    const prior = stages.indexOf(event.stage);
-    if (prior < 0) stages.push(event.stage);
-    else stages.splice(prior + 1);
+/** 回退只保留实际仍有效的阶段，且保留第一次进入该阶段的时间。日报和周报采用同一口径。 */
+export function confirmedProgress<T extends { stage: OutreachStage }>(history: readonly T[]): T[] {
+  const steps: T[] = [];
+  for (const event of history) {
+    if (event.stage === 'new') { steps.length = 0; continue; }
+    const prior = steps.findIndex((s) => s.stage === event.stage);
+    if (prior < 0) steps.push(event);
+    else steps.splice(prior + 1);
   }
-  return stages;
+  return steps;
+}
+
+function progress(item: StoredOpportunity): OutreachStage[] {
+  return ['new',...confirmedProgress(item.history).map((r) => r.stage)];
 }
 
 function unavailable(item: StoredOpportunity) {
@@ -269,6 +274,7 @@ export class OutreachStore {
       return {
         id: row.id, revision: row.revision, stage: row.stage, next: nextStages(row), mine: !row.owner || row.owner === member.email || member.role === 'admin',
         who: p.who, region: p.region, headline: p.headline, context: p.context, angle: p.angle,
+        direct: p.direct, hypothesis: p.direct ? '' : p.hypothesis ?? '',
         opening: expired ? '' : p.opening, openingZh: expired ? '' : p.openingZh, route: expired ? null : row.data.route,
         postedAt: row.data.trace.input[0].publishedAt, collectedAt: row.data.trace.input[0].fetchedAt, expiresAt: row.data.expiresAt, updatedAt: row.updatedAt,
       };
@@ -278,7 +284,8 @@ export class OutreachStore {
   async proof(id: string): Promise<ContactExplanation> {
     const item = (await this.visible(id))[0];
     if (!item) throw new NotFoundException('这条需求已撤回或不存在');
-    return { evidence: item.data.evidence, verifiedAt: item.data.route.verifiedAt, history: item.history };
+    return { evidence: item.data.evidence, verifiedAt: item.data.route.verifiedAt, history: item.history,
+      experiment: item.data.proposal.experiment ?? '', exit: item.data.proposal.exit ?? '' };
   }
 
   async change(id: string, stage: OutreachStage, revision: string, member: MemberCtx) {

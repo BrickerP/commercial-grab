@@ -9,6 +9,8 @@ import { fromXPost, xPostsFromAnyApi, xPostsFromScrapeCreators, type XPost } fro
 import { StoreService } from '../mentions/store.service';
 import type { Mention } from '../mentions/types';
 import { isUnlimited } from '../sources/source-rules';
+import { BudgetStop, CALL_RESERVE_USD, PurseService } from '../sources/purse.service';
+import { sharedPages } from './source-payment';
 import { StrategyService } from '../strategy/strategy.service';
 import { ChainError, GlasserService, runChain, unwrap, type GlasserApi, type Step } from './glasser';
 
@@ -68,7 +70,7 @@ type Page = { receipt: string; posts: XPost[]; next?: string; charge: number; vi
 
 @Injectable()
 export class XService {
-  constructor(private readonly store: StoreService, private readonly strategy: StrategyService, private readonly glasser: GlasserService) {}
+  constructor(private readonly store: StoreService, private readonly strategy: StrategyService, private readonly glasser: GlasserService, private readonly purse: PurseService) {}
 
   private async page(api: GlasserApi, s: Source, query: string, cursor?: string): Promise<Page> {
     const handle = String(s.params.handle ?? '').replace(/^@/, '');
@@ -141,11 +143,13 @@ export class XService {
     const stop = (!isUnlimited(b.competitor_stop_usd) && spent >= Number(b.competitor_stop_usd)) || (cap > 0 && spent >= cap);
     const dayCap = Number(b[DATASET_DAILY_BUDGET_KEY.product_intel] || 0);
     let daySpent = dayCap > 0 ? await this.store.daySpend('glasser', 'product_intel', own) : 0;
+    const pageFor = sharedPages(api);
     const result: Record<string, any> = { run, sources: {}, month_spend_before: Math.round(spent * 1000) / 1000, competitors_stopped: stop };
     for (const s of sources.filter((x) => x.type === 'x_search' || x.type === 'x_account')) {
-      const isOwn = Boolean(own) && s.product === own;
-      if (stop && !isOwn) { result.sources[s.id] = 'skipped: budget'; continue; }
-      if (!isOwn && dayCap > 0 && daySpent >= dayCap) { result.sources[s.id] = 'skipped: daily budget'; continue; }
+      const intel = s.dataset === 'product_intel';
+      const isOwn = intel && Boolean(own) && s.product === own;
+      if (intel && stop && !isOwn) { result.sources[s.id] = 'skipped: budget'; continue; }
+      if (intel && !isOwn && dayCap > 0 && daySpent >= dayCap) { result.sources[s.id] = 'skipped: daily budget'; continue; }
       const cursor = await this.store.getState<{ newest_id?: string }>('x_cursor', s.id, {});
       const want = Number(quota[s.id] || s.cap || X_PAGE);
       const back = backfillDays ? new Date(now.getTime() - backfillDays * 86400_000) : undefined;
@@ -153,8 +157,13 @@ export class XService {
       const firstHours = s.type === 'x_search' ? (s.dataset === 'leads' ? 7 * 24 : FIRST_RUN_HOURS) : 24 * (isBloggerSource(s) ? BLOGGER_FIRST_DAYS : ACCOUNT_FIRST_DAYS);
       const since = back ?? (cursor.newest_id ? undefined : new Date(now.getTime() - firstHours * 3600_000));
       const query = back && s.type === 'x_search' ? `${xQuery(s, isOwn)} since:${back.toISOString().slice(0, 10)}` : xQuery(s, isOwn);
+      let release: (() => void) | undefined;
+      const request = pageFor();
       try {
-        const got = await this.pull(api, s, query, pages, back ? undefined : cursor.newest_id, since, run);
+        // 一次查询按页封顶，账号首屏还可能有一次备用请求。收到账单并写入后再放掉占位。
+        const bound = s.type === 'x_search' ? pages * X_SEARCH_MAX_COST_USD : (pages + 1) * CALL_RESERVE_USD;
+        if (!isOwn) release = await this.purse.reserve(s.dataset, bound, own);
+        const got = await this.pull(request.api, s, query, pages, back ? undefined : cursor.newest_id, since, run);
         const handle = String(s.params.handle ?? '').replace(/^@/, '');
         let keep = got.posts;
         if (s.type === 'x_account') { const mine = await this.ownConversationIds(handle, keep); keep = keep.filter((p) => keepAccountPost(p, mine)); }
@@ -162,27 +171,32 @@ export class XService {
         const kind = s.type === 'x_account' && !isBloggerSource(s) ? 'official' : 'mention';
         const ms: Mention[] = keep.map((p) => ({ ...fromXPost(p, s.product, s.type === 'x_account' ? `@${handle}` : s.params.query, kind, run), source_id: s.id }));
         const [, nw] = await this.store.upsertMentions(ms, false);
-        await this.store.recordUsage({ provider: 'glasser', source: s.type, brand: s.product, records: got.fetched, newRecords: nw, runId: `${run}:${s.id}`, costUsd: got.charge, sourceId: s.id, dataset: s.dataset });
-        if (!isOwn) daySpent += got.charge;
+        if (request.issued()) await this.store.recordUsage({ provider: 'glasser', source: s.type, brand: s.product, records: got.fetched, newRecords: nw, runId: `${run}:${s.id}`, costUsd: got.charge, sourceId: s.id, dataset: s.dataset });
+        if (intel && !isOwn) daySpent += got.charge;
         // 游标只往前：已经过滤掉的转推、回复也算看过了。中途有页失败时不动游标：已拿到的这页和旧游标之间可能还有没翻到的帖子，下一轮重翻（按 id 去重，不会重复入库）
         const newest = got.posts.reduce<string | undefined>((m, p) => (newer(p.id, m) ? p.id : m), cursor.newest_id);
         if (!got.error && newest && newest !== cursor.newest_id) await this.store.setState('x_cursor', s.id, { newest_id: newest });
         result.sources[s.id] = { got: got.fetched, new: nw, via: got.via.join(','), ...(got.error ? { partial: got.error } : {}) };
       } catch (e) {
+        if (e instanceof BudgetStop) { result.sources[s.id] = 'skipped: ' + e.message; continue; }
         const charge = Number((e as { charge?: number }).charge ?? 0);
-        if (charge > 0) { await this.store.recordUsage({ provider: 'glasser', source: s.type, brand: s.product, records: 0, newRecords: 0, runId: `${run}:${s.id}`, costUsd: charge, sourceId: s.id, dataset: s.dataset }); if (!isOwn) daySpent += charge; }
+        if (charge > 0) { await this.store.recordUsage({ provider: 'glasser', source: s.type, brand: s.product, records: 0, newRecords: 0, runId: `${run}:${s.id}`, costUsd: charge, sourceId: s.id, dataset: s.dataset }); if (intel && !isOwn) daySpent += charge; }
         result.sources[s.id] = { error: (e as Error).message.slice(0, 200) }; result.failed = (result.failed ?? 0) + 1;
-      }
+      } finally { release?.(); }
     }
     return result;
   }
 
-  /** 试抓：不写库、不动游标，只翻一页。返回 [记录, 费用]。 */
-  async sample(s: Source, cap = 10, api: GlasserApi = this.glasser.client()): Promise<[Mention[], number]> {
-    const got = await this.pull(api, s, xQuery(s, false), 1, undefined, undefined);
+  /** 首次预览沿用正式采集的回复过滤规则，不推进游标。 */
+  async sample(s: Source, cap: number, api: GlasserApi): Promise<Mention[]> {
+    const own = (await this.strategy.ownProduct())?.name;
+    const isOwn = Boolean(own && s.product === own);
+    const got = await this.pull(api, s, xQuery(s, isOwn), 1, undefined, undefined);
     const handle = String(s.params.handle ?? '').replace(/^@/, '');
-    const keep = s.type === 'x_account' ? got.posts.filter((p) => keepAccountPost(p, new Set(got.posts.filter((x) => !x.isReply).map((x) => x.id)))) : got.posts.filter((p) => !p.isRetweet && !p.isReply);
+    const ids = s.type === 'x_account' ? await this.ownConversationIds(handle, got.posts) : new Set<string>();
+    const keep = s.type === 'x_account' ? got.posts.filter((p) => keepAccountPost(p,ids)) :
+      got.posts.filter((p) => !p.isRetweet && (isOwn || s.dataset === 'leads' || !p.isReply));
     const kind = s.type === 'x_account' && !isBloggerSource(s) ? 'official' : 'mention';
-    return [keep.slice(0, cap).map((p) => fromXPost(p, s.product, s.type === 'x_account' ? `@${handle}` : s.params.query, kind, 'sample')), got.charge];
+    return keep.slice(0, cap).map((p) => fromXPost(p, s.product, s.type === 'x_account' ? `@${handle}` : s.params.query, kind, 'sample'));
   }
 }

@@ -1,145 +1,225 @@
-// 卡片与产品建议的抽屉：全部字段、证据、能力对照，当场处理与标注。
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CARD_KIND_LABEL, CARD_REASON_REQUIRED, CARD_STATUSES, type IntelCard, type Suggestion } from '@medo-radar/shared';
 import { useState } from 'react';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { fmtDate, fmtDateTime } from '../lib/format';
+import { fmtDateTime } from '../lib/format';
 import { useProductLabel } from '../lib/products';
 import { Drawer } from './Drawer';
-import { CapabilityRefs, CardCompare, FieldValue, SUGGESTION_QUESTIONS, useCapabilities } from './intel';
+import { CapabilityRefs, Originals } from './intel';
 import { ErrorBox, Loading } from './ui';
-import { AnnotateField, Block, ExtLink, KV, NO_PERM, ReasonDialog, errText, latestByField, trackName } from './wiz';
+import { AnnotateField, ExtLink, ReasonDialog, latestByField, trackName } from './wiz';
 
-const INITIAL = ['待评估', '观察中'];
-const needReason = (s: string) => (CARD_REASON_REQUIRED as readonly string[]).includes(s);
+type CardData = Awaited<ReturnType<typeof api.card>>;
+type SuggestionData = Awaited<ReturnType<typeof api.suggestion>>;
+const reasons = (choice: string) => CARD_REASON_REQUIRED.some((v) => v === choice);
+const cardLabels: Record<string, string> = {
+  已采用: '采用', 已收藏: '收藏', 已采纳: '采纳', 转入固定竞品: '标记为固定竞品', 转入扩展监控: '标记为扩展观察',
+};
 
-function EvidenceRefs({ ids }: { ids: string[] }) {
-  if (!ids.length) return <p className="text-sm text-fg-tertiary">没有引用证据</p>;
-  return <ul className="space-y-1 text-sm">{ids.map((id) => <li key={id} className="break-all">{/^https?:/.test(id) ? <ExtLink href={id} /> : <span className="font-mono text-xs text-fg-tertiary">{id}</span>}</li>)}</ul>;
-}
-function useAnnotations(type: string, id: string) {
+function Judgment({ type, id }: { type: 'card' | 'suggestion'; id: string }) {
   const q = useQuery({ queryKey: ['annotations', type, id], queryFn: () => api.annotations(type, id) });
-  return latestByField(q.data?.items ?? []);
+  if (q.error) return <ErrorBox error={q.error} />;
+  if (!q.data) return <Loading lines={1} />;
+  const isCard = type === 'card';
+  const field = isCard ? 'capability_match' : 'suggestion_quality';
+  const last = latestByField(q.data.items)[field];
+  const choices = isCard ? ['正确', '部分正确', '错误'] : ['具体且值得采纳', '不够具体', '不值得采纳'];
+  return (
+    <dl>
+      <AnnotateField label={isCard ? '能力对照' : '建议质量'} target={{ type, id }} field={field}
+        value={last?.human_value ?? ''} options={choices.map((value) => ({ value, label: value }))}
+        human={Boolean(last)} last={last} disabled={false} />
+    </dl>
+  );
+}
+
+function Value({ value }: { value: unknown }) {
+  if (Array.isArray(value)) return <ul>{value.map((v, i) => <li key={i}><Value value={v} /></li>)}</ul>;
+  if (value && typeof value === 'object') return <dl>
+    {Object.entries(value).map(([k, v]) => <div key={k}><dt>{k}</dt><dd><Value value={v} /></dd></div>)}
+  </dl>;
+  if (typeof value === 'boolean') return <>{value ? '是' : '否'}</>;
+  if (typeof value === 'string' && /^https?:\/\/\S+$/i.test(value)) return <ExtLink href={value}>查看来源 ↗</ExtLink>;
+  return <span className="whitespace-pre-wrap">{String(value ?? '')}</span>;
+}
+
+const signals: Record<IntelCard['kind'], string[]> = {
+  gap: ['问题', '具体差距', '改法', '目标用户', '使用场景', '替代做法', 'Wizstar 当前能力', '验收标准', '下一步'],
+  learnable: ['竞品功能', '可学点', '改法', '目标用户', '官方证据', '用户正反馈', '适用场景', '用法', 'Wizstar 当前进度', '具体差距', '验收标准'],
+  narrative: ['推广重点', '目标受众', '宣传风险', '效果承诺', '投放渠道', '声量趋势', '用户的反面吐槽', '服务哪类线索或个人用户运营', '选题', '卖点', '内容形式', '渠道建议'],
+  newcomer: ['为什么值得看', '与 Wizstar 重合的业务', '具体早期信号', '目前还不知道什么', '上线日期', '官方来源', '入选日期'],
+};
+
+function SignalFacts({ card }: { card: IntelCard }) {
+  const fields = new Map(Object.entries(card.fields).map(([k, v]) => [k.replace(/\s/g, ''), v]));
+  const rows = signals[card.kind].flatMap((label) => {
+    const v = fields.get(label.replace(/\s/g, ''));
+    if (v == null || v === '' || v === card.title) return [];
+    return [{ label, value: v }];
+  });
+  const fieldsFor = (entries: typeof rows) => <dl className="intel-facts">
+    {entries.map(({ label, value }) => <div key={label}>
+      <dt>{label === '效果承诺' ? '对方的宣传说法' : label}</dt>
+      <dd><Value value={value} /></dd>
+    </div>)}
+  </dl>;
+  return (
+    <section>
+      {fieldsFor(rows.slice(0, 3))}
+      {rows.length > 3 && <details className="mt-2">
+        <summary>{card.kind === 'gap' || card.kind === 'learnable' ? '查看场景、能力比较与验收标准' : '展开更多判断依据'}</summary>
+        {fieldsFor(rows.slice(3))}
+      </details>}
+    </section>
+  );
+}
+
+function Actions({ card }: { card: IntelCard }) {
+  const { can } = useAuth();
+  const qc = useQueryClient();
+  const [request, setRequest] = useState('');
+  const allowed = can(card.kind === 'narrative' ? 'narrative_card' : 'product_review');
+  const save = useMutation({
+    mutationFn: (v: { status: string; reason: string }) => api.cardStatus(card.card_id, v.status, v.reason),
+    onSuccess: (r) => {
+      qc.setQueryData<CardData>(['cards', 'detail', card.card_id], (d) => d && { ...d, card: r.card });
+      for (const key of ['cards', 'suggestions', 'competitors', 'brief', 'annotations', 'annotation-stats']) {
+        void qc.invalidateQueries({ queryKey: [key] });
+      }
+      setRequest('');
+    },
+  });
+  const choices = CARD_STATUSES[card.kind].filter((v) => v !== '待评估' && v !== '观察中' && v !== card.status);
+  return (
+    <section className="intel-decision">
+      <h3>处理结果　{card.kind === 'newcomer' ? cardLabels[card.status] ?? card.status : card.status}</h3>
+      {card.decided_by && <p className="intel-note">{card.decided_by} · {fmtDateTime(card.decided_at ?? '')}　{card.status_reason}</p>}
+      {allowed && <div className="intel-actions mt-3">
+        {choices.map((status, i) => <button key={status} className={!i && !reasons(status) ? 'btn-filled' : 'btn-secondary'} type="button"
+          disabled={save.isPending} onClick={() => setRequest(status)}>{cardLabels[status] ?? status}</button>)}
+      </div>}
+      {card.kind === 'newcomer' && <p className="intel-note">仅记录竞品评审结论，采集名单不会自动改变。</p>}
+      {save.isSuccess && <p className="text-sm text-success mt-2" role="status">已保存处理结果。</p>}
+      {request && <ReasonDialog title={cardLabels[request] ?? request} requireNote={() => reasons(request)}
+        pending={save.isPending} error={save.error} onSubmit={(_, reason) => save.mutate({ status: request, reason })}
+        onClose={() => { if (!save.isPending) { save.reset(); setRequest(''); } }} />}
+    </section>
+  );
+}
+
+function CardDetail({ data }: { data: CardData }) {
+  const { can } = useAuth();
+  const label = useProductLabel();
+  const c = data.card;
+  const needsComparison = c.kind === 'gap' || c.kind === 'learnable';
+  return (
+    <div className="intel-body">
+      <div className="intel-meta">
+        <span>{CARD_KIND_LABEL[c.kind]}</span>
+        {c.product && <span>{label(c.product)}</span>}
+        {c.track && <span>{trackName(c.track)}</span>}
+        <time>{fmtDateTime(c.created_at)}</time>
+        {c.fields['单案例标记'] === true ? <strong className="text-warning">单案例</strong>
+          : typeof c.fields['去重独立用户数'] === 'number' && <span>{c.fields['去重独立用户数']} 名独立用户</span>}
+      </div>
+      {c.kind === 'narrative' && <p className="intel-note">下列承诺属于竞品宣传，实际效果尚需独立证据。</p>}
+      <SignalFacts card={c} />
+      <Actions card={c} />
+      <Originals evidence={data.evidence} unresolved={data.unresolved} />
+      {needsComparison && <details>
+        <summary>核对 Wizstar 现有能力</summary>
+        <CapabilityRefs ids={c.capability_ids} />
+        {can('product_review') && <Judgment type="card" id={c.card_id} />}
+      </details>}
+    </div>
+  );
 }
 
 export function CardPanel({ id, onClose }: { id: string; onClose: () => void }) {
-  const q = useQuery({ queryKey: ['cards', 'all'], queryFn: () => api.cards({ limit: 200 }) });
-  const c = q.data?.items.find((x) => x.card_id === id);
-  if (!c) return <Drawer title="卡片" onClose={onClose}><div className="px-5 sm:px-6">{q.error ? <ErrorBox error={q.error} /> : q.isLoading ? <Loading lines={6} /> : <p className="text-sm text-fg-tertiary">找不到这张卡片，可能已经过期</p>}</div></Drawer>;
-  return <CardBody c={c} onClose={onClose} />;
-}
-
-function CardBody({ c, onClose }: { c: IntelCard; onClose: () => void }) {
-  const { can } = useAuth();
-  const qc = useQueryClient();
-  const caps = useCapabilities();
-  const label = useProductLabel();
-  const last = useAnnotations('card', c.card_id);
-  const allowed = can(c.kind === 'narrative' ? 'narrative_card' : 'product_review');
-  const [asking, setAsking] = useState('');
-  const mut = useMutation({
-    mutationFn: (b: { status: string; reason: string }) => api.cardStatus(c.card_id, b.status, b.reason),
-    onSuccess: () => { setAsking(''); qc.invalidateQueries({ queryKey: ['cards'] }); qc.invalidateQueries({ queryKey: ['brief'] }); },
-  });
-  const choices = (CARD_STATUSES[c.kind] ?? []).filter((s) => !INITIAL.includes(s));
-  const shownKeys = Object.keys(c.fields ?? {});
+  const q = useQuery({ queryKey: ['cards', 'detail', id], queryFn: () => api.card(id), staleTime: 0 });
   return (
-    <Drawer title={c.title} onClose={onClose}>
-      <div className="px-5 pb-4 sm:px-6">
-        <div className="flex flex-wrap items-center gap-1.5 text-xs text-fg-tertiary">
-          <span className="chip chip-sm">{CARD_KIND_LABEL[c.kind] ?? c.kind}</span>
-          {c.product && <span className="chip chip-sm">{label(c.product)}</span>}
-          {c.track && <span>{trackName(c.track)}</span>}
-          <span>{fmtDate(c.created_at)}</span>
-          <span>{[c.judged_by && `模型档 ${c.judged_by}`, c.prompt_version && `提示词 ${c.prompt_version}`].filter(Boolean).join(' · ')}</span>
-        </div>
-        {(c.kind === 'gap' || c.kind === 'learnable') && <div className="mt-3"><CardCompare c={c} caps={caps} /></div>}
-      </div>
-      <Block title="处理">
-        <p className="mb-2 text-sm">当前：<span className="font-medium">{c.status}</span>{c.status_reason && <span className="text-fg-tertiary">（{c.decided_by}：{c.status_reason}{c.decided_at ? ` · ${fmtDateTime(c.decided_at)}` : ''}）</span>}</p>
-        <div className="flex flex-wrap gap-1.5">
-          {choices.map((s) => (
-            <button key={s} type="button" disabled={!allowed || mut.isPending || c.status === s} title={allowed ? undefined : NO_PERM}
-              onClick={() => (needReason(s) ? setAsking(s) : mut.mutate({ status: s, reason: '' }))}
-              className={`h-8 rounded-lg border px-2.5 text-xs font-medium ${c.status === s ? 'border-fg-primary bg-button-filled text-fg-invert' : 'border-border-l2 text-fg-secondary hover:border-border-l3 disabled:opacity-50'}`}>{s}</button>
-          ))}
-        </div>
-        {mut.error && !asking && <p className="mt-2 text-sm text-danger">{errText(mut.error)}</p>}
-        {asking && <ReasonDialog title={`${asking}：写原因`} requireNote={() => true} pending={mut.isPending} error={mut.error} onSubmit={(_, note) => mut.mutate({ status: asking, reason: note })} onClose={() => setAsking('')} />}
-      </Block>
-      {(c.kind === 'gap' || c.kind === 'learnable') && (
-        <Block title="能力对照">
-          <CapabilityRefs ids={c.capability_ids} caps={caps} />
-          <dl className="mt-1">
-            <AnnotateField label="对照是否正确" target={{ type: 'card', id: c.card_id }} field="capability_match" value={last.capability_match?.human_value ?? ''}
-              options={[{ value: '正确', label: '正确' }, { value: '部分正确', label: '部分正确' }, { value: '错误', label: '错误' }]} human={Boolean(last.capability_match)} last={last.capability_match} disabled={!can('product_review')} />
-          </dl>
-          <p className="text-xs text-fg-quaternary">对照不对时选「错误」，在理由里写正确的能力和结论。</p>
-        </Block>
-      )}
-      <Block title="卡片内容">
-        <dl>{shownKeys.length ? shownKeys.map((k) => <KV key={k} k={k}><FieldValue v={c.fields[k]} /></KV>) : <p className="text-sm text-fg-tertiary">没有专有字段</p>}</dl>
-      </Block>
-      <Block title={`证据（${c.evidence_ids.length}）`}><EvidenceRefs ids={c.evidence_ids} /></Block>
+    <Drawer title={q.data?.card.title || '产品信号'} onClose={onClose}>
+      {q.error ? <div className="px-5"><ErrorBox error={q.error} /></div>
+        : q.data ? <CardDetail data={q.data} /> : <div className="px-5"><Loading /></div>}
     </Drawer>
   );
 }
 
-export function SuggestionPanel({ id, onClose }: { id: string; onClose: () => void }) {
-  const q = useQuery({ queryKey: ['suggestions', 'all'], queryFn: () => api.suggestions({ limit: 200 }) });
-  const s = q.data?.items.find((x) => x.suggestion_id === id);
-  if (!s) return <Drawer title="产品建议" onClose={onClose}><div className="px-5 sm:px-6">{q.error ? <ErrorBox error={q.error} /> : q.isLoading ? <Loading lines={6} /> : <p className="text-sm text-fg-tertiary">找不到这条建议</p>}</div></Drawer>;
-  return <SuggestionBody s={s} onClose={onClose} />;
-}
-
-function SuggestionBody({ s, onClose }: { s: Suggestion; onClose: () => void }) {
+function Review({ item }: { item: Suggestion }) {
   const { can } = useAuth();
   const qc = useQueryClient();
-  const caps = useCapabilities();
-  const last = useAnnotations('suggestion', s.suggestion_id);
-  const allowed = can('product_review');
-  const [asking, setAsking] = useState<Suggestion['status'] | ''>('');
-  const mut = useMutation({
-    mutationFn: (b: { status: Suggestion['status']; reason: string }) => api.reviewSuggestion(s.suggestion_id, b.status, b.reason),
-    onSuccess: () => { setAsking(''); qc.invalidateQueries({ queryKey: ['suggestions'] }); qc.invalidateQueries({ queryKey: ['brief'] }); },
+  const [ask, setAsk] = useState<Suggestion['status'] | ''>('');
+  const save = useMutation({
+    mutationFn: ({ status, reason }: { status: Suggestion['status']; reason: string }) => api.reviewSuggestion(item.suggestion_id, status, reason),
+    onSuccess: (r) => {
+      qc.setQueryData<SuggestionData>(['suggestions', 'detail', item.suggestion_id], (d) => d && { ...d, suggestion: r.item });
+      for (const key of ['suggestions', 'brief', 'annotations', 'annotation-stats']) void qc.invalidateQueries({ queryKey: [key] });
+      setAsk('');
+    },
   });
   return (
-    <Drawer title={s.title} onClose={onClose}>
-      <div className="px-5 pb-4 sm:px-6">
-        <div className="flex flex-wrap items-center gap-1.5 text-xs text-fg-tertiary">
-          {s.track && <span className="chip chip-sm">{trackName(s.track)}</span>}
-          <span className="chip chip-sm">对照结论：{s.verdict}</span>
-          {s.single_case ? <span className="chip chip-sm border-warning/30 text-warning">单案例</span> : <span>{s.independent_users} 名独立用户</span>}
-          <span>{fmtDate(s.created_at)}</span>
-          <span>{[s.judged_by && `模型档 ${s.judged_by}`, s.prompt_version && `提示词 ${s.prompt_version}`].filter(Boolean).join(' · ')}</span>
-        </div>
+    <section className="intel-decision">
+      <h3>评审结果　{item.status}</h3>
+      {item.reviewed_by && <p className="intel-note">{item.reviewed_by} · {fmtDateTime(item.reviewed_at ?? '')}　{item.status_reason}</p>}
+      {can('product_review') && <div className="intel-actions mt-3">
+        {item.status !== '采纳' && <button className="btn-filled" type="button" disabled={save.isPending} onClick={() => setAsk('采纳')}>采纳</button>}
+        {item.status !== '不采纳' && <button className="btn-secondary" type="button" disabled={save.isPending} onClick={() => setAsk('不采纳')}>不采纳</button>}
+      </div>}
+      {save.isSuccess && <p className="mt-2 text-sm text-success" role="status">已保存评审结果。</p>}
+      {ask && <ReasonDialog title={ask === '采纳' ? '采纳建议' : '不采纳建议'} requireNote={() => ask === '不采纳'}
+        pending={save.isPending} error={save.error} onSubmit={(_, reason) => save.mutate({ status: ask, reason })}
+        onClose={() => { if (!save.isPending) { save.reset(); setAsk(''); } }} />}
+    </section>
+  );
+}
+
+function SuggestionDetail({ data }: { data: SuggestionData }) {
+  const { can } = useAuth();
+  const s = data.suggestion;
+  const questions = [
+    ['用户遇到了什么问题', s.q_user_problem], ['具体差距', s.q_gap], ['建议改动', s.q_change], ['验收标准', s.q_acceptance],
+    ['现有能力', s.q_current], ['仍需确认', s.q_unknown],
+  ];
+  return (
+    <div className="intel-body">
+      <div className="intel-meta">
+        <span>{trackName(s.track)}</span>
+        <span>{s.change_type}</span>
+        <span>Wizstar {s.verdict === '未观察到' ? '公开资料未观察到' : s.verdict}</span>
+        {s.single_case ? <strong className="text-warning">单案例</strong> : <span>{s.independent_users} 名独立用户</span>}
+        <time>{fmtDateTime(s.created_at)}</time>
       </div>
-      <Block title="评审">
-        <p className="mb-2 text-sm">当前：<span className="font-medium">{s.status}</span>{s.status_reason && <span className="text-fg-tertiary">（{s.reviewed_by}：{s.status_reason}）</span>}</p>
-        <div className="flex gap-2">
-          <button type="button" className="btn-filled btn-sm" disabled={!allowed || mut.isPending || s.status === '采纳'} title={allowed ? undefined : NO_PERM} onClick={() => setAsking('采纳')}>采纳</button>
-          <button type="button" className="btn-secondary btn-sm" disabled={!allowed || mut.isPending || s.status === '不采纳'} title={allowed ? undefined : NO_PERM} onClick={() => setAsking('不采纳')}>不采纳</button>
-        </div>
-        {asking && <ReasonDialog title={asking === '采纳' ? '采纳这条建议' : '不采纳：写原因'} requireNote={() => asking === '不采纳'} pending={mut.isPending} error={mut.error}
-          onSubmit={(_, note) => mut.mutate({ status: asking, reason: note })} onClose={() => setAsking('')} />}
-        <dl className="mt-2">
-          <AnnotateField label="建议质量" target={{ type: 'suggestion', id: s.suggestion_id }} field="suggestion_quality" value={last.suggestion_quality?.human_value ?? ''}
-            options={[{ value: '具体且值得采纳', label: '具体且值得采纳' }, { value: '不够具体', label: '不够具体' }, { value: '不值得采纳', label: '不值得采纳' }]} human={Boolean(last.suggestion_quality)} last={last.suggestion_quality} disabled={!allowed} />
+      <dl className="intel-facts">
+        {questions.slice(0, 3).filter(([, v]) => v).map(([label, v]) => <div key={label}><dt>{label}</dt><dd>{v}</dd></div>)}
+      </dl>
+      <details>
+        <summary>查看验收标准、现有能力与待确认项</summary>
+        <dl className="intel-facts">
+          {questions.slice(3).filter(([, v]) => v).map(([label, v]) => <div key={label}><dt>{label}</dt><dd>{v}</dd></div>)}
         </dl>
-      </Block>
-      <Block title="七问">
-        <ol className="space-y-3">
-          {SUGGESTION_QUESTIONS.map(([k, q], i) => (
-            <li key={k} className="text-sm">
-              <div className="font-medium text-fg-secondary">{i + 1}. {q}</div>
-              <div className="mt-0.5"><FieldValue v={s[k]} /></div>
-              {k === 'q_evidence' && s.evidence_ids.length > 0 && <div className="mt-1"><EvidenceRefs ids={s.evidence_ids} /></div>}
-              {k === 'q_current' && <CapabilityRefs ids={s.capability_ids} caps={caps} />}
-            </li>
-          ))}
-        </ol>
-      </Block>
+        <CapabilityRefs ids={s.capability_ids} />
+      </details>
+      <Review item={s} />
+      {s.q_evidence && <section><h3 className="intel-section">用户证据摘要</h3><p className="mt-2 text-sm leading-relaxed">{s.q_evidence}</p></section>}
+      <Originals evidence={data.evidence} unresolved={data.unresolved} />
+      {data.card && <details>
+        <summary>关联信号 · {data.card.title}</summary>
+        <SignalFacts card={data.card} />
+      </details>}
+      {can('product_review') && <details><summary>标注判断质量</summary>
+        <Judgment type="suggestion" id={s.suggestion_id} />
+      </details>}
+    </div>
+  );
+}
+
+export function SuggestionPanel({ id, onClose }: { id: string; onClose: () => void }) {
+  const q = useQuery({ queryKey: ['suggestions', 'detail', id], queryFn: () => api.suggestion(id), staleTime: 0 });
+  return (
+    <Drawer title={q.data?.suggestion.title || '产品建议'} onClose={onClose}>
+      {q.error ? <div className="px-5"><ErrorBox error={q.error} /></div>
+        : q.data ? <SuggestionDetail data={q.data} /> : <div className="px-5"><Loading /></div>}
     </Drawer>
   );
 }

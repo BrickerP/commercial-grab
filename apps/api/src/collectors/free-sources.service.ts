@@ -10,7 +10,7 @@ import { fromFeedEntry, fromHn, type FeedEntry } from '../mentions/normalize';
 import { StoreService } from '../mentions/store.service';
 import type { Mention } from '../mentions/types';
 import { BudgetStop, PurseService } from '../sources/purse.service';
-import { GlasserService, runOk, unwrap } from './glasser';
+import { GlasserService, runOk, unwrap, type GlasserApi } from './glasser';
 import { monidEndpoint } from './monid';
 
 const UA = 'medo-radar/0.2 (+https://medo.dev; internal product research)';
@@ -30,7 +30,7 @@ export const BACKFILL_FREE_CAP = 100;
 type PageState = { ids: string[]; etag?: string; modified?: string };
 type Page = { entries: FeedEntry[]; etag?: string; modified?: string; charge?: number };
 const WIZSTAR_SCRAPE = monidEndpoint('mrscraper', '/scrape/html')!;
-const isWizstarOfficialPage = (s: Source) => s.type === 'changelog' && s.params.role === 'wizstar_official';
+export const isWizstarOfficialPage = (s: Source) => s.type === 'changelog' && s.params.role === 'wizstar_official';
 
 /** Google News 关键词订阅的时间窗（q 里的 when:7d）改成 days 天；不是 Google News 的地址原样返回。 */
 export function newsWindow(url: string, days: number): string {
@@ -264,13 +264,13 @@ export class FreeSourcesService {
     return { run, got, new: nw };
   }
 
-  private async fetchWizstarPage(url: string): Promise<Page> {
+  private async fetchWizstarPage(url: string, api: GlasserApi = this.glasser.client()): Promise<Page> {
     const parsed = new URL(url);
     if (!['https://wizstar.com', 'https://www.wizstar.com'].includes(parsed.origin) || parsed.username || parsed.password) {
       throw new Error('Wizstar 官方页只允许无凭据的 wizstar.com HTTPS 地址');
     }
     const sitemap = parsed.pathname === '/sitemap.xml';
-    const run = await this.glasser.client().run(WIZSTAR_SCRAPE.provider, WIZSTAR_SCRAPE.endpoint, {
+    const run = await api.run(WIZSTAR_SCRAPE.provider, WIZSTAR_SCRAPE.endpoint, {
       body: { url, browserRendering: !sitemap, blockResources: true, timeout: 45, super: false },
     });
     const fail = (message: string) => Object.assign(new Error(message), { charge: run.charge });
@@ -364,27 +364,14 @@ export class FreeSourcesService {
     return res;
   }
 
-  /** 试抓不写内容；付费官网试抓只记费用。 */
-  async sample(s: Source, cap = 10, f: Fetcher = defaultFetch): Promise<Mention[]> {
+  /** 付费官网与其他付费预览走同一个请求及记账入口。 */
+  async sample(s: Source, cap = 10, f: Fetcher = defaultFetch, api?: GlasserApi): Promise<Mention[]> {
     if (s.type === 'hn_query') return (await this.hnHits(s.params.query, f, 30)).slice(0, cap).map((h) => fromHn(h, s.product, s.params.query, 'sample'));
     if (s.type === 'producthunt') { const r = await f(PH_FEED, { 'User-Agent': UA }); if (!r.ok) throw new Error(`Product Hunt ${r.status}`); return phEntries(await parseFeed(await r.text())).slice(0, cap).map((e) => fromFeedEntry(e, 'producthunt', '', '', 'longform', 'sample', 'producthunt')); }
     if (isWizstarOfficialPage(s)) {
-      const release = await this.purse.reserve(s.dataset, WIZSTAR_SCRAPE.price);
-      let charge = 0, count = 0;
-      try {
-        const page = await this.fetchWizstarPage(s.params.url);
-        charge = page.charge ?? 0;
-        const items = this.toMentions(s, page.entries.slice(0, cap), 'sample');
-        count = items.length;
-        return items;
-      } catch (e) {
-        charge ||= Number((e as { charge?: number }).charge ?? 0);
-        throw e;
-      } finally {
-        try {
-          if (charge > 0) await this.store.recordUsage({ provider: 'glasser', source: 'sample', brand: s.product, records: count, newRecords: 0, runId: newRunId('sample'), costUsd: charge, dataset: s.dataset });
-        } finally { release(); }
-      }
+      if (!api) throw new Error('付费官网需要通过试抓预算核验');
+      const page = await this.fetchWizstarPage(s.params.url,api);
+      return this.toMentions(s, page.entries.slice(0, cap), 'sample');
     }
     if (s.type === 'changelog' || s.type === 'feed') return this.toMentions(s, (await this.fetchEntries(s, f)).slice(0, cap), 'sample');
     throw new Error(`不支持试抓 ${s.type}`);

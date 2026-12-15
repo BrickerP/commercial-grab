@@ -7,6 +7,7 @@ import { ZodPipe } from '../http/zod.pipe';
 import { IntelService } from './intel.service';
 import { IntelStore } from './intel.store';
 
+const offsetOf = (v: string) => /^\d{1,7}$/.test(v) ? Number(v) : 0;
 const limitOf = (v: unknown, d = 100) => { const n = Math.trunc(Number(v)); return Number.isFinite(n) && n > 0 ? Math.min(500, n) : d; };
 
 @Controller('api')
@@ -16,8 +17,11 @@ export class IntelController {
 
   @Get('cards')
   async cards(@Query() q: Record<string, string>) {
-    return { items: await this.store.cards({ kind: q.kind || undefined, track: q.track || undefined, status: q.status || undefined, product: q.product || undefined, limit: limitOf(q.limit) }) };
+    return { items: await this.store.cards({ kind: q.kind || undefined, track: q.track || undefined, status: q.status || undefined, product: q.product || undefined, limit: limitOf(q.limit), offset: offsetOf(q.offset) }) };
   }
+  @Get('cards/:id')
+  card(@Param('id') id: string) { return this.intel.cardDetail(id); }
+
   /** 竞品叙事要 narrative_card，其余卡片要 product_review：按卡片类型在服务里校验 */
   @Post('cards/:id/status') @HttpCode(200)
   async cardStatus(@Param('id') id: string, @Body(new ZodPipe(CardStatusBody)) body: z.infer<typeof CardStatusBody>, @CurrentMember() m: MemberCtx) {
@@ -26,8 +30,11 @@ export class IntelController {
 
   @Get('suggestions')
   async suggestions(@Query() q: Record<string, string>) {
-    return { items: await this.store.suggestions({ track: q.track || undefined, status: q.status || undefined, limit: limitOf(q.limit) }) };
+    return { items: await this.store.suggestions({ track: q.track || undefined, status: q.status || undefined, limit: limitOf(q.limit), offset: offsetOf(q.offset) }) };
   }
+  @Get('suggestions/:id')
+  suggestion(@Param('id') id: string) { return this.intel.suggestionDetail(id); }
+
   @Post('suggestions/:id/review') @HttpCode(200) @RequirePermission('product_review')
   async review(@Param('id') id: string, @Body(new ZodPipe(SuggestionReviewBody)) body: z.infer<typeof SuggestionReviewBody>, @CurrentMember() m: MemberCtx) {
     return { ok: true, item: await this.intel.reviewSuggestion(id, body, m) };

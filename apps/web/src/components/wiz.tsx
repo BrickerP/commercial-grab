@@ -80,7 +80,7 @@ export function useAnnotate(onDone?: () => void) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (b: AnnotationInput) => api.annotate(b),
-    onSuccess: () => { ['lead', 'leads', 'annotations', 'evidence', 'cards', 'suggestions'].forEach((k) => qc.invalidateQueries({ queryKey: [k] })); onDone?.(); },
+    onSuccess: () => { ['lead', 'leads', 'annotations', 'evidence', 'mentions', 'topic', 'cards', 'suggestions', 'brief'].forEach((k) => qc.invalidateQueries({ queryKey: [k] })); onDone?.(); },
   });
 }
 
@@ -175,16 +175,18 @@ export function AddEvidenceForm({ leadId, disabled, onDone }: { leadId: string; 
   const [note, setNote] = useState('');
   const mut = useMutation({
     mutationFn: () => api.addEvidence({ lead_id: leadId, url: url.trim(), note: note.trim() }),
-    onSuccess: () => { setUrl(''); setNote(''); ['lead', 'leads', 'evidence'].forEach((k) => qc.invalidateQueries({ queryKey: [k] })); onDone?.(); },
+    onSuccess: (data) => { setUrl(''); setNote(''); ['lead', 'leads', 'evidence'].forEach((k) => qc.invalidateQueries({ queryKey: [k] })); if (data.rejudged) onDone?.(); },
   });
   return (
     <form className="grid gap-2" onSubmit={(e) => { e.preventDefault(); mut.mutate(); }}>
       <div className="flex flex-wrap gap-2">
-        <input className="input min-w-0 flex-1" type="url" inputMode="url" placeholder="公开页面链接（帖子、主页、官网、招聘…）" aria-label="来源链接" value={url} onChange={(e) => setUrl(e.target.value)} required maxLength={2000} disabled={disabled} title={disabled ? NO_PERM : undefined} />
+        <input className="input min-w-0 flex-[1_1_12rem]" type="url" inputMode="url" placeholder="粘贴原文的公开链接" aria-label="来源链接" value={url} onChange={(e) => setUrl(e.target.value)} required maxLength={2000} disabled={disabled || mut.isPending} title={disabled ? NO_PERM : undefined} />
         <button type="submit" className="btn-secondary" disabled={disabled || mut.isPending || !url.trim()} title={disabled ? NO_PERM : undefined}>{mut.isPending ? '抓取中…' : '补充来源'}</button>
       </div>
       <input className="input" placeholder="补充说明（选填）" aria-label="补充说明" value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} disabled={disabled} />
-      {mut.isSuccess && <p className="text-xs text-success">已抓取并存为证据，线索会按新证据重判。</p>}
+      {mut.isSuccess && (mut.data.rejudged
+        ? <p role="status" className="text-sm text-success">已保存来源并重新核查档案。</p>
+        : <p role="alert" className="text-sm text-warning">来源已保存，档案未能重新核查。无需重复提交链接。</p>)}
       {mut.error && <p role="alert" className="text-xs text-danger">{errText(mut.error)}</p>}
     </form>
   );

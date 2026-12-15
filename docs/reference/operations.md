@@ -6,18 +6,19 @@ status: active
 
 # 发版与运维
 
-目录：发版 · 回滚 · 改清单与 Secret · 线上跑任务 · 查库 · 改线上数据 · 排障 · 新环境一次性准备
+目录：Wizstar 本机运行与隔离观察 · MeDo 云服务发版 · 回滚 · 改清单与 Secret · 线上跑任务 · 查库 · 改线上数据 · 排障 · 新环境一次性准备
 
-线上是 EKS `eks-sandbox-md-001` 命名空间 `metabase` 的 Deployment `medo-radar`。下面要先批准的操作见根 `CLAUDE.md`「硬边界」。凭据一律用脚本读进内存，不打印。
+本仓库的 Wizstar 实例在本机运行。原 MeDo 云服务的 EKS 操作仅供对应部署使用。两者的部署、授权和数据不可混用。操作前核对根 `CLAUDE.md`「硬边界」，凭据只用脚本读进内存。
 
-## Wizstar 本机联系人工作台
+## Wizstar 本机运行与隔离观察
 
 本节适用于 GitHub `BrickerP/commercial-grab` 的 Wizstar 实例。运行包由 GitHub Actions 生成，使用本机 ClickHouse。下方 EKS 运维命令属于 MeDo，勿用于 Wizstar。
 
-- 管理员在「内部工作台 → 任务与费用」运行 `outreach`。指定范围用 `POST /api/admin/tasks/run` 提交 `{"kind":"outreach","params":{"days":30,"limit":100}}`。`days` 最大 30 天，`limit` 单次最多 500 个预筛候选。该任务只调查已入库的原文，不会发送消息。需要单条重判时在 `params` 中传入 `origin`（`platform:external_id`），只对命中的原文重新付费核验，仍执行联系许可和时效校验。
-- 在任务明细核对 `inspected`、`screened`、`researched`、`qualified`、`errors`、`remaining`。最后一项指仍待处理的预筛候选。每轮等任务结束再续跑，失败的原文留给下轮，成功项目按原文和证据指纹去重。`qualified` 是该批核验通过次数，首页还会合并重复、执行屏蔽和时效规则。
-- 登录后从 `GET /api/outreach` 取项目 ID。`GET /api/outreach/:id/proof` 返回原话和出处。管理员核查用 `GET /api/outreach/:id/trace` 对照 `runId`、`scanSeq`、`reviewSeq` 与 `llm_calls` 的 `run_id`、`seq`。只在内部查看记录，避免在日志或外部渠道输出原文、账号或凭据。
-- 发布后核对登录首页、手机窄屏、复制原文、过期拦截和跟进回读。人工操作测试只使用隔离项目，线上检查保持只读。
+- 在「运行与费用」展开任务，核对状态、调查量、错误、回执和缺少用量的调用。管理员经 `POST /api/admin/tasks/run` 提交 `outreach` 时，`days` 最长 30 天，显式 `limit` 限制该次选入的候选，最多 500。自动调度没有默认取前 100 条的限制。单条 `origin` 使用 `platform:external_id`，只适合单项核查，不算无人试验。
+- `outreach` 从已入库的材料中核对事实，可能产生外部检索与模型费用。该任务不会发送消息。历史采集须另看真实的请求时间窗、最早发布日期和游标。只检查已入库候选无法证明历史覆盖。
+- 全量调查按 `queue.primary`、`queue.supplemental` 核对期初、期间新入、已判、仅作佐证、未选入、报错及期末余量。口径见 [调查吞吐、断点和复用](../design/core/wizstar-discovery.md#调查吞吐断点和复用)。窗口回查或单条任务不能覆盖全量余量。出现异常先核对子任务及原始费用，不能以外层任务完成充当结案。
+- 登录后从 `GET /api/brief` 取当前项目与修订号。成员查 `GET /api/brief/contacts/:id/proof`，管理员按 `GET /api/brief/contacts/:id/trace` 中的模型、调用编号和证据核对 `llm_calls`。完整材料不写入日志或外部消息。
+- 隔离验证覆盖登录后的日报、手机与桌面、复制原文、过期拦截和人工进度回读。正式实例仅按获准范围核对，不能为了测试写入跟进事件。
 
 ### 商机主链和只读核对
 
@@ -41,7 +42,7 @@ status: active
 node dist/cli.js observe "$BASELINE" --days 2
 ```
 
-观察命令复用北京时间日采和社区时段、失败退避、`discovery_search`、`outreach` 和 `discovery_review`。`--days 1` 可以核对本业务日与其下一次正常社区时段的试抓，不能替代跨日观察。个别调查超时有一次按键续跑，未解决项保留恢复编号，观察按部分完成处理。不指定检索词、企业、社区或原帖。中途服务重启只能用相同版本、相同策略、相同基线和相同观察期恢复。`observation` 的 `seal` 保存开跑版本与随机种子，`closed` 保存收尾指标和跨轮请求链。不得用短观察替代连续七个完整自然日的验收。正式观察排除启动日和最后一个未满日，需要足够时间覆盖真实再激活与重启。版本或授权改变的观察批次单列。
+观察命令复用北京时间日采和社区时段、失败退避、`discovery_search`、`outreach` 和 `discovery_review`。`--days 1` 可以核对本业务日与其下一次正常社区时段的试抓，不能替代跨日观察。个别调查超时有一次按键续跑，未解决项保留恢复编号，观察按部分完成处理。不指定检索词、企业、社区或原帖。中途服务重启只能用相同版本、相同策略、相同基线和相同观察期恢复。`observation` 的 `seal` 保存开跑版本与随机种子，`closed` 保存收尾指标、分轮积压、跨轮请求链、首次入库归因和费用明细。`drained` 与 `ledger.settled` 分别检查调查是否消化以及检索是否可对账。两者都通过也不能代替用户真实的盲评。不得用短观察替代连续七个完整自然日的验收。正式观察排除启动日和最后一个未满日，需要足够时间覆盖真实再激活与重启。版本或授权改变的观察批次单列。
 
 按可联系主体去重，再对全量新增主体随机盲评。没有评阅记录时意愿为未知。来源独有贡献仅指本轮同时观测到的检索范围，未做等成本对照时不能外推为超过原系统。直接求助、间接商机、独立企业、互证率和新路径独有贡献分列。禁止以发帖量、搜索成功或模型意向代替真实联系意愿。
 
@@ -71,7 +72,9 @@ SELECT id, status, total_size, error FROM system.backups WHERE id = '<operation-
 
 ## 发版
 
-master 合入后 iPipe 流水线 `aws-ecr`（空间 `baidu/miaoda/medo-radar`）自动跑四步：
+**以下各节属于原 MeDo 云端部署。** Wizstar 请使用上文的本机规程，不能把本仓库的合并当作云端或本机已发布。
+
+MeDo 的 master 合入后 iPipe 流水线 `aws-ecr`（空间 `baidu/miaoda/medo-radar`）自动跑四步：
 
 1. 云端编译：按 `ci.yml` 执行 `build.sh`，在厂内 npm registry 装依赖、lint（含文档检查）、类型检查、构建三个包并组装 `output/`。
 2. 镜像构建：`Dockerfile` 把 `output/` 装进内网 Node 基础镜像，推到 iregistry。

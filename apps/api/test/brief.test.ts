@@ -1,4 +1,4 @@
-// 每日简报生成：按窗口取六类素材、重活档写、清理后存 briefs；窗口里没东西不调模型；报过的条目不再出现。
+// 每日简报在成员权限内交付，历史档案不能绕过联系核验。
 import type { TestingModule } from '@nestjs/testing';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { DigestService } from '../src/digest/digest.service';
@@ -47,31 +47,30 @@ beforeAll(async () => {
 });
 afterAll(async () => { await mod.close(); });
 
-test('按窗口取六类素材；重活档写，正文为空时关思考重来；要点不引用新兴竞品；编的链接去掉；存成当天的简报', async () => {
-  reply = [
-    { highlights: [], sections: {}, markdown: '' },
-    {
-      highlights: [{ title: 'Acme 要主播', body: '马上联系', ref_type: 'lead', ref_id: 'A' }, { title: '新对手', body: '', ref_type: 'card', ref_id: 'C2' }],
-      sections: { b2b_leads: [{ title: 'Acme 要主播', body: '马上联系', ref_type: 'lead', ref_id: 'A' }] },
-      markdown: '# 日报\n\n- [Acme](https://a.example/post) 与 [编的](https://fake.example/x)',
-    },
-  ];
+test('只有核验项目可以进入日报。旧档案、模型虚构的客户和链接都不可越过准入', async () => {
+  reply = [{
+    highlights: [
+      { title: '直接联系', body: 'https://fake.example', ref_type: 'lead', ref_id: 'A' },
+      { title: '多语口播', body: '确认哪种语言修改最慢', ref_type: 'suggestion', ref_id: 'S1' },
+      { title: '新对手', body: '', ref_type: 'card', ref_id: 'C2' },
+    ],
+    sections: { suggestions: [{ title: '多语口播', body: '请看 https://fake.example', ref_type:'suggestion',ref_id:'S1' }] },
+    markdown: 'https://fake.example',
+  }];
   const out = await digest.build('2026-12-14', 'tester');
-  expect(out).toMatchObject({ date: '2026-12-14', highlights: 1, removed_links: 1, items: { b2b_leads: 1, suggestions: 1, individuals: 1, narratives: 1, newcomers: 1, wizstar_mentions: 1 } });
-  expect(llm.calls.map((c) => [c.opts.task, c.opts.thinking])).toEqual([['digest', EFFORT_MID], ['digest', 'off']]);
+  expect(out).toMatchObject({ highlights: 1, items: { contacts: 0, suggestions: 1, narratives: 1, newcomers: 1, wizstar_mentions: 1 } });
+  expect(llm.calls.map((c) => [c.opts.task, c.opts.thinking])).toEqual([['digest', EFFORT_MID]]);
   expect(llm.calls[0].system).toContain('每日简报');
   const input = JSON.parse(llm.calls[0].user) as { sections: Record<string, { ref_id: string; urls: string[] }[]> };
   const ids = Object.fromEntries(Object.entries(input.sections).map(([s, xs]) => [s, xs.map((x) => x.ref_id)]));
-  expect(ids).toEqual({ b2b_leads: ['A'], suggestions: ['S1'], individuals: ['Ind'], narratives: ['C1'], newcomers: ['C2'], wizstar_mentions: ['x:wz1'] });
-  // 证据 id 的三种写法都换成原文链接
+  expect(ids).toEqual({ suggestions: ['S1'], narratives: ['C1'], newcomers: ['C2'], wizstar_mentions: ['x:wz1'] });
   expect(input.sections.suggestions[0].urls).toEqual(['https://x.com/u/status/m1']);
   expect(input.sections.narratives[0].urls).toEqual(['https://c.example/1']);
   expect(input.sections.newcomers[0].urls).toEqual(['https://a.example/post']);
-
   const b = (await digest.briefOf('2026-12-14'))!;
-  expect(b.highlights).toEqual([{ title: 'Acme 要主播', body: '马上联系', ref_type: 'lead', ref_id: 'A', urls: ['https://a.example/post'] }]);
-  expect(b.sections.individuals).toEqual([{ title: '名 Ind', body: '理由 Ind', ref_type: 'lead', ref_id: 'Ind', urls: ['https://x.com/ind'] }]);
-  expect(b.markdown).toBe('# 日报\n\n- [Acme](https://a.example/post) 与 编的');
+  expect(b.highlights).toEqual([{ title: '多语口播', body:'确认哪种语言修改最慢', ref_type:'suggestion', ref_id:'S1', urls:['https://x.com/u/status/m1'] }]);
+  expect(b.markdown).not.toMatch(/fake.example|直接联系|名 Ind/);
+  expect(b.markdown.match(/https:\/\/x.com\/u\/status\/m1/g)).toHaveLength(1);
   expect(b.judged_by).toBe('fake');
   expect(await digest.briefOf('2026-12-13')).toBeNull();
 });
@@ -86,5 +85,5 @@ test('报过的条目不再出现；窗口里没有新东西时不调模型，�
   const b = (await digest.briefOf('2026-12-15'))!;
   expect(Object.values(b.sections).every((xs) => xs.length === 0)).toBe(true);
   expect(b.markdown).toContain('今天没有新动态。');
-  expect((await digest.latestBrief())?.date).toBe('2026-12-15');
+  expect(b.date).toBe('2026-12-15');
 });

@@ -42,11 +42,11 @@ export class AdminController {
     try { return await this.strategy.preview(Array.isArray(body?.changes) ? body.changes : []); } catch (e) { throw new BadRequestException((e as Error).message); }
   }
   @Post('source-test') @HttpCode(200)
-  async sourceTest(@Body(new ZodPipe(SourceTestSchema)) body: { source: { type: Source['type']; dataset: Source['dataset']; params: Record<string, string>; cap: number } }) {
-    const s: Source = { id: 'test', name: 'test', enabled: true, product: '', schedule: 'daily', note: '', added_by: '', added_at: '', ...body.source };
+  async sourceTest(@Body(new ZodPipe(SourceTestSchema)) body: { source: Pick<Source,'type'|'dataset'|'params'|'cap'|'product'|'language'> }) {
+    const s: Source = { id: 'test', name: 'test', enabled: true, schedule: 'daily', note: '', added_by: '', added_at: '', ...body.source };
     try {
-      const items = await this.pipeline.sampleSource(s, body.source.cap);
-      return { items: items.map((m) => ({ platform: m.platform, external_id: m.external_id, title: m.title, text: m.text.slice(0, 400), url: m.url, author: m.author, community: m.community, published_at: m.published_at, metrics: m.metrics })) };
+      const { items, costUsd } = await this.pipeline.sampleSource(s);
+      return { costUsd, items: items.map((m) => ({ platform: m.platform, external_id: m.external_id, title: m.title, text: m.text.slice(0, 400), url: m.url, author: m.author, community: m.community, published_at: m.published_at, metrics: m.metrics })) };
     } catch (e) { throw new BadRequestException((e as Error).message); }
   }
 
@@ -79,7 +79,7 @@ export class AdminController {
 
   // ---------- 提案 ----------
   @Get('proposals')
-  async proposals(@Query('status') status?: string) { return { items: await this.strategy.proposals(status ?? ''), last_review: await this.review.last(), last_audit: await this.review.lastAudit(), quality: await this.analytics.qualityDrift(7).catch(() => null) }; }
+  async proposals(@Query('status') status?: string) { return { items: await this.strategy.proposals(status ?? ''), last_review: await this.review.last(), last_audit: await this.review.lastAudit() }; }
   @Post('proposals') @HttpCode(200)
   async createProposal(@Body() body: { title: string; reason?: string; evidence?: string; changes: Change[] }, @CurrentMember() { email: user }: MemberCtx) {
     if (!body?.title || !Array.isArray(body.changes)) throw new BadRequestException('title 与 changes 必填');

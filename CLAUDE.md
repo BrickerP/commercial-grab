@@ -1,40 +1,32 @@
-# MeDo 雷达（medo-radar）
+# Wizstar 雷达（medo-radar）
 
 > 仓库级协作入口，每个 Agent 开工都读：项目定位、当前阶段、硬边界、协作规则和文档路由。`AGENTS.md` 是指向本文件的相对软链接，禁止双写。往这里加内容之前先判断是不是每个 Agent 都要知道：不是的写进对应的文档，这里只留一句指过去。
 
 ## 项目定位
 
-MeDo 雷达是 MeDo 的外部公开数据底座：统一从公开渠道采集内容，模型判断、归并后按数据集提供给团队和其他业务，重点是做营销 Agent 的数据底座。新的抓取需求由雷达统一接入，不各自买数据、写爬虫。已开放的数据集：
-
-- **产品情报**（`product_intel`）：Agent 领域的需求、卡点、各家产品动作和可学做法，来自 X、Reddit、Hacker News、Product Hunt、更新页与博客等；归并成话题，写成日报、近 7 天简报和周报。竞品在 Meta 与 Google 的在投广告也归在这里。
-
-抓什么、怎么判、花多少钱都在带版本的策略里，各数据集分开记预算；产品情报的复盘 Agent 每天提改法。结果通过网页 `https://radar.dev.medo.dev` 和只读数据 API（`/v1`）提供。
-
-- 产品口径（读者、信号类型、赛道、「有用」的判据）以 `docs/design/core/product.md` 为准。
-- iCode 仓库 `baidu/miaoda/medo-radar`，iCafe 卡 `MIAODA-178209`。
+Wizstar 雷达从公开业务活动发现值得沟通的项目，并为产品评审提供可回查的证据。日报是登录后的第一入口。发现与调查保留企业、个人、选型用户和未知场景。展示偏好只影响通过核验后的排序。成员在日报内人工确认真实跟进，系统不自动外联。
 
 ## 当前阶段
 
-- 线上在跑：EKS `eks-sandbox-md-001` 命名空间 `metabase` 里一个 Deployment，数据在 ClickHouse Cloud 库 `medo_radar`。master 合入后 iPipe 流水线自动发版（`docs/reference/operations.md`「发版」）。
-- 产品情报已上线，网页与 `/v1` 都能读；营销爆款与社区机会帖两个数据集已停用，代码已删（`docs/design/core/wizstar-radar-prd.md`「停用的 MeDo 能力」）。
-- 对外数据 API 已开放，现有调用方见 `docs/design/features/open-api.md`「Key」。接入方看的说明在 KU「MeDo 雷达数据平台：接入与共建指南」。
-- 文档写的是线上现在的样子。除代码与验证证据证明外，不得把规划能力写成已实现，不虚构命令、接口或部署事实。
+- 本文适用于 GitHub `BrickerP/commercial-grab`。Wizstar 使用办公网 Mac、单个 API 进程和本机 ClickHouse。原 MeDo 的 iCode、EKS、ClickHouse Cloud、iPipe 和数字分发脚本属于另一实例。
+- 本分支的页面与服务行为见 `docs/design/features/web-console.md` 和 `docs/design/core/architecture.md`。区分分支实现、远端核验和实际部署。代码合并不启用正式实例的探索额度，也不能证明长期获客效果。
+- 对外只读数据 API 的口径见 `docs/design/features/open-api.md`。成员项目、联系方式、内部日报与策略审计限授权范围内查看。
 
 ## 硬边界
 
-- **凭据**：只放在集群 Secret `medo-radar-runtime` 与本机受控文件，不写进代码、日志、测试、文档、提交信息和对话。读 Secret 或本机凭据只用脚本读进内存，不 `cat`、不打印。
-- **付费采集只经 Monid**：X、Reddit 与竞品广告统一走 Monid（`docs/design/features/collection.md`）。新增付费渠道或提高预算，先估每天的费用，由负责人同意。
+- **凭据**：Wizstar 只用本机受控文件。原 MeDo 集群仍使用受控 Secret。敏感值不写进代码、日志、测试、文档、提交信息和对话。读 Secret 或本机凭据只用脚本读进内存，不 `cat`、不打印。
+- **付费采集只经 Monid**：X、Reddit 与竞品广告统一走 Monid（`docs/design/features/collection.md`）。新增付费渠道或提高预算，先估每天的费用，由负责人同意。自动探索和人工试抓均须尊重有效合同及费用范围。
 - **线上数据只增不删**：DDL 幂等、只加不删（`apps/api/ddl/`）；错误或重复的内容记规则标签折叠，不从主表删除；回填写完必须回读核对（`docs/reference/operations.md`「改线上数据」）。
 - **公开数据与合规**：只抓公开渠道的内容，不破解访问控制，不做个人画像；对外引用附原文链接，普通用户的说法写「一位用户称」，不点名。
 - **对外接口不悄悄变**：`/v1` 已有的路径、参数和返回字段不删不改义；改 `/v1` 时同一个改动里改 `apps/api/src/open-api/spec.ts`，并同步 KU 接入指南与问雷达 Skill（`docs/design/features/open-api.md`「改接口时」）。
-- **要先批准的线上操作**：改 Secret、Ingress、Route53、ClickHouse 账号与授权、手工 `deploy/apply.sh`、线上数据回填。先给出确切命令或 SQL，取得负责人同意再做；安全组一律不动。
+- **要先批准的线上操作**：合并、发布、补快照、正式库变更与回填、开通探索预算或正式观察按明确授权执行。另一个实例的 Secret、Ingress、Route53、ClickHouse 账号与授权及手工 `deploy/apply.sh` 同样需先获批准。先给出确切命令或 SQL，取得负责人同意再做；安全组一律不动。
 - **提交信息、CR 描述与代码注释里不出现 AI 署名或会话痕迹**（`Co-Authored-By: Claude`、`Generated with …` 之类）；`Change-Id` 必须保留。
 
 ## 协作规则
 
 - 回复用户用简体中文；仓库文档和代码注释用中文，技术标识保持原样。
-- **动手前**：读本文件和「按角色读」里你这个角色的文档；`git fetch` 后基于最新的 `origin/master` 开分支或工作目录，再核对代码与 Git 状态。
-- **提交与 CR**：只走 CR（`git push origin HEAD:refs/for/master`），不直推 master；标题以 `MIAODA-178209 MeDo 雷达：` 开头；暂存用 `git add -- <路径>` 白名单。评审人由负责人指定，不自动添加；推送后回读 `globalReviewers`。细节见 `docs/reference/collaboration.md`。
+- **动手前**：读本文件和「按角色读」里你这个角色的文档；先核对远端对应的仓库，获取 GitHub 最新 `master` 后创建独立开发分支或工作目录，再核对代码与 Git 状态。
+- **提交与评审**　Wizstar 只走 GitHub 开发分支和草稿 PR，禁止直推 `master`。不在本机编译。提交暂存用 `git add -- <路径>` 白名单。沿用 `MIAODA-178209 MeDo 雷达` 标题前缀和 `Change-Id`。未指定评审人时不添加。详见 `docs/reference/collaboration.md`。
 - **个人规则**：仓库根目录若有 `CLAUDE.local.md`（`AGENTS.local.md` 是指向它的软链），开工前一并读取。它只放维护者本机的授权、账号与环境，不入库，不能放宽本文件的硬边界。
 - 根因修复，不打补丁、不写兼容层；不为想象出来的情况加锁、重试和兜底，加之前说得出正常使用中怎么触发。
 - **图标**：网页图标统一用 Kubai Icons 的线条风格（`kubai-icons-react/line`，不锁版本），不引入 Lucide 等其他图标库；找图标与用法见 `docs/design/modules/index.md`「apps/web」。
@@ -57,9 +49,9 @@ MeDo 雷达是 MeDo 的外部公开数据底座：统一从公开渠道采集内
 ## 文档路由
 
 - **产品与架构**：产品口径、信号类型、赛道 `docs/design/core/product.md`；进程与数据流、定时、数据表、模型服务、部署拓扑与网络边界、成本 `docs/design/core/architecture.md`；Wizstar 雷达重构的落地规格（线索档案、卡片、能力基线、平台 AI 直播政策、人工标注与自进化、两档模型、停用的 MeDo 能力、开发分工）`docs/design/core/wizstar-radar-prd.md`。
-- **Wizstar 商机发现（设计提案）**　`docs/design/core/wizstar-discovery.md` 说明搜索规划、商业调查、每日复盘、偏好排序与历史数据保护。
-- **各功能**：信息源、Monid 采集、信源状态与付费额度 `docs/design/features/collection.md`；打标、话题归并与去重、质检 `docs/design/features/labeling-and-topics.md`；策略、提案与自进化 `docs/design/features/strategy.md`；日报、简报、周报与 KU / 如流分发 `docs/design/features/reports.md`；网页、管理员与访客建议 `docs/design/features/web-console.md`；对外数据 API 与 Key `docs/design/features/open-api.md`。
+- **Wizstar 商机发现与验收**　`docs/design/core/wizstar-discovery.md` 说明搜索规划、商业调查、每日复盘、偏好排序与历史数据保护。
+- **各功能**：信息源、Monid 采集、信源状态与付费额度 `docs/design/features/collection.md`；打标、话题归并与去重、质检 `docs/design/features/labeling-and-topics.md`；策略、提案与自进化 `docs/design/features/strategy.md`；日报、简报、周报与 KU / 如流分发 `docs/design/features/reports.md`；网页导航、成员操作与管理权限 `docs/design/features/web-console.md`；对外数据 API 与 Key `docs/design/features/open-api.md`。
 - **代码**：各目录的档案与改它从哪下手 `docs/design/modules/index.md`。
-- **开发与协作**：本地环境、命令、测试与代码规范 `docs/reference/development.md`；提示词版本与评测 `docs/reference/prompts-and-evals.md`；提交、CR、审查与交付 `docs/reference/collaboration.md`。
+- **开发与协作**：运行环境、远端检查与代码规范 `docs/reference/development.md`；提示词版本与评测 `docs/reference/prompts-and-evals.md`；提交、CR、审查与交付 `docs/reference/collaboration.md`。
 - **运维**：发版与回滚、Secret、线上跑任务、查库、改线上数据、排障 `docs/reference/operations.md`。
 - **写文档的规则**：`docs/CLAUDE.md`。

@@ -4,13 +4,15 @@ import { Injectable } from '@nestjs/common';
 import type { Annotation, Capability, ChangeProposal, IntelCard, PlatformPolicy, Suggestion } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc } from '../common/util';
+import { sourceLabelOf } from '../leads/lead-judge.service';
+import { publicUrl } from '../leads/outreach.rules';
 import type { EvidenceRef } from './rules';
 
 const json = <T>(v: unknown, d: T): T => { try { return v ? (JSON.parse(String(v)) as T) : d; } catch { return d; } };
 const bool = (v: unknown): boolean => v === true || Number(v) === 1;
 const inList = (xs: readonly string[]) => xs.map((x) => `'${esc(x)}'`).join(',');
 
-export type CardQuery = { kind?: string; kinds?: string[]; track?: string; status?: string; statuses?: string[]; product?: string; updatedAfter?: string; limit?: number };
+export type CardQuery = { offset?: number; kind?: string; kinds?: string[]; track?: string; status?: string; statuses?: string[]; product?: string; updatedAfter?: string; limit?: number };
 export type AnnotationInput = Omit<Annotation, 'created_at' | 'prompt_version' | 'model_tier' | 'source_id' | 'track' | 'user_type'> & Partial<Pick<Annotation, 'prompt_version' | 'model_tier' | 'source_id' | 'track' | 'user_type'>>;
 
 @Injectable()
@@ -28,7 +30,7 @@ export class IntelStore {
     if (q.statuses?.length) where.push(`status IN (${inList(q.statuses)})`);
     if (q.product) where.push(`lower(product) = lower('${esc(q.product)}')`);
     if (q.updatedAfter) where.push(`updated_at > parseDateTime64BestEffort('${esc(q.updatedAfter)}', 3, 'UTC')`);
-    const rows = await this.db.query(`SELECT * FROM ${this.d}.intel_cards FINAL WHERE ${where.join(' AND ')} ORDER BY updated_at DESC LIMIT ${Math.trunc(q.limit ?? 1000)}`);
+    const rows = await this.db.query(`SELECT * FROM ${this.d}.intel_cards FINAL WHERE ${where.join(' AND ')} ORDER BY updated_at DESC, card_id LIMIT ${Math.trunc(q.limit ?? 1000)} OFFSET ${Math.max(0,Math.trunc(q.offset || 0))}`);
     return rows.map(parseCard);
   }
   async card(id: string): Promise<IntelCard | undefined> {
@@ -40,12 +42,12 @@ export class IntelStore {
   }
 
   // ---------- 产品建议 ----------
-  async suggestions(q: { track?: string; status?: string; cardIds?: string[]; limit?: number } = {}): Promise<Suggestion[]> {
+  async suggestions(q: { offset?: number; track?: string; status?: string; cardIds?: string[]; limit?: number } = {}): Promise<Suggestion[]> {
     const where = ['1'];
     if (q.track) where.push(`track = '${esc(q.track)}'`);
     if (q.status) where.push(`status = '${esc(q.status)}'`);
     if (q.cardIds) where.push(q.cardIds.length ? `card_id IN (${inList(q.cardIds)})` : '0');
-    const rows = await this.db.query(`SELECT * FROM ${this.d}.product_suggestions FINAL WHERE ${where.join(' AND ')} ORDER BY updated_at DESC LIMIT ${Math.trunc(q.limit ?? 1000)}`);
+    const rows = await this.db.query(`SELECT * FROM ${this.d}.product_suggestions FINAL WHERE ${where.join(' AND ')} ORDER BY updated_at DESC, suggestion_id LIMIT ${Math.trunc(q.limit ?? 1000)} OFFSET ${Math.max(0,Math.trunc(q.offset || 0))}`);
     return rows.map(parseSuggestion);
   }
   async suggestion(id: string): Promise<Suggestion | undefined> {
@@ -93,6 +95,54 @@ export class IntelStore {
   }
 
   // ---------- 证据 ----------
+  /** 日报和单条详情按来源直接回读。引用缺失时不拿同产品的其他材料替代。 */
+  async citations(ids: string[], labeledViewSql: string) {
+    const keys = [...new Set(ids.filter(Boolean))];
+    const bare = (key: string) => key.replace(/^(?:mention|evidence|lead_evidence):/, '');
+    const all = keys.map(bare);
+    const posts = all.filter((s) => s.includes(':') && !/^https?:/i.test(s));
+    const hashes = all.filter((s) => !s.includes(':'));
+    type Citation = { id: string; title: string; excerpt: string; platform: string; url: string;
+      source_label: string; observed_at: string | null };
+    const known = new Map<string, Citation>();
+    if (posts.length) {
+      const rows = await this.db.query<Row>(`SELECT m.platform AS platform, m.external_id AS external_id, m.url AS url,
+        m.title AS title, substringUTF8(m.text,1,1600) AS excerpt, nullIf(m.published_at,toDateTime(0)) AS observed_at,
+        v.source_role AS source_role FROM (
+          SELECT * FROM ${this.d}.mentions FINAL WHERE concat(platform,':',external_id) IN (${inList(posts)})
+          AND author NOT IN ('[deleted]','[removed]') AND text NOT IN ('[removed]','[deleted]')
+          AND NOT match(lowerUTF8(substringUTF8(raw,1,6000)), '"(is_removed|deleted)" *: *true')
+        ) AS m LEFT JOIN ${labeledViewSql} AS v ON v.platform=m.platform AND v.external_id=m.external_id`);
+      for (const r of rows) {
+        const id = String(r.platform) + ':' + String(r.external_id);
+        if (publicUrl(String(r.url))) known.set(id, { id, url: String(r.url), platform: String(r.platform),
+          title: String(r.title ?? ''), excerpt: String(r.excerpt ?? ''), source_label: sourceLabelOf(String(r.source_role ?? '')),
+          observed_at: r.observed_at ? String(r.observed_at) : null });
+      }
+    }
+    if (hashes.length) {
+      const rows = await this.db.query<Row>(`SELECT url_hash,url,title,substringUTF8(excerpt,1,1600) AS excerpt,
+        source_label,observed_at FROM ${this.d}.lead_evidence FINAL
+        WHERE irrelevant=0 AND url_hash IN (${inList(hashes)}) AND lead_id NOT IN
+          (SELECT lead_id FROM ${this.d}.leads FINAL WHERE suppressed=1 OR status='无效') ORDER BY updated_at DESC`);
+      for (const r of rows) {
+        const id = String(r.url_hash);
+        const url = publicUrl(String(r.url));
+        if (url && !known.has(id)) known.set(id, { id, url: String(r.url), platform:url.hostname, title:String(r.title ?? ''),
+          excerpt:String(r.excerpt ?? ''), source_label:String(r.source_label ?? ''), observed_at:r.observed_at ? String(r.observed_at) : null });
+      }
+    }
+    const evidence: Citation[] = [];
+    for (const id of keys) {
+      const key = bare(id);
+      const found = known.get(key);
+      if (found) evidence.push({ ...found, id });
+      else if (/^https?:\/\//i.test(key) && publicUrl(key)) evidence.push({ id, url:key, platform:new URL(key).hostname,
+        title:'', excerpt:'', source_label:'原始链接', observed_at:null });
+    }
+    return { evidence, unresolved:keys.length - evidence.length };
+  }
+
   /** 按 platform:external_id 取原文的链接、作者和出处标签（人工改过的出处标签优先） */
   async evidenceRefs(ids: string[], labeledViewSql: string): Promise<Map<string, EvidenceRef>> {
     const pairs = [...new Set(ids)].map((id) => { const i = id.indexOf(':'); return i > 0 ? [id.slice(0, i), id.slice(i + 1)] : null; }).filter((x): x is string[] => Boolean(x));

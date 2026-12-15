@@ -4,11 +4,14 @@
 // morning：等 07:00 那轮跑完 → 补打标、补判定 → 话题归并与去重 → 卡片（含新兴竞品）→ 产品建议。
 // digest：每日简报 → 质检 → 重算信源状态与额度。weekly、review、backup 各是一步。
 // 每轮采集先问信源状态（sources/source-state.service）：失效的源跳过、付费源按当日额度抓。
-import { PROMPT_VERSION, type Source } from '@medo-radar/shared';
+import { COLLECT_DATASETS, PROMPT_VERSION, SOURCE_PROVIDER, type Source } from '@medo-radar/shared';
 import { Injectable, Logger } from '@nestjs/common';
 import { AdsService } from '../ads/ads.service';
 import { BackfillService } from '../collectors/backfill.service';
-import { FreeSourcesService } from '../collectors/free-sources.service';
+import { FreeSourcesService, isWizstarOfficialPage } from '../collectors/free-sources.service';
+import { GlasserService } from '../collectors/glasser';
+import { paidPreview } from '../collectors/source-payment';
+import { PurseService } from '../sources/purse.service';
 import { MonidCollectService } from '../collectors/monid.service';
 import { newRunId } from '../common/util';
 import { RedditService } from '../collectors/reddit.service';
@@ -24,7 +27,7 @@ import type { Mention } from '../mentions/types';
 import { ReviewService } from '../review/review.service';
 import { SourceStateService } from '../sources/source-state.service';
 import { SEED_BATCHES } from '../strategy/defaults';
-import { StrategyService } from '../strategy/strategy.service';
+import { StrategyService, validateSource } from '../strategy/strategy.service';
 import { TopicsService } from '../topics/topics.service';
 import { WeeklyService } from '../weekly/weekly.service';
 import { BackupService } from './backup.service';
@@ -37,8 +40,6 @@ import { bjAt, bjDate, lastSlot, pipelineSpec, type PipelineName } from './sched
 import { nextSlotV2, PendingFollowupTracker, pipelineV2Spec } from './schedule-v2';
 import { TaskBusyError, TasksService } from './tasks.service';
 
-/** 情报类的源：线索与产品情报两个数据集都按这个时刻表采。 */
-const COLLECT_DATASETS = ['product_intel', 'leads'] as const;
 const isReddit = (s: Source) => s.type === 'reddit_subreddit' || s.type === 'reddit_keyword';
 const isCommunity = (s: Source) => String(s.schedule) === 'community';
 /** 外层任务里哪些步失败了要让整条流水线记失败（补跑会在 30 分钟后重跑）：当天只出一次的产物。采集、打标、判定没跑完的，下一轮会接着处理，不必重跑。 */
@@ -54,7 +55,8 @@ export class PipelineService {
   constructor(private readonly tasks: TasksService, private readonly strategy: StrategyService, private readonly x: XService, private readonly free: FreeSourcesService, private readonly reddit: RedditService,
     private readonly labeling: LabelingService, private readonly topics: TopicsService, private readonly digest: DigestService, private readonly review: ReviewService, private readonly llm: LlmService, private readonly store: StoreService, private readonly sourceState: SourceStateService, private readonly weekly: WeeklyService,
     private readonly leadJudge: LeadJudgeService, private readonly intel: IntelJobsService, private readonly backup: BackupService,
-    private readonly ads: AdsService, private readonly monid: MonidCollectService, private readonly backfillSvc: BackfillService, private readonly outreach: OutreachService, private readonly discovery: DiscoveryService, @Optional() private readonly lessonsSvc?: LessonsService, @Optional() private readonly leadStore?: LeadStore) {}
+    private readonly ads: AdsService, private readonly monid: MonidCollectService, private readonly backfillSvc: BackfillService, private readonly outreach: OutreachService, private readonly discovery: DiscoveryService,
+    private readonly glasser: GlasserService, private readonly purse: PurseService, @Optional() private readonly lessonsSvc?: LessonsService, @Optional() private readonly leadStore?: LeadStore) {}
 
   /** 等待间隔，测试里替换成不等。 */
   sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -364,16 +366,24 @@ export class PipelineService {
     else this.llm.prices = pricesFromBudget(b);
   }
 
-  /** 试抓一个信息源（不写库）。X、Reddit 与营销源经 Glasser，花费记到 usage（source 固定 sample）；其余类型试抓不花钱。 */
-  async sampleSource(s: Source, cap = 10): Promise<Mention[]> {
-    if (s.type === 'ugc_ads') throw new Error('竞品广告源不支持试抓：保存后手动运行 collect_daily 看结果');
-    if (s.type === 'monid') { const [items, charge] = await this.monid.sample(s, cap); await this.store.recordUsage({ provider: 'glasser', source: 'sample', brand: s.product, records: items.length, newRecords: 0, runId: `sample-${Date.now().toString(36)}`, costUsd: charge, dataset: s.dataset }); return items; }
-    if (s.type === 'x_search' || s.type === 'x_account' || s.type === 'reddit_subreddit' || s.type === 'reddit_keyword') {
-      const [items, charge] = s.type.startsWith('x_') ? await this.x.sample(s, cap) : await this.reddit.sample(s, cap);
-      await this.store.recordUsage({ provider: 'glasser', source: 'sample', brand: s.product, records: items.length, newRecords: 0, runId: `sample-${Date.now().toString(36)}`, costUsd: charge, dataset: s.dataset });
-      return items;
+  private readonly previews = new Set<string>();
+
+  /** 预览只记账，不写原文和采集游标。实际采集参数与来源归属沿用保存时的校验。 */
+  async sampleSource(s: Source, cap = 10): Promise<{ items: Mention[]; costUsd: number }> {
+    const bad = validateSource(s);
+    if (bad) throw new Error(bad);
+    if (s.type === 'ugc_ads') throw new Error('竞品广告源不支持试抓');
+    const limit = Math.min(10, cap, s.cap || 10);
+    if (!Number.isInteger(limit) || limit < 1) throw new Error('预览条数无效');
+    if (SOURCE_PROVIDER[s.type] === 'free' && !isWizstarOfficialPage(s)) {
+      return { items: await this.free.sample(s,limit), costUsd: 0 };
     }
-    return this.free.sample(s, cap);
+    return paidPreview(this.store,this.purse,this.glasser.client(),this.previews,s,limit, (api) => {
+      if (s.type === 'monid') return this.monid.sample(s,limit,api);
+      if (s.type === 'x_search' || s.type === 'x_account') return this.x.sample(s,limit,api);
+      if (isReddit(s)) return this.reddit.sample(s,limit,api);
+      return this.free.sample(s,limit,undefined,api);
+    });
   }
 }
 

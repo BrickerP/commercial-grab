@@ -1,114 +1,152 @@
-// 产品情报的卡片与建议在列表里的样子，以及横向对比（用户原话 / 官方说明 / Wizstar 能力现状）。
 import { useQuery } from '@tanstack/react-query';
-import { CARD_KIND_LABEL, type Capability, type IntelCard, type Suggestion } from '@medo-radar/shared';
-import type { ReactNode } from 'react';
-import { api } from '../lib/api';
-import { fmtDate } from '../lib/format';
+import { CARD_KIND_LABEL, SOURCE_ROLE_LABEL, type IntelCard, type Mention, type SourceRole, type Suggestion } from '@medo-radar/shared';
+import { api, type IntelEvidence } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { fmtDate, fmtDateTime, platformName } from '../lib/format';
 import { useProductLabel } from '../lib/products';
-import { trackName } from './wiz';
+import { ErrorBox, Loading } from './ui';
+import { ExtLink, SourceLabel, trackName } from './wiz';
+import '../styles/intel.css';
 
-/** 卡片专有字段按中文字段名存；模型写的键可能多空格或少空格，按去空格后的名字取 */
-export function pick(fields: Record<string, unknown>, ...names: string[]): unknown {
-  const norm = (s: string) => s.replace(/\s+/g, '').toLowerCase();
-  const want = names.map(norm);
-  for (const [k, v] of Object.entries(fields ?? {})) if (want.includes(norm(k)) && v !== '' && v != null) return v;
-  return undefined;
-}
-export function FieldValue({ v }: { v: unknown }): ReactNode {
-  if (v == null || v === '') return <span className="text-fg-quaternary">—</span>;
-  if (typeof v === 'boolean') return v ? '是' : '否';
-  if (Array.isArray(v)) return v.length ? <ul className="list-disc space-y-0.5 pl-4">{v.map((x, i) => <li key={i}><FieldValue v={x} /></li>)}</ul> : <span className="text-fg-quaternary">—</span>;
-  if (typeof v === 'object') return <span className="whitespace-pre-wrap">{Object.entries(v as Record<string, unknown>).map(([k, x]) => `${k}：${typeof x === 'object' ? JSON.stringify(x) : String(x)}`).join('\n')}</span>;
-  const s = String(v);
-  if (/^https?:\/\/\S+$/.test(s)) return <a href={s} target="_blank" rel="noopener noreferrer" className="break-all text-fg-link hover:underline">{s}</a>;
-  return <span className="whitespace-pre-wrap break-words">{s}</span>;
+const readable: Record<string, string> = {
+  转入固定竞品: '标记为固定竞品', 转入扩展监控: '标记为扩展观察',
+};
+const primary: Record<IntelCard['kind'], string[]> = {
+  gap: ['具体差距', '问题'], learnable: ['可学点', '竞品功能'],
+  narrative: ['推广重点', '卖点'], newcomer: ['为什么值得看', '具体早期信号'],
+};
+
+function firstText(c: IntelCard) {
+  for (const key of primary[c.kind]) {
+    const value = c.fields?.[key];
+    if (typeof value === 'string' && value.trim() && value.trim() !== c.title.trim()) return value;
+  }
+  return '';
 }
 
-export function useCapabilities() {
-  const q = useQuery({ queryKey: ['capabilities'], queryFn: api.capabilities, staleTime: 5 * 60_000 });
-  return q.data?.items ?? [];
-}
-const CAP_CLS: Record<string, string> = { 官方确认: 'text-success', 官方宣传: 'text-warning', 公开资料未观察到: 'text-fg-tertiary', 内部确认: 'text-info' };
-/** 引用的能力：名称 + 状态。官方宣传要写明只是宣传口径 */
-export function CapabilityRefs({ ids, caps }: { ids: string[]; caps: Capability[] }) {
-  if (!ids.length) return null;
+export function CardItem({ card, onOpen }: { card: IntelCard; onOpen: () => void }) {
+  const label = useProductLabel();
+  const intro = firstText(card);
+  const { can } = useAuth();
+  const pending = can(card.kind === 'narrative' ? 'narrative_card' : 'product_review') && ['待评估', '观察中'].includes(card.status);
   return (
-    <ul className="mt-1.5 space-y-0.5 text-xs">
-      {ids.map((id) => {
-        const rows = caps.filter((c) => c.capability_id === id);
-        if (!rows.length) return <li key={id} className="text-fg-quaternary">{id}</li>;
-        return rows.map((c) => <li key={`${id}-${c.basis}`}><span className="font-medium text-fg-secondary">{c.name}</span> · <span className={CAP_CLS[c.status] ?? ''}>{c.status}{c.status === '官方宣传' ? '（宣传口径）' : ''}</span>{c.conflict && <span className="text-danger"> · 出处冲突</span>}</li>);
-      })}
-    </ul>
+    <li className="intel-entry">
+      <div className="intel-text">
+        <div className="intel-meta">
+          <span>{CARD_KIND_LABEL[card.kind]}</span>
+          {card.product && <span>{label(card.product)}</span>}
+          {card.track && <span>{trackName(card.track)}</span>}
+          {card.fields?.['单案例标记'] === true && <strong className="text-warning">单案例</strong>}
+        </div>
+        <h3>{card.title}</h3>
+        {intro && <p className="line-clamp-3">{intro}</p>}
+        {card.kind === 'narrative' && <p className="intel-note">竞品宣传口径，不能作为独立用户效果证据。</p>}
+        <div className="intel-meta mt-2">
+          <span>{readable[card.status] ?? card.status}</span>
+          <time>{fmtDate(card.updated_at || card.created_at)}</time>
+          <span>{card.evidence_ids.length} 条引用</span>
+        </div>
+      </div>
+      <button type="button" className="btn-secondary" onClick={onOpen} aria-label={`查看信号 ${card.title}`}>
+        {pending ? '核对与处理' : '查看详情'}
+      </button>
+    </li>
   );
 }
 
-/** 差异点、可借鉴功能的三栏对照；官网宣传和用户正反馈分开展示 */
-export function CardCompare({ c, caps }: { c: IntelCard; caps: Capability[] }) {
-  const f = c.fields ?? {};
-  const cols: { title: string; v: unknown; extra?: ReactNode }[] = [
-    { title: '用户原话', v: pick(f, '用户原话', '用户正反馈') },
-    { title: '官方说明', v: pick(f, '官方证据', '竞品功能', '官方说明') },
-    { title: 'Wizstar 能力现状', v: pick(f, 'Wizstar 当前能力', 'Wizstar 当前进度'), extra: <CapabilityRefs ids={c.capability_ids} caps={caps} /> },
-  ];
+export function SuggestionItem({ item, onOpen }: { item: Suggestion; onOpen: () => void }) {
+  const { can } = useAuth();
   return (
-    <div className="grid gap-2 sm:grid-cols-3">
-      {cols.map((x) => (
-        <div key={x.title} className="min-w-0 rounded-xl bg-surface-l1 p-3 text-sm">
-          <div className="kicker mb-1">{x.title}</div>
-          <div className="line-clamp-6 text-fg-secondary"><FieldValue v={x.v} /></div>
-          {x.extra}
+    <li className="intel-entry">
+      <div className="intel-text">
+        <div className="intel-meta">
+          <span>{item.change_type}</span>
+          {item.track && <span>{trackName(item.track)}</span>}
+          {item.single_case ? <strong className="text-warning">单案例</strong> : <span>{item.independent_users} 名独立用户</span>}
         </div>
-      ))}
+        <h3>{item.title}</h3>
+        {item.q_user_problem !== item.title && <p className="line-clamp-2">{item.q_user_problem}</p>}
+        {item.q_change && item.q_change !== item.title && item.q_change !== item.q_user_problem &&
+          <p className="intel-proposal line-clamp-2"><b>建议　</b>{item.q_change}</p>}
+        <div className="intel-meta mt-2">
+          <span>{item.status}</span><time>{fmtDate(item.updated_at || item.created_at)}</time>
+          <span>Wizstar {item.verdict === '未观察到' ? '公开资料未观察到' : item.verdict}</span>
+        </div>
+      </div>
+      <button type="button" className="btn-secondary" onClick={onOpen} aria-label={`查看建议 ${item.title}`}>
+        {can('product_review') && item.status === '待评审' ? '核对与评审' : '查看详情'}
+      </button>
+    </li>
+  );
+}
+
+export function CapabilityRefs({ ids }: { ids: string[] }) {
+  const q = useQuery({ queryKey: ['capabilities'], queryFn: api.capabilities, enabled: ids.length > 0 });
+  if (!ids.length) return <p className="intel-note">暂未关联可核对的能力说明。</p>;
+  if (q.error) return <ErrorBox error={q.error} />;
+  if (!q.data) return <Loading lines={2} />;
+  const data = q.data.items.filter((cap) => ids.includes(cap.capability_id));
+  const missing = new Set(ids).size - new Set(data.map((cap) => cap.capability_id)).size;
+  return (
+    <div>
+      {missing > 0 && <p className="intel-note">{missing} 项能力记录暂时无法核对。</p>}
+      <ul className="divide-y divide-border-l1">
+        {data.map((c) => <li key={`${c.capability_id}-${c.basis}`} className="py-3">
+          <div className="intel-meta">
+            <strong className="text-fg-primary">{c.name}</strong>
+            <span>{c.status === '官方宣传' ? '仅有官方宣传' : c.status}</span>
+            {c.conflict && <span className="text-danger">出处冲突，需核实</span>}
+          </div>
+          <p className="mt-1 text-sm">{c.statement}</p>
+          {c.limits && <p className="intel-note">限制　{c.limits}</p>}
+          {c.source_url && <ExtLink href={c.source_url}>{c.source_type || '原始说明'} ↗</ExtLink>}
+        </li>)}
+      </ul>
     </div>
   );
 }
 
-const STATUS_CLS: Record<string, string> = { 已采纳: 'text-success', 已采用: 'text-success', 已收藏: 'text-info', 忽略: 'text-fg-quaternary line-through', 停止关注: 'text-fg-quaternary line-through', 转入固定竞品: 'text-success', 转入扩展监控: 'text-info' };
-export function CardItem({ c, caps, onOpen, compare = false }: { c: IntelCard; caps: Capability[]; onOpen: () => void; compare?: boolean }) {
-  const label = useProductLabel();
-  const lead = (c.kind === 'narrative' ? pick(c.fields, '推广重点', '卖点') : c.kind === 'newcomer' ? pick(c.fields, '为什么值得看') : pick(c.fields, '问题', '可学点', '具体差距')) as unknown;
+export function Originals({ evidence, unresolved }: { evidence: IntelEvidence[]; unresolved: number }) {
   return (
-    <li className="card card-hover p-4 sm:p-5">
-      <button type="button" className="block w-full text-left" onClick={onOpen}>
-        <div className="flex flex-wrap items-center gap-1.5 text-xs text-fg-tertiary">
-          <span className="chip chip-sm">{CARD_KIND_LABEL[c.kind] ?? c.kind}</span>
-          {c.product && <span className="chip chip-sm">{label(c.product)}</span>}
-          {c.track && <span>{trackName(c.track)}</span>}
-          <span className={`ml-auto font-medium ${STATUS_CLS[c.status] ?? 'text-fg-secondary'}`}>{c.status}</span>
-        </div>
-        <p className="mt-2 font-medium leading-snug hover:underline">{c.title}</p>
-        {typeof lead === 'string' && lead && <p className="mt-1 line-clamp-2 text-sm text-fg-secondary">{lead}</p>}
-      </button>
-      {compare && <div className="mt-3"><CardCompare c={c} caps={caps} /></div>}
-      <div className="mt-2 text-xs text-fg-quaternary">{fmtDate(c.created_at)} · 证据 {c.evidence_ids.length} 条{c.status_reason ? ` · ${c.decided_by}：${c.status_reason}` : ''}</div>
-    </li>
+    <section>
+      <h3 className="intel-section">原始依据</h3>
+      {unresolved > 0 && <p className="intel-note">{unresolved} 条历史引用暂时无法核对。</p>}
+      {!evidence.length && !unresolved && <p className="intel-note">当前没有能打开的原文。</p>}
+      <ol className="divide-y divide-border-l1">
+        {evidence.map((r) => <li key={r.id} className="py-3">
+          <div className="intel-meta">
+            <SourceLabel value={r.source_label || '出处待核实'} />
+            {r.platform && <span>{platformName(r.platform)}</span>}
+            <time>{r.observed_at ? fmtDateTime(r.observed_at) : '原文日期未知'}</time>
+            <ExtLink href={r.url}>打开原文 ↗</ExtLink>
+          </div>
+          {r.title && <h4 className="mt-2 text-sm font-medium">{r.title}</h4>}
+          {r.excerpt && r.excerpt !== r.title && (r.excerpt.length > 220
+            ? <details><summary>{r.excerpt.slice(0, 110)}… 展开原文片段</summary><blockquote className="intel-quote">{r.excerpt}</blockquote></details>
+            : <blockquote className="intel-quote">{r.excerpt}</blockquote>)}
+        </li>)}
+      </ol>
+    </section>
   );
 }
 
-export const SUGGESTION_QUESTIONS: [keyof Suggestion, string][] = [
-  ['q_user_problem', '给哪类目标用户解决什么问题'],
-  ['q_evidence', '用户证据'],
-  ['q_current', 'Wizstar 当前已经能做到什么'],
-  ['q_gap', '具体差在哪一步'],
-  ['q_change', '该改哪个页面、流程或能力'],
-  ['q_acceptance', '怎么验收是否真正解决'],
-  ['q_unknown', '哪些还无法判断，需要产品或技术确认'],
-];
-const SUG_CLS: Record<string, string> = { 采纳: 'text-success', 不采纳: 'text-fg-quaternary line-through', 待评审: 'text-warning' };
-export function SuggestionItem({ s, onOpen }: { s: Suggestion; onOpen: () => void }) {
+export function MentionText({ item }: { item: Mention }) {
+  const role = item.source_role ? SOURCE_ROLE_LABEL[item.source_role as SourceRole] : '';
+  const heading = item.summary_zh || item.title || item.topic;
+  const quote = item.quote_zh || item.quote;
   return (
-    <li className="card card-hover p-4 sm:p-5">
-      <button type="button" className="block w-full text-left" onClick={onOpen}>
-        <div className="flex flex-wrap items-center gap-1.5 text-xs text-fg-tertiary">
-          {s.track && <span className="chip chip-sm">{trackName(s.track)}</span>}
-          <span className="chip chip-sm">对照：{s.verdict}</span>
-          {s.single_case ? <span className="chip chip-sm border-warning/30 text-warning">单案例</span> : <span>{s.independent_users} 名独立用户</span>}
-          <span className={`ml-auto font-medium ${SUG_CLS[s.status] ?? ''}`}>{s.status}</span>
-        </div>
-        <p className="mt-2 font-medium leading-snug hover:underline">{s.title}</p>
-        <p className="mt-1 line-clamp-2 text-sm text-fg-secondary">{s.q_user_problem}</p>
-      </button>
-    </li>
+    <div className="intel-text">
+      <div className="intel-meta">
+        <SourceLabel value={role || '出处待核实'} />
+        <span>{platformName(item.platform)}</span>
+        {item.published_at && <time>{fmtDateTime(item.published_at)}</time>}
+        {item.url && <ExtLink href={item.url}>打开原文 ↗</ExtLink>}
+      </div>
+      {heading && <p>{heading}</p>}
+      {quote && quote !== heading && <blockquote className="intel-quote">{quote}</blockquote>}
+      {item.quote_zh && item.quote && item.quote !== item.quote_zh && <p className="intel-note">{item.quote}</p>}
+      {item.text && ![heading, quote, item.quote].includes(item.text) &&
+        <details><summary>展开原文片段</summary><p className="whitespace-pre-wrap text-sm">{item.text}</p></details>}
+    </div>
   );
 }

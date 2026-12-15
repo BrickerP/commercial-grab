@@ -85,6 +85,10 @@ export type LeadEvidence = {
 export type EvidenceItem = {
   id: string; origin: 'mention' | 'lead_evidence'; url: string; title: string; excerpt: string; platform: string; source_label: string;
   language: string; observed_at: string | null; lead_id: string; mention_id: string; irrelevant: boolean;
+  captured_at: string; summary: string; signal: string; role: string;
+  judged: boolean; corrected: boolean; relevant: boolean; useful: boolean;
+  /** 同一原文只展示一次，每个关联档案都能分别改判。 */
+  profiles: { id: string; name: string; evidence_id: string; irrelevant: boolean; manual: boolean }[];
 };
 export type LeadEvent = { lead_id: string; action: string; from_status: string; to_status: string; invalid_reason: string; note: string; actor: string; at: string };
 
@@ -195,8 +199,8 @@ export const LeadListQuery = z.object({
   queue: z.string().optional(), status: z.string().optional(), owner: z.string().optional(), support: z.string().optional(),
   q: z.string().optional(), limit: z.coerce.number().int().min(1).max(500).default(100), offset: z.coerce.number().int().min(0).default(0),
 });
-export const LeadStatusBody = z.object({ status: z.string().min(1), invalid_reason: z.enum(INVALID_REASONS).optional(), invalid_note: z.string().max(500).default('') })
-  .refine((b) => b.status !== LEAD_INVALID || Boolean(b.invalid_reason), { message: '改为无效时必须选无效原因' })
+export const LeadValidityBody = z.object({ invalid: z.boolean(), invalid_reason: z.enum(INVALID_REASONS).optional(), invalid_note: z.string().max(500).default('') })
+  .strict().refine((b) => !b.invalid || Boolean(b.invalid_reason), { message: '改为无效时必须选无效原因' })
   .refine((b) => b.invalid_reason !== '其他' || b.invalid_note.trim().length > 0, { message: '无效原因选「其他」时必须写说明' });
 export const LeadMergeBody = z.object({ keep: z.string().min(1), merge: z.array(z.string().min(1)).min(1) });
 export const LeadSuppressBody = z.object({ suppressed: z.boolean().default(true), note: z.string().max(500).default('') });
@@ -222,16 +226,18 @@ export const MemberUpsertBody = z.object({ email: z.string().email(), role: z.en
 export const PasswordChangeBody = z.object({ old_password: z.string().min(1), new_password: z.string().min(8).max(200) });
 
 // ---------- 接口出参 ----------
-export type LeadListView = { items: Lead[]; total: number; facets: Record<string, { value: string; count: number }[]> };
+/** 核查页不能提供绕开项目核验的历史商务入口和草稿。历史资料仍保留在原表中。 */
+export type Profile = Omit<Lead, 'business_contacts' | 'draft' | 'draft_zh' | 'draft_channel' | 'draft_at' | 'draft_evidence_ids'>;
+export type LeadListView = { items: Profile[]; total: number; facets: Record<string, { value: string; count: number }[]> };
 export type LeadTimelineItem = { at: string; label: string; detail: string; actor: string; source: 'evidence' | 'event' };
-export type LeadDetailView = { lead: Lead; evidence: LeadEvidence[]; events: LeadEvent[]; annotations: Annotation[]; people: Lead[]; duplicates: Lead[]; timeline?: LeadTimelineItem[] };
+export type LeadDetailView = { lead: Profile; evidence: LeadEvidence[]; events: LeadEvent[]; annotations: Annotation[]; people: Profile[]; duplicates: Profile[]; timeline?: LeadTimelineItem[] };
 export type MeView = { user: string; role: Role };
 /** 每日简报的分区（PRD「网页」「简报与推送」），顺序即页面顺序 */
-export const BRIEF_SECTIONS = ['b2b_leads', 'suggestions', 'individuals', 'narratives', 'newcomers', 'wizstar_mentions'] as const;
+export const BRIEF_SECTIONS = ['contacts', 'suggestions', 'narratives', 'newcomers', 'wizstar_mentions'] as const;
 export const BRIEF_SECTION_LABEL: Record<(typeof BRIEF_SECTIONS)[number], string> = {
-  b2b_leads: 'B 端销售线索', suggestions: '产品迭代建议', individuals: '个人用户建联', narratives: '竞品叙事辅助', newcomers: '新兴潜在竞品', wizstar_mentions: '外部提及 Wizstar',
+  contacts: '今天值得联系', suggestions: '产品建议', narratives: '竞品动向', newcomers: '新产品', wizstar_mentions: '外部提及 Wizstar',
 };
-export type WizBriefItem = { title: string; body: string; ref_type: 'lead' | 'suggestion' | 'card' | 'mention'; ref_id: string; urls: string[]; snapshot_status?: string; current_status?: string; current_owner?: string };
+export type WizBriefItem = { title: string; body: string; ref_type: 'opportunity' | 'suggestion' | 'card' | 'mention'; ref_id: string; urls: string[] };
 export type FreshnessMark = { kind: 'snapshot' | 'rolling'; last_ok_at: string | null; next_at: string; next_label: string; label: string };
 export type FreshnessView = Record<string, FreshnessMark>;
 export type WizBrief = {

@@ -5,14 +5,14 @@ import { SENTIMENT_LABEL, SIGNAL_COLOR } from '../lib/api';
 
 export function Page({ title, eyebrow, intro, actions, children, wide = false }: { title: ReactNode; eyebrow?: ReactNode; intro?: ReactNode; actions?: ReactNode; children: ReactNode; wide?: boolean }) {
   return (
-    <div className={`mx-auto w-full ${wide ? 'max-w-[1400px]' : 'max-w-[1180px]'} px-4 pb-24 pt-6 sm:px-6 md:pb-12 lg:px-10 lg:pt-10`}>
-      <header className="rise mb-6 flex flex-wrap items-end justify-between gap-4 lg:mb-8">
+    <div className={`mx-auto w-full ${wide ? 'max-w-[1344px]' : 'max-w-[1152px]'} px-4 pb-14 pt-6 sm:px-7 lg:px-9 lg:pt-9 xl:px-12`}>
+      <header className="page-header mb-6 flex flex-wrap items-center justify-between gap-4">
         <div className="min-w-0">
           {eyebrow && <div className="kicker mb-1.5">{eyebrow}</div>}
           <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{title}</h1>
-          {intro && <p className="mt-1.5 max-w-2xl text-base text-fg-secondary">{intro}</p>}
+          {intro && <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-fg-secondary">{intro}</p>}
         </div>
-        {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+        {actions && <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{actions}</div>}
       </header>
       {children}
     </div>
@@ -149,7 +149,7 @@ export function Distribution({ data, colorOf, labelOf, max: maxIn, wide = false,
 
 export function Select({ label, value, onChange, options, className = '' }: { label: string; value: string; onChange: (v: string) => void; options: { value: string; label: string }[]; className?: string }) {
   return (
-    <label className={`flex items-center gap-2 text-sm text-fg-tertiary ${className}`}>
+    <label className={`flex min-w-0 max-w-full items-center gap-2 text-sm text-fg-tertiary ${className}`}>
       <span className="sr-only">{label}</span>
       <select aria-label={label} className="input h-9 w-auto min-w-0 pr-7 text-sm" value={value} onChange={(e) => onChange(e.target.value)}>
         {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}

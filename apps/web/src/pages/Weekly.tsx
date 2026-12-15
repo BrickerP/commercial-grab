@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileDown, FileText, Image, RotateCw } from 'kubai-icons-react/line';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { WEEKLY_CSS, weeklyArticle } from '@medo-radar/shared';
-import { Empty, ErrorBox, Loading, Page, Select } from '../components/ui';
+import { Empty, ErrorBox, Loading, Select } from '../components/ui';
 import { api, type WeeklyMeta } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDateTime } from '../lib/format';
@@ -17,7 +17,6 @@ const REGEN_POLL_MS = 5000;
 const REGEN_MAX_MS = 5 * 60_000;
 
 type HrefOf = (docId: string) => string;
-const weeklyHref: HrefOf = (docId) => `/weekly/${encodeURIComponent(docId)}`;
 
 function ListItem({ m, active, hrefOf }: { m: WeeklyMeta; active: boolean; hrefOf: HrefOf }) {
   return (
@@ -61,16 +60,6 @@ function useRegenerate(meta: WeeklyMeta | undefined) {
   return { ...state, run };
 }
 
-export function Weekly() {
-  const { docId } = useParams();
-  return (
-    <Page title="周报" eyebrow="每周一早上" intro="一周的趋势、团队采纳情况和线索转化，按人读的方式写成一页；可以保存成长图或下载成单个 HTML 文件转发。" wide>
-      <WeeklyContent docId={docId} hrefOf={weeklyHref} />
-    </Page>
-  );
-}
-
-/** 周报列表 + 正文；每日简报页的「本周周报」也用它，hrefOf 决定切换周报时去哪 */
 export function WeeklyContent({ docId, hrefOf }: { docId?: string; hrefOf: HrefOf }) {
   const nav = useNavigate();
   const { can } = useAuth();
@@ -104,7 +93,7 @@ export function WeeklyContent({ docId, hrefOf }: { docId?: string; hrefOf: HrefO
       <style>{WEEKLY_CSS + PAGE_FIX}</style>
       {list.isLoading && <Loading lines={5} />}
       {list.error && <ErrorBox error={list.error} />}
-      {list.data && !items.length && <Empty icon={<FileText size={18} />} text="还没有周报" hint="每周一 09:00（北京时间）在每日简报之后生成；第一份生成后会出现在这里。" />}
+      {list.data && !items.length && <Empty icon={<FileText size={18} />} text="还没有周报" hint="每周一 09:00（北京时间）在日报之后生成。" />}
       {items.length > 0 && (
         <div className="lg:grid lg:grid-cols-[19rem_minmax(0,1fr)] lg:gap-8">
           {/* 手机与平板：下拉切换 */}

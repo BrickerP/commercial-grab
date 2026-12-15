@@ -263,10 +263,17 @@ describe('采集（库）', () => {
 
   test('试抓经 Glasser，花费记到 usage 的 sample', async () => {
     const pipeline = mod.get(PipelineService);
-    mod.get(GlasserService).override = new FakeGlasser(() => anyapi({ posts: [{ id: 's1', title: 's', subreddit: 'x', createdUtc: Math.floor(Date.now() / 1000) }] }), 0.0004);
+    const fake = new FakeGlasser(() => anyapi({ posts: [{ id: 's1', title: 's', subreddit: 'x', createdUtc: Math.floor(Date.now() / 1000) }] }), 0.0004);
+    mod.get(GlasserService).override = {
+      inspect:async (provider,endpoint) => ({ provider,endpoint,
+        price:{type:'PER_CALL',amount:{value:0.0004,currency:'USD'}},
+        input:{body:{properties:{subreddit:{},sort:{},limit:{}}}} }),
+      run:async (provider,endpoint,input) => ({ ...await fake.run(provider,endpoint,input), billing:'confirmed' }),
+    };
     try {
-      const items = await pipeline.sampleSource({ ...(await byName('r/lovable')) }, 5);
+      const { items, costUsd } = await pipeline.sampleSource({ ...(await byName('r/lovable')) }, 5);
       expect(items.map((m) => m.external_id)).toEqual(['t3_s1']);
+      expect(costUsd).toBeCloseTo(0.0004,6);
     } finally { mod.get(GlasserService).override = undefined; }
     const rows = await store.db.query<Row>(`SELECT cost_usd FROM ${store.d}.usage FINAL WHERE provider = 'glasser' AND source = 'sample'`);
     expect(Number(rows[0].cost_usd)).toBeCloseTo(0.0004, 6);

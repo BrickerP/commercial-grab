@@ -1,244 +1,226 @@
-// 线索抽屉（一屏闭环）：档案、联系方式、证据、判断依据、建联草稿、状态流转、领取、合并、补充来源、改判、流水。
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { INVALID_REASONS, LEAD_INVALID, LEAD_KINDS, LEAD_LOCKABLE_FIELDS, LEVELS, ORG_TYPES, TRACKS, USER_TYPE_LABEL, USER_TYPES, statusesFor, type Lead, type LeadEvidence } from '@medo-radar/shared';
+import { INVALID_REASONS, LEAD_INVALID, LEVELS, ORG_TYPES, TRACKS, USER_TYPES, type Profile as Lead, type LeadEvidence } from '@medo-radar/shared';
 import { useState } from 'react';
 import { api, evidenceKey } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDate, fmtDateTime, timeAgo } from '../lib/format';
-import type { DrawerKind } from './Drawer';
-import { Drawer } from './Drawer';
-import { ErrorBox, Loading } from './ui';
-import { AddEvidenceForm, AnnotateField, Block, CopyButton, ExtLink, KV, NO_PERM, QueueBadge, ReasonDialog, Scores, SourceLabel, StatusPill, SupportBadges, errText, latestByField, trackName, useAnnotate } from './wiz';
+import { Drawer, type DrawerKind } from './Drawer';
+import { ErrorBox, Loading, Modal } from './ui';
+import { AddEvidenceForm, AnnotateField, Block, ExtLink, KV, ReasonDialog, SourceLabel, SupportBadges, errText, latestByField, trackName, useAnnotate } from './wiz';
+import '../styles/records.css';
 
-const KIND_LABEL: Record<(typeof LEAD_KINDS)[number], string> = { company: '公司', person: '个人', undetermined: '待判定' };
-const ACTION_LABEL: Record<string, string> = { created: '建档', evidence: '挂上新证据', judge: '快模初判', enrich: '补资料', review: '重活复核', queue: '队列变化', draft: '生成草稿', claim: '领取', status: '改状态', merge: '合并', suppress: '屏蔽' };
-const levelOpts = LEVELS.map((v) => ({ value: v, label: v }));
-const yesNo = [{ value: '是', label: '是' }, { value: '否', label: '否' }];
+const USER_LABEL = { b2b: '企业与团队', individual: '个人用户', undetermined: '类型待确认' };
+const ACTIONS: Record<string, string> = { created:'建档', evidence:'补充证据', judge:'初次判断', enrich:'更新资料',
+  review:'重新核查', queue:'历史分级变动', draft:'保存历史草稿', claim:'领取记录', status:'状态变更', merge:'归并档案', suppress:'屏蔽变更' };
+const FIELDS: Record<string, string> = { fit:'匹配度', intent:'意向', reachability:'可触达性', user_type:'主体类型', org_type:'组织类型',
+  track:'主赛道', scene:'业务场景', is_target:'目标角色', duplicate:'重复判定', irrelevant:'证据归属', invalid_reason:'有效性' };
+const options = (values: readonly string[]) => values.map((value) => ({ value, label:value }));
+type Open = (k: DrawerKind, id: string) => void;
+const nameOf = (v: Lead) => v.name || v.domain || '未署名主体';
 
-function useLeadAction<T>(fn: (v: T) => Promise<unknown>, onDone?: () => void) {
+function useProfileAction<T>(fn: (v: T) => Promise<unknown>, done: () => void) {
   const qc = useQueryClient();
-  return useMutation({ mutationFn: fn, onSuccess: () => { ['lead', 'leads', 'brief'].forEach((k) => qc.invalidateQueries({ queryKey: [k] })); onDone?.(); } });
+  return useMutation({ mutationFn: fn, onSuccess: () => {
+    for (const key of ['lead','leads','evidence','annotations','brief']) qc.invalidateQueries({ queryKey: [key] });
+    done();
+  } });
 }
 
-function StatusActions({ l }: { l: Lead }) {
-  const { user, can } = useAuth();
-  const write = can('lead_write');
-  const [invalid, setInvalid] = useState(false);
-  const [suppress, setSuppress] = useState(false);
-  const claim = useLeadAction(() => api.claimLead(l.lead_id));
-  const status = useLeadAction((b: { status: string; invalid_reason?: string; invalid_note?: string }) => api.leadStatus(l.lead_id, b), () => setInvalid(false));
-  const sup = useLeadAction((note: string) => api.suppressLead(l.lead_id, { suppressed: !l.suppressed, note }), () => setSuppress(false));
-  const mine = l.owner_email && l.owner_email === user;
+/** 仅纠正档案有效性与屏蔽。实际商机的跟进状态只由日报推进。 */
+function Validity({ l, close }: { l: Lead; close: () => void }) {
+  const { can } = useAuth();
+  const [confirm, setConfirm] = useState<'validity'|'suppress'|null>(null);
+  const invalid = l.status === LEAD_INVALID;
+  const mark = useProfileAction((b: { invalid:boolean; invalid_reason?:string; invalid_note?:string }) =>
+    api.leadValidity(l.lead_id,b), () => setConfirm(null));
+  const hide = useProfileAction((note:string) => api.suppressLead(l.lead_id,{suppressed:!l.suppressed,note}),close);
   return (
-    <Block title="处理">
+    <>
       <div className="flex flex-wrap items-center gap-2">
-        {mine ? <span className="text-sm text-success">已由你领取 · {timeAgo(l.claimed_at ?? '')}</span> : (
-          <button type="button" className="btn-filled btn-sm" disabled={!write || claim.isPending} title={write ? undefined : NO_PERM} onClick={() => claim.mutate(undefined)}>{l.owner_email ? `改为我领取（现在是 ${l.owner_email}）` : '领取'}</button>
-        )}
-        {can('admin') && <button type="button" className="btn-ghost btn-sm ml-auto text-danger" onClick={() => setSuppress(true)}>{l.suppressed ? '取消屏蔽' : '屏蔽'}</button>}
+        {can('lead_write') && !l.suppressed && <button type="button" className="btn-secondary btn-sm" onClick={() => setConfirm('validity')}>
+          {invalid ? '撤销无效标记' : '标为无效'}
+        </button>}
+        {can('admin') && <button type="button" className="btn-ghost btn-sm text-danger" onClick={() => setConfirm('suppress')}>
+          {l.suppressed ? '取消屏蔽' : '屏蔽主体'}
+        </button>}
       </div>
-      <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="状态">
-        {statusesFor(l.user_type).map((s) => (
-          <button key={s} type="button" aria-pressed={l.status === s} disabled={!write || status.isPending || l.status === s} title={write ? undefined : NO_PERM}
-            onClick={() => (s === LEAD_INVALID ? setInvalid(true) : status.mutate({ status: s }))}
-            className={`h-8 rounded-lg border px-2.5 text-xs font-medium transition-colors ${l.status === s ? 'border-fg-primary bg-button-filled text-fg-invert' : 'border-border-l2 text-fg-secondary hover:border-border-l3 disabled:opacity-50'}`}>{s}</button>
-        ))}
-      </div>
-      {l.status === LEAD_INVALID && l.invalid_reason && <p className="mt-2 text-sm text-fg-tertiary">无效原因：{l.invalid_reason}{l.invalid_note ? `（${l.invalid_note}）` : ''}</p>}
-      {[claim.error, status.error, sup.error].filter(Boolean).map((e, i) => <p key={i} role="alert" className="mt-2 text-sm text-danger">{errText(e)}</p>)}
-      {invalid && <ReasonDialog title="改为无效" reasons={INVALID_REASONS} requireNote={(r) => r === '其他'} pending={status.isPending} error={status.error}
-        onSubmit={(r, note) => status.mutate({ status: LEAD_INVALID, invalid_reason: r, invalid_note: note })} onClose={() => setInvalid(false)} />}
-      {suppress && <ReasonDialog title={l.suppressed ? '取消屏蔽' : '屏蔽这条线索'} requireNote={() => false} pending={sup.isPending} error={sup.error}
-        onSubmit={(_, note) => sup.mutate(note)} onClose={() => setSuppress(false)} />}
-    </Block>
+      {confirm === 'validity' && (invalid
+        ? <Modal title="撤销无效标记" description="档案将恢复到标记无效之前的状态，原有记录继续保留。" onClose={() => setConfirm(null)}>
+            {mark.error && <ErrorBox error={mark.error} />}
+            <button type="button" className="btn-filled" disabled={mark.isPending} onClick={() => mark.mutate({invalid:false})}>确认恢复</button>
+          </Modal>
+        : <ReasonDialog title="这份档案为什么无效？" reasons={INVALID_REASONS} requireNote={(v) => v === '其他'}
+            pending={mark.isPending} error={mark.error} onClose={() => setConfirm(null)}
+            onSubmit={(reason,note) => mark.mutate({invalid:true,invalid_reason:reason,invalid_note:note})} />)}
+      {confirm === 'suppress' && <ReasonDialog title={l.suppressed ? '取消对该主体的屏蔽' : '屏蔽该主体及关联官网和主页'}
+        requireNote={() => true} pending={hide.isPending} error={hide.error}
+        onClose={() => setConfirm(null)} onSubmit={(_,note) => hide.mutate(note)} />}
+    </>
   );
 }
 
-function Draft({ l }: { l: Lead }) {
-  const [text, setText] = useState(l.draft);
-  return (
-    <Block title="建联草稿" aside={<CopyButton text={text} />}>
-      <div className="mb-2 flex flex-wrap gap-x-3 text-xs text-fg-tertiary"><span>渠道：{l.draft_channel || '—'}</span>{l.draft_at && <span>生成于 {fmtDateTime(l.draft_at)}</span>}<span>改动只在本页，不回写；系统不发送</span></div>
-      <textarea className="textarea min-h-32 font-sans" aria-label="建联草稿原文" value={text} onChange={(e) => setText(e.target.value)} />
-      {l.draft_zh && <p className="mt-2 whitespace-pre-wrap rounded-lg bg-surface-l1 p-3 text-sm text-fg-secondary"><span className="kicker mb-1 block">中文释义</span>{l.draft_zh}</p>}
-    </Block>
-  );
-}
-
-function EvidenceRow({ e, write }: { e: LeadEvidence; write: boolean }) {
-  const [open, setOpen] = useState(false);
+function EvidenceRow({ e, write, cited }: { e: LeadEvidence; write:boolean; cited:boolean }) {
   const mut = useAnnotate();
+  const [open, setOpen] = useState(false);
+  const canExpand = e.excerpt.length > 65 || e.excerpt.includes('\n');
   return (
-    <li className={`rounded-xl border border-border-l1 p-3 ${e.irrelevant ? 'opacity-55' : ''}`}>
-      <div className="flex flex-wrap items-center gap-1.5 text-xs text-fg-tertiary">
-        {e.kind && <span className="chip chip-sm">{e.kind}</span>}
-        {e.signal && <span className="chip chip-sm">{e.signal}</span>}
+    <li className="py-3 first:pt-0 last:pb-0">
+      <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-secondary">
+        {cited && <span className="font-medium text-fg-link">判断所引</span>}
         <SourceLabel value={e.source_label} />
-        {e.language && <span>{e.language}</span>}
+        {e.signal && <span>{e.signal}</span>}
         {e.observed_at && <span>{fmtDate(e.observed_at)}</span>}
-        {e.added_by && <span>补充：{e.added_by}</span>}
-        {e.irrelevant && <span className="font-medium">已标无关</span>}
+        {e.added_by && !e.added_by.startsWith('system') && <span>人工补充</span>}
       </div>
-      {e.excerpt && <p className={`mt-1.5 whitespace-pre-wrap break-words text-sm ${open ? '' : 'line-clamp-4'}`}>{e.excerpt}</p>}
-      <div className="mt-1.5 flex flex-wrap items-center gap-3 text-xs">
-        {e.excerpt.length > 240 && <button type="button" className="text-fg-link" onClick={() => setOpen(!open)}>{open ? '收起' : '展开'}</button>}
-        {e.url && <ExtLink href={e.url}>原文 ↗</ExtLink>}
-        {!e.irrelevant && <button type="button" className="ml-auto text-fg-tertiary hover:text-danger disabled:opacity-50" disabled={!write || mut.isPending} title={write ? undefined : NO_PERM}
-          onClick={() => mut.mutate({ target_type: 'evidence', target_id: evidenceKey(e), field: 'irrelevant', human_value: '1' })}>与该档案无关</button>}
+      {e.title && <p className="text-sm font-medium leading-relaxed">{e.title}</p>}
+      {e.excerpt && e.excerpt !== e.title && <p className={'mt-1 whitespace-pre-wrap text-sm leading-relaxed text-fg-secondary ' + (canExpand && !open ? 'line-clamp-4' : '')}>{e.excerpt}</p>}
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+        {e.url && <ExtLink href={e.url}>查看原始来源 ↗</ExtLink>}
+        {canExpand && e.excerpt !== e.title && <button type="button" className="text-fg-link" aria-expanded={open}
+          onClick={() => setOpen(!open)}>{open ? '收起' : '展开正文'}</button>}
+        {write && <button type="button" className="ml-auto text-xs text-fg-secondary hover:text-fg-primary" disabled={mut.isPending}
+          onClick={() => mut.mutate({target_type:'evidence',target_id:evidenceKey(e),field:'irrelevant',human_value:e.irrelevant?'0':'1'})}>
+          {e.irrelevant ? '恢复关联' : '与该档案无关'}
+        </button>}
       </div>
-      {mut.error && <p className="mt-1 text-xs text-danger">{errText(mut.error)}</p>}
+      {mut.error && <p role="alert" className="text-sm text-danger">{errText(mut.error)}</p>}
     </li>
   );
 }
 
-function Duplicates({ l, items, onOpen }: { l: Lead; items: Lead[]; onOpen: (k: DrawerKind, id: string) => void }) {
-  const { can } = useAuth();
-  const write = can('lead_write');
-  const [dismissed, setDismissed] = useState<string[]>([]);
-  const merge = useLeadAction((dup: string) => api.mergeLeads(l.lead_id, [dup]));
-  const no = useAnnotate();
-  const shown = items.filter((d) => !dismissed.includes(d.lead_id));
-  if (!shown.length) return null;
+function Duplicates({ l, items, onOpen, write }: { l: Lead; items:Lead[]; onOpen: Open; write:boolean }) {
+  const [candidate, setCandidate] = useState<Lead | null>(null);
+  const merge = useProfileAction((other:string) => api.mergeLeads(l.lead_id,[other]), () => setCandidate(null));
+  const separate = useAnnotate();
   return (
-    <Block title={`疑似重复（${shown.length}）`}>
+    <Block title={'疑似同一主体 · ' + items.length}>
       <ul className="space-y-2">
-        {shown.map((d) => (
-          <li key={d.lead_id} className="rounded-xl border border-warning/30 bg-warning/5 p-3">
-            <button type="button" className="text-left text-sm font-medium hover:underline" onClick={() => onOpen('lead', d.lead_id)}>{d.name}</button>
-            <p className="mt-0.5 text-xs text-fg-tertiary">{[d.country, d.org_type, d.domain, d.platforms.join('、')].filter(Boolean).join(' · ')}</p>
-            <div className="mt-2 flex gap-2">
-              <button type="button" className="btn-filled btn-sm" disabled={!write || merge.isPending} title={write ? undefined : NO_PERM} onClick={() => merge.mutate(d.lead_id)}>是同一家，合并</button>
-              <button type="button" className="btn-secondary btn-sm" disabled={!write || no.isPending} title={write ? undefined : NO_PERM}
-                onClick={() => no.mutate({ target_type: 'lead', target_id: l.lead_id, field: 'duplicate', human_value: `不是:${d.lead_id}`, note: `与 ${d.lead_id} 不是同一家` }, { onSuccess: () => setDismissed([...dismissed, d.lead_id]) })}>不是</button>
-            </div>
-          </li>
-        ))}
+        {items.map((d) => <li key={d.lead_id} className="rounded-lg bg-surface-l1 p-3">
+          <button type="button" className="text-left text-sm font-medium text-fg-link" onClick={() => onOpen('lead',d.lead_id)}>
+            核对 {nameOf(d)}
+          </button>
+          <p className="mt-1 text-sm text-fg-secondary">{[d.domain,d.country,d.org_type,d.scene].filter(Boolean).join(' · ')}</p>
+          {write && <div className="mt-2 flex flex-wrap gap-1.5">
+            <button type="button" className="btn-secondary btn-sm" disabled={merge.isPending || separate.isPending} onClick={() => setCandidate(d)}>合并到当前档案</button>
+            <button type="button" className="btn-ghost btn-sm" disabled={merge.isPending || separate.isPending}
+              onClick={() => separate.mutate({target_type:'lead',target_id:l.lead_id,field:'duplicate',human_value:'不是:' + d.lead_id})}>
+              不是同一主体
+            </button>
+          </div>}
+        </li>)}
       </ul>
-      {(merge.error || no.error) && <p className="mt-2 text-sm text-danger">{errText(merge.error ?? no.error)}</p>}
+      {separate.error && <ErrorBox error={separate.error} />}
+      {candidate && <Modal title="确认档案归属" description="请核对名称、官网和相关证据。合并会将对方的证据并入当前档案，历史记录仍然保留。" onClose={() => setCandidate(null)}>
+        <dl className="record-copy mb-4">
+          <KV k="保留的档案">{nameOf(l)} {l.domain}</KV>
+          <KV k="并入的档案">{nameOf(candidate)} {candidate.domain}</KV>
+        </dl>
+        {merge.error && <ErrorBox error={merge.error} />}
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-ghost" onClick={() => setCandidate(null)}>取消</button>
+          <button type="button" className="btn-filled" disabled={merge.isPending} onClick={() => merge.mutate(candidate.lead_id)}>确认合并</button>
+        </div>
+      </Modal>}
     </Block>
   );
 }
 
-export function LeadPanel({ id, onClose, onOpen }: { id: string; onClose: () => void; onOpen: (k: DrawerKind, id: string) => void }) {
+export function LeadPanel({ id, onClose, onOpen }: { id:string; onClose:() => void; onOpen:Open }) {
   const { can } = useAuth();
-  const q = useQuery({ queryKey: ['lead', id], queryFn: () => api.lead(id) });
-  if (!q.data) return <Drawer title="线索" onClose={onClose}><div className="px-5 sm:px-6">{q.error ? <ErrorBox error={q.error} /> : <Loading lines={6} />}</div></Drawer>;
-  const { lead: l, evidence, events, annotations, people, duplicates, timeline } = q.data;
-  const write = can('lead_write');
+  const q = useQuery({ queryKey:['lead',id], queryFn:() => api.lead(id) });
+  if (!q.data) return <Drawer title="核查档案" onClose={onClose}><div className="px-5 sm:px-6">{q.error ? <ErrorBox error={q.error} /> : <Loading lines={6} />}</div></Drawer>;
+  const { lead:l, evidence, events, annotations, people, duplicates } = q.data;
+  const active = !l.suppressed && !l.merged_into && l.status !== LEAD_INVALID;
+  const write = can('lead_write') && active;
   const last = latestByField(annotations.filter((a) => a.target_type === 'lead'));
-  const locked = (f: string) => l.locked_fields.includes(f) || (!LEAD_LOCKABLE_FIELDS.includes(f as never) && Boolean(last[f]));
-  const target = { type: 'lead' as const, id: l.lead_id };
-  const field = (label: string, f: string, value: string, options?: { value: string; label: string }[]) =>
-    <AnnotateField key={f} label={label} target={target} field={f} value={value} options={options} human={locked(f)} last={last[f]} disabled={!write} />;
-  const showDraft = Boolean(l.draft) && l.contact_permission !== '仅观察';
-  const ev = [...evidence].sort((a, b) => Number(a.irrelevant) - Number(b.irrelevant) || (b.observed_at ?? '').localeCompare(a.observed_at ?? ''));
+  const field = (key:string,value:string,values?: { value:string; label:string }[]) => {
+    const human = l.locked_fields.includes(key) || Boolean(last[key]);
+    const label = FIELDS[key];
+    if (!write) return <KV k={label}>{values?.find((v) => v.value === value)?.label || value || '待核实'}{human && ' · 人工修正'}</KV>;
+    return <AnnotateField label={label} target={{type:'lead',id:l.lead_id}} field={key} value={value}
+      options={values} human={human} last={last[key]} disabled={false} />;
+  };
+  const cited = (e:LeadEvidence) => l.reason.includes('[' + e.url_hash + ']');
+  const visible = evidence.filter((e) => !e.irrelevant).sort((a,b) => Number(cited(b))-Number(cited(a)) ||
+    (b.observed_at || b.updated_at).localeCompare(a.observed_at || a.updated_at));
+  const excluded = evidence.filter((e) => e.irrelevant);
+  const reason = l.reason.replace(/\s*\[[a-f0-9]{16}\]/gi,'').trim();
+  const heading = [USER_LABEL[l.user_type], l.org_type, l.country, l.track && trackName(l.track)].filter(Boolean).join(' · ');
+  const levels = options(LEVELS);
+  const summary = reason || l.scene;
+  const history = [
+    ...events.map((e) => ({
+      at:e.at, actor:e.actor, label:ACTIONS[e.action] || '档案更新',
+      detail:[e.action === 'status' && e.to_status, e.invalid_reason, e.note].filter(Boolean).join(' · '),
+    })),
+    ...annotations.filter((a) => a.field !== 'invalid_reason').map((a) => ({
+      at:a.created_at,actor:a.annotator_email,label:'修正' + (FIELDS[a.field] || '判断'),
+      detail:[a.field === 'duplicate' ? a.human_value.startsWith('不是') ? '不同主体' : '同一主体' :
+        a.field === 'irrelevant' ? ['1','true'].includes(a.human_value) ? '取消证据关联' : '恢复证据关联' :
+          [a.model_value,a.human_value].filter(Boolean).join(' → '),a.note].filter(Boolean).join(' · '),
+    })),
+  ].sort((a,b) => b.at.localeCompare(a.at));
   return (
-    <Drawer title={l.name || l.domain || l.lead_id} onClose={onClose}>
-      <div className="px-5 pb-4 sm:px-6">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="chip chip-sm">{USER_TYPE_LABEL[l.user_type] ?? l.user_type}</span>
-          <span className="chip chip-sm">{KIND_LABEL[l.kind] ?? l.kind}</span>
-          {l.org_type && <span className="chip chip-sm">{l.org_type}</span>}
-          <QueueBadge q={l.queue} />
-          <StatusPill value={l.status} />
+    <Drawer title={<span className="record-copy">{nameOf(l)}</span>} onClose={onClose}>
+      <div className="record-panel">
+        <div className="grid gap-3 px-5 pb-5 sm:px-6">
+          <p className="text-sm text-fg-secondary">{heading}</p>
+          {summary && <p className="text-base leading-relaxed">{summary}</p>}
+          {l.pain_points.length > 0 && <p className="text-sm leading-relaxed text-fg-secondary">{l.pain_points.join(' · ')}</p>}
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-fg-secondary">
+            {l.domain && <ExtLink href={/^https?:/.test(l.domain) ? l.domain : 'https://' + l.domain}>{l.domain} ↗</ExtLink>}
+            {l.last_signal_at && <span>最近信号 {timeAgo(l.last_signal_at)}</span>}
+          </div>
+          {l.merged_into && <button type="button" className="text-left text-fg-link" onClick={() => onOpen('lead',l.merged_into)}>已归并，查看保留的档案</button>}
+          {l.suppressed && <p className="text-sm text-danger">主体已屏蔽，关联官网和主页不再参与发现。</p>}
+          {l.status === LEAD_INVALID && <p className="text-sm text-danger">已标无效 · {[l.invalid_reason,l.invalid_note].filter(Boolean).join(' · ')}</p>}
+          {!l.merged_into && <Validity l={l} close={onClose} />}
         </div>
-        <div className="mt-2"><SupportBadges l={l} detail /></div>
-        {l.merged_into && <p className="mt-2 rounded-lg bg-warning/10 p-2 text-sm text-warning">已合并到 <button type="button" className="underline" onClick={() => onOpen('lead', l.merged_into)}>另一条档案</button></p>}
-        {l.suppressed && <p className="mt-2 rounded-lg bg-danger/10 p-2 text-sm text-danger">已屏蔽：所有页面隐藏，之后同域名、同主页的证据直接丢弃</p>}
-        <dl className="mt-3">
-          <KV k="国家 / 语言">{[l.country, l.language].filter(Boolean).join(' · ') || '—'}</KV>
-          <KV k="赛道">{[l.track, ...l.tracks.filter((t) => t !== l.track)].filter(Boolean).map(trackName).join('、') || '—'}</KV>
-          <KV k="平台 / 市场">{[l.platforms.join('、'), l.markets.join('、')].filter(Boolean).join(' · ') || '—'}</KV>
-          {l.domain && <KV k="官网"><ExtLink href={/^https?:/.test(l.domain) ? l.domain : `https://${l.domain}`}>{l.domain}</ExtLink></KV>}
-          {l.profile_urls.length > 0 && <KV k="公开主页"><span className="grid gap-0.5">{l.profile_urls.map((u) => <ExtLink key={u} href={u} />)}</span></KV>}
-          <KV k="领取人">{l.owner_email ? `${l.owner_email} · ${fmtDateTime(l.claimed_at ?? '')}` : '未领取'}</KV>
-          <KV k="时间">首次发现 {fmtDate(l.first_seen)} · 最近信号 {timeAgo(l.last_signal_at)}</KV>
-        </dl>
-        {l.policy_risk.length > 0 && (
-          <ul className="mt-2 space-y-1">{l.policy_risk.map((r) => <li key={`${r.policy_id}-${r.platform}-${r.market}`} className="rounded-lg bg-surface-l1 px-3 py-2 text-xs text-fg-secondary"><span className="font-medium">{r.platform} {r.market} · {r.risk}</span>{r.statement ? `：${r.statement}` : ''}</li>)}</ul>
-        )}
+        {active && duplicates.length > 0 && <Duplicates l={l} items={duplicates} onOpen={onOpen} write={write} />}
+        <details className="record-fold border-t border-border-l1 px-5 py-3 sm:px-6">
+          <summary>{write ? '核实与修正档案' : '档案判断'}</summary>
+          <dl>
+            {field('user_type',l.user_type,USER_TYPES.map((value) => ({value,label:USER_LABEL[value]})))}
+            {field('org_type',l.org_type,options(ORG_TYPES))}
+            {field('track',l.track,TRACKS.map((value) => ({value,label:trackName(value)})))}
+            {field('scene',l.scene)}
+            {field('is_target',last.is_target?.human_value ?? '',options(['是','否']))}
+            {field('fit',l.fit,levels)}{field('intent',l.intent,levels)}{field('reachability',l.reachability,levels)}
+            {l.target_role && <KV k="实际角色">{l.target_role}</KV>}
+            {l.current_tools.length > 0 && <KV k="当前工具">{l.current_tools.join('、')}</KV>}
+            {l.platforms.length > 0 && <KV k="业务平台">{l.platforms.join('、')}</KV>}
+            {l.profile_urls.length > 0 && <KV k="公开主页"><div className="grid gap-1">{l.profile_urls.map((u,i) => <ExtLink key={u} href={u}>主页 {i+1} ↗</ExtLink>)}</div></KV>}
+          </dl>
+          {(l.policy_risk.length > 0 || l.wizstar_support.length > 0) && <div className="mt-3"><SupportBadges l={l} detail /></div>}
+          {people.length > 0 && <div className="mt-2 flex flex-wrap gap-1">
+            {people.map((v) => <button key={v.lead_id} type="button" className="btn-secondary btn-sm"
+              onClick={() => onOpen('lead',v.lead_id)}>{nameOf(v)} {v.target_role}</button>)}
+          </div>}
+        </details>
+        <Block title={'公开证据 · ' + visible.length}>
+          {visible.length ? <ul className="divide-y divide-border-l1">
+            {visible.map((e) => <EvidenceRow key={e.url_hash} e={e} write={write} cited={cited(e)} />)}
+          </ul> : <p className="text-sm text-fg-secondary">还没有能确认归属的公开证据。</p>}
+          {excluded.length > 0 && <details className="record-fold mt-3 text-fg-secondary">
+            <summary>已排除的证据 · {excluded.length}</summary>
+            <ul>{excluded.map((e) => <EvidenceRow key={e.url_hash} e={e} write={write} cited={false} />)}</ul>
+          </details>}
+          {active && can('evidence_add') && <details className="record-fold mt-3 text-fg-link">
+            <summary>补充公开来源</summary>
+            <AddEvidenceForm leadId={id} disabled={false} />
+          </details>}
+        </Block>
+        {history.length > 0 && <details className="record-fold border-t border-border-l1 px-5 py-3 sm:px-6">
+          <summary>历史记录 · {history.length}</summary>
+          <ol className="divide-y divide-border-l1">{history.map((v,i) => (
+            <li key={i} className="py-2 text-sm leading-relaxed">
+              <p className="font-medium">{v.label}</p>
+              {v.detail && <p className="text-fg-secondary">{v.detail}</p>}
+              <p className="mt-1 text-xs text-fg-tertiary">{fmtDateTime(v.at)} · {v.actor.includes('@') ? v.actor : '系统'}</p>
+            </li>
+          ))}</ol>
+        </details>}
       </div>
-
-      <StatusActions l={l} />
-
-      <Block title="判断依据">
-        {l.reason && <p className="mb-2 text-sm leading-relaxed">{l.reason}</p>}
-        <div className="mb-2"><Scores l={l} /></div>
-        <dl>
-          {field('画像匹配度', 'fit', l.fit, levelOpts)}
-          {field('建联意向度', 'intent', l.intent, levelOpts)}
-          {field('可建联性', 'reachability', l.reachability, levelOpts)}
-          <KV k="建联许可">{l.contact_permission || '—'}</KV>
-          <KV k="判定">{[l.judged_by && `模型档 ${l.judged_by}`, l.prompt_version && `提示词 ${l.prompt_version}`, l.judged_at && fmtDateTime(l.judged_at)].filter(Boolean).join(' · ') || '—'}</KV>
-        </dl>
-      </Block>
-
-      <Block title="档案与归类">
-        <dl>
-          {field('用户类型', 'user_type', l.user_type, USER_TYPES.map((v) => ({ value: v, label: USER_TYPE_LABEL[v] })))}
-          {field('目标公司与角色', 'is_target', last.is_target?.human_value ?? '', yesNo)}
-          {field('组织类型', 'org_type', l.org_type, ORG_TYPES.map((v) => ({ value: v, label: v })))}
-          {field('主赛道', 'track', l.track, TRACKS.map((v) => ({ value: v, label: trackName(v) })))}
-          {field('场景', 'scene', l.scene)}
-          {field('是否重复', 'duplicate', last.duplicate?.human_value ?? '', yesNo)}
-          <KV k="目标角色">{l.target_role || '—'}</KV>
-          <KV k="在用工具">{l.current_tools.join('、') || '—'}</KV>
-          <KV k="痛点">{l.pain_points.length ? <ul className="list-disc space-y-0.5 pl-4">{l.pain_points.map((p) => <li key={p}>{p}</li>)}</ul> : '—'}</KV>
-        </dl>
-      </Block>
-
-      <Block title="公开商务联系方式">
-        {l.business_contacts.length ? (
-          <ul className="space-y-1 text-sm">{l.business_contacts.map((c) => <li key={`${c.kind}-${c.value}`}><span className="text-fg-tertiary">{c.kind}：</span>{c.value}{c.url && <> · <ExtLink href={c.url}>出处 ↗</ExtLink></>}</li>)}</ul>
-        ) : <p className="text-sm text-fg-tertiary">没有找到公开的商务联系方式</p>}
-      </Block>
-
-      {showDraft && <Draft key={l.draft_at ?? ''} l={l} />}
-
-      <Duplicates l={l} items={duplicates} onOpen={onOpen} />
-
-      {people.length > 0 && (
-        <Block title={`公司下的目标角色（${people.length}）`}>
-          <ul className="space-y-1">{people.map((p) => <li key={p.lead_id}><button type="button" className="link-row flex w-full items-center gap-2 px-2 py-1.5 text-left text-sm" onClick={() => onOpen('lead', p.lead_id)}><span className="font-medium">{p.name}</span><span className="text-xs text-fg-tertiary">{p.target_role}</span><span className="ml-auto"><StatusPill value={p.status} /></span></button></li>)}</ul>
-        </Block>
-      )}
-
-      <Block title={`证据（${evidence.length}）`}>
-        {ev.length ? <ul className="space-y-2">{ev.map((e) => <EvidenceRow key={e.url_hash} e={e} write={write} />)}</ul> : <p className="text-sm text-fg-tertiary">还没有证据</p>}
-        <div className="mt-3"><AddEvidenceForm leadId={l.lead_id} disabled={!can('evidence_add')} /></div>
-      </Block>
-
-      {timeline && timeline.length > 0 && (
-        <Block title="时间线（发布 → 抓到 → 处理）">
-          <ol className="space-y-1.5 text-sm">
-            {timeline.map((t, i) => (
-              <li key={i} className="flex flex-wrap gap-x-2 text-fg-secondary">
-                <span className="tabular-nums text-fg-tertiary">{fmtDateTime(t.at)}</span>
-                <span className="font-medium text-fg-primary">{t.label}</span>
-                {t.detail && <span>{t.detail}</span>}
-                {t.source === 'event' && t.actor && <span className="text-fg-tertiary">{t.actor === 'system' ? '系统' : t.actor}</span>}
-              </li>
-            ))}
-          </ol>
-        </Block>
-      )}
-
-      <Block title="状态流水">
-        {events.length ? (
-          <ol className="space-y-1.5 text-sm">
-            {[...events].sort((a, b) => b.at.localeCompare(a.at)).map((e, i) => (
-              <li key={i} className="flex flex-wrap gap-x-2 text-fg-secondary">
-                <span className="tabular-nums text-fg-tertiary">{fmtDateTime(e.at)}</span>
-                <span className="font-medium text-fg-primary">{ACTION_LABEL[e.action] ?? e.action}</span>
-                {(e.from_status || e.to_status) && <span>{e.from_status || '—'} → {e.to_status || '—'}</span>}
-                {e.invalid_reason && <span>原因：{e.invalid_reason}</span>}
-                {e.note && <span>{e.note}</span>}
-                <span className="text-fg-tertiary">{e.actor || '系统'}</span>
-              </li>
-            ))}
-          </ol>
-        ) : <p className="text-sm text-fg-tertiary">还没有流水</p>}
-      </Block>
     </Drawer>
   );
 }

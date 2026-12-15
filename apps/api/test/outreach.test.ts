@@ -164,26 +164,32 @@ describe('联系人从原文到人工跟进', () => {
   afterAll(async () => { await app.get(ClickHouseService).command(`DROP DATABASE IF EXISTS ${dbName}`); await app.close(); });
 
   it('忽略产品相关性过滤，重放不重复，只有内部审计能读取检索和判断信息', async () => {
-    await http().get('/api/outreach').expect(401);
+    await http().get('/api/brief').expect(401);
     const out = await app.get(PipelineService).runOne('outreach', 'test', { days: 30 });
     expect(out.output).toMatchObject({ screened: 1, qualified: 2 });
     expect(llm.calls.filter((c) => c.opts.task === 'buyer_review')).toHaveLength(2);
     expect(llm.calls.at(-1)?.user).toContain('使用了证据之外的数字');
     expect((await app.get(OutreachService).run('again')).screened).toBe(0);
-    const cards: ContactOpportunity[] = (await http().get('/api/outreach').set('Cookie', sales).expect(200)).body.items;
+    const cards: ContactOpportunity[] = (await http().get('/api/brief').set('Cookie', sales).expect(200)).body.items;
     expect(cards).toHaveLength(2);
     expect(details.calls).toHaveLength(1);
     expect(details.calls[0]).toMatchObject({ provider: 'anyapi', endpoint: '/reddit.post', input: { url } });
     const [card, second] = cards;
     expect(card.route?.url).toEqual(url);
     expect(card).not.toHaveProperty('trace');
-    const proof = (await http().get(`/api/outreach/${card.id}/proof`).set('Cookie', sales).expect(200)).body;
+    expect(card).toMatchObject({ direct: true, hypothesis: '', stage: 'new' });
+    const daily = (await http().get('/api/brief').set('Cookie',sales)).body;
+    expect(daily.news).toEqual([]);
+    expect(daily.items).toEqual(cards);
+    expect(daily.date).toMatch(/^\d{4}-\d\d-\d\d$/);
+    expect(daily.generatedAt).toBeNull();
+    const proof = (await http().get(`/api/brief/contacts/${card.id}/proof`).set('Cookie', sales).expect(200)).body;
     expect(proof.evidence[0]).toMatchObject({ url, quote: proposal.trigger });
-    await http().get(`/api/outreach/${card.id}/trace`).set('Cookie', sales).expect(403);
-    const trace = (await http().get(`/api/outreach/${card.id}/trace`).set('Cookie', admin).expect(200)).body;
+    await http().get(`/api/brief/contacts/${card.id}/trace`).set('Cookie', sales).expect(403);
+    const trace = (await http().get(`/api/brief/contacts/${card.id}/trace`).set('Cookie', admin).expect(200)).body;
     expect(trace[0].snapshot.trace.input[0]).toMatchObject({ query: 'item', run: 'collect-example', sourceId: 'buyer-source' });
     expect(trace[0].snapshot.trace.runId).toBe(out.run_id);
-    const set = (stage: string, revision: string, cookie = sales) => http().post(`/api/outreach/${card.id}/stage`)
+    const set = (stage: string, revision: string, cookie = sales) => http().post(`/api/brief/contacts/${card.id}/stage`)
       .set('Cookie', cookie).send({ stage, revision });
     await set('contacted', card.revision, product).expect(403);
     const contacted = (await set('contacted', card.revision).expect(200)).body;
@@ -193,7 +199,7 @@ describe('联系人从原文到人工跟进', () => {
     const demo = (await set('demo', replied.revision).expect(200)).body;
     const won = (await set('won', demo.revision).expect(200)).body;
     expect((await set('won', demo.revision).expect(200)).body.revision).toEqual(won.revision);
-    const feed = (await http().get('/api/outreach').set('Cookie', admin)).body.items as ContactOpportunity[];
+    const feed = (await http().get('/api/brief').set('Cookie', admin)).body.items as ContactOpportunity[];
     expect(feed.find((c) => c.id === card.id)?.stage).toEqual('won');
     expect(feed.find((c) => c.id === second.id)?.stage).toEqual('new');
     expect(await app.get(OutreachStore).performance()).toMatchObject([{ shown: 2, contacted: 1, replied: 1, demos: 1, won: 1 }]);
@@ -221,14 +227,14 @@ describe('联系人从原文到人工跟进', () => {
     details.handler = () => ({ data: { comments: [{ id: 'abc' }] } });
     await expect(research.checkPost(original)).rejects.toThrow('暂时无法核对原帖');
     await outreach.recordCheck(second.id, 'reddit:abc', 'new-evidence', '需求已撤回');
-    await http().get(`/api/outreach/${second.id}/proof`).set('Cookie', sales).expect(404);
+    await http().get(`/api/brief/contacts/${second.id}/proof`).set('Cookie', sales).expect(404);
     const events = await outreach.trace(second.id);
     expect(events.at(-1)).toMatchObject({ action: 'withdraw', snapshot: { reason: '需求已撤回' } });
     await app.get(StoreService).setState(REDDIT_CLOSED, 'abc', { locked: true });
-    const closed = (await http().get('/api/outreach').set('Cookie', sales)).body.items;
+    const closed = (await http().get('/api/brief').set('Cookie', sales)).body.items;
     expect(closed).toHaveLength(1);
     expect(closed[0]).toMatchObject({ id: card.id, stage: 'demo', route: null, opening: '' });
     await app.get(LeadStore).saveEvidence([{ lead_id: 'hidden', kind: '帖子', url, url_hash: urlHash(url), mention_id: '', signal: '', source_label: '', excerpt: '', language: '', observed_at: null, added_by: '', irrelevant: true, updated_at: now.toISOString(), title: '' }]);
-    expect((await http().get('/api/outreach').set('Cookie', sales)).body.items).toHaveLength(0);
+    expect((await http().get('/api/brief').set('Cookie', sales)).body.items).toHaveLength(0);
   });
 });

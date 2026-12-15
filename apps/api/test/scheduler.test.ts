@@ -1,7 +1,8 @@
 // 调度的纯函数：哪个时刻该跑、错过了怎么补跑；备份保留期；简报的清理与数字员工接口的放行规则。全部不连库。
 import { BRIEF_SECTIONS } from '@medo-radar/shared';
+import { sanitizeMarkdownLinks } from '../src/weekly/sanitize';
 import { digestReadAllowed } from '../src/digest/brief.controller';
-import { BRIEF_HIGHLIGHTS_MAX, briefWindow, cleanBrief, renderBriefMarkdown, sanitizeMarkdownLinks, type BriefCandidate, type BriefInput } from '../src/digest/digest.service';
+import { BRIEF_HIGHLIGHTS_MAX, briefWindow, cleanBrief, renderBriefMarkdown, type BriefCandidate, type BriefInput } from '../src/digest/digest.service';
 import { expiredBackups } from '../src/tasks/backup.service';
 import { INTERRUPTED_ERROR, PIPELINES, RETRY_FAILED_MS, bjDate, bjDayStart, describePipelines, duePipelines, lastSlot, needsRun, pipelineSpec, type TaskRun } from '../src/tasks/schedule';
 
@@ -101,42 +102,47 @@ describe('每日简报的清理', () => {
   });
 
   test('只留引用本分区素材的条目，链接按引用回填；漏掉的素材照样列出；空分区保持为空', () => {
-    const inp = input({ b2b_leads: [cand('lead', 'L1'), cand('lead', 'L2')], newcomers: [cand('card', 'C1')] });
+    const inp = input({ suggestions: [cand('suggestion', 'L1'), cand('suggestion', 'L2')], newcomers: [cand('card', 'C1')] });
     const out = cleanBrief({
-      highlights: [], markdown: '',
+      highlights: [],
       sections: {
-        b2b_leads: [{ title: '模型写的', body: '说明', ref_type: 'lead', ref_id: 'L2' }, { title: '编的', body: '', ref_type: 'lead', ref_id: 'L9' }, { title: '放错区', body: '', ref_type: 'card', ref_id: 'C1' }],
-        suggestions: [{ title: '旧内容凑数', body: '', ref_type: 'suggestion', ref_id: 'S1' }],
+        suggestions: [{ title: '模型写的', body: '说明', ref_type: 'suggestion', ref_id: 'L2' }, { title: '编的', body: '', ref_type: 'suggestion', ref_id: 'L9' }, { title: '放错区', body: '', ref_type: 'card', ref_id: 'C1' }],
+        narratives: [{ title: '旧内容凑数', body: '', ref_type: 'suggestion', ref_id: 'S1' }],
       },
     }, inp);
-    expect(out.sections.b2b_leads).toEqual([
-      { title: '模型写的', body: '说明', ref_type: 'lead', ref_id: 'L2', urls: ['https://e.com/L2'] },
-      { title: '标题 L1', body: '一句话 L1', ref_type: 'lead', ref_id: 'L1', urls: ['https://e.com/L1'] },
+    expect(out.sections.suggestions).toEqual([
+      { title: '模型写的', body: '说明', ref_type: 'suggestion', ref_id: 'L2', urls: ['https://e.com/L2'] },
+      { title: '标题 L1', body: '一句话 L1', ref_type: 'suggestion', ref_id: 'L1', urls: ['https://e.com/L1'] },
     ]);
     expect(out.sections.newcomers.map((x) => x.ref_id)).toEqual(['C1']);
-    expect(out.sections.suggestions).toEqual([]);
+    expect(out.sections.narratives).toEqual([]);
     expect(Object.keys(out.sections)).toEqual([...BRIEF_SECTIONS]);
   });
 
   test(`要点最多 ${BRIEF_HIGHLIGHTS_MAX} 条、不重复，新兴竞品与外部提及 Wizstar 不占要点名额`, () => {
-    const leads = Array.from({ length: 10 }, (_, i) => cand('lead', `L${i}`));
-    const inp = input({ b2b_leads: leads, newcomers: [cand('card', 'C1')], wizstar_mentions: [cand('mention', 'x:1')] });
+    const leads = Array.from({ length: 10 }, (_, i) => cand('suggestion', `L${i}`));
+    const inp = input({ suggestions: leads, newcomers: [cand('card', 'C1')], wizstar_mentions: [cand('mention', 'x:1')] });
     const ref = (ref_type: string, ref_id: string) => ({ title: '', body: '', ref_type, ref_id });
-    const out = cleanBrief({ highlights: [ref('card', 'C1'), ref('mention', 'x:1'), ref('lead', 'L0'), ref('lead', 'L0'), ...leads.slice(1).map((c) => ref('lead', c.ref_id))], sections: {}, markdown: '' }, inp);
+    const out = cleanBrief({ highlights: [ref('card', 'C1'), ref('mention', 'x:1'), ref('suggestion', 'L0'), ref('suggestion', 'L0'), ...leads.slice(1).map((c) => ref('suggestion', c.ref_id))], sections: {} }, inp);
     expect(out.highlights.map((h) => h.ref_id)).toEqual(['L0', 'L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7']);
   });
 
-  test('Markdown 里不在素材中的链接去掉：带文字的留文字，裸链接删掉', () => {
+  test('周报只保留来自材料的链接', () => {
     const r = sanitizeMarkdownLinks('看 [这条](https://e.com/L1) 和 [那条](https://fake.com/x)，还有 https://fake.com/y 与 <https://e.com/L1>', new Set(['https://e.com/L1']));
     expect(r).toEqual({ markdown: '看 [这条](https://e.com/L1) 和 那条，还有  与 <https://e.com/L1>', removed: 2 });
   });
 
-  test('模型没写正文时拼出的日报：六个分区都在，没内容的写明今天没有新动态', () => {
-    const inp = input({ b2b_leads: [cand('lead', 'L1')] });
-    const md = renderBriefMarkdown({ date: '2026-12-14', ...cleanBrief({ highlights: [{ title: 'Acme', body: '在招主播', ref_type: 'lead', ref_id: 'L1' }], sections: {}, markdown: '' }, inp) });
+  test('联系人只能来自在库核验，摘要按真实项目排序，原文只列一次且不能插入外链', () => {
+    const inp = input({ contacts: [cand('opportunity','P1')] });
+    const out = cleanBrief({ highlights: [
+      { title: '伪造采购', body: 'https://fake.example', ref_type: 'opportunity', ref_id: 'P1' },
+    ], sections: {} }, inp);
+    expect(out.highlights).toEqual(out.sections.contacts);
+    const md = renderBriefMarkdown({ date: '2026-12-14', ...out });
     expect(md).toContain('# Wizstar 雷达日报 · 2026-12-14');
-    expect(md).toContain('- **Acme**：在招主播 [原文](https://e.com/L1)');
-    expect(md.match(/今天没有新动态。/g)).toHaveLength(BRIEF_SECTIONS.length - 1);
+    expect(md).toContain('今天值得联系');
+    expect(md.match(/https:\/\/e.com\/P1/g)).toHaveLength(1);
+    expect(md).not.toMatch(/伪造采购|fake.example|今天没有新动态/);
   });
 });
 

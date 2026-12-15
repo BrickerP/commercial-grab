@@ -2,10 +2,11 @@
 // 花钱前先过数据集的花费闸门（sources/purse.service）；预算项为 -1 时不限。条数封顶：源上的 cap 与预算分配器给的当日额度取小。
 import { Injectable } from '@nestjs/common';
 import type { Source } from '@medo-radar/shared';
-import { esc, newRunId } from '../common/util';
+import { newRunId } from '../common/util';
 import { StoreService } from '../mentions/store.service';
 import type { Mention } from '../mentions/types';
-import { PurseService } from '../sources/purse.service';
+import { BudgetStop, PurseService } from '../sources/purse.service';
+import { sharedPages } from './source-payment';
 import { GlasserError, GlasserService, runOk, type GlasserApi } from './glasser';
 import { monidEndpoint, monidInput, monidMention, monidNext, monidParams, monidRecords, validateMonidSource, type MonidEndpoint } from './monid';
 
@@ -39,7 +40,7 @@ export class MonidCollectService {
 
   /** 抓一个源：翻页直到够数、没有下一页、一页没有新条目或翻到上限。返回规整后的记录（已按 limit 截断）、总费用与调用次数。 */
   async pull(api: GlasserApi, s: Source, limit: number, maxPages: number, windowDays?: number, task?: string): Promise<{ items: Mention[]; fetched: number; charge: number; calls: number; error?: string }> {
-    const e = monidEndpoint(String(s.params.provider ?? '').toLowerCase(), String(s.params.endpoint ?? ''))!;
+    const e = monidEndpoint(String(s.params.provider ?? '').trim().toLowerCase(), String(s.params.endpoint ?? '').trim())!;
     const base = monidParams(s.params);
     const run = newRunId('mon');
     const keyword = str(base.query ?? base.q ?? base.keyword ?? base.keywords);
@@ -88,47 +89,39 @@ export class MonidCollectService {
     return { items: items.slice(0, Number.isFinite(limit) ? limit : undefined), fetched, charge, calls };
   }
 
-  /** 端点今天（UTC）已经收了几条：dailyMax 的端点（LinkedIn 资料）按它封顶。 */
-  private async usedToday(e: MonidEndpoint): Promise<number> {
-    const rows = await this.store.db.query<{ n: number | string | null }>(`SELECT sum(records) AS n FROM ${this.store.d}.usage WHERE dt = today() AND source = '${esc(usageSource(e))}'`);
-    return Number(rows[0]?.n ?? 0) || 0;
-  }
-
   async runSources(sources: Source[], api: GlasserApi = this.glasser.client(), opts: MonidRunOpts = {}): Promise<Record<string, unknown>> {
     const run = newRunId('monid');
     const res: Record<string, any> = { run, sources: {} };
     const backfill = Boolean(opts.backfillDays);
+    const pageFor = sharedPages(api);
     for (const s of sources.filter((x) => x.type === 'monid')) {
       const bad = validateMonidSource(s);
       if (bad) { res.sources[s.id] = { error: bad }; res.failed = (res.failed ?? 0) + 1; continue; }
-      const e = monidEndpoint(String(s.params.provider).toLowerCase(), String(s.params.endpoint))!;
+      const e = monidEndpoint(String(s.params.provider).trim().toLowerCase(), String(s.params.endpoint).trim())!;
       const stop = await this.purse.reason(s.dataset);
       if (stop) { res.sources[s.id] = `skipped: ${stop}`; continue; }
-      let limit = MonidCollectService.limitOf(s, opts.quota?.[s.id], backfill);
-      if (e.dailyMax) {
-        const left = Math.min(e.dailyMax, s.cap) - (await this.usedToday(e));
-        if (left <= 0) { res.sources[s.id] = `skipped: ${e.provider}${e.endpoint} 今天已到 ${e.dailyMax} 次上限`; continue; }
-        limit = Math.min(limit, left);
-      }
+      const limit = MonidCollectService.limitOf(s, opts.quota?.[s.id], backfill);
+      let release: (() => void) | undefined;
       try {
-        const got = await this.pull(api, s, limit, backfill ? MONID_BACKFILL_PAGES : MONID_PAGES, opts.backfillDays, run);
+        if (e.dailyMax) release = await this.purse.reserveEndpoint(usageSource(e), Math.min(e.dailyMax,s.cap));
+        const request = pageFor();
+        const got = await this.pull(request.api, s, limit, backfill ? MONID_BACKFILL_PAGES : MONID_PAGES, opts.backfillDays, run);
         const [, nw] = await this.store.upsertMentions(got.items, false);
-        await this.store.recordUsage({ provider: 'glasser', source: usageSource(e), brand: s.product, records: got.items.length, newRecords: nw, runId: `${run}:${s.id}`, costUsd: got.charge, sourceId: s.id, dataset: s.dataset });
+        if (request.issued()) await this.store.recordUsage({ provider: 'glasser', source: usageSource(e), brand: s.product, records: got.items.length, newRecords: nw, runId: `${run}:${s.id}`, costUsd: got.charge, sourceId: s.id, dataset: s.dataset });
         res.sources[s.id] = { got: got.fetched, kept: got.items.length, new: nw, calls: got.calls, cost: Math.round(got.charge * 1e5) / 1e5, ...(got.error ? { partial: got.error } : {}) };
       } catch (err) {
+        if (err instanceof BudgetStop) { res.sources[s.id] = 'skipped: ' + err.message; continue; }
         const charge = Number((err as { charge?: number }).charge ?? 0);
         if (charge > 0) await this.store.recordUsage({ provider: 'glasser', source: usageSource(e), brand: s.product, records: 0, newRecords: 0, runId: `${run}:${s.id}`, costUsd: charge, sourceId: s.id, dataset: s.dataset });
         res.sources[s.id] = { error: (err as Error).message.slice(0, 200) }; res.failed = (res.failed ?? 0) + 1;
-      }
+      } finally { release?.(); }
     }
     return res;
   }
 
-  /** 试抓：不写库，只翻一页。返回 [记录, 费用]。 */
-  async sample(s: Source, cap = 10, api: GlasserApi = this.glasser.client()): Promise<[Mention[], number]> {
-    const bad = validateMonidSource(s);
-    if (bad) throw new Error(bad);
+  /** 预览的端点、价格和实际请求数量由统一入口再次核对。 */
+  async sample(s: Source, cap: number, api: GlasserApi): Promise<Mention[]> {
     const got = await this.pull(api, s, cap, 1);
-    return [got.items, got.charge];
+    return got.items;
   }
 }

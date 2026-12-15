@@ -119,11 +119,16 @@ describe('周报生成与改稿', () => {
     const call = llm.calls[llm.calls.length - 1];
     expect(call.opts.task).toBe('weekly');
     expect(call.system).toContain('雷达周报');
+    expect(call.user).not.toContain('alice@x.com');
+    expect(call.user).not.toContain('bob@x.com');
     const doc = (await weekly.get('w-2026-11-09'))!;
     expect(doc).toMatchObject({ kind: 'weekly', period_start: '2026-11-09', period_end: '2026-11-15', version: 1, built_by: 'system' });
     expect(doc.body_html).toContain('https://acme.example/live');
     expect(doc.body_html).not.toMatch(/<script|made-up\.example/);
     expect(doc.markdown).toContain('[Acme](https://acme.example/live)');
+    expect(doc.markdown).toContain('历史档案变化');
+    expect(doc.markdown).toContain('| 已联系 | 0 | 0 |');
+    expect(doc.markdown).toContain('| 建联 | 1 | 0 |');
     expect(doc.markdown).not.toContain('made-up.example');
     expect(doc.note).toContain('去掉 2 个输入里没有的链接');
     expect(JSON.parse(doc.data).conversion.this_week.claim).toBe(1);

@@ -1,85 +1,150 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
-import { MentionCard } from '../components/MentionCard';
-import { Delta, Empty, ErrorBox, Loading, Modal, Page, ProductChip, Section, SignalChip, Sparkline, StatusBadge } from '../components/ui';
-import { api, TOPIC_STATUS, type Topic } from '../lib/api';
+import { Drawer } from '../components/Drawer';
+import { MentionText } from '../components/intel';
+import { Empty, ErrorBox, Loading, Modal, Sparkline, StatusBadge } from '../components/ui';
+import { api, TOPIC_STATUS, type Mention, type Topic } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDate, spaced } from '../lib/format';
 import { useProductLabel } from '../lib/products';
 
-function EditForm({ t, onDone }: { t: Topic; onDone: () => void }) {
-  const qc = useQueryClient();
-  const nav = useNavigate();
-  const [form, setForm] = useState({ title: t.title_override || t.title, status: t.status, status_reason: t.status_reason, description: t.description, merge_into: '' });
-  const others = useQuery({ queryKey: ['topics', t.kind, 'merge'], queryFn: () => api.topics({ kind: t.kind, limit: 300, order: 'count' }) });
-  const mut = useMutation({
-    mutationFn: () => api.updateTopic({ topic_id: t.topic_id, ...form, merge_into: form.merge_into || undefined }),
-    onSuccess: (r) => { qc.invalidateQueries({ queryKey: ['topics'] }); qc.invalidateQueries({ queryKey: ['topic'] }); onDone(); if (r.topic.topic_id !== t.topic_id) nav(`/topics/${r.topic.topic_id}`); },
+function EditTopic({ topic, merging, onClose, onSaved }: {
+  topic: Topic; merging: boolean; onClose: () => void; onSaved: (next: Topic) => void;
+}) {
+  const [form, setForm] = useState({
+    title: topic.title_override || topic.title, status: topic.status, status_reason: topic.status_reason, description: topic.description,
+  });
+  const [query, setQuery] = useState('');
+  const [target, setTarget] = useState('');
+  const others = useQuery({
+    queryKey: ['topics', 'targets', topic.kind, query], enabled: merging,
+    queryFn: () => api.topics({ kind: topic.kind, limit: 30, order: 'count', q: query }),
+  });
+  const choices = (others.data?.items ?? []).filter((x) => x.topic_id !== topic.topic_id);
+  const selected = choices.find((x) => x.topic_id === target);
+  const save = useMutation({
+    mutationFn: () => api.updateTopic({ topic_id: topic.topic_id, ...(merging ? { merge_into: target } : form) }),
+    onSuccess: ({ topic: next }) => onSaved(next),
   });
   return (
-    <form className="grid gap-3" onSubmit={(e) => { e.preventDefault(); mut.mutate(); }}>
-      <label className="text-sm text-fg-tertiary">标题<input className="input mt-1" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} /></label>
-      <label className="text-sm text-fg-tertiary">说明<textarea className="textarea mt-1 font-sans" rows={2} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></label>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="text-sm text-fg-tertiary">状态<select className="input mt-1" value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>{TOPIC_STATUS.map((s) => <option key={s} value={s}>{s}</option>)}</select></label>
-        <label className="text-sm text-fg-tertiary">处理说明<input className="input mt-1" placeholder="为什么做 / 不做" value={form.status_reason} onChange={(e) => setForm({ ...form, status_reason: e.target.value })} /></label>
-      </div>
-      <label className="text-sm text-fg-tertiary">合并到另一个话题（本话题会隐藏，提及并入目标）
-        <select className="input mt-1" value={form.merge_into} onChange={(e) => setForm({ ...form, merge_into: e.target.value })}>
-          <option value="">不合并</option>
-          {(others.data?.items ?? []).filter((o) => o.topic_id !== t.topic_id).map((o) => <option key={o.topic_id} value={o.topic_id}>{o.title_override || o.title}（{o.mention_count}）</option>)}
-        </select>
-      </label>
-      <div className="flex items-center gap-3"><button className="btn-filled" type="submit" disabled={mut.isPending}>保存</button>{mut.error && <span className="text-sm text-danger">{String((mut.error as Error).message)}</span>}</div>
-    </form>
+    <Modal title={merging ? '合并重复话题' : '更新话题'} onClose={onClose}>
+      {merging ? <div className="intel-stack">
+        <p className="text-sm text-fg-secondary">将「{topic.title_override || topic.title}」的提及归入同类话题。合并后保留原文，原话题不再单独列出。</p>
+        <form className="intel-controls" onSubmit={(e) => {
+          e.preventDefault();
+          setTarget(''); setQuery(String(new FormData(e.currentTarget).get('query') ?? '').trim());
+        }}>
+          <input type="search" className="input" name="query" aria-label="搜索合并目标" placeholder="输入目标话题关键词" />
+          <button className="btn-secondary" type="submit">搜索</button>
+        </form>
+        {others.error ? <ErrorBox error={others.error} /> : !others.data ? <Loading /> : !choices.length
+          ? <p className="intel-note">没有匹配的同类话题，换个关键词试试。</p>
+          : <fieldset className="max-h-64 overflow-y-auto">
+            <legend className="sr-only">选择合并目标</legend>
+            {choices.map((x) => <label key={x.topic_id} className="flex items-start gap-2 py-2 text-sm">
+              <input type="radio" name="target" className="mt-1 shrink-0" checked={x.topic_id === target} onChange={() => setTarget(x.topic_id)} />
+              <span>{x.title_override || x.title} · {x.mention_count} 条</span>
+            </label>)}
+          </fieldset>}
+        {selected && <p className="text-sm">确认合并到「{selected.title_override || selected.title}」？</p>}
+        <div className="intel-actions">
+          <button type="button" className="btn-filled" disabled={!selected || save.isPending} onClick={() => save.mutate()}>确认合并</button>
+          <button type="button" className="btn-ghost" onClick={onClose}>取消</button>
+        </div>
+      </div> : <form className="intel-stack" onSubmit={(e) => { e.preventDefault(); if (!save.isPending) save.mutate(); }}>
+        <label className="text-sm">标题<input className="input mt-1" required maxLength={200} value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} /></label>
+        <label className="text-sm">问题说明<textarea className="textarea mt-1 font-sans" rows={3} maxLength={1000} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></label>
+        <label className="text-sm">进度<select className="input mt-1" value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
+          {TOPIC_STATUS.map((s) => <option key={s} value={s}>{s}</option>)}
+        </select></label>
+        <label className="text-sm">处理说明<input className="input mt-1" maxLength={500} value={form.status_reason} onChange={(e) => setForm({ ...form, status_reason: e.target.value })} /></label>
+        <div className="intel-actions">
+          <button type="submit" className="btn-filled" disabled={save.isPending || !form.title.trim()}>保存</button>
+          <button type="button" className="btn-ghost" onClick={onClose}>取消</button>
+        </div>
+      </form>}
+      {save.error && <p className="mt-3 text-sm text-danger" role="alert">{save.error.message}</p>}
+    </Modal>
   );
 }
 
-export function TopicDetail() {
-  const { id = '' } = useParams();
-  const { user, can } = useAuth();
-  const admin = can('admin') ? user : '';
-  const [edit, setEdit] = useState(false);
-  const label = useProductLabel();
-  const q = useQuery({ queryKey: ['topic', id], queryFn: () => api.topic(id) });
-  if (q.error) return <Page title="话题"><ErrorBox error={q.error} /></Page>;
-  if (!q.data) return <Page title="话题"><Loading /></Page>;
-  const { topic: t, mentions } = q.data;
-  const quotes = mentions.filter((m) => m.quote_zh || m.quote).slice(0, 4);
+const keyOf = (m: Mention) => m.platform + ':' + m.external_id;
+
+function MoreMentions({ topic, first }: { topic: Topic; first: Mention[] }) {
+  const q = useInfiniteQuery({
+    queryKey: ['topic', topic.topic_id, 'additional', first.length],
+    queryFn: ({ pageParam }) => api.mentions({ topic_id: topic.topic_id, order: 'impact', relevant_only: 0, days: 3650, limit: 30, offset: pageParam }),
+    initialPageParam: first.length,
+    getNextPageParam: (last, _all, offset) => last.items.length < 30 || offset + 30 >= topic.mention_count ? undefined : offset + 30,
+  });
+  if (q.error) return <ErrorBox error={q.error} />;
+  if (!q.data) return <Loading />;
+  const seen = new Set(first.map(keyOf));
+  const rows = q.data.pages.flatMap((p) => p.items).filter((m) => {
+    if (seen.has(keyOf(m))) return false;
+    seen.add(keyOf(m)); return true;
+  });
   return (
-    <Page title={spaced(t.title_override || t.title)} intro={<span className="flex flex-wrap items-center gap-2"><SignalChip value={t.kind} /><StatusBadge value={t.status} />{t.status_reason && <span className="text-sm">{t.status_reason}</span>}</span>}
-      actions={<><Link to={`/intel/topics?kind=${encodeURIComponent(t.kind)}`} className="btn-ghost">← 返回</Link>{admin && <button type="button" className="btn-secondary" onClick={() => setEdit(true)}>编辑 / 合并</button>}</>}>
-      <div className="grid gap-5 lg:grid-cols-[2fr_1fr]">
-        <div className="space-y-5">
-          {t.description && <p className="text-base text-fg-secondary">{t.description}</p>}
-          {quotes.length > 0 && (
-            <Section title="用户原话" kicker="代表性引用">
-              <ul className="space-y-3">{quotes.map((m) => <li key={m.external_id} className="border-l-2 border-border-l3 pl-3"><p className="text-base">{m.quote_zh || m.quote}</p>{m.quote_zh && m.quote && <p className="mt-0.5 text-sm text-fg-quaternary">{m.quote}</p>}<p className="mt-1 text-xs text-fg-tertiary">{label(m.brand)} 用户 · {m.author} · <a href={m.url} target="_blank" rel="noopener noreferrer" className="text-fg-link">原文 ↗</a></p></li>)}</ul>
-            </Section>
-          )}
-          <div>
-            <h2 className="mb-3 text-lg font-semibold">全部提及（{t.mention_count}）</h2>
-            {mentions.length ? <div className="space-y-3">{mentions.map((m) => <MentionCard key={m.platform + m.external_id} m={m} admin={admin} productLabel={label} />)}</div> : <Empty />}
-          </div>
-        </div>
-        <aside className="space-y-4">
-          <div className="card p-5">
-            <div className="text-sm text-fg-tertiary">提及</div>
-            <div className="text-3xl font-semibold tabular-nums">{t.mention_count}<span className="ml-1 text-sm font-normal text-fg-tertiary">条 · {t.author_count} 人</span></div>
-            <div className="mt-2"><Delta now={t.new_7d} before={t.prev_7d} /></div>
-            <Sparkline daily={t.daily} className="mt-3 h-12 w-full" />
-            <div className="mt-2 text-xs text-fg-quaternary">近 30 天每日 · {fmtDate(t.first_seen)} 首次出现 · {fmtDate(t.last_seen)} 最近</div>
-          </div>
-          <div className="card p-5">
-            <div className="kicker mb-2">来自哪些产品的用户</div>
-            <div className="flex flex-wrap gap-2">{t.products.length ? t.products.map((p) => <ProductChip key={p} value={p} label={label(p)} />) : <span className="text-sm text-fg-tertiary">未识别</span>}</div>
-            <div className="kicker mb-2 mt-4">来源平台</div>
-            <div className="flex flex-wrap gap-2">{t.platforms.map((p) => <span key={p} className="chip">{p}</span>)}</div>
-          </div>
-        </aside>
+    <>
+      <ul className="divide-y divide-border-l1">
+        {rows.map((m) => <li key={keyOf(m)} className="py-3"><MentionText item={m} /></li>)}
+      </ul>
+      {q.hasNextPage ? <button type="button" className="btn-secondary" disabled={q.isFetchingNextPage} onClick={() => void q.fetchNextPage()}>更多原文</button>
+        : first.length + rows.length < topic.mention_count && <p className="intel-note">暂未查到其余记录的原文。</p>}
+    </>
+  );
+}
+
+export function TopicDetail({ id, onClose, onSelect }: { id: string; onClose: () => void; onSelect: (id: string) => void }) {
+  const qc = useQueryClient();
+  const { can } = useAuth();
+  const [mode, setMode] = useState<'edit' | 'merge' | ''>('');
+  const [take, setTake] = useState(5);
+  const label = useProductLabel();
+  const q = useQuery({ queryKey: ['topic', id], queryFn: () => api.topic(id), staleTime: 0 });
+  const t = q.data?.topic;
+  const mentions = q.data?.mentions ?? [];
+  return (
+    <Drawer title={t ? spaced(t.title_override || t.title) : '话题详情'} onClose={onClose}>
+      <div className="intel-body">
+        {q.error ? <ErrorBox error={q.error} /> : !t ? <Loading /> : t.merged_into
+          ? <Empty text="这个话题已合并" hint={<button type="button" className="btn-secondary" onClick={() => onSelect(t.merged_into)}>查看合并后的话题</button>} />
+          : <>
+            <div className="intel-meta">
+              <StatusBadge value={t.status} />
+              <span>{t.kind}</span><span>近 7 天新增 {t.new_7d} 条</span>
+              <time>最近提及 {fmtDate(t.last_seen)}</time>
+            </div>
+            {t.description && <p>{t.description}</p>}
+            {t.products.length > 0 && <p className="intel-note">相关产品　{t.products.map(label).join('、')}</p>}
+            <section className="intel-decision">
+              <h3>处理进度　{t.status}</h3>
+              {t.status_reason && <p className="text-sm mt-1">{t.status_reason}</p>}
+              {can('admin') && <div className="intel-actions mt-2">
+                <button type="button" className="btn-filled" onClick={() => setMode('edit')}>编辑与更新进度</button>
+                <button type="button" className="btn-secondary" onClick={() => setMode('merge')}>合并重复话题</button>
+              </div>}
+            </section>
+            {t.daily.length > 1 && <details>
+              <summary>查看 30 天变化</summary>
+              <Sparkline daily={t.daily} className="mt-2 h-14 w-full max-w-sm" />
+              <p className="intel-note">近 7 天新增 {t.new_7d} 条，此前 7 天新增 {t.prev_7d} 条。</p>
+            </details>}
+            <section>
+              <h3 className="intel-section">提及原文 · 共 {t.mention_count} 条</h3>
+              <ul className="divide-y divide-border-l1">
+                {mentions.slice(0, take).map((m) => <li key={keyOf(m)} className="py-4"><MentionText item={m} /></li>)}
+              </ul>
+              {take < mentions.length ? <button className="btn-secondary" type="button" onClick={() => setTake(take + 10)}>查看更多原文</button>
+                : mentions.length < t.mention_count && <MoreMentions topic={t} first={mentions} />}
+            </section>
+            {mode && <EditTopic topic={t} merging={mode === 'merge'} onClose={() => setMode('')} onSaved={(next) => {
+              setMode('');
+              for (const key of ['topics', 'topic', 'mentions', 'brief']) void qc.invalidateQueries({ queryKey: [key] });
+              if (next.topic_id !== t.topic_id) onSelect(next.topic_id);
+            }} />}
+          </>}
       </div>
-      {edit && <Modal title="编辑话题" onClose={() => setEdit(false)}><EditForm t={t} onDone={() => setEdit(false)} /></Modal>}
-    </Page>
+    </Drawer>
   );
 }

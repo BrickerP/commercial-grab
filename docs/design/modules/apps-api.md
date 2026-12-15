@@ -12,44 +12,46 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 
 | 目录 | 职责 |
 | --- | --- |
-| `apps/api/src/collectors` | 采集：`glasser.ts`（付费采集客户端与服务商链）、`x.service.ts`、`reddit.service.ts`、`free-sources.service.ts`（HN、Product Hunt、页面、订阅源，带条件请求） |
+| `apps/api/src/collectors` | 采集：`glasser.ts`（付费采集客户端与服务商链）、`source-payment.ts`（预览额度、回执、实际费用和同批复用）、`x.service.ts`、`reddit.service.ts`、`free-sources.service.ts`（HN、Product Hunt、页面、订阅源，带条件请求） |
 | `apps/api/src/sources` | 信源运行状态与预算分配器：`source-rules.ts`（纯函数 `allocate` 与健康判定）、`source-state.service.ts`（每天重算写 `source_stats`，低产出免费源出停抓提案）、`purse.service.ts`（按数据集的花费闸门与预算状态） |
 | `apps/api/src/discovery` | 读取合同、目录发现、按业务日冻结版本、检索去重、计费回执、复盘与独立增量验收。共用 `PipelineService.discover` |
-| `apps/api/src/commands/observe.command.ts` | 对已授权的空白隔离库运行同一商机链。封存版本和排重摘要，按真实时钟读取下一轮版本 |
+| `apps/api/src/commands/observe.command.ts` | 对已授权的空白隔离库运行同一商机链。封存版本和排重摘要，按真实时钟读取下一轮版本。`apps/api/src/commands/observation.ts` 核对首发原文、补证和回执 |
 | `apps/api/src/labeling` | 打标：规则预筛、重复折叠、模型两级判断、漏判补判 |
 | `apps/api/src/topics` | 话题归并、去重（`mergeGate`、`merge_check`）、重新清洗、统计重算、人工改名与合并 |
-| `apps/api/src/digest` | 日报与近 7 天简报 |
+| `apps/api/src/digest` | 成员日报、定时快照与原有公开报告读取 |
+| `apps/api/src/intel` | 产品建议与信号按 ID 查询、解析引用、记录人工评审，维护能力与平台政策 |
 | `apps/api/src/weekly` | 周报生成与入库前清理（`sanitize.ts`） |
 | `apps/api/src/review` | 复盘 Agent（只出提案）与质检 |
 | `apps/api/src/strategy` | 策略版本、提案、出厂默认值（`defaults.ts`：信息源、产品、博主、竞品广告源 `AD_SOURCES`、预算） |
-| `apps/api/src/leads` | `outreach.controller.ts` 输出联系人、公开依据、进度与内部审计。`outreach.service.ts` 从原文提取事件，`buyer-inquiry.service.ts` 每步由 Astra 决定一个调查动作，`outreach.research.ts` 核验原文、企业和合作入口，`outreach.rules.ts` 做准入校验，`outreach.store.ts` 保留版本、跟进与复盘依据。档案与人工屏蔽继续由 `LeadStore` 读取。 |
-| `apps/api/src/tasks` | 调度器、定时入口（daily、community、morning、digest 等）与单步任务分派（`pipeline.service.ts`）、任务记录、费用归集（`task-context.ts`） |
+| `apps/api/src/leads` | `outreach.controller.ts` 提供按项目核实的依据、人工进度与管理员审计。`outreach.queue.ts` 按首发与补证分别核算工作量。`outreach.service.ts` 从原文提取事件，`buyer-inquiry.service.ts` 每步由 Astra 决定一个调查动作，`outreach.research.ts` 核验原文、企业和合作入口，`outreach.rules.ts` 做准入校验，`outreach.store.ts` 保留版本、跟进与复盘依据。档案与人工屏蔽继续由 `LeadStore` 读取。 |
+| `apps/api/src/tasks` | 调度器、定时入口（daily、community、digest 等）与单步任务分派（`pipeline.service.ts`）、任务记录、费用归集（`task-context.ts`） |
 | `apps/api/src/llm` | 模型调用：模型服务适配器与网关差异的改写（`providers.ts`）；重试、结构化输出、思考档位、计价（`llm.service.ts`） |
 | `apps/api/src/mentions` | 内容入库与读取（`store.service.ts`）、规范化 |
-| `apps/api/src/analytics` | 概览、内容流、信源效果、冒头的产品与社区、步骤级报错；数据集统计（`dataset-overview.service.ts`） |
+| `apps/api/src/analytics` | 原文查询、信源效果、候选产品与社区、步骤报错和费用汇总 |
 | `apps/api/src/http` | 网页用的公开与管理员控制器、会话、周报接口、SPA 兜底（`/v1` 下未知路径返回 problem 404） |
 | `apps/api/src/open-api` | 对外 API：鉴权与限流（`auth.guard.ts`）、Key（`keys.service.ts`）、读接口（`v1.service.ts`）、只读 SQL（`sql.service.ts`）、OpenAPI 描述与文档页（`spec.ts`）、调用日志 |
 | `apps/api/src/ads` | 竞品在投广告（产品情报）：Monid 步骤与解析（`normalize.ts`）、表读写（`ads.store.ts`，`AdsStore.save` / `list`）、采集（`ads.service.ts`，`AdsService.collect(runId)`，daily 流水线调）、`GET /api/ads` 控制器（`ads.controller.ts`，要登录） |
-| `apps/api/src/feedback` | 访客建议 |
+| `apps/api/src/feedback` | 成员反馈与历史处置 |
 | `apps/api/src/common` | 限流器、安全抓取（`safe-fetch.ts`）、工具函数 |
 | `apps/api/src/clickhouse`、`apps/api/src/config` | 数据库客户端、环境变量读取 |
 | `apps/api/src/commands`、`apps/api/src/evals` | 命令行（`ddl`、`run`、`topics-refresh`、`eval`）与提示词评测 |
 | `apps/api/ddl` | 建表与增量 DDL，按编号递增 |
 | `apps/api/prompts` | 提示词默认文件，当前版本见 `PROMPT_FILES`（`packages/shared/src/index.ts`） |
 | `apps/api/evals` | 评测黄金集与说明（`apps/api/evals/README.md`） |
-| `apps/api/test` | Jest 测试，对着本地 ClickHouse，模型与 Monid 用假实现（`apps/api/test/helpers.ts`） |
+| `apps/api/test` | Jest 测试，远端流水线使用隔离 ClickHouse，模型与 Monid 用假实现（`apps/api/test/helpers.ts`） |
 
 ## 怎么工作
 
-- 调度器（`apps/api/src/tasks/scheduler.service.ts`）按时间调 `PipelineService` 的 `run`，其中 `daily` 和 `community` 在采集后执行 `outreach` ；网页「任务与费用」和命令行 `cli run <kind>` 走 `runOne(kind, by, params)`。每个任务在 `TaskContext` 里跑，模型与采集费用记到这一轮。
-- 采集写 `mentions` → 打标读未判或需重打的内容写 `labels` → 归并读有用内容写 `topics` / `topic_assignments` → 简报、周报读标签与话题写 `reports` / `weekly_reports` → 复盘读统计写 `proposals`，管理员批准后写 `strategy_versions`。
+- 调度器（`apps/api/src/tasks/scheduler.service.ts`）按时间调 `PipelineService` 的 `run`，其中 `daily` 和 `community` 在采集后调用 `PipelineService.discover`。网页「运行与费用」和命令行 `cli run <kind>` 走 `runOne(kind, by, params)`。每个任务在 `TaskContext` 里跑，模型与采集费用记到这一轮。
+- `mentions` 只存一份原文。商机主链在 `state` 记录检索、补证与决定，按项目追加 `outreach_events`。日报的 `GET /api/brief` 读取实时项目，独立补充今天 `briefs` 的产品要点。
+- 产品打标写 `labels`，话题归并写 `topics` 和 `topic_assignments`，产品信号与建议写 `intel_cards` 与 `product_suggestions`，周报写 `weekly_reports`。原有 `reports` 供公开报告接口读取。
 - 竞品广告：daily 流水线里 `AdsService.collect` 按 `ugc_ads` 源调 Monid，写 `ads` 表，花费按产品情报的闸门（`docs/design/features/collection.md`「信息源类型」）。
 - 产品情报以外的数据集每次花钱都先过 `PurseService`（`apps/api/src/sources/purse.service.ts`）；模型调用的占位用 `TaskContext.releaseAfterUsage` 等模型费记账后再放，模型费为 0 的批次马上放。
 - 网页 API 从 `AnalyticsService` 读，`/v1` 从 `V1Service` 读，两边读取时都合并 `label_overrides`（管理员改标签的写入在 `apps/api/src/http/admin.controller.ts`）。
 
 ## 上下游
 
-- 依赖：ClickHouse Cloud、Monid、模型服务（企业模型平台上的 DeepSeek V4.1 Flash）、各免费来源。
+- 依赖本机 ClickHouse、Monid、快速档与重活档模型服务、各免费来源。
 - 被调：网页（`/api`）、其他业务与问雷达 Skill（`/v1`）、开发机分发脚本（`/v1`）。
 - 配置全部来自环境变量（`apps/api/src/config/config.ts`），本地与线上的变量表见 `docs/reference/development.md`「环境变量」。
 
@@ -61,10 +63,10 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 | 改打标或话题逻辑 | `apps/api/src/labeling/labeling.service.ts`、`apps/api/src/topics/topics.service.ts` | 提示词与评测（`docs/reference/prompts-and-evals.md`） |
 | 加一个定时任务或任务种类 | `TASK_KINDS` 与 `apps/api/src/tasks/pipeline.service.ts` | `docs/design/core/architecture.md`「定时」 |
 | 加 `/v1` 接口 | `apps/api/src/open-api/v1.service.ts` 写查询，`apps/api/src/open-api/v1.controller.ts` 加路由，`apps/api/src/open-api/spec.ts` 补描述 | `apps/api/test/open-api.test.ts`、`docs/design/features/open-api.md`「改接口时」 |
-| 开放一个新数据集 | `packages/shared/src/datasets.ts` 的定义与日预算项；自己的原始内容表与标签表（`apps/api/ddl/`）、采集任务种类、`/v1` 控制器（标 `@Dataset`） | `docs/design/core/architecture.md`「数据集」、`docs/design/features/open-api.md`、出厂预算加日预算项；首页总览的构建函数（`apps/api/src/analytics/dataset-overview.service.ts`）与网页入口（`docs/design/modules/index.md`「apps/web」） |
+| 开放一个新数据集 | `packages/shared/src/datasets.ts` 的定义与日预算项；自己的原始内容表与标签表（`apps/api/ddl/`）、采集任务种类、`/v1` 控制器（标 `@Dataset`） | `docs/design/core/architecture.md`「数据集」、`docs/design/features/open-api.md`、出厂预算加日预算项、有真实调用方的网页功能与接口权限 |
 | 加表或列 | `apps/api/ddl/` 新增一个编号文件，幂等 | `docs/design/core/architecture.md`「数据表」；只读账号要不要授权 |
-| 改预算默认值 | `apps/api/src/strategy/defaults.ts` 的 `DEFAULT_BUDGET` | 已有环境不自动跟随，线上在策略中心「预算」页改 |
-| 改简报页门槛、价值分等阈值 | `packages/shared/src/index.ts` 里的常量 | 随发版生效，策略中心改不了；同时改引用它的设计文档 |
+| 改预算默认值 | `apps/api/src/strategy/defaults.ts` 的 `DEFAULT_BUDGET` | 已有环境不自动跟随，管理员在「运行与费用」核对后修改 |
+| 改产品情报价值分等阈值 | `packages/shared/src/index.ts` 里的常量 | 随发版生效，策略中心改不了；同时改引用它的设计文档 |
 | 往出厂名单加源或产品 | `apps/api/src/strategy/defaults.ts`：`DEFAULT_SOURCES` 前段的 id 按位置计数，只能往末尾加；新源写进按批次的列表并登记进 `SEED_BATCHES`（新批次 id） | 新批次 id 在已有环境启动时补一次；标了 `products: true` 的批次会把人删掉的产品也补回来，规则见 `docs/design/features/collection.md`「出厂名单」 |
 
-测试：`pnpm test`（全部）或 `pnpm --filter api test -- test/open-api.test.ts`（单个文件），细节见 `docs/reference/development.md`「测试」。
+远端测试包含 `apps/api/test/open-api.test.ts` 和商机、日报、核查与权限回归，细节见 `docs/reference/development.md`「测试」。

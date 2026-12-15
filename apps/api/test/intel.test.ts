@@ -107,6 +107,16 @@ test('卡片 → 建议 → 评审', async () => {
   expect(sugg).toHaveLength(1);
   expect(sugg[0]).toMatchObject({ card_id: gap.card_id, verdict: '未观察到', change_type: '新增功能', single_case: false, independent_users: 2, status: '待评审' });
   expect(sugg[0].q_unknown).toContain('只有官方宣传口径');
+  const detail = (await request(srv()).get('/api/suggestions/' + sugg[0].suggestion_id).set('Cookie',cookie).expect(200)).body;
+  expect(detail.card.card_id).toBe(gap.card_id);
+  expect(detail.unresolved).toBe(0);
+  expect(detail.evidence).toHaveLength(2);
+  expect(detail.evidence[0]).toMatchObject({ platform:'reddit',source_label:'用户自述',url:expect.stringContaining('reddit.com') });
+  await request(srv()).get('/api/cards/' + gap.card_id).expect(401);
+  await request(srv()).get('/api/cards/missing').set('Cookie',cookie).expect(404);
+  expect((await request(srv()).get('/api/cards/' + gap.card_id).set('Cookie',cookie).expect(200)).body.evidence).toHaveLength(2);
+  const second = (await request(srv()).get('/api/cards?offset=1&limit=1').set('Cookie',cookie)).body.items;
+  expect(second.map((r: {card_id:string}) => r.card_id)).toEqual([items[1].card_id]);
   // 卡片没再变化，下一轮不重复出
   expect((await jobs.suggest({ runId: 't4' })).suggestions).toBe(0);
 

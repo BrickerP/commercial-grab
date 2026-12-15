@@ -2,7 +2,7 @@
 // 提案（proposals）：复盘 Agent 或人提出的改动，批准时通过 applyChanges 落成新版本。
 // 提案一律等管理员批准才落地，复盘 Agent 和系统任务都只能提。
 import { Inject, Injectable } from '@nestjs/common';
-import { DiscoveryPolicy, type SearchPath, DATASET_IDS, isDatasetId, TRACKS, TRACK_LABEL, PROMPT_FILES, isTrack, DEFAULT_TRACK, PRODUCT_TIERS, PRODUCT_TIER_LABEL, PROMPT_NAMES, SOURCE_SCHEDULES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type DatasetId, type Change, type Product, type Proposal, type Source, type SourceSchedule, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
+import { DiscoveryPolicy, type SearchPath, COLLECT_DATASETS, DATASET_IDS, isDatasetId, TRACKS, TRACK_LABEL, PROMPT_FILES, isTrack, DEFAULT_TRACK, PRODUCT_TIERS, PRODUCT_TIER_LABEL, PROMPT_NAMES, SOURCE_SCHEDULES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type DatasetId, type Change, type Product, type Proposal, type Source, type SourceSchedule, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -66,8 +66,9 @@ export function sourceKey(s: Source): string {
 }
 
 export function validateSource(s: Source): string | null {
+  if (!COLLECT_DATASETS.some((id) => s.dataset === id)) return '请选择有采集任务的产品情报或线索';
   const p = REQUIRED_PARAM[s.type];
-  if (p && !s.params[p]) return `${s.type} 需要参数 ${p}`;
+  if (p && !s.params[p]?.trim()) return `${s.type} 需要参数 ${p}`;
   if ((s.type === 'feed' || s.type === 'changelog') && !/^https?:\/\//.test(s.params.url)) return 'url 必须以 http(s):// 开头';
   // 竞品广告只有产品情报的每日采集会跑，挂到别的数据集上没人抓；广告按竞品查看，必须指向一个产品
   if (s.type === 'ugc_ads') {

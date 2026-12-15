@@ -1,9 +1,9 @@
-// 线索的人工操作与读取：列表、详情、领取、改状态、合并、屏蔽、标注、证据库与补充来源。判定与合并的模型部分在 LeadJudgeService。
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+// 线索的人工操作与读取：列表、详情、核查有效性、合并、屏蔽、标注、证据库与补充来源。判定与合并的模型部分在 LeadJudgeService。
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import {
-  LEAD_INVALID, LEAD_LOCKABLE_FIELDS, LEVELS, MODEL_TIERS, ORG_TYPES, USER_TYPES, can, queueOf, statusesFor,
-  type Annotation, type AnnotationBody, type EvidenceAddBody, type EvidenceItem, type Lead, type LeadDetailView, type LeadEvidence, type LeadListQuery, type LeadListView,
-  type LeadStatusBody, type Permission,
+  LEAD_INVALID, LEAD_LOCKABLE_FIELDS, LEVELS, MODEL_TIERS, ORG_TYPES, SOURCE_ROLES, USER_TYPES, can, queueOf, statusesFor,
+  type Annotation, type AnnotationBody, type EvidenceAddBody, type EvidenceItem, type Lead, type Profile, type LeadDetailView, type LeadEvidence, type LeadListQuery, type LeadListView,
+  type LeadValidityBody, type Permission,
 } from '@medo-radar/shared';
 import type { z } from 'zod';
 import { AnalyticsService } from '../analytics/analytics.service';
@@ -11,8 +11,9 @@ import type { Row } from '../clickhouse/clickhouse.service';
 import { readCapped, safeFetch } from '../common/safe-fetch';
 import { esc, stripTags } from '../common/util';
 import type { MemberCtx } from '../http/roles';
-import { LeadJudgeService, evidenceId, platformOfUrl, sourceLabelOf } from './lead-judge.service';
-import { LEAD_TRACKS, compareLeads, isSuppressed, normDomain, similarName, suppressSetOf, urlHash } from './lead-rules';
+import { LeadJudgeService, platformOfUrl, sourceLabelOf } from './lead-judge.service';
+import { redactText } from '../collectors/monid';
+import { LEAD_TRACKS, isSuppressed, normDomain, similarName, suppressSetOf, urlHash } from './lead-rules';
 import { buildLeadTimeline, extractDuplicateDecisionTarget } from './lead-state';
 import { LeadStore } from './lead.store';
 
@@ -46,6 +47,12 @@ function guessKind(url: string, lead: Lead): string {
   return '';
 }
 
+export function profileOf(lead: Lead): Profile {
+  const { business_contacts: _contacts, draft: _draft, draft_zh: _translation, draft_channel: _channel,
+    draft_at: _at, draft_evidence_ids: _evidence, ...profile } = lead;
+  return profile;
+}
+
 @Injectable()
 export class LeadsService {
   /** 测试里替换成不出网的实现 */
@@ -67,7 +74,10 @@ export class LeadsService {
       && (skip === 'support' || !q.support || l.wizstar_support.some((s) => s.status === q.support))
       && (!q.q || [l.name, l.domain, l.reason, l.scene, ...l.profile_urls].some((s) => s.toLowerCase().includes(q.q!.toLowerCase())))
     );
-    const items = all.filter((l) => match(l)).sort(compareLeads);
+    // 核查从新信号开始。历史销售分级和平台排序不能让某些主体一直排在前面。
+    const items = all.filter((l) => match(l)).sort((a,b) =>
+      Number(a.status === LEAD_INVALID) - Number(b.status === LEAD_INVALID) ||
+      b.last_signal_at.localeCompare(a.last_signal_at) || a.lead_id.localeCompare(b.lead_id));
     const facets: LeadListView['facets'] = {};
     for (const f of FACETS) {
       const counts = new Map<string, number>();
@@ -78,14 +88,18 @@ export class LeadsService {
       }
       facets[f] = [...counts].map(([value, count]) => ({ value, count })).sort((a, b) => b.count - a.count);
     }
-    return { items: items.slice(q.offset, q.offset + q.limit), total: items.length, facets };
+    return { items: items.slice(q.offset, q.offset + q.limit).map(profileOf), total: items.length, facets };
   }
 
   async detail(id: string): Promise<LeadDetailView> {
     const lead = await this.mustLead(id);
+    if (lead.suppressed || lead.merged_into) throw new NotFoundException('此档案已不可用');
     const [evidence, events, annotations, active] = await Promise.all([this.store.evidence([id]), this.store.events(id), this.store.leadAnnotations(id), this.store.activeLeads()]);
-    const titles = await this.mentionTitles(evidence.map((e) => e.mention_id));
-    const ev = evidence.map((e) => ({ ...e, title: e.title || titles.get(e.mention_id) || '' }));
+    const originals = await this.mentionTexts(evidence.map((e) => e.mention_id));
+    const ev = evidence.map((e) => {
+      const original = originals.get(e.mention_id);
+      return { ...e, title: e.title || original?.title || '', excerpt: redactText(e.excerpt || original?.text || '') };
+    });
     const decided = new Set<string>();
     for (const a of annotations) {
       const d = extractDuplicateDecisionTarget(a);
@@ -99,30 +113,27 @@ export class LeadsService {
     const duplicates = lead.merged_into || lead.suppressed ? [] : active.filter((l) => l.lead_id !== id && !decided.has(l.lead_id) && similarName(l.name, lead.name));
     const people = active.filter((l) => l.company_lead_id === id);
     const timeline = buildLeadTimeline(ev, events);
-    return { lead, evidence: ev, events, annotations, people, duplicates, timeline };
+    return { lead:profileOf(lead), evidence:ev, events, annotations, people:people.map(profileOf), duplicates:duplicates.map(profileOf), timeline };
   }
 
-  // ---------- 流转 ----------
-  async claim(id: string, m: MemberCtx): Promise<Lead> {
+  /** 档案只能标记或撤销无效。撤销恢复上次人工状态，不能从这里推进项目。 */
+  async validity(id: string, b: z.infer<typeof LeadValidityBody>, m: MemberCtx): Promise<Lead> {
     const lead = await this.mustActive(id);
-    if (lead.owner_email === m.email) return lead;
-    if (lead.owner_email) throw new ConflictException(`已被 ${lead.owner_email} 领取`);
-    const [saved] = await this.store.saveLeads([{ ...lead, owner_email: m.email, claimed_at: nowCh() }]);
-    await this.store.addEvents([{ lead_id: id, action: 'claim', from_status: lead.status, to_status: lead.status, invalid_reason: '', note: '', actor: m.email }]);
-    return saved;
-  }
-
-  async setStatus(id: string, b: z.infer<typeof LeadStatusBody>, m: MemberCtx): Promise<Lead> {
-    const lead = await this.mustActive(id);
-    if (!statusesFor(lead.user_type).includes(b.status)) throw new BadRequestException(`「${b.status}」不是${lead.user_type === 'individual' ? '个人用户' : 'B 端'}线索的状态`);
-    const invalid = b.status === LEAD_INVALID;
+    if ((lead.status === LEAD_INVALID) === b.invalid) return lead;
+    const prior = b.invalid ? undefined : (await this.store.events(id)).reverse()
+      .find((x) => x.action === 'status' && x.to_status === LEAD_INVALID && x.from_status !== LEAD_INVALID);
+    const valid = statusesFor(lead.user_type);
+    const status = b.invalid ? LEAD_INVALID : prior && valid.includes(prior.from_status) ? prior.from_status : valid[0];
     const next: Lead = {
-      ...lead, status: b.status, invalid_reason: invalid ? b.invalid_reason ?? '' : '', invalid_note: invalid ? b.invalid_note : '',
+      ...lead, status, invalid_reason: b.invalid ? b.invalid_reason ?? '' : '', invalid_note: b.invalid ? b.invalid_note : '',
       locked_fields: lead.locked_fields.includes('status') ? lead.locked_fields : [...lead.locked_fields, 'status'],
     };
     const [saved] = await this.store.saveLeads([next]);
-    await this.store.addEvents([{ lead_id: id, action: 'status', from_status: lead.status, to_status: b.status, invalid_reason: next.invalid_reason, note: next.invalid_note, actor: m.email }]);
-    if (invalid) await this.store.addAnnotation({ ...this.leadMeta(lead), target_type: 'lead', target_id: id, field: 'invalid_reason', model_value: '', human_value: next.invalid_reason, annotator_email: m.email, note: next.invalid_note, source_id: await this.sourceOf(id) });
+    await this.store.addEvents([{ lead_id: id, action: 'status', from_status: lead.status, to_status: status,
+      invalid_reason: next.invalid_reason, note: b.invalid ? next.invalid_note : '撤销无效标记', actor: m.email }]);
+    await this.store.addAnnotation({ ...this.leadMeta(lead), target_type: 'lead', target_id: id, field: 'invalid_reason',
+      model_value: lead.invalid_reason, human_value: next.invalid_reason, annotator_email: m.email,
+      note: b.invalid ? next.invalid_note : '撤销无效标记', source_id: await this.sourceOf(id) });
     return saved;
   }
 
@@ -175,7 +186,7 @@ export class LeadsService {
   }
 
   private async annotateLead(b: z.infer<typeof AnnotationBody>, base: Pick<Annotation, 'target_type' | 'target_id' | 'field' | 'human_value' | 'annotator_email' | 'note'>): Promise<Annotation> {
-    const lead = await this.mustLead(b.target_id);
+    const lead = await this.editable(b.target_id);
     const lockable = (LEAD_LOCKABLE_FIELDS as readonly string[]).includes(b.field);
     if (lockable) this.checkLeadValue(b.field, b.human_value);
     // 已经被人改过的字段，模型原值取第一次改判时记下的快照
@@ -205,7 +216,7 @@ export class LeadsService {
     const leadId = b.target_id.slice(0, i), hash = b.target_id.slice(i + 1);
     const ev = (await this.store.evidence([leadId])).find((e) => e.url_hash === hash);
     if (!ev) throw new NotFoundException(`没有证据 ${b.target_id}`);
-    const lead = await this.mustLead(leadId);
+    const lead = await this.editable(leadId);
     const isIrrelevant = b.field === 'irrelevant';
     const a = await this.store.addAnnotation({ ...base, ...this.leadMeta(lead), model_value: isIrrelevant ? (ev.irrelevant ? '1' : '0') : '', source_id: await this.sourceOf(leadId) });
     if (isIrrelevant) await this.store.saveEvidence([{ ...ev, irrelevant: TRUE_VALUES.includes(b.human_value.trim().toLowerCase()) }]);
@@ -251,42 +262,117 @@ export class LeadsService {
   }
 
   // ---------- 证据库 ----------
+  /** 原文、档案证据和人工补充使用同一个时间范围和分页顺序。先筛选再分页，未判内容也可查。 */
   async evidenceList(q: Record<string, string>): Promise<EvidenceItem[]> {
-    const days = clampInt(q.days, 30, 1, 3650), limit = clampInt(q.limit, 100, 1, 500);
     const d = this.store.d;
-    const active = `(SELECT lead_id FROM ${d}.leads FINAL WHERE suppressed = 0 AND merged_into = '')`;
-    const text = q.q ? esc(q.q) : '';
-    if (q.lead_id) {
-      const ev = await this.store.evidenceRows(`lead_id = '${esc(q.lead_id)}'${text ? ` AND (positionCaseInsensitive(excerpt, '${text}') > 0 OR positionCaseInsensitive(title, '${text}') > 0)` : ''}`, limit);
-      const titles = await this.mentionTitles(ev.map((e) => e.mention_id));
-      return ev.map((e) => evidenceItem(e, titles.get(e.mention_id))).filter((e) => (!q.platform || e.platform === q.platform) && (!q.source_label || e.source_label === q.source_label));
+    const days = clampInt(q.days, 30, 1, 3650), limit = clampInt(q.limit, 100, 1, 500);
+    const offset = clampInt(q.offset, 0, 0, 1_000_000);
+    const where: string[] = [];
+    // 领取、无效和屏蔽以人工事件为准，不能靠指定历史档案编号找回已屏蔽的关联。
+    const profiles = await this.store.leads("merged_into=''");
+    const hidden = profiles.filter((p) => p.suppressed || p.status === LEAD_INVALID);
+    if (q.lead_id && (!profiles.some((p) => p.lead_id === q.lead_id) || hidden.some((p) => p.lead_id === q.lead_id))) return [];
+    const excluded = hidden.map((p) => `'${esc(p.lead_id)}'`).join(',');
+    const blocked = suppressSetOf(hidden);
+    const quoted = (s: Set<string>) => [...s].map((v) => `'${esc(v)}'`).join(',');
+    if (blocked.domains.size) where.push(`lower(domainWithoutWWW(url)) NOT IN (${quoted(blocked.domains)})`);
+    if (blocked.urls.size) {
+      const hosts = new Set([...blocked.urls].map((v) => v.replace(/^https?:\/\//,'')));
+      where.push(`lowerUTF8(replaceRegexpOne(replaceRegexpOne(cutQueryStringAndFragment(url),'^https?://(www[.])?',''),'/+$','')) NOT IN (${quoted(hosts)})`);
     }
-    const le = (await this.store.evidenceRows(`mention_id = '' AND lead_id IN ${active} AND coalesce(observed_at, updated_at) >= now() - INTERVAL ${days} DAY${text ? ` AND (positionCaseInsensitive(excerpt, '${text}') > 0 OR positionCaseInsensitive(title, '${text}') > 0)` : ''}`, limit))
-      .map((e) => evidenceItem(e)).filter((e) => (!q.platform || e.platform === q.platform) && (!q.source_label || e.source_label === q.source_label));
-    const where = [`m.published_at >= now() - INTERVAL ${days} DAY`, 'v.relevant = 1'];
-    if (q.platform) where.push(`m.platform = '${esc(q.platform)}'`);
-    if (text) where.push(`(positionCaseInsensitive(m.text, '${text}') > 0 OR positionCaseInsensitive(m.title, '${text}') > 0 OR positionCaseInsensitive(v.summary_zh, '${text}') > 0)`);
-    const rows = await this.store.db.query(`
-      SELECT m.platform AS platform, m.external_id AS external_id, m.url AS url, m.title AS title, if(v.quote != '', v.quote, substring(m.text, 1, 300)) AS excerpt, v.source_role AS source_role,
-             m.lang AS language, m.published_at AS observed_at, e.lid AS lead_id
-      FROM ${d}.mentions AS m
-      INNER JOIN ${this.analytics.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
-      LEFT JOIN (SELECT mention_id, any(lead_id) AS lid FROM ${d}.lead_evidence FINAL WHERE mention_id != '' AND lead_id IN ${active} GROUP BY mention_id) AS e ON e.mention_id = concat(m.platform, ':', m.external_id)
-      WHERE ${where.join(' AND ')}
-      ORDER BY m.published_at DESC
-      LIMIT 1 BY m.platform, m.external_id
-      LIMIT ${limit}`);
-    const mentions = rows.map((r): EvidenceItem => ({
-      id: `${r.platform}:${r.external_id}`, origin: 'mention', url: String(r.url ?? ''), title: String(r.title ?? ''), excerpt: String(r.excerpt ?? ''), platform: String(r.platform ?? ''),
-      source_label: sourceLabelOf(String(r.source_role ?? '')), language: String(r.language ?? ''), observed_at: r.observed_at ? String(r.observed_at) : null, lead_id: String(r.lead_id ?? ''),
-      mention_id: `${r.platform}:${r.external_id}`, irrelevant: false,
-    })).filter((e) => !q.source_label || e.source_label === q.source_label);
-    return [...mentions, ...le].sort((a, b) => String(b.observed_at ?? '').localeCompare(String(a.observed_at ?? ''))).slice(0, limit);
+    if (excluded) {
+      const hiddenSources = `FROM ${d}.lead_evidence FINAL WHERE lead_id IN (${excluded})`;
+      // 同一原文仍有有效引用时，仅返回有效的档案关系。失去全部可见关联的受限材料不以普通原文重新显示。
+      where.push(`(notEmpty(bindings) OR (id NOT IN (SELECT mention_id ${hiddenSources} AND mention_id!='')
+        AND url NOT IN (SELECT url ${hiddenSources} AND url!='')))`);
+    }
+    if (q.days !== 'all' && (!q.lead_id || q.days)) where.push(`sort_at >= now() - INTERVAL ${days} DAY`);
+    if (q.mode === 'relevant' || q.mode === 'useful') where.push('relevant = 1');
+    if (q.mode === 'useful') where.push('useful = 1');
+    if (q.mode === 'profile' || q.lead_id) where.push('notEmpty(bindings)');
+    if (q.mode === 'manual') where.push("arrayExists(x -> x[6] = '1', bindings)");
+    if (q.q) {
+      const term = esc(String(q.q).trim());
+      where.push(`(positionCaseInsensitiveUTF8(concat(title,' ',excerpt,' ',summary,' ',url),'${term}') > 0
+        OR arrayExists(x -> positionCaseInsensitiveUTF8(x[3], '${term}') > 0, bindings))`);
+    }
+    if (q.platform) where.push(`platform = '${esc(q.platform)}'`);
+    if (q.signal_type) where.push(`signal = '${esc(q.signal_type)}'`);
+    if (q.source_id) where.push(`source_id = '${esc(q.source_id)}'`);
+    if (q.product) where.push(`(brand = '${esc(q.product)}' OR has(products,'${esc(q.product)}'))`);
+    if (q.source_label) {
+      const roles = [q.source_label,...SOURCE_ROLES.filter((v) => sourceLabelOf(v) === q.source_label)];
+      where.push(`role IN (${roles.map((r) => `'${esc(r)}'`).join(',')})`);
+    }
+    // 同一条原文可能被多个档案引用，纠错必须使用具体档案和网址的组合键。
+    // 关联数组的列依次为档案、网址摘要、名称、无关标志、出处、是否人工补充。
+    const rows = await this.store.db.query<Row>(`
+      WITH attached AS (
+        SELECT e.mention_id AS mid, e.url AS link, e.title AS heading, e.excerpt AS body, e.language AS lang,
+          e.observed_at AS observed, e.updated_at AS recorded, e.signal AS signal_name,
+          [e.lead_id, e.url_hash, if(empty(l.name),l.domain,l.name),toString(e.irrelevant),e.source_label,
+            toString(toUInt8(notEmpty(e.added_by) AND NOT startsWith(e.added_by,'system')))] AS binding
+        FROM (SELECT * FROM ${d}.lead_evidence FINAL) AS e
+        INNER JOIN (SELECT lead_id,name,domain FROM ${d}.leads FINAL
+          WHERE merged_into='' ${excluded ? `AND lead_id NOT IN (${excluded})` : ''}
+            ${q.lead_id ? `AND lead_id='${esc(q.lead_id)}'` : ''}) AS l ON e.lead_id=l.lead_id
+      )
+      SELECT * EXCEPT (brand,products,source_id,sort_at)
+      FROM (
+        SELECT concat(m.platform,':',m.external_id) AS id, 'mention' AS origin, m.url AS url, m.title AS title,
+          m.text AS excerpt, m.platform AS platform, m.lang AS language, m.source_id AS source_id,
+          if(m.published_at >= toDateTime('2000-01-01 00:00:00','UTC') AND m.published_at < m.fetched_at,
+            toString(m.published_at),'') AS observed_at, toString(m.fetched_at) AS captured_at,
+          if(empty(observed_at),m.fetched_at,m.published_at) AS sort_at,
+          v.brand AS brand, v.products AS products, v.summary_zh AS summary, a.bindings AS bindings,
+          coalesce(nullIf(h.mark_role,''),nullIf(v.source_role,''),a.bindings[1][5]) AS role,
+          if(empty(h.mark_signal),v.signal_type,h.mark_signal) AS signal,
+          if(empty(h.mark_relevant),v.relevant,toUInt8(h.mark_relevant='1')) AS relevant,
+          if(empty(h.mark_useful),v.useful,toUInt8(h.mark_useful='1')) AS useful,
+          notEmpty(h.external_id) AS corrected, notEmpty(v.external_id) OR notEmpty(h.mark_relevant) AS judged
+        FROM (SELECT * FROM ${d}.mentions FINAL) AS m
+        LEFT JOIN ${this.analytics.labeledViewSql()} AS v ON v.platform=m.platform AND v.external_id=m.external_id
+        LEFT JOIN (SELECT mid,arraySort(groupArray(binding)) AS bindings FROM attached WHERE mid!='' GROUP BY mid) AS a
+          ON a.mid=concat(m.platform,':',m.external_id)
+        LEFT JOIN (SELECT platform,external_id,
+          argMaxIf(value,updated_at,field='signal_type') AS mark_signal,
+          argMaxIf(value,updated_at,field='relevant') AS mark_relevant,
+          argMaxIf(value,updated_at,field='useful') AS mark_useful,
+          argMaxIf(value,updated_at,field='source_role') AS mark_role
+          FROM ${d}.label_overrides FINAL GROUP BY platform,external_id) AS h
+          ON h.platform=m.platform AND h.external_id=m.external_id
+        UNION ALL
+        SELECT concat(links[1][1],':',links[1][2]), 'lead_evidence', latest.1, latest.2, latest.3, domainWithoutWWW(latest.1), latest.4, '',
+          ifNull(toString(latest.5),''), toString(latest.6), coalesce(latest.5,latest.6),
+          '', CAST([], 'Array(String)'), '', links, links[1][5], latest.7,
+          toUInt8(0),toUInt8(0),toUInt8(0),toUInt8(0)
+        FROM (SELECT argMax((link,heading,body,lang,observed,recorded,signal_name),(recorded,binding[1])) AS latest,
+          arraySort(groupArray(binding)) AS links FROM attached WHERE mid='' GROUP BY binding[2])
+      )
+      ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+      ORDER BY sort_at DESC, origin ASC, id ASC LIMIT ${limit} OFFSET ${offset}`);
+    return rows.map((r) => {
+      const profiles = (r.bindings as string[][]).map(([id,hash,name,irrelevant,,manual]) => ({
+        id, name, evidence_id: id + ':' + hash, irrelevant: irrelevant === '1', manual: manual === '1',
+      }));
+      const origin = r.origin === 'mention' ? 'mention' : 'lead_evidence';
+      const role = String(r.role ?? '');
+      return {
+        id: String(r.id), origin, url: String(r.url), title: redactText(String(r.title ?? '')),
+        excerpt: redactText(String(r.excerpt ?? '')), platform: String(r.platform), source_label: sourceLabelOf(role),
+        language: String(r.language ?? ''), observed_at: r.observed_at ? String(r.observed_at) : null,
+        lead_id: profiles[0]?.id ?? '', mention_id: origin === 'mention' ? String(r.id) : '',
+        irrelevant: profiles.length > 0 && profiles.every((a) => a.irrelevant),
+        captured_at: String(r.captured_at), summary: redactText(String(r.summary ?? '')), signal: String(r.signal ?? ''), role,
+        judged: Number(r.judged) === 1, corrected: Number(r.corrected) === 1,
+        relevant: Number(r.relevant) === 1, useful: Number(r.useful) === 1, profiles,
+      };
+    });
   }
 
   /** 补充来源：抓页面标题和正文片段存成证据，再对这条线索立即重判一次 */
   async addEvidence(b: z.infer<typeof EvidenceAddBody>, m: MemberCtx): Promise<{ evidence: LeadEvidence; rejudged: boolean; error?: string }> {
-    const lead = await this.mustActive(b.lead_id);
+    const lead = await this.editable(b.lead_id);
     if (isSuppressed({ urls: [b.url] }, suppressSetOf(await this.store.leads('suppressed = 1')))) throw new BadRequestException('这个链接属于已屏蔽的档案');
     let page: { title: string; text: string };
     try { page = await this.fetcher(b.url); } catch (e) { throw new BadRequestException(`抓不到这个页面：${(e as Error).message}`); }
@@ -313,26 +399,33 @@ export class LeadsService {
     if (!l) throw new NotFoundException(`没有档案 ${id}`);
     return l;
   }
+  private async editable(id: string): Promise<Lead> {
+    const lead = await this.mustActive(id);
+    if (lead.status === LEAD_INVALID) throw new BadRequestException('请先核实并撤销无效标记');
+    return lead;
+  }
   private async mustActive(id: string): Promise<Lead> {
     const l = await this.mustLead(id);
     if (l.suppressed) throw new BadRequestException('档案已屏蔽');
     if (l.merged_into) throw new BadRequestException(`档案已并入 ${l.merged_into}`);
     return l;
   }
-  private async mentionTitles(ids: string[]): Promise<Map<string, string>> {
-    const keys = [...new Set(ids.filter(Boolean))].map((id) => { const i = id.indexOf(':'); return `('${esc(id.slice(0, i))}', '${esc(id.slice(i + 1))}')`; });
-    if (!keys.length) return new Map();
-    const rows = await this.store.db.query<Row>(`SELECT platform, external_id, if(title != '', title, substring(text, 1, 80)) AS t FROM ${this.store.d}.mentions WHERE (platform, external_id) IN (${keys.join(',')}) LIMIT 1 BY platform, external_id`);
-    return new Map(rows.map((r) => [`${r.platform}:${r.external_id}`, String(r.t ?? '')]));
+  private async mentionTexts(ids: string[]) {
+    const keys = [...new Set(ids.filter(Boolean))].map((id) => {
+      const i = id.indexOf(':');
+      return `('${esc(id.slice(0,i))}', '${esc(id.slice(i+1))}')`;
+    });
+    const originals = new Map<string,{title:string; text:string}>();
+    if (keys.length) {
+      const rows = await this.store.db.query<{platform:string;external_id:string;title:string;text:string}>(
+        `SELECT platform,external_id,title,substringUTF8(text,1,6000) AS text FROM ${this.store.d}.mentions FINAL
+        WHERE (platform, external_id) IN (${keys.join(',')})`);
+      for (const r of rows) originals.set(r.platform + ':' + r.external_id, { title: redactText(r.title), text: r.text });
+    }
+    return originals;
   }
 }
 
 const nowCh = () => new Date().toISOString().slice(0, 23).replace('T', ' ');
 const tierOf = (judgedBy: string) => { const t = judgedBy.split(':')[0]; return (MODEL_TIERS as readonly string[]).includes(t) ? t : ''; };
 const clampInt = (v: unknown, d: number, lo: number, hi: number) => { const n = Number(v); return Math.min(hi, Math.max(lo, Math.trunc(Number.isFinite(n) && v !== '' && v !== undefined ? n : d))); };
-function evidenceItem(e: LeadEvidence, mentionTitle?: string): EvidenceItem {
-  return {
-    id: evidenceId(e), origin: 'lead_evidence', url: e.url, title: e.title || mentionTitle || '', excerpt: e.excerpt, platform: e.mention_id ? e.mention_id.slice(0, e.mention_id.indexOf(':')) : platformOfUrl(e.url),
-    source_label: e.source_label, language: e.language, observed_at: e.observed_at, lead_id: e.lead_id, mention_id: e.mention_id, irrelevant: e.irrelevant,
-  };
-}
