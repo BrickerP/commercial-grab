@@ -1,5 +1,5 @@
 import { buildRawLedger } from '../src/analytics/raw-ledger.logic';
-import { auditCounts, historyReviewBounds, historyReviewRequest, historySummary, isQueueRun, outreachScope, platformLedger, queueChange, queueSummary, taskResult, taskState, taskSummary } from '@medo-radar/shared';
+import { auditCounts, historyReviewBounds, historyReviewRequest, historySummary, isQueueRun, ledgerFocus, outreachScope, platformLedger, queueChange, queueSummary, taskResult, taskState, taskSummary } from '@medo-radar/shared';
 
 const ended = (kind: string, output: unknown) => ({ kind, output: JSON.stringify(output), status: 'done', error: '' });
 
@@ -138,6 +138,10 @@ test('全库按原文去重显示未结，技术失败与等待分开筛选，�
   expect(platformLedger(report,'open')).toMatchObject({outstanding:6,rows:[extra]});
   for(const mode of ['failure','waiting','expired']) expect(platformLedger(report,mode)?.rows).toEqual([extra]);
   expect(platformLedger(report,'all')?.rows).toHaveLength(original.length+1);
+  expect(ledgerFocus(extra,'waiting')).toEqual({ label:'等待复查',count:3 });
+  expect(ledgerFocus(extra,'failure')).toEqual({ label:'技术失败',count:1 });
+  expect(ledgerFocus(extra,'expired')).toEqual({ label:'排队时过期',count:3 });
+  expect(ledgerFocus(extra,'open')).toEqual({ label:'未结',count:6 });
   expect(report.rows.map(r=>r.platform)).toEqual([...original,'meta_ad']);
   expect(platformLedger({...report,checks:{...report.checks,totalsConserved:false}},'all')).toBeNull();
   expect(platformLedger({...report,checks:{...report.checks,missingPlatforms:['web']}},'all')).toBeNull();

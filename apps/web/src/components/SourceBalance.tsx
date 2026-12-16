@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { platformLedger, unresolved, type RawLedgerRow } from '@medo-radar/shared';
+import { ledgerFocus, platformLedger, type RawLedgerRow } from '@medo-radar/shared';
 import { useState } from 'react';
 import { api } from '../lib/api';
 import { fmtDateTime } from '../lib/format';
@@ -12,15 +12,16 @@ const filters = [
 ];
 const number = (n: number) => n.toLocaleString('zh-CN');
 
-function PlatformRow({ row }: { row: RawLedgerRow }) {
+function PlatformRow({ row, filter }: { row: RawLedgerRow; filter: string }) {
+  const focus=ledgerFocus(row,filter);
   const name = row.platform === 'meta_ad' ? 'Meta 广告' : row.label || row.platform || '未标记平台';
   return (
     <li className="py-3">
       <details>
         <summary>
           <span className="font-medium">{name}</span>
-          <span className="ml-3 text-sm">未结 {number(unresolved(row))} 条</span>
-          <span className="ml-3 text-sm text-fg-secondary">共 {number(row.raw)} 条</span>
+          <span className="ml-3 inline-block whitespace-nowrap text-sm">{focus.label} {number(focus.count)} 条</span>
+          <span className="ml-3 inline-block whitespace-nowrap text-sm text-fg-secondary">共 {number(row.raw)} 条</span>
         </summary>
         <div className="mt-2 space-y-1 text-sm text-fg-secondary">
           <p>待处理 {number(row.pending)}，等待复查 {number(row.waiting)}，技术失败 {number(row.technicalFailure)}。</p>
@@ -69,7 +70,7 @@ function Balance() {
         <span className="manage-meta">{view.rows.length} 个平台 · 仅筛选本次查看</span>
       </div>
       {view.rows.length ? <ul className="divide-y divide-border-l1">
-        {view.rows.slice(0,take).map((row) => <PlatformRow key={row.platform} row={row} />)}
+        {view.rows.slice(0,take).map((row) => <PlatformRow key={row.platform} row={row} filter={filter} />)}
       </ul> : <Empty text="没有符合当前条件的平台" />}
       {view.rows.length > take && <button type="button" className="btn-ghost btn-sm"
         onClick={() => setTake(take+6)}>继续查看平台</button>}

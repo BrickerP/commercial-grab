@@ -191,6 +191,13 @@ export function queueChange(current: Result | null, previous: Result | null) {
 
 export const unresolved = (r: RawLedgerCounts) => r.pending + r.waiting + r.technicalFailure;
 
+export function ledgerFocus(row: RawLedgerCounts, filter:string) {
+  if (filter === 'failure') return {label:'技术失败',count:row.technicalFailure};
+  if (filter === 'waiting') return {label:'等待复查',count:row.waiting};
+  if (filter === 'expired') return {label:'排队时过期',count:row.expiredInQueue};
+  return {label:'未结',count:unresolved(row)};
+}
+
 export function platformLedger(report: RawLedgerReport, filter: string) {
   const { checks, rows, totals } = report;
   if (!checks?.eligibleConserved || !checks.totalsConserved || !checks.rawConserved || !Array.isArray(checks.missingPlatforms) ||
@@ -202,8 +209,7 @@ export function platformLedger(report: RawLedgerReport, filter: string) {
         .every((n) => Number.isSafeInteger(n) && n >= 0) && r.terminal + unresolved(r) === r.eligible &&
           r.raw === r.eligible+r.invalidUnavailable+r.invalidLink+r.expiredAtFetch+r.expiredInQueue+r.priorityZero) ||
       rows.reduce((n,r) => n+unresolved(r),0) !== unresolved(totals)) return null;
-  const weight = (r: RawLedgerCounts) => filter === 'all' ? r.raw : filter === 'failure' ? r.technicalFailure :
-    filter === 'waiting' ? r.waiting : filter === 'expired' ? r.expiredInQueue : unresolved(r);
+  const weight = (r: RawLedgerCounts) => filter === 'all' ? r.raw : ledgerFocus(r,filter).count;
   const ordered = rows.filter((r) => filter === 'all' || weight(r)>0)
     .sort((a,b) => weight(b)-weight(a) || unresolved(b)-unresolved(a) || a.label.localeCompare(b.label));
   return { outstanding:unresolved(totals), rows:ordered };

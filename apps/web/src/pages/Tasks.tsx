@@ -124,7 +124,7 @@ function HistoryReview({ busy, onClose, onDone }: { busy: boolean; onClose: () =
         </fieldset>
         {busy ? <p className="text-warning text-sm">已有商机调查在运行，请等该轮结束。</p> : valid ?
           <label className="flex items-start gap-2 text-sm">
-            <input type="checkbox" className="mt-1" checked={confirmed} disabled={review.isPending} onChange={(e) => setConfirmed(e.target.checked)} />
+            <input type="checkbox" className="mt-1 size-4 shrink-0" checked={confirmed} disabled={review.isPending} onChange={(e) => setConfirmed(e.target.checked)} />
             我确认复核近 {valid.days} 天内最多 {valid.limit} 项历史材料，{order === 'expiry' ? '先查临近到期的材料' : '使用常规顺序'}，允许使用现有授权和预算。
           </label> : <p className="manage-meta">请分别填写范围内的整数，最终处理量取决于现有材料和可用额度。</p>}
         {review.error && <p className="text-sm text-danger" role="alert">{review.error.message}</p>}
