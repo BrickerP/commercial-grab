@@ -969,7 +969,7 @@ export class OutreachService {
         timeouts.clear();
         waitMs = 0;
         await investigate([next]);
-        const recovered = next.outcome === 'reviewed' && next.checked === true;
+        const recovered = (next.outcome === 'reviewed' || next.outcome === 'waiting') && next.checked === true;
         checks.push({waitMs:delay,recovered});
         if (!recovered) {
           paused ||= previous;
@@ -1014,7 +1014,7 @@ export class OutreachService {
             counts.unselected ? '本次指定条数已用完' : '有项目待恢复');
     const restored = resumed.filter((key) => {
       const outcome = work.get(key)?.outcome;
-      return outcome === 'reviewed' || outcome === 'evidence';
+      return outcome === 'reviewed' || outcome === 'evidence' || outcome === 'waiting';
     });
     if (resumed.length) await this.journal.setState('discovery_resumed', runId, { day: businessDay, ids: resumed, restored });
     if (ids.length) await this.journal.setState('discovery_incomplete', runId, {

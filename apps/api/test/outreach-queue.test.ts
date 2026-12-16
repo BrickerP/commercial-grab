@@ -67,19 +67,19 @@ test('同轮跨过旧的百条截断，深查额度不足保留恢复键，下�
       job(i,(i < 3 ? 'Editor wanted to prepare updates ' : 'Today the weather has changed ') + i)));
     const pipe = mod.get(PipelineService);
     const first = await pipe.discover('schedule',new Date(),true);
-    expect(first.outreach).toMatchObject({ pending: 123, selected: 123, screened: 122, errors: 0, extracted: 123,
-      deferred: 1, unselected: 0, remaining: 1, incomplete: 1, researched: 2 });
+    expect(first.outreach).toMatchObject({ pending: 123, selected: 123, screened: 120, errors: 0, extracted: 123,
+      waiting: 2, deferred: 1, unselected: 0, remaining: 3, incomplete: 1, researched: 0 });
     expect(first.incomplete).toEqual(['outreach']);
     const key = (first.outreach as { recovery: string }).recovery;
     const saved = await source.getState<{ids: string[] } | null>('discovery_incomplete',key,null);
     expect(saved?.ids).toHaveLength(1);
     const second = await pipe.discover('schedule',new Date(),true);
-    expect(second.outreach).toMatchObject({ pending: 1, screened: 1, reused: 1, remaining: 0, researched: 1 });
+    expect(second.outreach).toMatchObject({ pending: 1, screened: 0, waiting: 1, reused: 1, remaining: 1, researched: 0 });
     expect(model.calls.filter((r) => r.opts.task === 'buyer_scan')).toHaveLength(13);
     expect(model.calls.filter((r) => r.opts.task === 'buyer_action')).toHaveLength(3);
     await source.upsertMentions([job(200,'Editor to update product pages'),job(201,'Editor to manage dubbing')]);
     const manual = await mod.get(OutreachService).run('manual-limit',{limit:1});
-    expect(manual).toMatchObject({ pending:2, selected:1, screened:1, remaining:1, unselected:1 });
+    expect(manual).toMatchObject({ pending:2, selected:1, screened:0, waiting:1, remaining:1, unselected:1 });
   } finally {
     await db.command('DROP DATABASE IF EXISTS ' + name);
     await mod.close();
@@ -120,8 +120,8 @@ test('同轮新增的补证照常读取，背景不触发付费调查，独立�
     const pipe = mod.get(PipelineService);
     const first = await pipe.discover('schedule',new Date(),true);
     expect(client.calls).toHaveLength(1);
-    expect(first.outreach).toMatchObject({ pending:3, arrived:2, screened:3, researched:2, evidenceOnly:1, remaining:0,
-      queue:{ primary:{pending:1,researched:1},supplemental:{pending:2,arrived:2,evidenceOnly:1} } });
+    expect(first.outreach).toMatchObject({ pending:3, arrived:2, screened:2, waiting:1, researched:0, evidenceOnly:1, remaining:1,
+      queue:{ primary:{pending:1,waiting:1},supplemental:{pending:2,arrived:2,evidenceOnly:1} } });
     expect(cases.mock.calls.map((row) => !!row[4].sealedSearch)).toEqual([false,true]);
     const [{ external_id }] = await db.query<{ external_id: string }>("SELECT external_id FROM " + name +
       ".mentions FINAL WHERE platform='web' AND url='https://example.org/company'");
@@ -132,7 +132,7 @@ test('同轮新增的补证照常读取，背景不触发付费调查，独立�
     await source.recordHits([{ post:mention({ platform:'web',external_id,source_id:'independent-path',source_run:'new-run' }),
       rank:1,reason:'known' }],'new-search');
     const current = await pipe.discover('schedule',new Date(),true);
-    expect(current.outreach).toMatchObject({ pending:1, researched:1, evidenceOnly:0, queue:{primary:{pending:1}} });
+    expect(current.outreach).toMatchObject({ pending:1, waiting:1, researched:0, evidenceOnly:0, queue:{primary:{pending:1}} });
     expect(cases.mock.calls.map((row) => !!row[4].sealedSearch)).toEqual([false,true,false]);
     expect(await source.getState('buyer_decision_v2',key,null)).toMatchObject({ followup:false,checked:true });
     expect(client.calls).toHaveLength(1);
@@ -161,7 +161,7 @@ test('定时调查容量不足只串行恢复一次，保持已抽取事实和�
     const round = { deadline: Date.now()+180000, sleep: async (ms: number) => { waits.push(ms); busy=false; } };
     const svc = mod.get(OutreachService);
     const result = await svc.run('probe-recovered',{},undefined,round);
-    expect(result).toMatchObject({ screened:4,researched:4,remaining:0,errors:0,recovered:true });
+    expect(result).toMatchObject({ screened:0,researched:0,waiting:4,remaining:4,errors:0,recovered:true });
     expect(waits).toEqual([80000]);
     expect(model.calls.filter((r) => r.opts.task === 'buyer_scan')).toHaveLength(1);
     busy=true;
@@ -271,7 +271,7 @@ test('拒绝的单步请求同轮不整案重发，失败余额可核对，下�
     expect(await mod.get(StoreService).getState('discovery_incomplete',failed.run_id,null)).toMatchObject({rejected:['jobs:job-7']});
     expect(await mod.get(StoreService).getState('buyer_decision_v2','jobs:job-7',null)).toBeNull();
     refused = false;
-    expect((await investigate()).output).toMatchObject({pending:1,screened:1,remaining:0,rejected:0,reused:1});
+    expect((await investigate()).output).toMatchObject({pending:1,screened:0,waiting:1,remaining:1,rejected:0,reused:1});
     expect(model.calls.filter((r) => r.opts.task === 'buyer_scan')).toHaveLength(1);
   } finally {
     await db.command('DROP DATABASE IF EXISTS ' + name);
@@ -314,7 +314,7 @@ test('跨任务遇到相同的上游拒绝暂停派发，次日可试一次，�
     expect(sent).toBe(2);
     fingerprint='different';
     rejected=false;
-    expect(await run('changed','2026-12-14')).toMatchObject({remaining:0,screened:1,rejectionHeld:0});
+    expect(await run('changed','2026-12-14')).toMatchObject({remaining:1,waiting:1,screened:0,rejectionHeld:0});
     expect(sent).toBe(3);
     expect(model.calls.filter((r) => r.opts.task==='buyer_scan')).toHaveLength(1);
   } finally {await db.command('DROP DATABASE IF EXISTS '+name);await mod.close();}
@@ -351,9 +351,10 @@ test.each(['recover','deadline','policy'] as const)('短探测未恢复时只在
       expect(waits).toEqual([60_000,900_000,1800_000]);
       expect(result).toMatchObject({pending:32,selected:32,recovered:true,capacityProbe:true,
         recoveryChecks:[{waitMs:900_000,recovered:false},{waitMs:1800_000,recovered:true}]});
-      expect(result.screened).toBeGreaterThan(25);
+      expect(result.waiting).toBeGreaterThan(25);
       expect(result.remaining+result.screened).toBe(32);
-      expect(result.remaining).toBe(result.errors);
+      expect(result.remaining).toBe(32);
+      expect(result.errors).toBe(0);
       expect(new Set(requests).size).toBe(32);
       expect(requests.length).toBeLessThanOrEqual(34);
     } else {
