@@ -58,6 +58,11 @@ function strengthOf(item: ContactOpportunity) {
     return { key, label: key ? REQUEST_STRENGTH_LABEL[key] : '合作假设' };
 }
 
+function routeUsable(item: ContactOpportunity, now: number): boolean {
+    const closed = item.stage === 'won' || item.stage === 'skipped';
+    return !closed && item.mine && Boolean(item.route) && Date.parse(item.expiresAt) > now;
+}
+
 function angleCopy(key: string | null) {
     if (key === 'explicit') return { label: '建议切入点', hint: '先用一个具体问题核实现状，不急着证明产品。' };
     if (key === 'pain') return { label: '先确认的问题', hint: '原文是体验或痛点反馈：先判断是否值得联系，再决定投入。' };
@@ -99,15 +104,20 @@ function ProofDetails({ item }: { item: ContactOpportunity }) {
     );
 }
 
-function ContactCard({ item }: { item: ContactOpportunity }) {
-    const route = item.route;
+function ContactCard({ item, now }: { item: ContactOpportunity; now: number }) {
+    const ended = item.stage === 'won' || item.stage === 'skipped';
+    const expired = Date.parse(item.expiresAt) <= now;
+    const usable = routeUsable(item, now);
+    const route = usable ? item.route : null;
     const info = route ? routeDetails(route) : null;
-    const remainingDays = Math.max(0, Math.ceil((Date.parse(item.expiresAt) - Date.now()) / 86400_000));
+    const remainingDays = Math.max(0, Math.ceil((Date.parse(item.expiresAt) - now) / 86400_000));
+    const stateText = ended ? '已结束 · 只读' : !item.mine ? '同事跟进中 · 只读' : expired ? '入口已过期' : route ? '入口可用' : '暂无可用入口';
+    const emptyText = ended ? '跟进已结束，联系入口与草稿不再提供，可在下方恢复到先前阶段。' : !item.mine ? '已有团队成员跟进该项目，这里仅显示已共享的判断信息。' : expired ? '公开联系入口已过期，请等待下一次核验。' : '当前没有可用的公开联系入口。';
     return (
         <section className="rw-contact-card" aria-label="对方联系方式">
             <div className="rw-contact-head">
                 <p className="rw-eyebrow">对方联系方式</p>
-                <span className={'rw-contact-state' + (route ? ' is-live' : ' is-off')}><i aria-hidden="true" />{route ? '入口可用' : '暂无可用入口'}</span>
+                <span className={'rw-contact-state' + (route ? ' is-live' : ' is-off')}><i aria-hidden="true" />{stateText}</span>
             </div>
             <h2 className="rw-contact-name">{item.who}</h2>
             {item.region && <p className="rw-contact-region">{item.region}</p>}
@@ -126,7 +136,7 @@ function ContactCard({ item }: { item: ContactOpportunity }) {
                 <a className="rw-contact-link" href={route.url} target={route.kind === 'email' ? undefined : '_blank'} rel="noreferrer">
                     {CONTACT_LABEL[route.kind]}<ArrowUpRight size={16} strokeWidth={1.9} aria-hidden="true" />
                 </a>
-            </> : <p className="rw-contact-empty">当前没有可用的公开联系入口。</p>}
+            </> : <p className="rw-contact-empty">{emptyText}</p>}
         </section>
     );
 }
@@ -136,8 +146,10 @@ function DraftCard({ item }: { item: ContactOpportunity }) {
     const [copy, setCopy] = useState<'idle' | 'done' | 'failed'>('idle');
     const [ripple, setRipple] = useState<{ x: number; y: number; key: number } | null>(null);
     const timer = useRef<number | undefined>(undefined);
+    const requestToken = useRef(0);
+    const draftRef = useRef<HTMLSpanElement>(null);
     useEffect(() => () => window.clearTimeout(timer.current), []);
-    useEffect(() => { setCopy('idle'); }, [lang]);
+    useEffect(() => { requestToken.current += 1; setCopy('idle'); }, [lang]);
     const text = lang === 'zh' ? item.openingZh : item.opening;
     const isZh = lang === 'zh';
     async function handleCopy(e: ReactMouseEvent<HTMLButtonElement>) {
@@ -145,17 +157,36 @@ function DraftCard({ item }: { item: ContactOpportunity }) {
         const rect = e.currentTarget.getBoundingClientRect();
         const x = e.clientX > 0 && e.clientY > 0 ? e.clientX - rect.left : rect.width / 2;
         const y = e.clientX > 0 && e.clientY > 0 ? e.clientY - rect.top : rect.height * 0.58;
+        if (Date.parse(item.expiresAt) <= Date.now()) return;
         setRipple({ x, y, key: Date.now() });
+        const token = ++requestToken.current;
+        let ok = false;
         try {
             await navigator.clipboard.writeText(text);
+            ok = true;
+        } catch {
+            try {
+                const area = document.createElement('textarea');
+                area.value = text; area.setAttribute('readonly', ''); area.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+                document.body.appendChild(area); area.select(); ok = document.execCommand('copy'); area.remove();
+            } catch { ok = false; }
+        }
+        if (token !== requestToken.current) return;
+        window.clearTimeout(timer.current);
+        if (ok) {
             setCopy('done');
             timer.current = window.setTimeout(() => setCopy('idle'), 2200);
-        } catch {
+        } else {
+            const el = draftRef.current;
+            if (el) {
+                const range = document.createRange(); range.selectNodeContents(el);
+                const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(range);
+            }
             setCopy('failed');
-            timer.current = window.setTimeout(() => setCopy('idle'), 3200);
+            timer.current = window.setTimeout(() => setCopy('idle'), 5000);
         }
     }
-    const cue = copy === 'done' ? (isZh ? '已复制中文释义' : '已复制原文') : copy === 'failed' ? '没复制上，再点一次' : '点击卡片复制' + (isZh ? '中文' : '原文');
+    const cue = copy === 'done' ? (isZh ? '已复制中文释义' : '已复制原文') : copy === 'failed' ? '请手动复制已选中文本' : '点击卡片复制' + (isZh ? '中文' : '原文');
     return (
         <div className="rw-draft">
             <div className="rw-draft-tools">
@@ -171,7 +202,7 @@ function DraftCard({ item }: { item: ContactOpportunity }) {
                 <span className="rw-copy-ripple-layer" aria-hidden="true">{ripple && <span key={ripple.key} className="rw-copy-ripple" style={{ left: ripple.x, top: ripple.y }} />}</span>
                 <span className="rw-copy-sheen" aria-hidden="true" />
                 <span className="rw-paper-body">
-                    <span className="rw-draft-text" lang={isZh ? 'zh-CN' : 'en'} dir="auto">{text}</span>
+                    <span ref={draftRef} className="rw-draft-text" lang={isZh ? 'zh-CN' : 'en'} dir="auto">{text}</span>
                     <span className="rw-copy-cue" aria-hidden="true">
                         <span className="rw-cue-icon rw-cue-idle"><Copy size={15} strokeWidth={1.8} /></span>
                         <span className="rw-cue-icon rw-cue-done"><Check size={15} strokeWidth={2} /></span>
@@ -179,7 +210,7 @@ function DraftCard({ item }: { item: ContactOpportunity }) {
                     </span>
                 </span>
             </button>
-            <span className="rw-sr" role="status" aria-live="polite">{copy === 'done' ? '已复制回复草稿' : copy === 'failed' ? '复制失败，请再点一次卡片' : ''}</span>
+            <span className="rw-sr" role="status" aria-live="polite">{copy === 'done' ? '已复制回复草稿' : copy === 'failed' ? '复制失败，已选中文本，请手动复制' : ''}</span>
         </div>
     );
 }
@@ -196,6 +227,7 @@ export function CustomerContacts() {
     const [keyword, setKeyword] = useState('');
     const [pendingMove, setPendingMove] = useState<Move | null>(null);
     const [notice, setNotice] = useState('');
+    const [now, setNow] = useState(() => Date.now());
     const query = useQuery({ queryKey: ['brief'], queryFn: api.brief, refetchInterval: 60_000, staleTime: 15_000, refetchOnWindowFocus: true });
     const mutation = useMutation({
         mutationFn: ({ item, next }: Move) => api.progress(item.id, item.revision, next),
@@ -203,6 +235,7 @@ export function CustomerContacts() {
         onError: () => setPendingMove(null),
     });
     useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(''), 7000); return () => window.clearTimeout(timer); }, [notice]);
+    useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 5000); return () => window.clearInterval(timer); }, []);
     const data = query.data;
     if (!data) return <div className="rw-sales-state">{query.error ? <div className="rw-error" role="alert">日报读取失败：{String((query.error as Error).message ?? query.error)}<button type="button" onClick={() => void query.refetch()}>重试</button></div> : <div className="rw-loading-lines" aria-label="正在加载今日推荐"><i /><i /><i /><i /></div>}</div>;
     const fresh = data.items.filter((p) => stateOf(p) === 'new');
@@ -235,6 +268,7 @@ export function CustomerContacts() {
     const write = Boolean(current && can('lead_write') && current.mine);
     const isNew = current?.stage === 'new';
     const isClosed = current ? stateOf(current) === 'closed' : false;
+    const draftUsable = Boolean(current && !isClosed && current.opening && routeUsable(current, now));
     const currentGroupItems = items;
     return <>
         <div className="rw-sales">
@@ -269,23 +303,24 @@ export function CustomerContacts() {
                     <p className="rw-account">{current.who}</p>
                     <h2 className="rw-statement">{current.headline}</h2>
                     <p className="rw-context">{current.context}</p>
-                    <section className="rw-angle-box" aria-label={angle.label}>
+                    {!isClosed && <section className="rw-angle-box" aria-label={angle.label}>
                         <span className="rw-angle-label">{angle.label}</span>
                         <p className="rw-angle-text">{current.angle}</p>
                         <p className="rw-angle-hint">{angle.hint}</p>
-                    </section>
+                    </section>}
                     <ProofDetails key={current.id + current.revision} item={current} />
                     <p className="rw-brief-foot">Radar 日报生成于 {stamp(data.generatedAt)}{current.route ? ' · 入口核验于 ' + stamp(current.route.verifiedAt) : ''}</p>
                 </article>
                 <aside id="rw-action" className="rw-action-pane" aria-label="联系方式与回复草稿">
                     {query.error && <p className="rw-inline-warning" role="alert">刷新失败，当前显示上次加载的内容。<button type="button" onClick={() => void query.refetch()}>重试</button></p>}
-                    <ContactCard item={current} />
-                    {current.opening && <DraftCard key={current.id + current.revision} item={current} />}
+                    <ContactCard item={current} now={now} />
+                    {draftUsable && <DraftCard key={current.id + current.revision} item={current} />}
                     {write && current.next.length > 0 && <div className="rw-progress">
                         {isNew || isClosed ? <div className="rw-progress-actions">{current.next.map((next) => <button type="button" key={next} className={'rw-action-btn' + (next === 'skipped' ? ' is-ghost' : next === 'contacted' ? ' is-primary' : '')} disabled={mutation.isPending} onClick={() => setPendingMove({ item: current, next })}>{changeText({ item: current, next })}</button>)}</div>
                             : <label className="rw-progress-select"><span>跟进进度</span><select value="" disabled={mutation.isPending} onChange={(e) => { const next = current.next.find((v) => v === e.target.value); if (next) setPendingMove({ item: current, next }); }}><option value="" disabled>更新进度</option>{current.next.map((next) => <option key={next} value={next}>{changeText({ item: current, next })}</option>)}</select></label>}
                     </div>}
-                    {current.mine && !current.route && !isClosed && <p className="rw-inline-warning">联系入口已失效或暂不可用。</p>}
+                    {!current.mine && !isClosed && <p className="rw-inline-warning">已有团队成员跟进，这里只读。</p>}
+                    {current.mine && !isClosed && !routeUsable(current, now) && <p className="rw-inline-warning">入口已失效或过期，暂不可联系或复制草稿。</p>}
                     {notice && <p className="rw-notice" role="status">{notice}</p>}
                     {mutation.error && <p className="rw-inline-error" role="alert">更新失败：{String((mutation.error as Error).message ?? mutation.error)}<button type="button" onClick={mutation.reset}>关闭</button></p>}
                 </aside>

@@ -79,8 +79,12 @@ export function ProductIntel() {
     const trackRef = useRef<HTMLDivElement>(null);
     useEffect(() => { if (count > 0 && index > count - 1) setIndex(count - 1); }, [count, index]);
     useEffect(() => {
+        if (isLegacy) { drag.current = null; setGesture(null); }
+    }, [isLegacy]);
+    useEffect(() => {
+        if (isLegacy || count < 2) return;
         function onKey(e: KeyboardEvent) {
-            if (count < 2 || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+            if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
             const target = e.target as HTMLElement | null;
             if (target?.closest('.radar-topbar, input, textarea, select, [contenteditable="true"]')) return;
             let next: number | null = null;
@@ -94,7 +98,7 @@ export function ProductIntel() {
         }
         document.addEventListener('keydown', onKey);
         return () => document.removeEventListener('keydown', onKey);
-    }, [count, activeIndex]);
+    }, [count, activeIndex, isLegacy]);
     if (isLegacy) return <IntelLibrary />;
     if (query.isLoading) return <div className="rw-intel-state"><div className="rw-loading-lines" aria-label="正在读取待评审的产品建议"><i /><i /><i /><i /></div></div>;
     if (query.error) return <div className="rw-intel-state"><div className="rw-error" role="alert">产品建议读取失败：{String((query.error as Error).message ?? query.error)}<button type="button" onClick={() => void query.refetch()}>重试</button></div></div>;
@@ -146,7 +150,7 @@ export function ProductIntel() {
     const trackStyle: CSSProperties = gesture
         ? { transform: 'translate3d(calc(' + (-gesture.index * 100) + '% ' + (gesture.dx >= 0 ? '+' : '-') + ' ' + Math.abs(gesture.dx).toFixed(2) + 'px),0,0)' }
         : { transform: 'translate3d(' + (-activeIndex * 100) + '%,0,0)' };
-    const useRail = count > 12;
+    const useRail = count > 8;
     return (
         <div className="rw-intel">
             <div className="rw-deck-meta">
@@ -155,7 +159,7 @@ export function ProductIntel() {
             </div>
             <div className="rw-deck-viewport">
                 <div ref={trackRef} className={'rw-deck-track' + (dragging ? ' is-dragging' : '')} style={trackStyle}
-                    onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={(e) => finishDrag(e, false)} onPointerCancel={(e) => finishDrag(e, true)}>
+                    onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={(e) => finishDrag(e, false)} onPointerCancel={(e) => finishDrag(e, true)} onLostPointerCapture={(e) => { if (drag.current?.pointerId === e.pointerId) finishDrag(e, true); }}>
                     {items.map((item, i) => {
                         const active = i === activeIndex;
                         let cardStyle: CSSProperties | undefined;

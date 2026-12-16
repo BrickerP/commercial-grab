@@ -16,6 +16,37 @@
     --rw-accent-wash: #fff7f2;
     --rw-green: #2f6b52;
     --rw-font: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    color-scheme: light;
+    /* 工作台固定浅色：覆盖根级语义令牌，避免系统暗色模式泄漏到确认弹窗和账号浮层。 */
+    --color-surface-base: #f6f5f1;
+    --color-surface-elevated: #fffefa;
+    --color-surface-l1: #f4f2ec;
+    --color-surface-l2: #efede6;
+    --color-surface-l3: #e8e4da;
+    --color-fg-primary: #1c1c1a;
+    --color-fg-secondary: #3f3f3a;
+    --color-fg-tertiary: #66655f;
+    --color-fg-quaternary: #8a8880;
+    --color-fg-invert: #fffefa;
+    --color-fg-link: #b8431b;
+    --color-border-l1: #e0dfd8;
+    --color-border-l2: #cfcec6;
+    --color-border-l3: #b8b2a5;
+    --color-danger: #b8431b;
+    --color-warning: #955019;
+    --color-success: #2f6b52;
+    --color-ring: #d95728;
+    --color-button-filled: #24221e;
+    --color-button-filled-hover: #3a342d;
+    --color-button-secondary: #efede6;
+    --color-button-secondary-hover: #e8e4da;
+    --color-button-ghost-hover: #f1efe8;
+    --color-button-ghost-active: #e9e6dd;
+    --color-highlight: rgba(217, 87, 40, .14);
+    --color-overlay: rgba(27, 25, 22, .42);
+    --shadow-card: 0 1px 2px rgba(45, 35, 25, .04), 0 1px 1px rgba(45, 35, 25, .02);
+    --shadow-lift: 0 8px 24px -8px rgba(45, 35, 25, .14), 0 2px 6px -2px rgba(45, 35, 25, .06);
+    --shadow-pop: 0 24px 64px -16px rgba(35, 28, 20, .28), 0 4px 12px -4px rgba(35, 28, 20, .1);
     min-height: 100vh;
     background: var(--rw-bg);
     color: var(--rw-ink);
@@ -139,6 +170,7 @@ details[open] > summary .rw-evidence-caret { transform: rotate(90deg) translateX
 .rw-action-pane { min-width: 0; padding: 30px 27px 48px; background: var(--rw-bg); }
 
 /* 右栏第一块：对方的联系方式，独立于草稿 */
+#rw-action { scroll-margin-top: 112px; }
 .rw-contact-card { position: relative; margin-bottom: 22px; padding: 19px 20px 18px; overflow: hidden; border: 1px solid #efd0b9; border-radius: 16px; background: radial-gradient(circle at 100% 0%, rgba(255, 222, 199, .55) 0, rgba(255, 222, 199, 0) 44%), linear-gradient(155deg, #fffbf7 0%, #fff3e9 100%); box-shadow: 0 10px 28px rgba(130, 71, 36, .08), 0 1px 3px rgba(130, 71, 36, .05); }
 .rw-contact-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--rw-accent); }
 .rw-contact-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -221,7 +253,7 @@ details[open] > summary .rw-evidence-caret { transform: rotate(90deg) translateX
 .rw-deck-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--rw-accent); }
 .rw-deck-muted { color: #858177; font-weight: 560; }
 .rw-deck-source { margin: 0; color: #878278; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.rw-deck-viewport { height: clamp(430px, calc(100dvh - 148px), 760px); overflow: hidden; padding: 12px 10px 28px; border-radius: 30px; clip-path: inset(12px 10px 28px round 24px); cursor: grab; touch-action: pan-y; user-select: none; -webkit-user-select: none; filter: drop-shadow(0 15px 18px rgba(55, 40, 25, .12)); }
+.rw-deck-viewport { height: clamp(430px, calc(100dvh - 164px), 760px); overflow: hidden; padding: 12px 10px 28px; border-radius: 30px; clip-path: inset(12px 10px 28px round 24px); cursor: grab; touch-action: pan-y; user-select: none; -webkit-user-select: none; filter: drop-shadow(0 15px 18px rgba(55, 40, 25, .12)); }
 .rw-deck-viewport:has(.rw-deck-track.is-dragging) { cursor: grabbing; }
 .rw-deck-track { display: flex; align-items: stretch; height: 100%; transition: transform .54s cubic-bezier(.22, .8, .26, 1); will-change: transform; }
 .rw-deck-track.is-dragging { transition: none; }

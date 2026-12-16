@@ -85,6 +85,7 @@ function EvidenceRow({ item }: { item: EvidenceItem }) {
     const text = decodeEntities(item.excerpt).trim();
     const summary = item.summary.trim();
     const heading = summary || title || text.slice(0, 100) || source;
+    const profiles = item.profiles.filter((p) => !p.irrelevant);
     const canExpand = Boolean(text && text !== heading);
     return (
         <article className="rw-evidence-row">
@@ -100,7 +101,7 @@ function EvidenceRow({ item }: { item: EvidenceItem }) {
             <footer className="rw-evidence-row-foot">
                 {item.url && safeHttpUrl(item.url) !== '#' && <a href={safeHttpUrl(item.url)} target="_blank" rel="noreferrer">{item.origin === 'lead_evidence' ? '查看来源页' : '原始来源'}<ArrowUpRight size={14} aria-hidden="true" /></a>}
                 {canExpand && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '收起原文' : '展开原文'}</button>}
-                {item.profiles.length > 0 && <span className="rw-evidence-profiles">关联档案　{item.profiles.slice(0, 3).map((p) => p.name || '未署名档案').join(' · ')}{item.profiles.length > 3 ? ' 等 ' + item.profiles.length + ' 份' : ''}</span>}
+                {profiles.length > 0 && <span className="rw-evidence-profiles">关联档案　{profiles.slice(0, 3).map((p) => p.name || '未署名档案').join(' · ')}{profiles.length > 3 ? ' 等 ' + profiles.length + ' 份' : ''}</span>}
             </footer>
         </article>
     );
@@ -127,7 +128,7 @@ export function Dossiers() {
     });
     const dossierRows = [...new Map((leads.data?.pages.flatMap((page) => page.items) ?? []).map((item) => [item.lead_id, item])).values()];
     const total = leads.data?.pages[0]?.total ?? 0;
-    const evidenceRows = [...new Map((evidence.data?.pages.flatMap((page) => page.items.slice(0, SIZE)) ?? []).map((item) => [item.origin + ':' + item.id, item])).values()];
+    const evidenceRows = [...new Map((evidence.data?.pages.flatMap((page) => page.items.slice(0, SIZE)) ?? []).filter((item) => !item.irrelevant).map((item) => [item.origin + ':' + item.id, item])).values()];
     function searchLeads(e: FormEvent) { e.preventDefault(); setLeadTerm(leadDraft.trim()); setExpanded(''); }
     function searchEvidence(e: FormEvent) { e.preventDefault(); setEvidenceTerm(evidenceDraft.trim()); }
     return (
