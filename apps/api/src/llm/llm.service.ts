@@ -175,6 +175,15 @@ function errorLayers(error: unknown): ErrorLayer[] {
   return layers;
 }
 
+/** 只有带 HTTP 响应结构或 SDK APICallError 字段的层才是上游错误；本地 AbortError 的 errno 不能冒充供应商 code。 */
+function upstreamLayer(layer: ErrorLayer) {
+  const raw = layer.raw;
+  const status = raw.statusCode ?? raw.status;
+  return APICallError.isInstance(layer.raw) || Boolean(layer.response || layer.data || layer.body || raw.responseHeaders
+    || typeof status === 'number' || typeof raw.isRetryable === 'boolean'
+    || typeof raw.url === 'string' && typeof raw.requestBodyValues === 'object');
+}
+
 function collectCodes(layers: ErrorLayer[]): unknown[] {
   const out: unknown[] = [];
   for (const layer of layers) {
@@ -187,7 +196,7 @@ function collectCodes(layers: ErrorLayer[]): unknown[] {
   }
   for (const layer of layers) if (layer.data) out.push(layer.data.code, layer.data.error_code, layer.data.errorCode);
   for (const layer of layers) if (layer.body) out.push(layer.body.code, layer.body.error_code, layer.body.errorCode);
-  for (const layer of layers) out.push(layer.raw.error_code, layer.raw.errorCode, layer.raw.code);
+  for (const layer of layers) if (upstreamLayer(layer)) out.push(layer.raw.error_code, layer.raw.errorCode, layer.raw.code);
   return out;
 }
 
@@ -203,7 +212,7 @@ function collectTypes(layers: ErrorLayer[]): unknown[] {
   }
   for (const layer of layers) if (layer.data) out.push(layer.data.type, layer.data.error_type, layer.data.errorType);
   for (const layer of layers) if (layer.body) out.push(layer.body.type, layer.body.error_type, layer.body.errorType);
-  for (const layer of layers) out.push(layer.raw.type, layer.raw.error_type, layer.raw.errorType);
+  for (const layer of layers) if (upstreamLayer(layer)) out.push(layer.raw.type, layer.raw.error_type, layer.raw.errorType);
   return out;
 }
 
@@ -218,7 +227,9 @@ function collectRequestIds(layers: ErrorLayer[]): unknown[] {
       }
     }
   }
-  for (const layer of layers) out.push(layer.raw.requestId, layer.raw.request_id, layer.raw['request-id'], layer.raw.providerRequestId, layer.raw.provider_request_id);
+  for (const layer of layers) if (upstreamLayer(layer)) {
+    out.push(layer.raw.requestId, layer.raw.request_id, layer.raw['request-id'], layer.raw.providerRequestId, layer.raw.provider_request_id);
+  }
   for (const layer of layers) {
     for (const object of [layer.data, layer.body]) {
       if (!object) continue;

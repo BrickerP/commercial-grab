@@ -289,6 +289,17 @@ test('APICallError 的 data 可独立提取诊断，响应头优先且不保存�
   expect(JSON.stringify(extractTransport(full))).not.toMatch(/private|sk-live|req_other|req_body/);
 });
 
+test('本地超时/取消错误的 errno 与包装层不冒充上游 code/type', () => {
+  const timeout = Object.assign(new Error('aborted'), { name: 'TimeoutError', code: '23', type: 'system' });
+  expect(extractTransport(timeout)).toEqual({});
+  expect(extractTransport(new Error('wrapper', { cause: timeout }))).toEqual({});
+  expect(extractTransport({ code: 'ECONNABORTED', type: 'system' })).toEqual({});
+  const upstream = new APICallError({ message:'rejected', url:'https://gateway.example/v1/chat', requestBodyValues:{ model:'x' },
+    statusCode:400, responseHeaders:{ 'x-request-id':'req-native-1' }, responseBody:'{"error":{"code":"23","type":"api_error"}}',
+    isRetryable:false });
+  expect(extractTransport(upstream)).toMatchObject({ status:400, code:'23', type:'api_error', requestId:'req-native-1' });
+});
+
 test('敏感值剔除并截断过长的 code/request-id，不落整段响应或凭据', async () => {
   const longCode = 'gateway_code_'.repeat(12);
   const longId = 'req_'.repeat(60);
