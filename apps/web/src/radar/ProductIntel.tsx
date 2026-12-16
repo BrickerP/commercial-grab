@@ -16,7 +16,7 @@ function SuggestionEvidence({ item }: { item: Suggestion }) {
         <details className="rw-intel-evidence" onToggle={(e) => setOpen(e.currentTarget.open)}>
             <summary>
                 <span className="rw-intel-evidence-label"><span className="rw-evidence-caret" aria-hidden="true">›</span>查看依据与未知项</span>
-                <small>Radar 原始建议 · {item.evidence_ids.length} 条证据</small>
+                <small>Radar 原始建议 · {item.evidence_ids.length} 条证据引用</small>
             </summary>
             {open && <div className="rw-intel-evidence-body">
                 <p className="rw-intel-detail-kicker">对应的线上真实建议 · {item.status} · {item.change_type}</p>
@@ -25,6 +25,8 @@ function SuggestionEvidence({ item }: { item: Suggestion }) {
                     <span>{item.single_case ? '单一案例' : item.independent_users + ' 名独立用户'}</span>
                     <span>Radar 判断 · {item.verdict}</span>
                     <span>{trackName(item.track)}</span>
+                    <span>来源卡 {item.card_id}</span>
+                    <span>证据引用 {item.evidence_ids.length}</span>
                 </div>
                 <div className="rw-intel-detail-block"><h4>用户证据</h4><p>{item.q_evidence}</p></div>
                 {detail.isLoading && <div className="rw-loading-lines" aria-label="正在读取公开原文"><i /><i /><i /></div>}
