@@ -16,7 +16,7 @@ import { BuyerInquiry, businessName, type CaseContext } from './buyer-inquiry.se
 import { needsPostCheck, postMatches, postReceipt } from './outreach.research';
 import {
   ACTIVE_DAYS, unavailableSql, ReviewBatch, ScanBatch, compactText, discoveryExclusion, discoveryPriority, includesQuote, jobOnly,
-  corroboration, linkedActivity, normalProof, proposalSupport, publicUrl, subjectKey, validateOpportunity,
+  corroboration, linkedActivity, normalProof, proposalSupport, publicUrl, subjectKey, validateCommercial, validateOpportunity,
   type ContactCandidate, type Material, type Scan,
 } from './outreach.rules';
 import { appliesToProject, OutreachStore, opportunityId, type StoredOpportunity } from './outreach.store';
@@ -54,7 +54,10 @@ type Context = CaseContext & {
   profiles: Map<string, Lead>; policies: PlatformPolicy[]; evidence: Map<string, LeadEvidence[]>;
   materials: Map<string, Material[]>; existing: StoredOpportunity[]; capabilities: Capability[];
 };
-type ScanResult = { unverifiedOriginal:boolean; missingContactRoute:boolean; cross: boolean; corroborated: boolean; entity: string; id: string; outcome: string; accepted: Set<string>; checked: boolean; retryAt: string; disposition: string; subject: string; confirmed: boolean };
+type ScanResult = { unverifiedOriginal:boolean; missingContactRoute:boolean; verifyDelivery:boolean;
+  commercial:'unknown'|'qualified'|'unqualified'; commercialQualified:number; cross: boolean; corroborated: boolean;
+  entity: string; id: string; outcome: string; accepted: Set<string>; checked: boolean; retryAt: string;
+  disposition: string; subject: string; confirmed: boolean };
 const append = <T>(map: Map<string, T[]>, key: string, value: T) => {
   const items = map.get(key) ?? [];
   items.push(value);
@@ -458,6 +461,8 @@ export class OutreachService {
     const m = c.primary;
     const acceptedIds = new Set<string>();
     let disposition = 'stop', retryAt = '', confirmed = false, corroborated = false;
+    let commercial: ScanResult['commercial'] = 'unknown';
+    let commercialQualified = 0;
     let unverifiedOriginal = false, missingContactRoute = false;
     let name = normName(businessName(m, scan));
     let verifiedDomain = c.lead?.domain ?? '';
@@ -467,6 +472,8 @@ export class OutreachService {
       subject: c.subject, confirmed: confirmed || acceptedIds.size > 0, cross, corroborated,
       unverifiedOriginal: unverifiedOriginal && !acceptedIds.size && disposition === 'wait',
       missingContactRoute: missingContactRoute && !acceptedIds.size && disposition === 'wait',
+      verifyDelivery: commercialQualified > 0 && !acceptedIds.size,
+      commercial, commercialQualified,
       entity: verifiedDomain ? 'web:' + verifiedDomain : name ? 'org:' + sha1(name) : c.subject });
     if (scan.kind === 'exclude') return result(scan.kind);
     if (supportingContext(c.followup, scan)) {
@@ -547,7 +554,6 @@ export class OutreachService {
     if (c.nameMatch && !confirmed && routes.some((r) => ['email','form'].includes(r.kind))) return result('同名主体仍待核实', true);
     if (materials[0].kind === '搜索摘要') return result('尚未核实首发原文', true);
     if (investigated.outcome !== 'decide') return result(investigated.reason || '待查', true);
-    if (!routes.length) return result('没有核实到联系入口', true);
     if (jobOnly(m) && !materials.some((r) => !jobOnly(r) && !['商务联系页','LinkedIn 资料'].includes(r.kind))) {
       return result('只有招聘或主体信息', true);
     }
@@ -580,22 +586,37 @@ export class OutreachService {
       await this.journal.setState('discovery_review_call', key, log);
       return log;
     };
-    const basis = { ...investigated, now, lead: c.lead, subject: c.subject, capabilities: ctx.capabilities };
+    const basis = { ...investigated, now, lead: c.lead, domain: investigated.domain || c.lead?.domain || '',
+      subject: c.subject, capabilities: ctx.capabilities };
+    type Judged = { proposal: typeof review.value.opportunities[number];
+      accepted?: Exclude<ReturnType<typeof validateOpportunity>, string>;
+      commercial?: Exclude<ReturnType<typeof validateCommercial>, string>; reason?: string };
+    const judge = (items: typeof review.value.opportunities): Judged[] => items.map((proposal) => {
+      const ok = validateCommercial(proposal,basis);
+      if (typeof ok === 'string') return { proposal, reason: ok };
+      const accepted = validateOpportunity(proposal,basis);
+      return typeof accepted === 'string' ? { proposal, commercial: ok, reason: accepted } : { proposal, commercial: ok, accepted };
+    });
     let review = await ask();
-    let verdicts = review.value.opportunities.map((p) => validateOpportunity(p, basis));
+    let judged = judge(review.value.opportunities);
+    let verdicts = judged.map((v) => typeof v.accepted === 'string' || !v.accepted ? v.reason ?? '未通过校验' : v.accepted);
     // 只有逐字引用、数字或开场白格式出错时修正一次，不重试业务否决。
     const fixable = ['引文与原文不符', '使用了证据之外的数字', '开场白过长或没有说明身份', '时间或需求触发点缺少原话'];
     if (verdicts.length && verdicts.every((v) => typeof v === 'string' && fixable.includes(v))) {
       const reason = [...new Set(verdicts)].join('、');
       checks.push(`首轮复核未通过（调用 ${review.seq ?? '-'}）：${reason}`);
       review = await ask(`上轮校验发现${reason}。仍按原始证据独立判断。引文逐字连续，所有阿拉伯数字必须原样出现在引文里，不把 one 或 no 写成数字，不增写预算、数量或天数。开场白明确来自 Wizstar。没有合格需求仍返回空数组。`);
-      verdicts = review.value.opportunities.map((p) => validateOpportunity(p, basis));
+      judged = judge(review.value.opportunities);
+      verdicts = judged.map((v) => !v.accepted ? v.reason ?? '未通过校验' : v.accepted);
     }
     const reasons = new Set<string>();
-    const check = needsPostCheck(m) && verdicts.some((v) => typeof v !== 'string' && v.route.kind === 'reply')
+    const check = needsPostCheck(m) && judged.some((v) => v.accepted?.route.kind === 'reply')
       ? detail ?? await this.inquiry.verifyPost(m, ctx) : undefined;
-    for (const accepted of verdicts) {
-      if (typeof accepted === 'string') { reasons.add(accepted); continue; }
+    commercialQualified = judged.filter((v) => v.commercial).length;
+    if (commercialQualified) commercial = 'qualified';
+    for (const verdict of judged) {
+      const accepted = verdict.accepted;
+      if (!accepted) { reasons.add(verdict.reason || '未通过校验'); continue; }
       if (check && accepted.route.kind === 'reply') {
         if (!postMatches(accepted, check)) { reasons.add('原帖已失效或引文已变更'); continue; }
         accepted.route.verifiedAt = check.at;
@@ -622,9 +643,10 @@ export class OutreachService {
       acceptedIds.add(id);
     }
     // 模型明确返回空 opportunities 是商业否决，必须结案；只有产物未通过本地校验时才留待复查。
-    if (!acceptedIds.size && !verdicts.length) {
+    if (!acceptedIds.size && !judged.length) {
       disposition = 'unqualified';
       retryAt = '';
+      commercial = 'unqualified';
     }
     return result(acceptedIds.size ? '已核实' : [...reasons].join('、') || review.value.decision || '保留观察', true);
   }
@@ -740,6 +762,7 @@ export class OutreachService {
       followup: c.followup, parentAttempt: c.inquiry?.parent, secondary: !!c.inquiry?.secondary,
       checked: r.checked, cross: r.cross, corroborated: r.corroborated, entity: r.entity,
       unverifiedOriginal:r.unverifiedOriginal, missingContactRoute:r.missingContactRoute,
+      commercial:r.commercial, commercialQualified:r.commercialQualified, deliveryBlocked:r.verifyDelivery,
       basis: decisionBasis(c,ctx,!!c.nameMatch && !r.confirmed), fingerprint: c.fingerprint,
       runId: ctx.runId, sourceId: c.primary.sourceId, attempt: c.attempt,
       kind: scan.kind, reason: scan.reason, result: r.outcome, model, seq, fact: c.fact, scanRunId: task,
@@ -826,6 +849,7 @@ export class OutreachService {
       for (const { w, r } of complete) {
         w.checked = r.checked;
         w.qualified = r.accepted.size;
+        w.commercialQualified = r.commercialQualified;
         if (r.disposition === 'evidence') w.outcome = 'evidence';
         else if (r.disposition === 'wait') w.outcome = 'waiting';
         else {

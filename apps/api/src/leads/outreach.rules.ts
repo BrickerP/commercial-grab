@@ -53,10 +53,13 @@ export type RouteOption = ContactRoute & { ref: string };
 export type ReviewInput = {
   materials: Material[]; routes: RouteOption[]; capabilities: Capability[];
   subject: string; now: Date; lead?: Lead;
+  /** 服务端调查已核实的经营官网；不等同于已有可用商务入口或商务联系许可。 */
+  domain?: string;
 };
 export type Approved = {
   proposal: Proposal; route: ContactRoute; evidence: ContactProof[]; expiresAt: string;
 };
+export type CommercialApproval = { proposal: Proposal; evidence: ContactProof[]; expiresAt: string };
 
 const DAY = 86400_000;
 export const ACTIVE_DAYS = 30;
@@ -221,17 +224,13 @@ export function safePlan(p: Proposal, capabilities: readonly { statement: string
   return !unsafeCopy.test(text) && !guarantee.test(text) && quantities(text).every((n) => support.has(n));
 }
 
-/** 客户端打开的所有目标都由服务端选择，模型只能引用编号。 */
-export function validateOpportunity(p: Proposal, input: ReviewInput): Approved | string {
+/** 只判断商业机会与能力匹配，不把入口是否可达当作商业不合格。 */
+export function validateCommercial(p: Proposal, input: ReviewInput): CommercialApproval | string {
   const primary = input.materials[0];
-  const route = input.routes.find((r) => r.ref === p.route);
   if (!['software', 'pain', 'partner'].includes(p.kind) || p.blocked.trim()) return '非当前可联系需求';
   if (primary.kind === '搜索摘要') return '尚未核实首发原文';
   if (closed.test(articleText(primary)) || seller.test(articleText(primary))) return '需求已结束、受限或来自卖方';
   if (!hasBusinessTask(primary)) return '只有泛运营咨询或起步设想';
-  if (!route || input.lead?.suppressed || input.lead?.status === '无效') return '缺少允许的联系入口';
-  if (input.lead?.contact_permission === '仅观察' || input.lead?.locked_fields.includes('intent') && input.lead.intent === '低') return '尊重人工判断';
-  if (route.kind !== 'reply' && route.kind !== 'project' && input.lead?.contact_permission !== '商务联系') return '没有商务联系许可';
   if (!p.who || /^(?:未知|匿名用户|待确认|待判定|unknown|n\/a)$/i.test(p.who) || !p.project || !p.headline || !p.context || !p.angle || !p.unknown || !p.opening || !p.openingZh) return '关键信息不足';
   if (p.opening.length > 450 || !/wizstar/i.test(p.opening)) return '开场白过长或没有说明身份';
   if (!includesQuote(primary, p.trigger)) return '时间或需求触发点缺少原话';
@@ -255,15 +254,11 @@ export function validateOpportunity(p: Proposal, input: ReviewInput): Approved |
   if (!direct) {
     if (events.length < 2 || !primary.publishedAt) return '间接需求缺少独立佐证';
     if (!p.hypothesis?.trim() || !p.experiment?.trim() || !p.exit?.trim()) return '间接机会缺少验证问题或退出条件';
-    if (input.lead?.kind !== 'company' || !input.lead.domain || input.lead.contact_permission !== '商务联系') return '未核实合作主体';
-    const host = publicUrl(route.source)?.hostname.replace(/^www\./, '');
-    if (!host || (host !== input.lead.domain && !host.endsWith('.' + input.lead.domain))) return '商务入口与主体不符';
-    if (!proposalSupport(p,input.materials,input.lead.domain)) return '缺少可归属的独立业务事实';
+    const domain = input.domain || input.lead?.domain || '';
+    if (!domain) return '未核实合作主体';
+    if (!proposalSupport(p,input.materials,domain)) return '缺少可归属的独立业务事实';
   }
-  if (route.kind === 'reply' || route.kind === 'project') {
-    if (!direct || route.url !== primary.url || route.kind !== directLink(primary)) return '原帖与渠道不符';
-  }
-  if (p.kind === 'partner' && !direct && !input.lead?.domain) return '未核实合作主体';
+  if (p.kind === 'partner' && !direct && !input.domain && !input.lead?.domain) return '未核实合作主体';
   const words = [p.who, p.region, p.headline, p.context, p.angle, p.opening, p.openingZh, ...p.facts.map((f) => f.fact)].join(' ');
   const supported = new Set(quantities([...p.facts.map((f) => f.quote), p.trigger, primary.author].join(' ')));
   if (quantities(words).some((n) => !supported.has(n))) return '使用了证据之外的数字';
@@ -276,6 +271,27 @@ export function validateOpportunity(p: Proposal, input: ReviewInput): Approved |
   const deadline = p.deadline ? Date.parse(p.deadline + 'T23:59:59Z') : freshness;
   if (!Number.isFinite(deadline) || !Number.isFinite(freshness) || Math.min(deadline, freshness) <= input.now.getTime()) return '已过期或日期无效';
   if (p.deadline && !articleText(primary).includes(p.deadline)) return '截止日未在原文核实';
+  return { proposal: p, evidence: facts, expiresAt: new Date(Math.min(freshness, deadline)).toISOString() };
+}
+
+/** 客户端打开的所有目标都由服务端选择，模型只能引用编号。 */
+export function validateOpportunity(p: Proposal, input: ReviewInput): Approved | string {
+  const commercial = validateCommercial(p,input);
+  if (typeof commercial === 'string') return commercial;
+  const primary = input.materials[0];
+  const route = input.routes.find((r) => r.ref === p.route);
+  const domain = input.domain || input.lead?.domain || '';
+  if (!route || input.lead?.suppressed || input.lead?.status === '无效') return '缺少允许的联系入口';
+  if (input.lead?.contact_permission === '仅观察' || input.lead?.locked_fields.includes('intent') && input.lead.intent === '低') return '尊重人工判断';
+  if (route.kind !== 'reply' && route.kind !== 'project' && input.lead?.contact_permission !== '商务联系') return '没有商务联系许可';
+  const direct = p.direct && !jobOnly(primary) && p.facts.some((f) => f.ref === primary.ref && f.role === 'request');
+  if (!direct) {
+    const host = publicUrl(route.source)?.hostname.replace(/^www\./, '');
+    if (!host || (host !== domain && !host.endsWith('.' + domain))) return '商务入口与主体不符';
+  }
+  if (route.kind === 'reply' || route.kind === 'project') {
+    if (!direct || route.url !== primary.url || route.kind !== directLink(primary)) return '原帖与渠道不符';
+  }
   const { kind, url, source, verifiedAt } = route;
-  return { proposal: p, evidence: facts, route: { kind, url, source, verifiedAt }, expiresAt: new Date(Math.min(freshness, deadline)).toISOString() };
+  return { ...commercial, route: { kind, url, source, verifiedAt } };
 }

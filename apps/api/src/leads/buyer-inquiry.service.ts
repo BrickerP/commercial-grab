@@ -55,22 +55,12 @@ export type CaseContext = {
 };
 const retry = (days = 3) => new Date(Date.now() + days * 86400000).toISOString();
 
-/** 这里仅判断能否提交终审。核实资料、取得独立事实、继续调查和等待不要求已有入口。 */
+/** 只判断商业证据是否足以终审；入口可达性与联系许可由交付门单独核实。 */
 function decisionGap(d: Dossier) {
   const m = d.materials[0];
-  const link = directLink(m);
-  if (link === 'project' && !d.routes.some((r) => r.kind === link && r.url === m.url &&
-      normalizeUrl(r.source) === normalizeUrl(m.url))) return d.primaryCheck || '尚未核实项目页和站内提案入口';
   if (!publicUrl(m.url) || m.kind === '搜索摘要' || !articleText(m)) return '先核实首发正文';
   if (!m.publishedAt && !needsPostCheck(m)) return '首发时间未核实';
-  const available = d.routes.some((r) => {
-    const source = publicUrl(r.source);
-    if (!source || !Number.isFinite(Date.parse(r.verifiedAt))) return false;
-    if (r.kind === 'project' || r.kind === 'reply') return r.kind === link && r.url === m.url;
-    return !!d.domain && (normDomain(r.source) === d.domain ||
-      partnerSubdomain(d.domain,source) && d.materials.some((v) => v.attributedTo === d.domain && v.url === r.source));
-  });
-  return available ? '' : d.domain ? '仍需核实用途合宜的公开商务入口' : '仍需核实主体及可用联系入口';
+  return '';
 }
 
 function mergeRoutes(d: Dossier, routes: InvestigationSources['routes']) {

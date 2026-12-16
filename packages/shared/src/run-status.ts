@@ -5,7 +5,7 @@ type Run = { input?: string; kind: string; status: string; output: string; error
 type Counts = {
   pending?: number; selected?: number; screened?: number; unselected?: number; deferred?: number; remaining?: number;
   researched?: number; awaitingReview?:number; rejected?: number; rejectionHeld?:number; restrictedSupplemental?: number; qualified?: number; evidenceOnly?: number; errors?: number; reused?: number; resumed?: number;
-  excluded?: number; stopped?: number; unqualified?: number; waiting?: number;
+  excluded?: number; stopped?: number; unqualified?: number; waiting?: number; commercialQualified?: number;
 };
 
 type Scope = 'incremental' | 'history' | 'backfill' | 'origin';
