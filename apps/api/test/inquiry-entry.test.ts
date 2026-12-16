@@ -87,7 +87,7 @@ test.each([
   ['<p>Do not contact us</p>'+proposal,'项目页明确拒联'],
   ['denied','项目站点限制访问'],
   ['redirect','原帖已跳转'],
-])('项目页检查未通过，不能越过门禁，断点仍可解释（%s）', async (extra,reason) => {
+])('项目页联系状态单独保留，不冒充商业合格或阻断终审（%s）', async (extra,reason) => {
   const research = pages(() => '');
   research.fetchPage = async (url) => {
     if (extra === 'denied') throw new Error('HTTP 403 private-detail');
@@ -95,17 +95,17 @@ test.each([
   };
   const flow = fixture(job,research,[{action:'decide'}]);
   const result = await flow.run();
-  expect(flow.input(0).options).toEqual(['wait','stop']);
+  expect(flow.input(0).options).toEqual(['decide','wait','stop']);
   expect(flow.input(0).verification.primary).toBe(reason);
   expect(flow.model.calls[0].user).not.toContain('private-detail');
   expect(flow.memory.get('discovery_action:one:0')).toMatchObject({primaryCheck:reason});
-  expect(result).toMatchObject({outcome:'wait',reason,routes:[]});
+  expect(result).toMatchObject({outcome:'decide',routes:[],primaryCheck:reason});
   result.outcome = 'decide';
-  expect(await flow.run()).toMatchObject({outcome:'wait',reason});
+  expect(await flow.run()).toMatchObject({outcome:'decide',routes:[],primaryCheck:reason});
   expect(flow.model.calls).toHaveLength(1);
 });
 
-test('首发页上的合作入口须在确认同一组织的官网后才能使用，不增加独立材料或重复读取',async () => {
+test('首发核实后才开放终审，入口仍须确认同一组织官网，不增加独立材料或重复读取',async () => {
   const markup = (publisher:string) => '<title>Northline training update</title>'+
     '<script type="application/ld+json">'+JSON.stringify({'@type':'Organization',name:'Northline',url:publisher})+'</script>'+
     '<article><time datetime="2026-12-11"></time>'+anchor+' We now have a new delivery deadline each Friday.</article>'+contact;
@@ -116,8 +116,8 @@ test('首发页上的合作入口须在确认同一组织的官网后才能使�
   expect(flow.input(0).options).toContain('source');
   expect(flow.input(1).options).toContain('identify');
   expect(flow.input(2).options).toContain('visit');
-  for (const i of [0,1,2]) expect(flow.input(i).options).not.toContain('decide');
-  expect(flow.input(3).options).toContain('decide');
+  expect(flow.input(0).options).not.toContain('decide');
+  for (const i of [1,2,3]) expect(flow.input(i).options).toContain('decide');
   expect(dossier.routes).toMatchObject([{url:original.url,kind:'form'}]);
   expect(dossier.materials.map((m) => m.url)).toEqual([original.url,home]);
   expect(research.fetchPage).toHaveBeenCalledTimes(2);
@@ -166,7 +166,7 @@ test('仅可核查已确认官网直接给出的 HTTPS 合作子域，子域须�
   expect(support.routes).toEqual([]);
 });
 
-test('调查过程中沿已确认官网到合作子域，始终保留根域身份并在核实入口后才开放终审',async () => {
+test('调查过程中沿已确认官网到合作子域，始终保留根域身份，入口核验只约束交付',async () => {
   const article = '<title>Northline workshop update</title><script type="application/ld+json">'+
     JSON.stringify({'@type':'Organization',name:'Northline',url:home})+'</script>'+
     '<article><time datetime="2026-12-11"></time>'+anchor+' We record the weekly intro on Fridays.</article>';
@@ -178,7 +178,7 @@ test('调查过程中沿已确认官网到合作子域，始终保留根域身�
     {action:'visit',ref:'p1'},{action:'contact',ref:'p2'},{action:'decide'}]);
   const result = await flow.run();
   expect(flow.input(3).options).toContain('contact');
-  expect(flow.input(3).options).not.toContain('decide');
+  expect(flow.input(3).options).toContain('decide');
   expect(flow.input(4).options).toContain('decide');
   expect(result).toMatchObject({domain,outcome:'decide',routes:[{url:portal,kind:'form'}]});
   expect(result.materials[2]).toMatchObject({attributedTo:domain,url:portal});

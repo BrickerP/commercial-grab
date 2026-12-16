@@ -71,11 +71,13 @@ export type WorkState = {
   outcome?: 'reviewed' | 'evidence' | 'waiting' | 'error';
   terminal?: 'excluded' | 'stopped' | 'unqualified' | 'qualified';
   checked?: boolean; qualified?: number; atReview?:boolean; deadlineHeld?: boolean; rejected?: boolean; rejectionHeld?: boolean;
+  /** 终审认为商业上值得跟进，但因入口或许可尚未交付。 */
+  commercialQualified?: number;
 };
 
 export function queueTotals(items: readonly WorkState[]) {
   const count = () => ({ pending: 0, arrived: 0, selected: 0, unselected: 0, extracted: 0, reused: 0, screened: 0,
-    researched: 0, qualified: 0, excluded: 0, stopped: 0, unqualified: 0, waiting: 0, evidenceOnly: 0,
+    researched: 0, qualified: 0, commercialQualified: 0, excluded: 0, stopped: 0, unqualified: 0, waiting: 0, evidenceOnly: 0,
     errors: 0, rejected: 0, rejectionHeld: 0, deferred: 0, deadlineHeld: 0, awaitingReview: 0, remaining: 0 });
   const primary = count(), supplemental = count();
   for (const item of items) {
@@ -90,12 +92,14 @@ export function queueTotals(items: readonly WorkState[]) {
       if (item.checked && item.outcome === 'reviewed') n.researched++;
       if (item.outcome === 'evidence') n.evidenceOnly++;
       n.qualified += item.qualified ?? 0;
+      n.commercialQualified += item.commercialQualified ?? 0;
       if (item.terminal === 'excluded') n.excluded++;
       else if (item.terminal === 'stopped') n.stopped++;
       else if (item.terminal === 'unqualified') n.unqualified++;
     } else {
       n.remaining++;
       if (item.outcome === 'waiting') n.waiting++;
+      n.commercialQualified += item.commercialQualified ?? 0;
       if (item.atReview) n.awaitingReview++;
       if (item.deadlineHeld) n.deadlineHeld++;
       if (item.rejectionHeld) n.rejectionHeld++;
