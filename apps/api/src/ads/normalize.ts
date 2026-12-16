@@ -8,6 +8,7 @@ export const isAdNetwork = (x: unknown): x is AdNetwork => (AD_NETWORKS as reado
 
 export type Ad = {
   network: AdNetwork; ad_id: string; page_id: string; domain: string; title: string; text: string; cta: string; landing_url: string; media_url: string;
+  format: string; ad_url: string; advertiser_name: string;
   started_at?: Date; ended_at?: Date; active: boolean; raw: unknown;
 };
 
@@ -42,11 +43,13 @@ export function parseAds(network: AdNetwork, output: unknown, now = new Date()):
   if (network === 'meta') return rows.map((a) => ({
     network, ad_id: str(a.id ?? a.adArchiveId ?? a.ad_archive_id), page_id: str(a.pageId), domain: '', title: str(a.title), text: str(a.text ?? a.body),
     cta: str(a.ctaText), landing_url: adLanding(a.linkUrl), media_url: str(Array.isArray(a.media) ? (a.media[0]?.url ?? a.media[0]) : a.media?.url ?? ''),
+    format: str(a.format ?? a.displayFormat), ad_url: '', advertiser_name: str(a.pageName ?? a.advertiserName ?? ''),
     started_at: fromIso(a.startDate) ?? fromUnix(a.startDate), ended_at: fromIso(a.endDate) ?? fromUnix(a.endDate), active: a.active !== false, raw: a,
   })).filter((a) => a.ad_id);
   return rows.map((a) => ({
     // 广告透明度中心不给文案，只有素材图、形式（raw.format：text / image / video）与首末展示时间；末次展示在 7 天内算还在投
     network, ad_id: str(a.creativeId ?? a.id), page_id: '', domain: str(a.domain), title: '', text: '', cta: '', landing_url: adLanding(a.landingPageUrl ?? a.finalUrl ?? a.linkUrl), media_url: str(a.imageUrl),
+    format: str(a.format), ad_url: str(a.adUrl), advertiser_name: str(a.advertiserName),
     started_at: fromIso(a.firstShown), ended_at: fromIso(a.lastShown), active: (now.getTime() - (fromIso(a.lastShown)?.getTime() ?? 0)) < 7 * 86400_000, raw: a,
   })).filter((a) => a.ad_id);
 }

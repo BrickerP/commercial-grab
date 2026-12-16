@@ -1,4 +1,4 @@
-import { CONTACT_LABEL, STAGE_LABEL, type ContactOpportunity, type DailyEdition, type OutreachStage } from '@medo-radar/shared';
+import { CONTACT_LABEL, REQUEST_STRENGTH_LABEL, STAGE_LABEL, type ContactOpportunity, type DailyEdition, type OutreachStage } from '@medo-radar/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowUpRight, BookOpen, ChevronLeft, ChevronRight, Clock, Newspaper, Search } from 'kubai-icons-react/line';
 import { lazy, Suspense, useEffect, useState } from 'react';
@@ -51,7 +51,7 @@ function News({ edition }: { edition: DailyEdition }) {
   );
 }
 
-function Project({ item, choose, pending }: { item: ContactOpportunity; choose: (m: Move) => void; pending: boolean }) {
+function Project({ item, choose, pending, now }: { item: ContactOpportunity; choose: (m: Move) => void; pending: boolean; now: number }) {
   const { can } = useAuth();
   const [proof, setProof] = useState(false);
   const [expanded,setExpanded] = useState(false);
@@ -71,14 +71,26 @@ function Project({ item, choose, pending }: { item: ContactOpportunity; choose: 
   const valid = item.route && !expired;
   const link = valid && item.mine && !closed ? item.route : null;
   const write = can('lead_write') && item.mine;
+  const strength = item.direct ? item.requestStrength ?? 'explicit' : null;
+  const strengthLabel = strength ? REQUEST_STRENGTH_LABEL[strength] : '合作假设';
+  const remainingDays = Math.max(0, Math.ceil((Date.parse(item.expiresAt) - now) / 86400_000));
+  const routeVerified = item.route?.verifiedAt
+    ? new Date(item.route.verifiedAt).toLocaleString('zh-CN', { ...bj, month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false })
+    : '';
   return (
     <article className="daily-project" aria-label={item.who}>
       <div className="project-meta">
-        <span className="project-kind">{item.direct ? '直接需求' : '合作假设'}</span>
+        <span className={`project-kind${strength === 'pain' ? ' is-pain' : strength === 'exploratory' ? ' is-exploratory' : ''}`}>{strengthLabel}</span>
         {item.region && <span>{item.region}</span>}
         <time dateTime={item.postedAt ?? item.collectedAt}>{day(item.postedAt ?? item.collectedAt)}{item.postedAt ? ' 发布' : ' 收录'}</time>
         <button className="brief-link ml-auto" type="button" onClick={() => setProof(true)}>
           <BookOpen size={16} /> 查看依据</button>
+      </div>
+      <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-fg-secondary" aria-label="入口核验与有效期">
+        {routeVerified && <span>入口核验于 {routeVerified}</span>}
+        <span className={remainingDays <= 3 ? 'text-warning' : undefined}>{expired ? '入口已过期' : remainingDays <= 3 ? `入口仅剩 ${remainingDays} 天有效` : `入口还有 ${remainingDays} 天有效`}</span>
+        {strength === 'pain' && <span>原文为体验／痛点反馈，建议先判断是否值得联系</span>}
+        {strength === 'exploratory' && <span>原文未明确发出请求，建议先判断需求是否成熟</span>}
       </div>
       <h2>{item.who}</h2>
       <h3>{item.headline}</h3>
@@ -114,7 +126,7 @@ function Project({ item, choose, pending }: { item: ContactOpportunity; choose: 
   );
 }
 
-function Today() {
+function Today({ now }: { now: number }) {
   const [sp, setSp] = useSearchParams();
   const { open: detail } = useDrawer();
   const [keyword,setKeyword] = useState('');
@@ -183,7 +195,7 @@ function Today() {
       </div>}
       <div className="brief-layout">
         <div id="today-action" className="min-w-0">
-          {current ? <Project key={current.id + current.revision} item={current} choose={setConfirm} pending={mutation.isPending} /> :
+          {current ? <Project key={current.id + current.revision} item={current} choose={setConfirm} pending={mutation.isPending} now={now} /> :
             <Empty icon={<Newspaper size={20} />} text={term ? '没有符合条件的项目' :
               group.value === 'new' ? '暂无符合联系条件的项目' : group.value === 'active' ? '暂无跟进中的项目' : '暂无处理记录'}
               hint={term ? <button type="button" className="brief-link" onClick={() => setKeyword('')}>清除搜索</button> : undefined} />}
@@ -234,7 +246,7 @@ export function DailyBrief() {
       actions={<button className="btn-secondary" type="button" onClick={() => setSp(weekly ? {} : { period:'week' })}>
         <Newspaper size={16} />{weekly ? '回到日报' : '查看周报'}</button>}>
       {weekly ? <Suspense fallback={<Loading lines={5} />}><WeeklyContent docId={sp.get('doc') ?? undefined}
-        hrefOf={(id) => '/?period=week&doc=' + encodeURIComponent(id)} /></Suspense> : <Today />}
+        hrefOf={(id) => '/?period=week&doc=' + encodeURIComponent(id)} /></Suspense> : <Today now={clock} />}
     </Page>
   );
 }

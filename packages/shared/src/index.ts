@@ -280,6 +280,8 @@ export type SourceState = {
 export type AdView = {
   network: string; ad_id: string; product: string; advertiser: string; page_id: string; domain: string; title: string; text: string; cta: string;
   landing_url: string; media_url: string; started_at: string; ended_at: string; active: boolean; fetched_at: string;
+  /** 广告透明度中心公开的素材格式与原始来源链接；没有文案或落地页时保持空串，不猜测。 */
+  format: string; ad_url: string; advertiser_name: string;
 };
 export type Overview = {
   range: [string, string]; total: number; relevant: number; useful: number; unlabeled: number; authors: number;

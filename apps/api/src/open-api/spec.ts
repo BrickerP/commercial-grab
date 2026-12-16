@@ -1,7 +1,11 @@
 // /v1 的 OpenAPI 3.1 描述与文档页。文档页由同一份描述在服务端渲染成静态 HTML，不加载任何外部脚本。
 // 新增或修改 /v1 接口时同步改这里；测试会核对控制器里的每个路由都在描述里。
-import { API_ANON_RATE_PER_MIN, API_DEFAULT_RATE_PER_MIN, API_DEFAULT_SQL_PER_MIN, API_PAGE_MAX, API_SQL_MAX_ROWS, API_SQL_TIMEOUT_S, DATASETS, SIGNAL_TYPES, TRACKS } from '@medo-radar/shared';
+import { API_DEFAULT_RATE_PER_MIN, API_DEFAULT_SQL_PER_MIN, API_PAGE_MAX, API_SQL_MAX_ROWS, API_SQL_TIMEOUT_S, DATASETS, SIGNAL_TYPES, TRACKS } from '@medo-radar/shared';
 import { ROLES } from './params';
+
+export const API_DISPLAY_NAME = 'Wizstar 雷达数据 API';
+export const DEFAULT_PUBLIC_API_URL = 'https://wizstar.oakrelay.dpdns.org';
+const publicBase = (url?: string) => (url || DEFAULT_PUBLIC_API_URL).replace(/\/+$/, '');
 
 type Param = { name: string; in: 'query' | 'path'; description: string; required?: boolean; schema: Record<string, unknown> };
 const q = (name: string, description: string, schema: Record<string, unknown> = { type: 'string' }): Param => ({ name, in: 'query', description, schema });
@@ -14,7 +18,7 @@ const list = (item: Record<string, unknown>, extra: Record<string, unknown> = {}
 const P = {
   days: (def = 7) => q('days', `往前推多少天（滚动窗口，UTC）`, int(def, 1, 365)),
   limit: (def: number, max = API_PAGE_MAX) => q('limit', `每页条数`, int(def, 1, max)),
-  product: q('product', '产品 slug（如 lovable、claude-code）。口径是「提到这个产品」，包括拿它做对比的内容'),
+  product: q('product', '产品 slug（如 heygen、synthesia）。口径是「提到这个产品」，包括拿它做对比的内容'),
   track: q('track', '赛道', en(TRACKS)),
   signal: q('signal', '信号类型', en(SIGNAL_TYPES)),
   role: q('role', '谁说的：user 用户自述、official 官方、media 媒体报道、ad 官方广告、promo 推广帖', en(ROLES)),
@@ -59,7 +63,7 @@ op('get', '/v1/docs', { tag: '基础', summary: '文档页', scope: 'public', ok
 op('get', '/v1/me', { tag: '基础', summary: '当前调用方：Key 名称、权限、限额；匿名时 anonymous = true', ok: { type: 'object' } });
 op('get', '/v1/datasets', { tag: '基础', summary: '数据集列表', ok: list({ type: 'object', properties: { id: { type: 'string' }, name: { type: 'string' }, description: { type: 'string' } } }) });
 op('get', '/v1/status', { tag: '基础', summary: '数据新鲜度：最近一次采集完成时间、待打标条数、采集资金是否偏低', ok: { type: 'object', properties: { last_collect_at: { type: ['string', 'null'] }, unlabeled: { type: 'integer' }, collection_funds_low: { type: 'boolean' } } } });
-op('get', '/v1/budget', { tag: '基础', summary: '各数据集的预算状态：今天与本月花费、日预算、月上限、竞品停采线，以及是否快到上限（warn）或闸门已停（stopped）。要带 Key，办公网匿名也不行', ok: { type: 'object', properties: {
+op('get', '/v1/budget', { tag: '基础', summary: '各数据集的预算状态：今天与本月花费、日预算、月上限、竞品停采线，以及是否快到上限（warn）或闸门已停（stopped）。必须带 Key，匿名不可读', ok: { type: 'object', properties: {
   at: { type: 'string', format: 'date-time' }, month: { type: 'string' }, level: { type: 'string', enum: ['ok', 'warn', 'stopped'] }, warn_ratio: { type: 'number' },
   items: { type: 'array', items: { type: 'object', properties: { dataset: { type: 'string' }, name: { type: 'string' }, level: { type: 'string', enum: ['ok', 'warn', 'stopped'] },
     stops: { type: 'array', items: { type: 'string', enum: ['day', 'month', 'competitor'] } }, day_spend: { type: 'number' }, day_cap: { type: 'number' }, month_spend: { type: 'number' },
@@ -112,7 +116,7 @@ op('post', '/v1/sql', {
 
 const ERR = (d: string) => ({ description: d, content: { 'application/problem+json': { schema: ref('Problem') } } });
 
-export function openApiSpec(): Record<string, unknown> {
+export function openApiSpec(publicUrl = DEFAULT_PUBLIC_API_URL): Record<string, unknown> {
   const paths: Record<string, unknown> = {};
   for (const [p, ms] of Object.entries(OPS)) {
     const item: Record<string, unknown> = {};
@@ -137,10 +141,10 @@ export function openApiSpec(): Record<string, unknown> {
   return {
     openapi: '3.1.0',
     info: {
-      title: 'MeDo 雷达数据 API', version: '1.0.0',
-      description: `MeDo 雷达的只读数据接口。数据集：${DATASETS.filter((d) => d.open).map((d) => `${d.id}（${d.name}）`).join('、')}。所有时间都是 UTC。`,
+      title: API_DISPLAY_NAME, version: '1.0.0',
+      description: `Wizstar 雷达的只读数据接口。数据集：${DATASETS.filter((d) => d.open).map((d) => `${d.id}（${d.name}）`).join('、')}。所有时间都是 UTC。`,
     },
-    servers: [{ url: 'https://radar-api.dev.medo.dev', description: '公网，必须带 Key' }, { url: 'https://radar.dev.medo.dev', description: '办公网，读接口可匿名' }],
+    servers: [{ url: publicBase(publicUrl), description: 'Wizstar 线上入口，必须带 Key' }],
     tags: ['基础', '内容', '话题', '产品', '报告', 'SQL'].map((name) => ({ name })),
     paths,
     components: {
@@ -161,9 +165,11 @@ export function specRoutes(): string[] {
 const h = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const typeOf = (s: Record<string, unknown>): string => s.enum ? (s.enum as string[]).join(' / ') : s.type === 'array' ? `${typeOf((s.items as Record<string, unknown>) ?? {})}[]` : String(s.type ?? '');
 
-let cachedDocs = '';
-export function docsHtml(): string {
-  if (cachedDocs) return cachedDocs;
+const docsCache = new Map<string, string>();
+export function docsHtml(publicUrl = DEFAULT_PUBLIC_API_URL): string {
+  const base = publicBase(publicUrl);
+  const cached = docsCache.get(base);
+  if (cached) return cached;
   const sections = ['基础', '内容', '话题', '产品', '报告', 'SQL'].map((tag) => {
     const ops = Object.entries(OPS).flatMap(([p, ms]) => (['get', 'post'] as const).filter((m) => ms[m]?.tag === tag).map((m) => ({ p, m, o: ms[m]! })));
     return `<section><h2 id="tag-${h(tag)}">${h(tag)}</h2>${ops.map(({ p, m, o }) => `
@@ -172,30 +178,31 @@ export function docsHtml(): string {
       ${o.params?.length ? `<table><thead><tr><th scope="col">参数</th><th scope="col">位置</th><th scope="col">类型 / 默认</th><th scope="col">说明</th></tr></thead><tbody>${o.params.map((x) => `<tr><td><code>${h(x.name)}</code></td><td>${x.in === 'path' ? '路径' : '查询'}</td><td>${h(typeOf(x.schema))}${x.schema.default !== undefined ? `，默认 ${h(x.schema.default)}` : ''}</td><td>${h(x.description)}</td></tr>`).join('')}</tbody></table>` : ''}
       ${o.body ? `<p>请求体：<code>{"query": "SELECT …", "max_rows": 1000}</code></p>` : ''}</article>`).join('')}</section>`;
   }).join('');
-  cachedDocs = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MeDo 雷达数据 API</title>
+  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${API_DISPLAY_NAME}</title>
 <style>body{font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif;margin:0;color:#1d2330;background:#f7f8fa}main{max-width:960px;margin:0 auto;padding:32px 20px 64px}
 h1{font-size:28px;margin:0 0 8px}h2{margin:40px 0 12px;font-size:21px}h3{font-size:16px;margin:0 0 6px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}code,pre{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
 pre{background:#11151c;color:#e8eaee;padding:14px 16px;border-radius:8px;overflow:auto}.op{background:#fff;border:1px solid #e3e6eb;border-radius:10px;padding:16px 18px;margin:12px 0}
 .m{font:600 12px/1 ui-monospace,monospace;padding:4px 7px;border-radius:5px;color:#fff}.m-get{background:#1f6feb}.m-post{background:#1a7f37}.scope{font-size:12px;color:#57606a;border:1px solid #d0d7de;border-radius:999px;padding:1px 8px}
 .desc{color:#424a53}table{border-collapse:collapse;width:100%;display:block;overflow-x:auto;font-size:13.5px}th,td{border-top:1px solid #eaeef2;padding:6px 8px;text-align:left;vertical-align:top}th{color:#57606a;font-weight:600}
 td code{word-break:break-all}.note{background:#fff;border:1px solid #e3e6eb;border-radius:10px;padding:12px 16px}a{color:#0b57d0}</style></head><body><main>
-<h1>MeDo 雷达数据 API</h1>
-<p>Agent 领域公开内容的只读数据接口：X、Reddit、Hacker News、Product Hunt、官方更新页与博客，模型判过有没有用、属于哪个产品和信号类型，并归并成话题（数据集 <code>product_intel</code>，路径 <code>/v1/items</code>、<code>/v1/topics</code> 等）。机器可读描述：<a href="/v1/openapi.json">/v1/openapi.json</a>（OpenAPI 3.1）。</p>
+<h1>${API_DISPLAY_NAME}</h1>
+<p>Wizstar 外部公开产品情报的只读数据接口：数字人直播、实时互动、数字人视频、视频生成等赛道的公开产品动态、用户声音、竞品证据与话题（数据集 <code>product_intel</code>，路径 <code>/v1/items</code>、<code>/v1/topics</code> 等）。模型标签与聚合会有错，下结论前请核对原文。机器可读描述：<a href="/v1/openapi.json">/v1/openapi.json</a>（OpenAPI 3.1）。</p>
 <h2 id="auth">鉴权</h2>
-<div class="note"><p>公网地址 <code>https://radar-api.dev.medo.dev</code> 必须带 Key：<code>Authorization: Bearer rdr_…</code> 或 <code>X-API-Key: rdr_…</code>。办公网地址 <code>https://radar.dev.medo.dev</code> 的读接口可以不带 Key。Key 向雷达管理员申请，只在创建时显示一次，只能放在服务端（环境变量或密钥管理），不要写进前端代码或仓库。</p>
+<div class="note"><p>服务地址 <code>${h(base)}</code>，所有读接口都必须带 Key：<code>Authorization: Bearer rdr_…</code> 或 <code>X-API-Key: rdr_…</code>。Key 向雷达管理员申请，只在创建时显示一次，只能放在服务端（环境变量或密钥管理），不要写进前端代码或仓库。</p>
 <p>权限：<code>read</code> = 全部读接口；<code>sql</code> = 额外允许只读 SQL。数据集：Key 只能读授权给它的数据集，授权为 <code>*</code> 的 Key 能读全部已开放的数据集；没有授权时返回 403 <code>dataset_forbidden</code>。只读 SQL 目前只开放产品情报的表。</p></div>
 <h2 id="limits">限额</h2>
-<div class="note"><p>每个 Key 普通接口每分钟 ${API_DEFAULT_RATE_PER_MIN} 次，办公网匿名每个 IP 每分钟 ${API_ANON_RATE_PER_MIN} 次；SQL 每个 Key 每分钟 ${API_DEFAULT_SQL_PER_MIN} 次、单次 ${API_SQL_TIMEOUT_S} 秒、最多 ${API_SQL_MAX_ROWS} 行。单页最多 ${API_PAGE_MAX} 条。每个响应带 <code>RateLimit-Limit</code>、<code>RateLimit-Remaining</code>、<code>RateLimit-Reset</code>；超限返回 429 和 <code>Retry-After</code>（秒）。</p></div>
+<div class="note"><p>每个 Key 普通接口每分钟 ${API_DEFAULT_RATE_PER_MIN} 次；SQL 每个 Key 每分钟 ${API_DEFAULT_SQL_PER_MIN} 次、单次 ${API_SQL_TIMEOUT_S} 秒、最多 ${API_SQL_MAX_ROWS} 行。单页最多 ${API_PAGE_MAX} 条。每个响应带 <code>RateLimit-Limit</code>、<code>RateLimit-Remaining</code>、<code>RateLimit-Reset</code>；超限返回 429 和 <code>Retry-After</code>（秒）。</p></div>
 <h2 id="numbers">读数字</h2>
 <div class="note"><ul><li><code>n</code>、<code>people</code>、<code>prev</code> 只统计筛选范围内；<code>prev</code> 是再往前同样长的一段。<code>total</code> 是话题全部时间、全部产品的累计，说单个产品时只用 <code>n</code>。</li>
 <li>一条内容只属于一个话题，<code>n</code> 可以相加；<code>people</code> 不能相加，去重人数看 <code>stats</code>。</li><li>话题归并有滞后，最近几天约三成内容还没归进话题，看 <code>coverage</code>。</li>
 <li>赛道标签从 2026-10-02 才有；全库数据从 2026 年 9 月中旬起量。</li><li>产品、信号类型、话题归属由模型判断，会有错；下结论前看原文（<code>url</code>）。雷达只覆盖它抓取名单里的产品和渠道。</li></ul></div>
 <h2 id="example">示例</h2>
 <pre>curl -H "Authorization: Bearer $RADAR_API_KEY" \\
-  "https://radar-api.dev.medo.dev/v1/items?product=lovable&amp;signal=用户卡点&amp;role=user&amp;days=7&amp;limit=50"</pre>
+  "${h(base)}/v1/items?product=heygen&amp;signal=用户卡点&amp;role=user&amp;days=7&amp;limit=50"</pre>
 <h2 id="errors">错误</h2>
 <div class="note"><p>错误统一为 <code>application/problem+json</code>：<code>{"type","title","status","code","detail"}</code>。常见 code：<code>key_required</code>、<code>invalid_key</code>、<code>insufficient_scope</code>、<code>rate_limited</code>、<code>invalid_param</code>、<code>invalid_cursor</code>、<code>not_found</code>、<code>unknown_product</code>、<code>dataset_forbidden</code>、<code>cursor_too_deep</code>、<code>invalid_sql</code>、<code>sql_error</code>、<code>sql_timeout</code>。</p></div>
 ${sections}
 </main></body></html>`;
-  return cachedDocs;
+  docsCache.set(base, html);
+  return html;
 }

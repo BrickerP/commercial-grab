@@ -12,7 +12,7 @@ status: active
 
 ## 入口与鉴权
 
-以下公网、办公网和现有调用方描述原 MeDo 云端实例。Wizstar 的成员页面和内部数据接口独立鉴权。日报、项目及人工跟进记录不因网页入口调整而对外开放。Wizstar 的实例边界见 `docs/design/core/wizstar-radar-prd.md`「代码与线上的关系」。
+以下公网、办公网和现有调用方描述原 MeDo 云端实例。Wizstar 的成员页面和内部数据接口独立鉴权。日报、项目及人工跟进记录不因网页入口调整而对外开放。Wizstar 的实例边界见 `docs/design/core/wizstar-radar-prd.md`「代码与线上的关系」。Wizstar 的 `/v1`、OpenAPI 与文档页默认公开展示 `https://wizstar.oakrelay.dpdns.org`，可通过部署环境变量 `MEDO_RADAR_PUBLIC_API_URL` 覆盖；接口只要求 Key，不宣传原实例的办公网匿名方式。
 
 - 办公网 `https://radar.dev.medo.dev/v1`：读接口可以不带 Key（主机名列表 `MEDO_RADAR_OFFICE_HOSTS`）。
 - 公网 `https://radar-api.dev.medo.dev/v1`：一律要 Key。入口判断只看原始 `Host`，原因见 `docs/design/core/architecture.md`「网络与凭据」。

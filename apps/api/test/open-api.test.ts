@@ -126,11 +126,21 @@ test('auth: office anonymous reads, public needs key, sql always needs sql key',
   expect(forbidden.status).toBe(403);
   expect(forbidden.body.code).toBe('insufficient_scope');
   // 文档与描述不需要鉴权
-  expect((await request(srv()).get('/v1/openapi.json')).body.openapi).toBe('3.1.0');
+  const root = (await request(srv()).get('/v1')).body;
+  expect(root.name).toBe('Wizstar 雷达数据 API');
+  const spec = (await request(srv()).get('/v1/openapi.json')).body;
+  expect(spec.openapi).toBe('3.1.0');
+  expect(spec.info.title).toBe('Wizstar 雷达数据 API');
+  expect(spec.info.description).toContain('Wizstar 雷达');
+  expect(spec.servers).toEqual([{ url: 'https://wizstar.oakrelay.dpdns.org', description: 'Wizstar 线上入口，必须带 Key' }]);
   const docs = await request(srv()).get('/v1/docs');
   expect(docs.status).toBe(200);
   expect(docs.headers['content-type']).toContain('text/html');
   expect(docs.text).not.toMatch(/<script/i);
+  expect(docs.text).toContain('Wizstar 雷达数据 API');
+  expect(docs.text).toContain('https://wizstar.oakrelay.dpdns.org/v1/items?product=heygen');
+  expect(docs.text).not.toMatch(/MeDo|radar-api\.dev\.medo\.dev|radar\.dev\.medo\.dev/);
+  expect(docs.text).not.toContain('办公网匿名');
   // 未知 /v1 路径不回退成网页
   const unknown = await request(srv()).get('/v1/nope').set('Host', OFFICE);
   expect(unknown.status).toBe(404);

@@ -48,9 +48,12 @@ export class AdsStore {
   async list(f: { product?: string; days: number }, limit: number, offset = 0): Promise<AdView[]> {
     const where = [`fetched_at >= now() - INTERVAL ${Math.trunc(f.days)} DAY`];
     if (f.product) where.push(`product = '${esc(f.product)}'`);
-    const rows = await this.db.query<Row>(`SELECT * FROM ${this.d}.ads FINAL WHERE ${where.join(' AND ')} ORDER BY started_at DESC, ad_id, network LIMIT ${Math.trunc(limit)} OFFSET ${Math.trunc(offset)}`);
+    const rows = await this.db.query<Row>(`SELECT *, JSONExtractString(raw,'format') AS ad_format, JSONExtractString(raw,'adUrl') AS ad_url,
+      JSONExtractString(raw,'advertiserName') AS advertiser_name FROM ${this.d}.ads FINAL WHERE ${where.join(' AND ')}
+      ORDER BY started_at DESC, ad_id, network LIMIT ${Math.trunc(limit)} OFFSET ${Math.trunc(offset)}`);
     return rows.map((r) => ({ network: String(r.network), ad_id: String(r.ad_id), product: String(r.product), advertiser: String(r.advertiser), page_id: String(r.page_id), domain: String(r.domain),
       title: String(r.title), text: String(r.text), cta: String(r.cta), landing_url: adLanding(r.landing_url), media_url: String(r.media_url),
+      format: String(r.ad_format ?? ''), ad_url: String(r.ad_url ?? ''), advertiser_name: String(r.advertiser_name ?? ''),
       started_at: isoOf(r.started_at), ended_at: isoOf(r.ended_at), active: adActive(Number(r.active) === 1, isoOf(r.fetched_at)), fetched_at: isoOf(r.fetched_at) }));
   }
 }

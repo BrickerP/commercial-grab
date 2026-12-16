@@ -76,6 +76,16 @@
     padding: 4px 9px;
 }
 
+.project-kind.is-pain {
+    color: var(--color-warning);
+    background: var(--color-surface-inset);
+}
+
+.project-kind.is-exploratory {
+    color: var(--color-fg-secondary);
+    background: var(--color-surface-inset);
+}
+
 .daily-project h2 {
     margin: 16px 0 8px;
     font-size: clamp(24px,2.2vw,33px);

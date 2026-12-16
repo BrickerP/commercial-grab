@@ -36,10 +36,11 @@ test('出厂广告源：都在产品情报、挂着名单里的产品、能过�
 
 test('Google 不给文案，末次展示 7 天内算在投', () => {
   const now = new Date('2026-12-10T00:00:00Z');
-  const ads = parseAds('google', anyapi({ ads: [{ creativeId: 'g1', domain: 'lovable.dev', adUrl: 'https://adstransparency.google.com/advertiser/ABC', imageUrl: 'https://x/1.png', firstShown: '2026-11-01', lastShown: '2026-12-08' },
+  const ads = parseAds('google', anyapi({ ads: [{ creativeId: 'g1', domain: 'lovable.dev', advertiserName: 'Lovable', adUrl: 'https://adstransparency.google.com/advertiser/ABC', format: 'video', imageUrl: 'https://x/1.png', firstShown: '2026-11-01', lastShown: '2026-12-08' },
     { creativeId: 'g2', domain: 'lovable.dev', lastShown: '2026-11-20' }] }).output, now);
   expect(ads[0].landing_url).toBe('');
   expect(ads[0].raw).toMatchObject({ adUrl: 'https://adstransparency.google.com/advertiser/ABC' });
+  expect(ads[0]).toMatchObject({ format: 'video', ad_url: 'https://adstransparency.google.com/advertiser/ABC', advertiser_name: 'Lovable' });
   expect(ads.map((a) => [a.ad_id, a.active, a.text])).toEqual([['g1', true, ''], ['g2', false, '']]);
 });
 
@@ -64,4 +65,14 @@ test('/api/ads：要登录；按竞品与天数筛，首次投放新的在前', 
   expect(r.body.items[0]).toMatchObject({ network: 'meta', product: 'heygen', advertiser: 'HeyGen', text: 'copy m2', cta: 'Try it', active: true });
   expect((await request(srv()).get('/api/ads?product=tavus').set('Cookie', cookie)).body.items).toEqual([]);
   expect((await request(srv()).get('/api/ads?days=0').set('Cookie', cookie)).status).toBe(400);
+});
+
+test('Google 广告读取公开的格式、来源链接与广告主，不伪造文案或落地页', async () => {
+  const google = (await app.get(StrategyService).sources('product_intel')).find((s) => s.type === 'ugc_ads' && s.params.network === 'google')!;
+  const source = { ...google, product: 'synthesia' };
+  const raw = anyapi({ ads: [{ creativeId: 'g-visible', domain: 'synthesia.io', advertiserName: 'Synthesia', adUrl: 'https://adstransparency.google.com/advertiser/AR1/creative/g-visible', format: 'video', imageUrl: 'https://cdn.example/g-visible.png', firstShown: '2026-12-10', lastShown: '2026-12-15' }] });
+  const fake = new FakeGlasser((_p, endpoint) => endpoint === '/google_ads.company_ads' ? raw : anyapi({ ads: [] }));
+  await app.get(AdsService).collect('ads-google-1', { sources: [source], api: fake });
+  const items = (await request(srv()).get('/api/ads?product=synthesia&days=30').set('Cookie', cookie).expect(200)).body.items;
+  expect(items.find((a: { ad_id: string }) => a.ad_id === 'g-visible')).toMatchObject({ network: 'google', format: 'video', ad_url: 'https://adstransparency.google.com/advertiser/AR1/creative/g-visible', advertiser_name: 'Synthesia', media_url: 'https://cdn.example/g-visible.png', title: '', text: '', landing_url: '' });
 });
