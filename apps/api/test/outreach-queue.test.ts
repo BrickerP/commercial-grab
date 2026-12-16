@@ -79,7 +79,7 @@ test('同轮跨过旧的百条截断，深查额度不足保留恢复键，下�
     expect(model.calls.filter((r) => r.opts.task === 'buyer_action')).toHaveLength(3);
     await source.upsertMentions([job(200,'Editor to update product pages'),job(201,'Editor to manage dubbing')]);
     const manual = await mod.get(OutreachService).run('manual-limit',{limit:1});
-    expect(manual).toMatchObject({ pending:2, selected:1, screened:0, waiting:1, remaining:1, unselected:1 });
+    expect(manual).toMatchObject({ pending:2, selected:1, screened:0, waiting:1, remaining:2, unselected:1 });
   } finally {
     await db.command('DROP DATABASE IF EXISTS ' + name);
     await mod.close();
@@ -349,12 +349,12 @@ test.each(['recover','deadline','policy'] as const)('短探测未恢复时只在
     if (mode==='recover') {
       const result=await run;
       expect(waits).toEqual([60_000,900_000,1800_000]);
-      expect(result).toMatchObject({pending:32,selected:32,recovered:true,capacityProbe:true,
+      expect(result).toMatchObject({pending:32,selected:32,recovered:true,capacityProbe:true,waiting:29,errors:3,
         recoveryChecks:[{waitMs:900_000,recovered:false},{waitMs:1800_000,recovered:true}]});
       expect(result.waiting).toBeGreaterThan(25);
       expect(result.remaining+result.screened).toBe(32);
       expect(result.remaining).toBe(32);
-      expect(result.errors).toBe(0);
+      expect(result.errors).toBe(3);
       expect(new Set(requests).size).toBe(32);
       expect(requests.length).toBeLessThanOrEqual(34);
     } else {

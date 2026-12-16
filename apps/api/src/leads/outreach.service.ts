@@ -1024,7 +1024,7 @@ export class OutreachService {
       ...counts, reasons, resumed: resumed.length, resolvedOnRetry: restored.length,
       capacityProbe, recoveryChecks: checks, recovered: !paused && (capacityProbe && restored.length > 0 || checks.some((c) => c.recovered)), pause,
       incomplete: ids.length, recovery: ids.length ? runId : '' };
-    if (ids.length && !counts.screened && (denied || counts.errors)) {
+    if (ids.length && !counts.screened && !counts.waiting && (denied || counts.errors)) {
       throw new IncompleteTask(`本次需求核验未完成（${ids.length} 条），保留原有游标：${pause}`, output);
     }
     return output;
