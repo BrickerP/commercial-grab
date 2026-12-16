@@ -144,6 +144,23 @@ test('Key 无效（401 / 403）不重试', async () => {
   }
 });
 
+test('确定性 4xx 只尝试一次，408/409/425/429 保留可恢复状态并重试', async () => {
+  for (const status of [404, 405, 406, 410, 413, 415, 422, 431, 451]) {
+    const { llm } = stub([httpErr(status), ok]);
+    await expect(llm.object(Schema, 's', 'u')).rejects.toMatchObject({ statusCode: status });
+    expect(llm.seen).toHaveLength(1);
+  }
+  for (const status of [408, 409, 425, 429]) {
+    const { ctx, llm } = stub([httpErr(status), ok]);
+    const r = await inRun(ctx, () => llm.object(Schema, 's', 'u'));
+    expect(r.value.value).toEqual({ ok: true });
+    expect(llm.seen).toHaveLength(2);
+    expect(r.state.calls.map((c) => c.outcome)).toEqual(['error', 'ok']);
+    expect(JSON.parse(r.state.calls[0].transport)).toEqual({ status });
+    expect(JSON.parse(r.state.calls[1].transport)).toEqual({});
+  }
+});
+
 test('输出不合 schema 原样再来一次', async () => {
   const bad = new NoObjectGeneratedError({ message: 'no object', text: '{"nope":1}', response: { id: '1', timestamp: new Date(), modelId: 'm' }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2, inputTokenDetails: { noCacheTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, outputTokenDetails: { textTokens: 1, reasoningTokens: 0 } }, finishReason: 'stop' });
   const { ctx, llm } = stub([bad, ok]);
@@ -293,6 +310,10 @@ test('错误分类：429 / 5xx / 超时 / 其他', () => {
   expect(classifyErr(new Error('Cannot connect to API: other side closed'))).toBe('network');
   expect(classifyErr(new Error('Headers Timeout Error'))).toBe('timeout');
   expect(classifyErr(new Error('boom'))).toBe('other');
+  for (const status of [400, 404, 405, 406, 410, 413, 415, 422, 431, 451]) expect(classifyErr(httpErr(status))).toBe('rejected');
+  for (const status of [408]) expect(classifyErr(httpErr(status))).toBe('timeout');
+  for (const status of [409, 425]) expect(classifyErr(httpErr(status))).toBe('other');
+  for (const status of [401, 402, 403]) expect(classifyErr(httpErr(status))).toBe('auth');
 });
 
 test('warnLine 把 SDK warning 压成一行', () => {

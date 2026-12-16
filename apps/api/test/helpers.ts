@@ -73,7 +73,7 @@ export class FakeLlm implements LlmApi {
   constructor(public handler: (system: string, user: string) => unknown) {}
   async object<T>(schema: z.ZodType<T>, system: string, user: string, opts: LlmOpts = {}): Promise<LlmResult<T>> {
     this.calls.push({ system, user, opts });
-    const usage = { model: 'fake', tokens_in: 100, cached_in: 0, tokens_out: 50, reasoning_out: 0, cost_usd: this.callCost, ms: 1 };
+    const usage = { model: 'fake', tokens_in: 100, cached_in: 0, tokens_out: 50, reasoning_out: 0, cost_usd: this.callCost, ms: 1, transport: '{}' };
     this.ctx?.addCall({ ...usage, task: opts.task ?? 'fake', effort: opts.thinking ?? 'off', attempt: 1, outcome: 'ok', prompt_sha: 'faketest', warnings: '', error: '' });
     return { value: schema.parse(this.handler(system, user)), usage };
   }

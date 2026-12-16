@@ -107,6 +107,8 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 - 打标主模型的思考档位由 `LABEL_EFFORT` 指定为 high，备用模型请求关闭思考，适配器对 MiniMax 改用 low。其他任务的配置见 `PROMPT_EFFORT` 及各调用点。
 - 打标的批量、超时和输出额度见 `docs/design/features/labeling-and-topics.md`「打标」。`llm_calls` 按实际模型记账，备用模型采用 `defaultPriceForModel` 的参考价。
 - `llm_calls` 每次调用一行（模型、档位、提示词 sha1、第几次尝试、结果、缓存命中与思考 token、耗时、SDK warning），排查模型问题先查它。
+  `transport` 列保存从上游错误安全提取并截断的 `status` / `code` / `type` / `requestId` JSON，
+  不保存原始请求、凭据或响应正文；确定性 4xx 不重试并进入既有业务日拒绝缓存。
 
 ## 网络与凭据
 
