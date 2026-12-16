@@ -91,7 +91,7 @@ export function requestStrength(p: Pick<Proposal, 'direct' | 'kind' | 'facts'> &
   if (p.kind === 'watch') return 'exploratory';
   const requests = (p.facts ?? []).filter((f) => f.role === 'request').map((f) => f.quote).join(' ');
   if (p.intentQuote?.trim() || explicitRequest.test(requests)) return 'explicit';
-  if (p.kind === 'pain' || complaintSignal.test(`${requests} ${p.trigger ?? ''}`)) return 'pain';
+  if (complaintSignal.test(`${requests} ${p.trigger ?? ''}`)) return 'pain';
   return 'exploratory';
 }
 
