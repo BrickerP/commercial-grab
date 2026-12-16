@@ -71,6 +71,9 @@ test('直接渠道的原文按请求语气分层，不把抱怨和观望当作�
   expect(requestStrength(q('The avatar keeps smiling when it should look impatient, terrible.'))).toBe('pain');
   expect(requestStrength(q('Why does the avatar always smile? This is frustrating.'))).toBe('pain');
   expect(requestStrength(q('The avatar keeps smiling when it should look impatient, terrible.', 'pain'))).toBe('pain');
+  // 模型已归为痛点／观望时，即使某条 role=request 引文带请求措辞，也不能升级成直接需求。
+  expect(requestStrength(q('Can you recommend a fix? The avatar keeps smiling when it should look impatient.', 'pain'))).toBe('pain');
+  expect(requestStrength(q('Any recommendations for tools like this? Maybe I will try next year.', 'watch'))).toBe('exploratory');
   expect(requestStrength(q('I may try making short videos sometime.'))).toBe('exploratory');
   expect(requestStrength({ ...proposal, direct: false })).toBeNull();
 });

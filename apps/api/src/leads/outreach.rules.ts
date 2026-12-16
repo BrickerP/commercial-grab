@@ -86,6 +86,9 @@ const complaintSignal = /\b(?:too expensive|expensive|costs? too much|problem|is
 /** 直接渠道项目的需求强度：明确请求 > 体验/痛点反馈 > 观望信号；非直接项目返回 null。 */
 export function requestStrength(p: Pick<Proposal, 'direct' | 'kind' | 'facts'> & { intentQuote?: string; trigger?: string }): RequestStrength | null {
   if (!p.direct) return null;
+  // 项目已被模型判为痛点或观望时，不得因若干引文带请求措辞就升级成直接需求；保留项目，只降级展示身份和排序。
+  if (p.kind === 'pain') return 'pain';
+  if (p.kind === 'watch') return 'exploratory';
   const requests = (p.facts ?? []).filter((f) => f.role === 'request').map((f) => f.quote).join(' ');
   if (p.intentQuote?.trim() || explicitRequest.test(requests)) return 'explicit';
   if (p.kind === 'pain' || complaintSignal.test(`${requests} ${p.trigger ?? ''}`)) return 'pain';
