@@ -10,6 +10,8 @@ import { OutreachService } from '../leads/outreach.service';
 import { PipelineService } from '../tasks/pipeline.service';
 import { TasksService } from '../tasks/tasks.service';
 import { TopicsService } from '../topics/topics.service';
+import { WEB_HYDRATION_MAX_LIMIT } from '../mentions/web-hydration';
+import { WebHydrationService } from '../mentions/web-hydration.service';
 
 const out = (o: unknown) => console.log(JSON.stringify(o, null, 2));
 
@@ -67,4 +69,18 @@ export class BackfillCommand extends CommandRunner {
   }
 }
 
-export const COMMANDS = [ObserveCommand, DdlCommand, RunCommand, TopicsRefreshCommand, EvalCommand, BackfillCommand];
+@Command({ name: 'hydrate-web', description: `受控补全历史 Web 提及正文：只读公开 HTML，不调用模型、不自动调度。必须显式传 --limit（1～${WEB_HYDRATION_MAX_LIMIT}），每次只处理一批` })
+export class HydrateWebCommand extends CommandRunner {
+  constructor(private readonly hydration: WebHydrationService, private readonly tasks: TasksService) { super(); }
+  @Option({ flags: '--limit <n>', description: `本次最多处理的记录数，必填，范围 1～${WEB_HYDRATION_MAX_LIMIT}` }) limit(v: string) { return Number(v); }
+  async run(_: string[], o: { limit?: number } = {}) {
+    const limit = Number(o.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > WEB_HYDRATION_MAX_LIMIT) {
+      throw new Error(`hydrate-web 必须用 --limit 明确指定本次处理条数（1～${WEB_HYDRATION_MAX_LIMIT}）`);
+    }
+    const r = await this.tasks.run('raw_hydration', 'manual:cli', { limit }, (state) => this.hydration.hydrate(limit, state.runId));
+    out({ run_id: r.run_id, ...r.output, ms: r.ms });
+  }
+}
+
+export const COMMANDS = [ObserveCommand, DdlCommand, RunCommand, TopicsRefreshCommand, EvalCommand, BackfillCommand, HydrateWebCommand];

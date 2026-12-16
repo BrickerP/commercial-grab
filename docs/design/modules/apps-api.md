@@ -26,7 +26,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 | `apps/api/src/leads` | `outreach.controller.ts` 提供按项目核实的依据、人工进度与管理员审计。`outreach.queue.ts` 按首发与补证分别核算工作量。`outreach.service.ts` 从原文提取事件，`buyer-inquiry.service.ts` 每步由 Astra 决定一个调查动作，`outreach.research.ts` 核验原文、企业和合作入口，`outreach.rules.ts` 做准入校验，`outreach.store.ts` 保留版本、跟进与复盘依据。档案与人工屏蔽继续由 `LeadStore` 读取。 |
 | `apps/api/src/tasks` | 调度器、定时入口（daily、community、digest 等）与单步任务分派（`pipeline.service.ts`）、任务记录、费用归集（`task-context.ts`） |
 | `apps/api/src/llm` | 模型调用：模型服务适配器与网关差异的改写（`providers.ts`）；重试、结构化输出、思考档位、计价（`llm.service.ts`） |
-| `apps/api/src/mentions` | 内容入库与读取（`store.service.ts`）、规范化 |
+| `apps/api/src/mentions` | 内容入库与读取（`store.service.ts`）、规范化、历史 Web 提及原文补全（`web-hydration.ts` 纯解析/提取/分类，`web-hydration.service.ts` 受控服务） |
 | `apps/api/src/analytics` | 原文查询、信源效果、候选产品与社区、步骤报错、费用汇总；`raw-ledger.service.ts` 与 `raw-ledger.logic.ts` 提供原始提及全平台账本，口径见 `docs/design/features/raw-ledger.md` |
 | `apps/api/src/http` | 网页用的公开与管理员控制器、会话、周报接口、SPA 兜底（`/v1` 下未知路径返回 problem 404） |
 | `apps/api/src/open-api` | 对外 API：鉴权与限流（`auth.guard.ts`）、Key（`keys.service.ts`）、读接口（`v1.service.ts`）、只读 SQL（`sql.service.ts`）、OpenAPI 描述与文档页（`spec.ts`）、调用日志 |
@@ -34,7 +34,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 | `apps/api/src/feedback` | 成员反馈与历史处置 |
 | `apps/api/src/common` | 限流器、安全抓取（`safe-fetch.ts`）、工具函数 |
 | `apps/api/src/clickhouse`、`apps/api/src/config` | 数据库客户端、环境变量读取 |
-| `apps/api/src/commands`、`apps/api/src/evals` | 命令行（`ddl`、`run`、`topics-refresh`、`eval`）与提示词评测 |
+| `apps/api/src/commands`、`apps/api/src/evals` | 命令行（`ddl`、`run`、`topics-refresh`、`eval`、`hydrate-web`）与提示词评测 |
 | `apps/api/ddl` | 建表与增量 DDL，按编号递增 |
 | `apps/api/prompts` | 提示词默认文件，当前版本见 `PROMPT_FILES`（`packages/shared/src/index.ts`） |
 | `apps/api/evals` | 评测黄金集与说明（`apps/api/evals/README.md`） |
@@ -44,6 +44,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 
 - 调度器（`apps/api/src/tasks/scheduler.service.ts`）按时间调 `PipelineService` 的 `run`，其中 `daily` 和 `community` 在采集后调用 `PipelineService.discover`。网页「运行与费用」和命令行 `cli run <kind>` 使用 `RunTaskSchema` 校验输入，走 `runOne(kind, by, params)`。停用的任务种类仍可按原名查询历史，不接受重新执行。每个任务在 `TaskContext` 里跑，模型与采集费用记到这一轮。
 - `mentions` 只存一份原文。商机主链在 `state` 记录检索、补证与决定，按项目追加 `outreach_events`。日报的 `GET /api/brief` 读取实时项目，独立补充今天 `briefs` 的产品要点。
+- 历史 Web 提及补全：`WebHydrationService.hydrate(limit, runId)` 只挑 `platform='web'` 且标题与正文均为空、或 URL 是 Google `/goto|/url` 跳转壳、且 `state` 的 `raw_hydration` scope 里还没有记录的行。`web-hydration.ts` 只解析一次跳转参数并校验公开 http(s) 目标，复用 `safeFetch`（逐跳公网检查、9 秒超时、1.5MB 上限）、`readCapped`、cheerio 与现有日期/正文提取函数，只读 HTML；不调用模型、不外联、不改商机判定。目标缺失/不安全（含凭据、凭据参数、私网）、AI 搜索或搜索结果页直接拒绝；登录、付费、纯 JS、访问拒绝、HTTP/网络/超时/非 HTML/超限与正文过短分别记状态。成功才向 `mentions` 追加一条新的版本行：写入提取的标题、正文与 `raw.raw_hydration` 元数据，Google 跳转壳的 `url` 改为实际落地地址，旧标题/正文/URL 保留在 `raw.raw_hydration.original`，`state` 记录原始来源地址与目标/最终地址；页面没有明确发布日期时 `published_at` 设为新的 `fetched_at`，保持「两者相等即日期未知」的占位约定，有明确日期才写入提取日期；失败只写 `state`，不伪造正文。每次尝试都在 `raw_hydration` scope 留下来源、目标/最终地址、时间、结果与原因，重跑跳过已有状态的行。
 - 产品打标写 `labels`，话题归并写 `topics` 和 `topic_assignments`，产品信号与建议写 `intel_cards` 与 `product_suggestions`，周报写 `weekly_reports`。原有 `reports` 供公开报告接口读取。
 - 竞品广告：daily 流水线里 `AdsService.collect` 按 `ugc_ads` 源调 Monid，写 `ads` 表，花费按产品情报的闸门（`docs/design/features/collection.md`「信息源类型」）。
 - 产品情报以外的数据集每次花钱都先过 `PurseService`（`apps/api/src/sources/purse.service.ts`）；模型调用的占位用 `TaskContext.releaseAfterUsage` 等模型费记账后再放，模型费为 0 的批次马上放。
