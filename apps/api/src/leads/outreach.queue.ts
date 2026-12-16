@@ -104,7 +104,7 @@ export function queueTotals(items: readonly WorkState[]) {
         n.errors++;
         if (item.rejected) n.rejected++;
       }
-      else n.deferred++;
+      else if (!item.outcome) n.deferred++;
     }
   }
   const totals = count();

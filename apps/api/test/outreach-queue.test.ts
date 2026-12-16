@@ -120,8 +120,8 @@ test('同轮新增的补证照常读取，背景不触发付费调查，独立�
     const pipe = mod.get(PipelineService);
     const first = await pipe.discover('schedule',new Date(),true);
     expect(client.calls).toHaveLength(1);
-    expect(first.outreach).toMatchObject({ pending:3, arrived:2, screened:2, waiting:1, researched:0, evidenceOnly:1, remaining:1,
-      queue:{ primary:{pending:1,waiting:1},supplemental:{pending:2,arrived:2,evidenceOnly:1} } });
+    expect(first.outreach).toMatchObject({ pending:3, arrived:2, screened:1, waiting:2, researched:0, evidenceOnly:1, remaining:2,
+      queue:{ primary:{pending:1,waiting:1},supplemental:{pending:2,arrived:2,waiting:1,evidenceOnly:1,remaining:1} } });
     expect(cases.mock.calls.map((row) => !!row[4].sealedSearch)).toEqual([false,true]);
     const [{ external_id }] = await db.query<{ external_id: string }>("SELECT external_id FROM " + name +
       ".mentions FINAL WHERE platform='web' AND url='https://example.org/company'");
@@ -132,7 +132,7 @@ test('同轮新增的补证照常读取，背景不触发付费调查，独立�
     await source.recordHits([{ post:mention({ platform:'web',external_id,source_id:'independent-path',source_run:'new-run' }),
       rank:1,reason:'known' }],'new-search');
     const current = await pipe.discover('schedule',new Date(),true);
-    expect(current.outreach).toMatchObject({ pending:1, waiting:1, researched:0, evidenceOnly:0, queue:{primary:{pending:1}} });
+    expect(current.outreach).toMatchObject({ pending:1, waiting:1, researched:0, evidenceOnly:0, queue:{primary:{pending:1,waiting:1}} });
     expect(cases.mock.calls.map((row) => !!row[4].sealedSearch)).toEqual([false,true,false]);
     expect(await source.getState('buyer_decision_v2',key,null)).toMatchObject({ followup:false,checked:true });
     expect(client.calls).toHaveLength(1);

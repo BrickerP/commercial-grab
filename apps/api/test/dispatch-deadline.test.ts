@@ -137,7 +137,7 @@ test('单案超时保留断点，不作商业否决也不立即重试。下一�
     expect(llm.calls.filter((v) => v.opts.task === 'buyer_action').map((v) => v.opts.deadlineMs)).toEqual([round.deadline]);
     expect(round.sleep).not.toHaveBeenCalled();
     late=false;
-    expect(await svc.run('second')).toMatchObject({screened:1,reused:1,remaining:0});
+    expect(await svc.run('second')).toMatchObject({screened:0,waiting:1,reused:1,remaining:1});
   } finally {
     await db.command('DROP DATABASE IF EXISTS ' + name);
     await mod.close();

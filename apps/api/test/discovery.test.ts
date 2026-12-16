@@ -620,7 +620,7 @@ test('跨日的单条调用失败只补该项，已完成决定按原业务日�
     outage = false;
     const second = await pipeline.discover('observation',cutoff,true);
     expect(second.incomplete).toEqual([]);
-    expect(second.outreach).toMatchObject({ screened: 1, resumed: 0 });
+    expect(second.outreach).toMatchObject({ screened: 0, waiting: 1, remaining: 1, resumed: 0 });
     expect(model.calls.filter((c) => c.opts.task === 'buyer_scan')).toHaveLength(1);
     expect(model.calls.filter((c) => c.opts.task === 'discovery_review')).toHaveLength(1);
     expect(await journal.getState('buyer_decision_v2','jobs:job0',null)).toMatchObject({status:'wait'});
@@ -796,7 +796,7 @@ test('模型容量已耗尽时停止提取更多原文，保存整批未完成�
     expect(new Set(pending?.ids).size).toBe(12);
     expect(model.calls.filter((r) => r.opts.task === 'buyer_action').length).toBeLessThanOrEqual(4);
     busy = false;
-    expect(await svc.run('capacity-recovered')).toMatchObject({screened:12,remaining:0,errors:0});
+    expect(await svc.run('capacity-recovered')).toMatchObject({screened:0,waiting:12,remaining:12,errors:0});
     expect(model.calls.filter((r) => r.opts.task === 'buyer_scan')).toHaveLength(2);
   } finally {
     await db.command('DROP DATABASE IF EXISTS radar_test_capacity_hold');

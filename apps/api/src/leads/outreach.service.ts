@@ -468,10 +468,7 @@ export class OutreachService {
       unverifiedOriginal: unverifiedOriginal && !acceptedIds.size && disposition === 'wait',
       missingContactRoute: missingContactRoute && !acceptedIds.size && disposition === 'wait',
       entity: verifiedDomain ? 'web:' + verifiedDomain : name ? 'org:' + sha1(name) : c.subject });
-    if (scan.kind === 'exclude') {
-      disposition = 'exclude';
-      return result(scan.kind);
-    }
+    if (scan.kind === 'exclude') return result(scan.kind);
     if (supportingContext(c.followup, scan)) {
       disposition = 'evidence';
       return result('补证背景，无独立业务活动');
@@ -833,7 +830,7 @@ export class OutreachService {
         else if (r.disposition === 'wait') w.outcome = 'waiting';
         else {
           w.outcome = 'reviewed';
-          w.terminal = r.accepted.size ? 'qualified' : r.disposition === 'exclude' ? 'excluded'
+          w.terminal = r.accepted.size ? 'qualified' : r.outcome === 'exclude' ? 'excluded'
             : r.disposition === 'unqualified' ? 'unqualified' : 'stopped';
         }
         reasons[r.disposition] = (reasons[r.disposition] ?? 0) + 1;
@@ -1027,7 +1024,7 @@ export class OutreachService {
       ...counts, reasons, resumed: resumed.length, resolvedOnRetry: restored.length,
       capacityProbe, recoveryChecks: checks, recovered: !paused && (capacityProbe && restored.length > 0 || checks.some((c) => c.recovered)), pause,
       incomplete: ids.length, recovery: ids.length ? runId : '' };
-    if (ids.length && !counts.screened && (denied || paused || counts.errors)) {
+    if (ids.length && !counts.screened && (denied || counts.errors)) {
       throw new IncompleteTask(`本次需求核验未完成（${ids.length} 条），保留原有游标：${pause}`, output);
     }
     return output;
