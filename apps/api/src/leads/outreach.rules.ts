@@ -5,7 +5,7 @@ import { isPrivateAddress } from '../common/safe-fetch';
 import { sha1 } from '../common/util';
 import { REDDIT_CLOSED } from '../mentions/normalize';
 import { normalizeForPrefilter } from '../labeling/prefilter-v2';
-import { normalizeUrl, normName, parseBusinessUrl } from './lead-rules';
+import { normalizeUrl, normName, normDomain, parseBusinessUrl } from './lead-rules';
 
 export const OPPORTUNITY_KINDS = ['software', 'pain', 'partner', 'service', 'watch', 'exclude'] as const;
 export const TOPICS = ['ads', 'catalog', 'localization', 'presenter', 'live', 'interactive', 'api'] as const;
@@ -17,6 +17,7 @@ export const ScanBatch = z.object({
     request: string(600).default(''), reason: string(320),
     operation: string(300).default(''), constraint: string(220).default(''), scale: string(180).default(''),
     current: string(220).default(''), gap: string(220).default(''), trigger: string(220).default(''),
+    evidenceOnly: z.boolean().optional(),
   }).catch({ id: '', kind: 'exclude', organization: '', request: '', reason: '', operation: '', constraint: '', scale: '', current: '', gap: '', trigger: '' })),
 });
 export type Scan = z.infer<typeof ScanBatch>['items'][number];
@@ -42,6 +43,8 @@ export type Material = {
   ref: string; url: string; title: string; text: string; author: string; language: string; companyDomain?: string;
   publishedAt: string | null; fetchedAt: string; sourceId: string; run: string; query: string;
   platform: string; kind: string; origin: string; independentKey: string;
+  /** 仅由服务端根据有效档案关联或已核官网明确给出的链接填入。 */
+  attributedTo?: string;
 };
 export type ContactCandidate = {
   primary: Material; score: number; lead?: Lead; subject: string; nameMatch?: boolean;
@@ -89,7 +92,17 @@ export function publicUrl(value: string): URL | undefined {
   return url;
 }
 
+function marketplaceProject(u: URL) {
+  return /(?:^|\.)(?:upwork\.com|workana\.com|freelancer\.com|crowdworks\.jp|lancers\.jp|coconala\.com)$/i.test(u.hostname)
+    && /\/(?:jobs?|projects?|work\/detail|public\/jobs|requests)\/[^/]+/i.test(u.pathname);
+}
+
 export function jobOnly(m: Material): boolean {
+  // 采购平台的委托标题也可能写 Hiring。仅允许它接受公开项目页的申请状态核验。
+  if (m.kind === '采购' && m.platform === 'web') {
+    const url = publicUrl(m.url);
+    if (url && marketplaceProject(url)) return false;
+  }
   const title = normalizeForPrefilter(m.title).replace(/\b(?:instead of|without|avoid(?:ing)?|rather than|before|cost of|not)\s+hiring\b/gi, '');
   return m.platform === 'jobs' || m.kind === '招聘' || hiring.test(title);
 }
@@ -98,10 +111,19 @@ export function articleText(m: Material): string {
   return compactText(`${m.title} ${m.text}`);
 }
 
+/** 显式拒联和来源失效独立于机械预筛。后者不能记成已调查的业务否决。 */
+export function discoveryExclusion(m: Material, text = normalizeForPrefilter(articleText(m))) {
+  if (!m.url) return 'missingLink';
+  if (!publicUrl(m.url)) return 'invalidLink';
+  if (closed.test(text)) return /do not contact/i.test(text) ? 'noContact' : 'closedOrRestricted';
+  if (text.length < 6 || seller.test(text) && !ask.test(text) && !['招聘','广告','采购'].includes(m.kind)) return 'prefilter';
+  return null;
+}
+
 /** 对所有原文独立找需求。这里的分数只控制先调查谁，不允许靠分数上屏。 */
 export function discoveryPriority(m: Material): number {
   const text = normalizeForPrefilter(articleText(m));
-  if (!publicUrl(m.url) || text.length < 6 || closed.test(text) || (seller.test(text) && !ask.test(text) && !['招聘','广告','采购'].includes(m.kind))) return 0;
+  if (discoveryExclusion(m,text)) return 0;
   const context = surface.test(text);
   // 词表只调阅读顺序，业务活动即使没有询价或产品名也能进入事实提取。
   const buyer = ask.test(text) || (m.platform === 'web' && directLink(m) === 'project');
@@ -126,8 +148,7 @@ export function directLink(m: Material): ContactRoute['kind'] | undefined {
   if (/(^|\.)facebook\.com$/.test(host) && /\/(?:posts|permalink)\/|^\/(?:story|permalink)\.php/.test(path)) return 'reply';
   if (host === 'news.ycombinator.com' && path === '/item' && /^\d+$/.test(url.searchParams.get('id') || '')) return 'reply';
   if (['community.n8n.io', 'community.make.com'].includes(host) && /^\/t\/[^/]+\/\d+/.test(path)) return 'reply';
-  if (/(?:^|\.)(?:upwork\.com|workana\.com|freelancer\.com|crowdworks\.jp|lancers\.jp|coconala\.com)$/.test(host)
-    && /\/(?:jobs?|projects?|work\/detail|public\/jobs|requests)\/[^/]+/.test(path)) return 'project';
+  if (marketplaceProject(url)) return 'project';
   if ((/(^|\.)tiktok\.com$/.test(host) && /\/video\/\d+/.test(path)) ||
       (/(^|\.)youtube\.com$/.test(host) && (url.searchParams.has('v') || path.startsWith('/shorts/')))) return 'reply';
 }
@@ -153,9 +174,51 @@ export function includesQuote(m: Material, text: string): boolean {
 }
 
 export function sameOrigin(a: Material, b: Material): boolean {
-  if (normalizeUrl(a.url) === normalizeUrl(b.url) || a.independentKey === b.independentKey) return true;
-  const left = normName(a.title), right = normName(b.title);
-  return Boolean(left && left.length >= 12 && left === right) || normalProof(a.text) === normalProof(b.text);
+  if (normalizeUrl(a.url) === normalizeUrl(b.url) || a.independentKey && a.independentKey === b.independentKey) return true;
+  const x = normalProof(a.text), y = normalProof(b.text);
+  // 同站的业务页可能共用品牌标题。缺少正文时保守去重，其他情况核对正文和引用。
+  if (!x || !y) return normName(a.title) === normName(b.title);
+  return x === y || Math.min(x.length,y.length) >= 120 && (x.includes(y) || y.includes(x));
+}
+
+export function linkedActivity(fact: Material, domain: string) {
+  if (!domain || !publicUrl(fact.url)) return false;
+  const official = (fact.platform === 'company' || fact.kind === '广告') && normDomain(fact.url) === domain;
+  const attributed = fact.attributedTo === domain && (fact.platform === 'company' || Boolean(fact.publishedAt && fact.run));
+  return official || attributed;
+}
+
+/** 互证按归属、原文、非重复的业务细节核验。交付标签、机构名称和联系方式本身都不算互证。 */
+export function corroboration(primary: Material, anchor: string, fact: Material | undefined, quote: string, domain: string) {
+  if (!domain || !primary.publishedAt || primary.kind === '搜索摘要' || !includesQuote(primary,anchor) || !fact ||
+      !publicUrl(fact.url) || !includesQuote(fact,quote) || includesQuote(primary,quote) || sameOrigin(primary,fact) ||
+      jobOnly(fact) || ['商务联系页','资料','LinkedIn 资料','目录','引用','搜索摘要'].includes(fact.kind)) return;
+  if (!linkedActivity(fact,domain)) return;
+  return { ref:fact.ref, quote, url:fact.url, at:fact.fetchedAt, origin:fact.origin, anchor };
+}
+
+export function proposalSupport(p: Pick<Proposal,'facts'>, materials: Material[], domain: string) {
+  const primary = materials[0];
+  const activity = p.facts.filter((f) => f.role === 'constraint' || f.role === 'operation');
+  const anchor = activity.find((f) => f.ref === primary.ref)?.quote;
+  if (!anchor) return;
+  for (const fact of activity) {
+    if (fact.ref === primary.ref) continue;
+    const proof = corroboration(primary,anchor,materials.find((m) => m.ref === fact.ref),fact.quote,domain);
+    if (proof) return proof;
+  }
+}
+
+const unsafeCopy = /(?:https?:\/\/|www\.|mailto:|[\w.+-]+@[\w.-]+|(?:\+\d{1,3}[\s.-]?)?\d[\d -]{8,}\d|\[(?:name|company|姓名|公司)\]|\{\{[^}]+\}\})/i;
+const guarantee = /(?:保证|承诺|确保)(?:能|将|可以|实现)?(?:节省|降低|提[升高]|增[长加]|减少|按时|准时|交付|降本)|\b(?:we|wizstar)\s+(?:will\s+)?guarantee\b/i;
+const quantities = (s: string) => s.normalize('NFKC').replace(/[,，]/g,'').match(/\d+(?:\.\d+)?/g) ?? [];
+
+/** 假设与试验不允许添加销售承诺。数字只能来自已引原文或核对过的能力条件。 */
+export function safePlan(p: Proposal, capabilities: readonly { statement: string; limits: string }[]) {
+  const text = [p.hypothesis,p.experiment,p.exit].filter(Boolean).join(' ');
+  const support = new Set(quantities([...p.facts.map((f) => f.quote),
+    ...capabilities.flatMap((c) => [c.statement,c.limits])].join(' ')));
+  return !unsafeCopy.test(text) && !guarantee.test(text) && quantities(text).every((n) => support.has(n));
 }
 
 /** 客户端打开的所有目标都由服务端选择，模型只能引用编号。 */
@@ -195,23 +258,18 @@ export function validateOpportunity(p: Proposal, input: ReviewInput): Approved |
     if (input.lead?.kind !== 'company' || !input.lead.domain || input.lead.contact_permission !== '商务联系') return '未核实合作主体';
     const host = publicUrl(route.source)?.hostname.replace(/^www\./, '');
     if (!host || (host !== input.lead.domain && !host.endsWith('.' + input.lead.domain))) return '商务入口与主体不符';
-    const support = p.facts.filter((f) => f.role === 'constraint' || f.role === 'operation');
-    if (!support.some((f) => f.ref === primary.ref) || !support.some((f) => {
-      const m = input.materials.find((x) => x.ref === f.ref)!;
-      return !sameOrigin(primary, m) && !jobOnly(m) && !['商务联系页','资料','LinkedIn 资料','目录','引用','搜索摘要'].includes(m.kind)
-        && !support.some((a) => a.ref === primary.ref && normalProof(a.quote) === normalProof(f.quote));
-    })) return '缺少独立业务事实';
+    if (!proposalSupport(p,input.materials,input.lead.domain)) return '缺少可归属的独立业务事实';
   }
   if (route.kind === 'reply' || route.kind === 'project') {
     if (!direct || route.url !== primary.url || route.kind !== directLink(primary)) return '原帖与渠道不符';
   }
   if (p.kind === 'partner' && !direct && !input.lead?.domain) return '未核实合作主体';
   const words = [p.who, p.region, p.headline, p.context, p.angle, p.opening, p.openingZh, ...p.facts.map((f) => f.fact)].join(' ');
-  const corpus = [...p.facts.map((f) => f.quote), p.trigger, primary.author].join(' ').replace(/[,，]/g, '');
-  const numbers = words.replace(/[,，]/g, '').match(/\d+(?:\.\d+)?/g) ?? [];
-  const supported = new Set(corpus.match(/\d+(?:\.\d+)?/g) ?? []);
-  if (numbers.some((n) => !supported.has(n))) return '使用了证据之外的数字';
-  if (/(?:https?:\/\/|[\w.+-]+@[\w.-]+|(?:\+\d{1,3}[\s.-]?)?\d[\d -]{8,}\d|\[(?:name|company|姓名|公司)\])/i.test(words)) return '展示文本包含链接、私人联系信息或占位符';
+  const supported = new Set(quantities([...p.facts.map((f) => f.quote), p.trigger, primary.author].join(' ')));
+  if (quantities(words).some((n) => !supported.has(n))) return '使用了证据之外的数字';
+  if (unsafeCopy.test(words) || guarantee.test(p.opening + ' ' + p.openingZh)) return '展示文本包含不允许的联系方式、占位符或承诺';
+  const claims = input.capabilities.filter((c) => p.capabilityIds.includes(c.capability_id) && c.status === '官方确认' && !c.conflict);
+  if (!safePlan(p,claims)) return '假设或验证方式含未经核实的数字、承诺或联系方式';
   if (!primary.publishedAt) return '尚未核实事件日期';
   const date = primary.publishedAt;
   const freshness = Date.parse(date) + ACTIVE_DAYS * DAY;

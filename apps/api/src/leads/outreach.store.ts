@@ -1,12 +1,12 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import type { ContactExplanation, ContactInbox, ContactOpportunity, Lead, OutreachStage } from '@medo-radar/shared';
+import type { ContactExplanation, ContactInbox, ContactOpportunity, Lead, OutreachStage, PlatformPolicy } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc, newRunId, parseDate, sha1 } from '../common/util';
 import type { MemberCtx } from '../http/roles';
 import { LeadStore } from './lead.store';
 import type { PostReceipt } from './outreach.research';
 import { isSuppressed, normName, suppressSetOf, urlHash } from './lead-rules';
-import { unavailableSql, type Approved, type Material, type Scan } from './outreach.rules';
+import { safePlan, unavailableSql, type Approved, type Material, type Scan } from './outreach.rules';
 
 export type ActionStep = {
   site?: { domain: string; target: string; reused: boolean; content?: string; fetchedAt?: string; verified?: boolean; routes?: string[]; purposeCheck?: string };
@@ -37,6 +37,20 @@ export type Investigation = {
   scanHash: string;
 };
 export type Recommendation = Approved & { trace: Investigation };
+/** 旧快照包含整套政策。只有文中明确提及的平台及适用业务可以触发失效检查。 */
+export function appliesToProject(data: Recommendation, policy: Pick<PlatformPolicy,'platform'|'policy_id'|'market'>) {
+  const p = data.proposal;
+  const market = (p.region ?? '').trim().toUpperCase();
+  if (/^[A-Z]{2}$/.test(market) && policy.market !== '*' && policy.market.toUpperCase() !== market) return false;
+  const words = [p.context,p.headline,p.trigger,...(p.facts ?? []).map((f) => f.quote)].join(' ').normalize('NFKC').toLowerCase();
+  const platform = normName(policy.platform);
+  if (!platform || !normName(words).includes(platform)) return false;
+  return !['ai_live','host_approval'].includes(policy.policy_id) || p.topic === 'live' ||
+    /\blive(?:stream(?:ing)?)?\b|直播|ライブ|라이브|siaran langsung/i.test(words);
+}
+const policyIdentity = (v: Pick<PlatformPolicy,'platform'|'policy_id'|'market'>) =>
+  JSON.stringify([v.platform,v.market,v.policy_id]);
+
 type EventRow = Row & {
   opportunity_id: string; revision: string; at: string; action: 'review' | 'withdraw' | 'verify' | OutreachStage;
   actor: string; lead_id: string; source_id: string; subject: string; origin: string; snapshot: string;
@@ -88,15 +102,20 @@ const forward: Record<OutreachStage, OutreachStage[]> = {
   replied: ['demo', 'won', 'skipped'], demo: ['won', 'skipped'], won: [], skipped: [],
 };
 
-// 回退只回到实际走过的阶段，撤销的记录留在审计里但不进入反馈统计。
-function progress(item: StoredOpportunity) {
-  const stages: OutreachStage[] = ['new'];
-  for (const event of item.history) {
-    const prior = stages.indexOf(event.stage);
-    if (prior < 0) stages.push(event.stage);
-    else stages.splice(prior + 1);
+/** 回退只保留实际仍有效的阶段，且保留第一次进入该阶段的时间。日报和周报采用同一口径。 */
+export function confirmedProgress<T extends { stage: OutreachStage }>(history: readonly T[]): T[] {
+  const steps: T[] = [];
+  for (const event of history) {
+    if (event.stage === 'new') { steps.length = 0; continue; }
+    const prior = steps.findIndex((s) => s.stage === event.stage);
+    if (prior < 0) steps.push(event);
+    else steps.splice(prior + 1);
   }
-  return stages;
+  return steps;
+}
+
+function progress(item: StoredOpportunity): OutreachStage[] {
+  return ['new',...confirmedProgress(item.history).map((r) => r.stage)];
 }
 
 function unavailable(item: StoredOpportunity) {
@@ -127,18 +146,20 @@ function outcomes(items: StoredOpportunity[]) {
 }
 
 /** 排序输入只来自已核实的项目。结果只能是原 ID 的一个排列。 */
-export type DisplayWeights = { production: number; recurring: number; pressure: number; integration: number };
-const preference: DisplayWeights = { production: 2, recurring: 2, pressure: 2, integration: 2 };
+export type DisplayWeights = { production: number; recurring: number; pressure: number; integration: number; agency: number };
+const preference: DisplayWeights = { production: 2, recurring: 2, pressure: 2, integration: 2, agency: 1 };
 export function displayOrder(items: readonly StoredOpportunity[], weights: DisplayWeights = preference): StoredOpportunity[] {
   const value = (item: StoredOpportunity) => {
     const text = item.data.proposal.facts.filter((f) => f.role !== 'identity').map((f) => f.quote).join(' ');
+    // 机构经营事实只是额外排序信号。没有行业标签的项目仍然完整显示。
+    const agency = /\bmcn\b|\b(?:creative|media|advertising|marketing|ad|production) agenc(?:y|ies)\b|\b(?:video|production|creative) (?:studio|house|company)\b|広告代理店|映像制作会社|广告代理|廣告代理|视频制作公司|製作工作室|ag[eê]ncia (?:de publicidade|criativa)|agencia de publicidad/iu.test(text);
     const production = /video|footage|scripts?|edit(?:ors?|ing)|shoot|制作|制片|剪辑|口播|拍摄|収録|動画|sản xuất|produção|producción/iu.test(text);
     const recurring = /weekly|every (?:week|day|month)|per (?:sku|week|month|client)|ongoing|variants?|multiple (?:markets|clients)|批量|反复|每[周月天]|継続|毎[週月]|月.{0,6}本|mensual|semanal|minggu|hàng tuần/iu.test(text);
     const pressure = /cost|bottleneck|expense|budget|hours|rework|redo|deadline|turnaround|revision|slow|返工|工时|成本|纳期|納期|费用|工数|orçamento|biaya|chi phí|\d+\+?\s*(?:videos|ads|clips|versions|条|本)/iu.test(text);
     const integrated = /integrat|connect|embed|plug.?in|接入|嵌入|連携|tích hợp|integrasi/iu.test(text) &&
       /\b(?:api|sdk|pms|lms|kiosk|widget)\b|web chat|端末|终端|组件/iu.test(text);
     return Number(production) * weights.production + Number(recurring) * weights.recurring +
-      Number(pressure) * weights.pressure + Number(integrated) * weights.integration;
+      Number(pressure) * weights.pressure + Number(integrated) * weights.integration + Number(agency) * weights.agency;
   };
   return [...items].sort((a, b) => value(b) - value(a) || a.data.expiresAt.localeCompare(b.data.expiresAt) || a.id.localeCompare(b.id));
 }
@@ -214,15 +235,16 @@ export class OutreachStore {
     const [history, leads] = await Promise.all([this.rows(id), this.leads.leads()]);
     const suppressed = suppressSetOf(leads);
     const byId = new Map(leads.map((l) => [l.lead_id, l]));
-    const [links, closed, capabilities] = await Promise.all([
+    const [links, closed, capabilities, policies] = await Promise.all([
       this.db.query<{ lead_id: string; url_hash: string; irrelevant: number }>(
         `SELECT lead_id,url_hash,irrelevant FROM ${this.db.database}.lead_evidence FINAL`),
       this.db.query<{ origin: string }>(`SELECT concat(platform,':',external_id) AS origin FROM ${this.db.database}.mentions FINAL
         WHERE origin IN (SELECT origin FROM ${this.table} WHERE action='review') AND (${unavailableSql(this.db.database)})`),
-      this.leads.capabilities(),
+      this.leads.capabilities(),this.leads.policies(),
     ]);
     const closedPosts = new Set(closed.map((m) => m.origin));
-    const confirmed = new Set(capabilities.filter((c) => !c.conflict && c.status === '官方确认').map((c) => c.capability_id));
+    const confirmed = new Map(capabilities.filter((c) => !c.conflict && c.status === '官方确认').map((c) => [c.capability_id,c]));
+    const currentPolicy = new Map(policies.map((r) => [policyIdentity(r),r]));
     const blocked = new Set<string>();
     for (const e of links) {
       const linked = byId.get(e.lead_id);
@@ -245,7 +267,18 @@ export class OutreachStore {
       if (lead?.locked_fields.includes('intent') && lead.intent === '低') continue;
       const urls = [route.source, ...evidence.map((f) => f.url)];
       if (isSuppressed({ domain: lead?.domain, urls }, suppressed) || urls.some((url) => blocked.has(urlHash(url)))) continue;
-      if (closedPosts.has(item.origin) || item.data.proposal.capabilityIds.some((key) => !confirmed.has(key))) {
+      const changed = item.data.proposal.capabilityIds.some((key) => {
+        const now = confirmed.get(key);
+        const prior = item.data.trace.capabilities?.find((c) => c.id === key);
+        return !now || Boolean(prior && (prior.statement !== now.statement || prior.limits !== now.limits));
+      });
+      const prior = (item.data.trace.policies ?? []).filter((p) => appliesToProject(item.data,p));
+      const policyChanged = prior.some((p) => {
+        const now = currentPolicy.get(policyIdentity(p));
+        return !now || now.conflict !== p.conflict || now.statement !== p.statement || now.risk !== p.risk;
+      }) || policies.some((p) => (p.conflict || ['禁止','限制','需申报','需申请'].includes(p.risk))
+        && appliesToProject(item.data,p) && !prior.some((v) => policyIdentity(v) === policyIdentity(p)));
+      if (closedPosts.has(item.origin) || changed || policyChanged) {
         // 跟进过的保留可审计历史，撤下已不可使用的开场白和联系入口。
         item.withdrawn = true;
       }
@@ -265,11 +298,13 @@ export class OutreachStore {
     const items = displayOrder(frozen);
     return { items: items.map((row): ContactOpportunity => {
       const p = row.data.proposal;
-      const expired = unavailable(row);
+      const mine = !row.owner || row.owner === member.email || member.role === 'admin';
+      const actionable = mine && !unavailable(row);
       return {
-        id: row.id, revision: row.revision, stage: row.stage, next: nextStages(row), mine: !row.owner || row.owner === member.email || member.role === 'admin',
+        id: row.id, revision: row.revision, stage: row.stage, next: mine ? nextStages(row) : [], mine,
         who: p.who, region: p.region, headline: p.headline, context: p.context, angle: p.angle,
-        opening: expired ? '' : p.opening, openingZh: expired ? '' : p.openingZh, route: expired ? null : row.data.route,
+        direct: p.direct, hypothesis: !p.direct && safePlan(p,row.data.trace.capabilities ?? []) ? p.hypothesis ?? '' : '',
+        opening: actionable ? p.opening : '', openingZh: actionable ? p.openingZh : '', route: actionable ? row.data.route : null,
         postedAt: row.data.trace.input[0].publishedAt, collectedAt: row.data.trace.input[0].fetchedAt, expiresAt: row.data.expiresAt, updatedAt: row.updatedAt,
       };
     }) };
@@ -278,7 +313,10 @@ export class OutreachStore {
   async proof(id: string): Promise<ContactExplanation> {
     const item = (await this.visible(id))[0];
     if (!item) throw new NotFoundException('这条需求已撤回或不存在');
-    return { evidence: item.data.evidence, verifiedAt: item.data.route.verifiedAt, history: item.history };
+    const p = item.data.proposal;
+    const showPlan = !p.direct && safePlan(p,item.data.trace.capabilities ?? []);
+    return { evidence: item.data.evidence, verifiedAt: item.data.route.verifiedAt, history: item.history,
+      experiment: showPlan ? p.experiment ?? '' : '', exit: showPlan ? p.exit ?? '' : '' };
   }
 
   async change(id: string, stage: OutreachStage, revision: string, member: MemberCtx) {

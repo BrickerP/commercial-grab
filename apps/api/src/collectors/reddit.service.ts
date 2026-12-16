@@ -10,6 +10,8 @@ import { REDDIT_CLOSED, fromRedditComment, fromRedditPost, redditCommentsFrom, r
 import { StoreService } from '../mentions/store.service';
 import type { Mention } from '../mentions/types';
 import { isUnlimited } from '../sources/source-rules';
+import { BudgetStop, CALL_RESERVE_USD, PurseService } from '../sources/purse.service';
+import { sharedPages } from './source-payment';
 import { StrategyService } from '../strategy/strategy.service';
 import { ChainError, GlasserService, runChain, unwrap, type GlasserApi, type Step } from './glasser';
 
@@ -49,7 +51,7 @@ export function commentSteps(url: string): Step[] {
 
 @Injectable()
 export class RedditService {
-  constructor(private readonly store: StoreService, private readonly strategy: StrategyService, private readonly analytics: AnalyticsService, private readonly glasser: GlasserService, private readonly history: RedditHistory) {}
+  constructor(private readonly store: StoreService, private readonly strategy: StrategyService, private readonly analytics: AnalyticsService, private readonly glasser: GlasserService, private readonly history: RedditHistory, private readonly purse: PurseService) {}
 
   private async budgetStop(): Promise<{ stop: boolean; dayCap: number; daySpent: number; own: string }> {
     const b = await this.strategy.budget();
@@ -70,11 +72,15 @@ export class RedditService {
     const run = newRunId('rdr');
     const res: Record<string, any> = { run, sources: {} };
     const g = await this.budgetStop();
+    const pageFor = sharedPages(api);
     for (const s of sources.filter((x) => x.type === 'reddit_subreddit' || x.type === 'reddit_keyword')) {
-      const isOwn = Boolean(g.own) && s.product === g.own;
-      if (g.stop && !isOwn) { res.sources[s.id] = 'skipped: budget'; continue; }
-      if (!isOwn && g.dayCap > 0 && g.daySpent >= g.dayCap) { res.sources[s.id] = 'skipped: daily budget'; continue; }
+      const intel = s.dataset === 'product_intel';
+      const isOwn = intel && Boolean(g.own) && s.product === g.own;
+      if (intel && g.stop && !isOwn) { res.sources[s.id] = 'skipped: budget'; continue; }
+      if (intel && !isOwn && g.dayCap > 0 && g.daySpent >= g.dayCap) { res.sources[s.id] = 'skipped: daily budget'; continue; }
       const keyword = s.type === 'reddit_subreddit' ? `r/${sub(s.params.subreddit)}` : s.params.keyword;
+      let release: (() => void) | undefined;
+      const request = pageFor();
       try {
         if (backfillDays) {
           const history = await this.history.read(s, api, now, backfillDays, run, postSteps(s, searchTimeframe(backfillDays))[0].input);
@@ -83,7 +89,8 @@ export class RedditService {
           if (history.gap) res.incomplete = (res.incomplete ?? 0) + 1;
           continue;
         }
-        const r = await runChain(api, postSteps(s));
+        if (!isOwn) release = await this.purse.reserve(s.dataset, CALL_RESERVE_USD * 2, g.own);
+        const r = await runChain(request.api, postSteps(s));
         const posts = redditPostsFrom(r.step.provider === 'anyapi' ? unwrap(r.run.output) : ((r.run.output ?? {}) as Record<string, any>));
         // 原文按 ID 只入库一次。重见原帖时也要保留后来锁帖、归档和删除的信息。
         const closed = posts.filter((p) => p.locked || p.archived || p.removed);
@@ -105,14 +112,15 @@ export class RedditService {
           source: s.id, run: r.run.id, via: r.step.provider, records: all.length, amount: r.charge, kept: fresh.length,
         });
         const [, nw] = await this.store.upsertMentions(fresh, false);
-        await this.store.recordUsage({ provider: 'glasser', source: 'reddit_posts', brand: s.product, records: posts.length, newRecords: nw, runId: `${run}:${s.id}`, costUsd: r.charge, sourceId: s.id, dataset: s.dataset });
-        if (!isOwn) g.daySpent += r.charge;
+        if (request.issued()) await this.store.recordUsage({ provider: 'glasser', source: 'reddit_posts', brand: s.product, records: posts.length, newRecords: nw, runId: `${run}:${s.id}`, costUsd: r.charge, sourceId: s.id, dataset: s.dataset });
+        if (intel && !isOwn) g.daySpent += r.charge;
         res.sources[s.id] = { got: posts.length, new: nw, via: r.step.provider };
       } catch (e) {
+        if (e instanceof BudgetStop) { res.sources[s.id] = 'skipped: ' + e.message; continue; }
         const charge = e instanceof ChainError ? e.charge : 0;
-        if (charge > 0) { await this.store.recordUsage({ provider: 'glasser', source: 'reddit_posts', brand: s.product, records: 0, newRecords: 0, runId: `${run}:${s.id}`, costUsd: charge, sourceId: s.id, dataset: s.dataset }); g.daySpent += charge; }
+        if (charge > 0) { await this.store.recordUsage({ provider: 'glasser', source: 'reddit_posts', brand: s.product, records: 0, newRecords: 0, runId: `${run}:${s.id}`, costUsd: charge, sourceId: s.id, dataset: s.dataset }); if (intel && !isOwn) g.daySpent += charge; }
         res.sources[s.id] = { error: (e as Error).message.slice(0, 200) }; res.failed = (res.failed ?? 0) + 1;
-      }
+      } finally { release?.(); }
     }
     return res;
   }
@@ -126,12 +134,12 @@ export class RedditService {
     const max = Math.trunc(maxPosts ?? Number(b.reddit_comment_posts_per_day));
     if (max <= 0) return { posts: 0 };
     const g = await this.budgetStop();
-    if (g.stop) return { posts: 0, skipped: 'budget' };
     const d = this.store.d;
     const subs = new Set<string>();
     for (const s of await this.strategy.sources('product_intel')) if (s.type === 'reddit_subreddit' && s.product) subs.add(sub(s.params.subreddit).toLowerCase());
-    const leads = (await this.strategy.sources('leads')).filter((s) => s.type === 'reddit_subreddit' || s.type === 'reddit_keyword');
-    const leadSources = leads.map((s) => "'" + esc(s.id) + "'").join(',') || "''";
+    const leads = (await this.strategy.sources('leads',false)).filter((s) => s.type === 'reddit_subreddit' || s.type === 'reddit_keyword');
+    const leadById = new Map(leads.map((s) => [s.id,s]));
+    const leadSources = leads.filter((s) => s.enabled).map((s) => "'" + esc(s.id) + "'").join(',') || "''";
     const subsSql = [...subs].sort().map((x) => `'${esc(x)}'`).join(',') || "''";
     const rows = await this.store.db.query<{ external_id: string; url: string; community: string; brand_hint: string; source_id: string }>(`
       SELECT m.external_id AS external_id, m.url AS url, m.community AS community, m.brand_hint AS brand_hint, m.source_id AS source_id, m.metrics['comments'] AS c
@@ -145,32 +153,46 @@ export class RedditService {
       ORDER BY if(m.source_id IN (${leadSources}) AND cityHash64(m.external_id, today()) % 5=0, 0, 1), c DESC LIMIT ${max}`);
     if (!rows.length) return { posts: 0 };
     const run = newRunId('rdc');
+    const pageFor = sharedPages(api);
     const res: Record<string, any> = { run, posts: 0, got: 0, new: 0, cost: 0 };
     for (const r of rows) {
-      if (g.dayCap > 0 && g.daySpent >= g.dayCap) { res.skipped = 'daily budget'; break; }
+      const lead = leadById.get(r.source_id);
+      if (lead && !lead.enabled) continue;
+      const dataset = lead ? 'leads' : 'product_intel';
+      if (!lead && (g.stop || g.dayCap > 0 && g.daySpent >= g.dayCap)) {
+        res.skipped = g.stop ? 'budget' : 'daily budget';
+        continue;
+      }
+      let release: (() => void) | undefined;
       try {
-        const out = await runChain(api, commentSteps(r.url));
+        release = await this.purse.reserve(dataset, CALL_RESERVE_USD * 2, g.own);
+        const request = pageFor();
+        const out = await runChain(request.api, commentSteps(r.url));
         const data = out.step.provider === 'anyapi' ? unwrap(out.run.output) : ((out.run.output ?? {}) as Record<string, any>);
         const ms: Mention[] = redditCommentsFrom(data, r.external_id).map((c) => fromRedditComment(c, r.community, r.brand_hint, run, r.source_id));
         const [got, nw] = await this.store.upsertMentions(ms);
-        await this.store.recordUsage({ provider: 'glasser', source: 'reddit_comments', brand: r.brand_hint, records: got, newRecords: nw, runId: `${run}:${r.external_id}`, costUsd: out.charge, sourceId: r.source_id, dataset: 'product_intel' });
+        if (request.issued()) await this.store.recordUsage({ provider: 'glasser', source: 'reddit_comments', brand: r.brand_hint, records: got, newRecords: nw, runId: `${run}:${r.external_id}`, costUsd: out.charge, sourceId: r.source_id, dataset });
         await this.store.setState('reddit_comments_done', r.external_id, { via: out.step.provider, comments: got });
-        g.daySpent += out.charge; res.cost += out.charge;
+        if (!lead) g.daySpent += out.charge;
+        res.cost += out.charge;
         res.posts++; res.got += got; res.new += nw;
       } catch (e) {
+        if (e instanceof BudgetStop) { res.skipped = e.message; continue; }
         const charge = e instanceof ChainError ? e.charge : 0;
-        if (charge > 0) { await this.store.recordUsage({ provider: 'glasser', source: 'reddit_comments', brand: r.brand_hint, records: 0, newRecords: 0, runId: `${run}:${r.external_id}`, costUsd: charge, sourceId: r.source_id, dataset: 'product_intel' }); g.daySpent += charge; }
+        if (charge > 0) { await this.store.recordUsage({ provider: 'glasser', source: 'reddit_comments', brand: r.brand_hint, records: 0, newRecords: 0, runId: `${run}:${r.external_id}`, costUsd: charge, sourceId: r.source_id, dataset }); if (!lead) g.daySpent += charge; res.cost += charge; }
         res.failed = (res.failed ?? 0) + 1; res.last_error = (e as Error).message.slice(0, 200);
-      }
+      } finally { release?.(); }
     }
     res.cost = Math.round(res.cost * 1e5) / 1e5;
     return res;
   }
 
-  /** 试抓：不写库。返回 [记录, 费用]。 */
-  async sample(s: Source, cap = 10, api: GlasserApi = this.glasser.client()): Promise<[Mention[], number]> {
+  /** 只读首屏，不写入帖子和游标。 */
+  async sample(s: Source, cap: number, api: GlasserApi): Promise<Mention[]> {
     const r = await runChain(api, postSteps(s));
     const posts = redditPostsFrom(r.step.provider === 'anyapi' ? unwrap(r.run.output) : ((r.run.output ?? {}) as Record<string, any>));
-    return [posts.slice(0, cap).map((p) => fromRedditPost(p, s.product, s.name, 'sample', s.id)), r.charge];
+    const now = Date.now();
+    return posts.filter((p) => p.createdAt && p.createdAt.getTime() >= now - POST_MAX_AGE_DAYS * 86400_000 && p.createdAt.getTime() <= now)
+      .slice(0, cap).map((p) => fromRedditPost(p, s.product, s.name, 'sample', s.id));
   }
 }

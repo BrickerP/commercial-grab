@@ -3,7 +3,6 @@ import type { TestingModule } from '@nestjs/testing';
 import { coreModule, FakeLlm } from './helpers';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { extractEntries, extractJsonReleases, extractMarkdownEntries } from '../src/collectors/free-sources.service';
-import { periodOf } from '../src/digest/digest.service';
 import { sourceErrors, stepErrors } from '../src/analytics/analytics.service';
 import { RateLimiter } from '../src/common/rate-limit';
 import { stripTags } from '../src/common/util';
@@ -576,13 +575,6 @@ test('rate limiter: blocks after limit within window, frees after window', () =>
   expect(r.blocked('a', 1101)).toBe(false);
 });
 
-test('periodOf: daily is yesterday, weekly is the rolling 7 full days ending yesterday', () => {
-  const day = new Date('2026-09-18T05:00:00Z'); // 周五
-  const d = periodOf('daily', day), w = periodOf('weekly', day);
-  expect([d.range.start.toISOString(), d.range.end.toISOString(), d.label]).toEqual(['2026-09-17T00:00:00.000Z', '2026-09-18T00:00:00.000Z', '今日']);
-  expect([w.range.start.toISOString(), w.range.end.toISOString(), w.label]).toEqual(['2026-09-11T00:00:00.000Z', '2026-09-18T00:00:00.000Z', '近 7 天']);
-  expect([w.prev.start.toISOString(), w.prev.end.toISOString()]).toEqual(['2026-09-04T00:00:00.000Z', '2026-09-11T00:00:00.000Z']);
-});
 
 test('decodeEntities / stripTags turn HN html into plain text', () => {
   expect(decodeEntities('I&#x27;ve &quot;tried&quot; &amp; failed &#8212; &lt;b&gt; &bogus;')).toBe('I\'ve "tried" & failed — <b> &bogus;');

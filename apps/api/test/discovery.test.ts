@@ -1,9 +1,11 @@
 import { DiscoveryPolicy, SearchSpec, type SearchPath } from '@medo-radar/shared';
 import { GlasserClient } from '../src/collectors/glasser';
-import { advance, allowed, checkCatalog, CONTRACTS, parsePage, parsePath, pathKey, searchInput } from '../src/discovery/paths';
+import { advance, allowed, catalogBlock, CONTRACTS, parsePage, parsePath, pathKey, searchInput } from '../src/discovery/paths';
 import { directLink, discoveryPriority, jobOnly, type Material } from '../src/leads/outreach.rules';
 import { displayOrder, type StoredOpportunity } from '../src/leads/outreach.store';
 import { expiredBackups } from '../src/tasks/backup.service';
+import { effortOf } from '../src/llm/llm.service';
+import { DispatchDeadline } from '../src/common/dispatch-deadline';
 
 const now = new Date('2026-12-14T08:00:00Z');
 const spec = SearchSpec.parse({ channel: 'reddit', term: 'product demonstrations', language: 'en', market: 'GB',
@@ -27,9 +29,9 @@ test('零授权与涨价均不能执行，按日降频和再探测不会抹掉�
   expect(allowed(spec, { ...policy, disabled: [pathKey(spec)] })).toBe(false);
   const entry = { provider: 'sft', endpoint: '/free/reddit/search', tags: ['free'],
     price: { type: 'PER_CALL', amount: { value: 0, currency: 'USD' } }, input: { body: { properties: { query: {} } } } };
-  expect(checkCatalog(entry, CONTRACTS.sft_reddit, { query: 'editing' })).toBe(true);
+  expect(catalogBlock(entry, CONTRACTS.sft_reddit, { query: 'editing' })).toBeNull();
   entry.price.amount.value = 0.001;
-  expect(checkCatalog(entry, CONTRACTS.sft_reddit, { query: 'editing' })).toBe(false);
+  expect(catalogBlock(entry, CONTRACTS.sft_reddit, { query: 'editing' })?.code).toBe('price');
   const original: SearchPath = { ...spec, id: pathKey(spec), successes: 0, misses: 1, status: 'trial', next: '', reason: '' };
   const result = { issued: 1, hits: 4, fresh: 0, subjects: 0, failed: false, reason: '重复' };
   const timed = advance(original, result, '2026-12-14', policy);
@@ -73,11 +75,13 @@ test('非空展示集可切换偏好，个人与企业适用同一种事实加�
   const list = [card('a','Choosing a tool'), card('b','I edit videos weekly for my shop'), card('c','A partner integration with our SDK')];
   const copy = JSON.stringify(list);
   for (const weight of [0, 1, -1]) {
-    const ordered = displayOrder(list, { production: weight, recurring: weight, pressure: weight, integration: weight });
+    const ordered = displayOrder(list, { production: weight, recurring: weight, pressure: weight, integration: weight, agency: weight });
     expect(ordered.map((x) => x.id).sort()).toEqual(['a','b','c']);
     expect(JSON.stringify(list)).toEqual(copy);
   }
   expect(displayOrder(list)[0].id).toBe('b');
+  const producer = card('d','Our creative agency supplies several clients.');
+  expect(displayOrder([list[0],producer,list[1]]).map((x) => x.id)).toEqual(['b','d','a']);
 });
 
 test('备份轮转只匹配每日归档，不匹配切换前永久恢复点', () => {
@@ -127,6 +131,8 @@ test('三次独立业务日从公开信号生成下一版、实际请求且同�
     await svc.review('r1',day(0));
     expect((await cfg.get()).paths).toHaveLength(1);
     await svc.search('s2',day(1));
+    // 截止时段内已有核准路径。次日直接采集，不依赖新一笔规划调用。
+    expect(fake.calls.filter((x) => x.opts.task === 'search_plan')).toHaveLength(1);
     expect(mock.calls).toHaveLength(2);
     await store.setState('discovery_fact','reddit:t3_ab12',{ venue: 'PublicStudio', source: pathKey(spec), operation: 'monthly client revisions' });
     await store.setState('discovery_fact','reddit:t3_other',{ venue: 'OtherForum', source: pathKey(spec), operation: 'unrelated event' });
@@ -152,7 +158,8 @@ test('三次独立业务日从公开信号生成下一版、实际请求且同�
 });
 
 
-test('无档案的招聘按模型下一步查证，独立生产证据和商务入口可交付间接项目', async () => {
+test.each(['none','deadline','timeout'])('无档案招聘取得独立证据可交付间接项目。复核中断 %s，已完成动作不重买', async (mode) => {
+  const interruptReview = mode !== 'none';
   const { coreModule, FakeGlasser, FakeLlm } = await import('./helpers');
   const { BuyerResearch } = await import('../src/leads/outreach.research');
   const { OutreachService } = await import('../src/leads/outreach.service');
@@ -164,14 +171,21 @@ test('无档案的招聘按模型下一步查证，独立生产证据和商务�
   const { StrategyService } = await import('../src/strategy/strategy.service');
   const org = 'Fixture Orchard', hiring = 'We need an editor for social campaigns.';
   const workflow = 'Our producers re-record training modules for every new client.';
-  let interruption = true;
+  let interruption = mode !== 'timeout', hold = interruptReview;
   const model = new FakeLlm((_sys, user) => {
     const input = JSON.parse(user);
-    if (Array.isArray(input)) return { items: input.map((r) => ({ id: r.id, kind: 'watch', organization: org, request: hiring, reason: '核实制作流程' })) };
+    if (Array.isArray(input)) return { items: input.map((r) => r.supplement ?
+      { id: r.id, kind: 'watch', request: r.text, evidenceOnly:true, reason: '本案背景' } :
+      { id: r.id, kind: 'watch', organization: org, request: hiring, reason: '核实制作流程' }) };
     if (input.options) {
       if (input.history.length === 1 && interruption) { interruption = false; throw new Error('simulated timeout'); }
       const action = ['identify','visit','contact','decide'][input.history.length];
       return { action, ref: action === 'visit' ? 'p1' : action === 'contact' ? 'p2' : '', reason: '确认入口与版本工作' };
+    }
+    if (hold) {
+      hold = false;
+      if (mode === 'timeout') throw Object.assign(new Error('timeout'),{name:'TimeoutError'});
+      throw new DispatchDeadline();
     }
     return { decision: '可询问', opportunities: [{
       kind: 'partner', direct: false, topic: 'presenter', project: '培训更新', route: 'r1', who: org,
@@ -200,19 +214,29 @@ test('无档案的招聘按模型下一步查证，独立生产证据和商务�
     await db.insert('capabilities', [{ capability_id: 'voice', name: '授权口播', domain: '数字人视频', status: '官方确认', basis: '公开资料',
       entry: '', statement: '口播预览', limits: '', conflict: 0, source_url: 'https://wizstar.com/', source_type: '帮助中心',
       languages: [], verified_at: '2026-12-01', updated_at: new Date() }]);
+    await mod.get(OutreachService).start();
     await mod.get(StoreService).upsertMentions([mention({ platform: 'jobs', external_id: 'job1', source_id: 'new-board',
       source_run: 'source-run', url: 'https://example.org/jobs/job1', author: org, text: hiring, title: 'Editor', kind: '招聘',
       published_at: new Date(Date.now() - 86400000) })]);
-    const stats = await mod.get(OutreachService).run('isolated-inquiry');
-    expect(stats).toMatchObject({ qualified: 1, researched: 1, resumed: 1, incomplete: 0 });
+    const run = (id: string) => mod.get(OutreachService).run(id,{},undefined,{ deadline:Date.now()+60_000,sleep:async () => {} });
+    const first = await run('isolated-inquiry');
+    expect(first).toMatchObject({ resumed:mode==='timeout'?0:1, evidenceOnly:1, queue:{supplemental:{arrived:1,screened:1}} });
+    if (interruptReview) {
+      expect(first).toMatchObject({ deadlineHeld:mode==='deadline'?1:0,remaining:1,qualified:0,awaitingReview:1 });
+      expect(model.calls.filter((a) => a.opts.task === 'buyer_review')).toHaveLength(1);
+      expect(await mod.get(OutreachStore).all()).toHaveLength(0);
+    }
+    const stats = interruptReview ? await run('resume-after-attach') : first;
+    expect(stats).toMatchObject({ qualified: 1, researched: 1, incomplete: 0 });
     expect(api.calls).toHaveLength(1);
-    expect(api.calls).toHaveLength(1);
+    expect(model.calls.filter((a) => a.opts.task === 'buyer_action')).toHaveLength(mode==='timeout'?4:5);
+    expect(model.calls.filter((a) => a.opts.task === 'buyer_review')).toHaveLength(interruptReview ? 2 : 1);
     const output = await mod.get(OutreachStore).all();
     expect(output[0].data.proposal.direct).toBe(false);
     expect(output[0].data.trace.actions?.map((a) => a.action)).toEqual(['identify','visit','contact','decide']);
     expect(output[0].data.route.url).toBe('https://fixtureorchard.co/contact');
     expect(output[0].leadId).toBeTruthy();
-    expect(model.calls.filter((a) => a.opts.task === 'buyer_action').every((v) => v.opts.thinking === 'max')).toBe(true);
+    expect(model.calls.filter((a) => a.opts.task === 'buyer_action').every((v) => effortOf(v.opts) === 'low')).toBe(true);
     expect(model.calls.filter((a) => a.opts.task === 'buyer_scan').map((v) => v.opts.thinking)).toContain('off');
   } finally {
     await db.command('DROP DATABASE IF EXISTS radar_test_company_inquiry');
@@ -287,9 +311,14 @@ test('回滚策略不会重新授权已禁用的路径，补证遇到人工更�
   try {
     const cfg = mod.get(StrategyService);
     const first = await cfg.set('discovery', { channels: ['reddit','web'], dailyCalls: 4, dailyUsd: 0.1, exploratoryCalls: 3 }, 'admin');
-    await cfg.set('discovery', { channels: ['reddit'], disabled: [pathKey(spec)], dailyCalls: 1, dailyUsd: 0.01 }, 'admin');
+    await cfg.set('discovery', { channels: ['reddit'], disabled: [pathKey(spec)], dailyCalls: 1, dailyUsd: 0.01,
+      perCompany:1, maxSeconds:20, maxActions:2, maxInvestigations:2 }, 'admin');
+    const learned = { ...spec,id:pathKey(spec),status:'paused' as const,successes:0,misses:1,next:'2027-01-01',reason:'保留动态路径' };
+    await cfg.publishPaths((await cfg.pinned()).version,[learned],'2026-12-14');
     await cfg.rollback(first, 'admin');
-    expect((await cfg.pinned()).strategy.discovery).toMatchObject({ dailyCalls: 1, dailyUsd: 0.01, channels: ['reddit'], disabled: [pathKey(spec)] });
+    expect((await cfg.pinned()).strategy.paths).toEqual([learned]);
+    expect((await cfg.pinned()).strategy.discovery).toMatchObject({ dailyCalls: 1, dailyUsd: 0.01, channels: ['reddit'], disabled: [pathKey(spec)],
+      perCompany:1, maxSeconds:20, maxActions:2, maxInvestigations:2 });
     const store = mod.get(LeadStore);
     await store.saveLeads([{ ...blankLead('org','2026-12-10 01:00:00'), kind: 'company', name: 'Studio' }]);
     const company = (await store.lead('org'))!;
@@ -315,21 +344,23 @@ test('核对独立主体和新路径贡献，历史命中和多来源重复不�
   const rows = [row('a','web:one.org','jobs:100','child'),row('b','web:one.org','jobs:101','child'),
     row('c','web:two.org','jobs:102','child'),row('d','web:known.org','jobs:103','child')];
   const base = { keys: [], subjects: [], texts: [], hosts: [digest('known.org')], actors: [], names: [], communities: [] };
-  const hits = rows.map((r) => ({ origin: r.origin, source: r.sourceId }));
-  hits.push({ origin: 'jobs:102', source: 'original' });
+  const hits = rows.map((r) => ({ origin: r.origin, source: r.sourceId, request: 'r2' }));
+  hits.push({ origin: 'jobs:102', source: 'original', request: 'r0' });
   const paths = [{ ...spec, target: 'Workshop', id: 'child', parent: 'parent' } as SearchPath];
   const receipt = { rank: 1, issued: true, version: 2, amount: 0.001, status: 'charged' as const, outcome: 'ok' as const,
     received: 1, admitted: 1, added: 1, missingDate: 0, oldest: '', lower: '', upper: '', origins: ['reddit:t3_abc'],
     freshOrigins: ['reddit:t3_abc'], hints: [], cursor: '', truncated: false };
   const requests: Parameters<typeof pathProof>[2] = [
     { ...receipt, id: 'r1', day: '2026-12-10', path: 'parent', run: 'receipt1' },
-    { ...receipt, id: 'r2', day: '2026-12-11', path: 'child', run: 'receipt2', received: 5, added: 4 },
+    { ...receipt, id: 'r2', day: '2026-12-11', path: 'child', run: 'receipt2', received: 5, added: 4, freshOrigins: rows.map((r) => r.origin) },
   ];
   const facts = new Map([['reddit:t3_abc',{ source: 'parent', venue: 'Workshop', anchor: 'quote-hash' }]]);
   const proof = pathProof(paths,[{ path: 'child', pages: ['r2'], hits: 5, fresh: 4, stage: 'ok', error: '', cutoff: '' }],
     requests, facts);
   expect(proof).toHaveLength(1);
   expect(proof[0]).toMatchObject({ trigger: 'r1', request: 'r2', run: 'receipt2' });
+  const reused = [{ path:'child', pages:['r2'], hits:5, fresh:0, stage:'shared', error:'',cutoff:'' }];
+  expect(pathProof(paths,reused,[requests[0],{...requests[1],type:'inquiry'}],facts)).toEqual([]);
   expect(crossSource([]).ratio).toBeNull();
   const second = { ...paths[0], exact: !paths[0].exact, id: 'alternative' };
   const pair = [requests[1], { ...requests[1], id: 'r3', path: 'alternative', run: 'alt' }];
@@ -337,6 +368,10 @@ test('核对独立主体和新路径贡献，历史命中和多来源重复不�
   expect(comparisons([...paths,second],[pair[0],{ ...pair[1],run: pair[0].run }],[])).toEqual([]);
   expect(comparisons([...paths,second],[pair[0],{ ...pair[1],upper: 'different' }],[])).toEqual([]);
   const result = evaluate(rows, base, 'fixed', proof, [], hits, true);
+  expect(result).toMatchObject({ companiesFromLearnedScope: 1, indirectFromLearnedScope: 1 });
+  expect(result.learnedProjects).toHaveLength(2);
+  expect(evaluate(rows,base,'fixed',proof,[],hits.map((h) => ({...h,request:'stale'})),true).uniqueToLearnedScope).toBe(0);
+  expect(evaluate(rows,base,'fixed',[{...proof[0],first:[]}],[],hits,true).uniqueToLearnedScope).toBe(0);
   expect(result).toMatchObject({ eligible: 4, uniqueSubjects: 3, priorSubjects: 1, freshSubjects: 2, indirect: 3, uniqueToLearnedScope: 1, willingness: null });
   expect(result.sample).toHaveLength(2);
   const earlier = { subject:'web:one.org',entity:'web:one.org',origin:'jobs:other',sourceId:'other',
@@ -346,7 +381,7 @@ test('核对独立主体和新路径贡献，历史命中和多来源重复不�
   const knownPublisher = { platform:'jobs', author:'Publisher Example', kind:'招聘', origin:'jobs:other' };
   const samePublisher = structuredClone(rows);
   Object.assign(samePublisher[0].data.trace.original,knownPublisher);
-  expect(evaluate(samePublisher,base,'fixed',proof,[],[...hits,{origin:'jobs:other',source:'older'}],true,[knownPublisher]).uniqueToLearnedScope).toBe(0);
+  expect(evaluate(samePublisher,base,'fixed',proof,[],[...hits,{origin:'jobs:other',source:'older',request:'r1'}],true,[knownPublisher]).uniqueToLearnedScope).toBe(0);
   expect(evaluate([...rows].reverse(),base,'fixed',proof,[],hits,true).sample).toEqual(result.sample);
   expect(evaluate(rows,base,'fixed',proof,[],hits,false).sample).toEqual([]);
 });
@@ -569,6 +604,7 @@ test('跨日的单条调用失败只补该项，已完成决定按原业务日�
     mod.get(GlasserService).override = new FakeGlasser(() => ({}));
     await mod.get(IntelJobsService).seedBaseline();
     const journal = mod.get(StoreService);
+    await mod.get((await import('../src/leads/outreach.service')).OutreachService).start();
     await journal.upsertMentions([brief,'An unrelated public statement about the weather.'].map((text,i) =>
       mention({ platform: 'jobs', external_id: 'job'+i, source_id: 'first', source_run: 'provider', text, kind: '招聘',
         url: 'https://example.org/jobs/'+i, published_at: new Date(Date.now()-86400000) })));
@@ -750,6 +786,7 @@ test('模型容量已耗尽时停止提取更多原文，保存整批未完成�
     await mod.get(IntelJobsService).seedBaseline();
     const journal = mod.get(StoreService);
     const svc = mod.get(OutreachService);
+    await svc.start();
     await journal.upsertMentions(Array.from({length:12},(_,i) => mention({ platform:'jobs',external_id:'job'+i,source_id:'public-jobs',
       source_run:'provider',url:'https://example.org/jobs/'+i,kind:'招聘',published_at:new Date(Date.now()-86400000),
       text:'New editing workflow for reporting period '+i })));

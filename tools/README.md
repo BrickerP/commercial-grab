@@ -18,7 +18,7 @@ python3 tools/radar-dist/radar_dist.py run --day 2026-11-10 --force   # 重写 K
 
 ## 预算提醒 `radar-dist/radar_dist.py budget`
 
-定时器 `medo-radar-budget.timer` 每 30 分钟（每小时 05、35 分）读一次 `/v1/budget`，和雷达管理员页面顶部的预算横幅同一份状态：
+定时器 `medo-radar-budget.timer` 每 30 分钟（每小时 05、35 分）读一次 `/v1/budget`，与管理员「运行与费用」中的预算状态取自同一份记录：
 
 - 某个数据集本月花到月上限的 80%：单聊 `ADMIN`「快到上限」，每个数据集每月一次。
 - 日预算、月上限或产品情报的竞品停采线到了（付费采集已停）：单聊「已停」，每个数据集每道闸门每个 UTC 日一次（日预算北京时间早上 8 点换天）。

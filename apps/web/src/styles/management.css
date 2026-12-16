@@ -1,0 +1,207 @@
+/* 先呈现可判断的结果，次要信息放入行内披露区，窄屏自动改为单列。 */
+.manage,
+.manage :where(li, div, section, form, details, summary, input, select, textarea) {
+    min-width: 0;
+}
+
+.manage {
+    overflow-wrap: anywhere;
+}
+
+.manage-stack {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.25rem;
+}
+
+.manage-tools,
+.manage-line,
+.manage-row,
+.manage-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+}
+
+.manage-tools,
+.manage-actions {
+    gap: .75rem;
+}
+
+.manage-line {
+    gap: .5rem 1rem;
+}
+
+.manage-tools > input[type="search"] {
+    flex: 1 1 14rem;
+    max-width: 30rem;
+}
+
+.manage-tools > label {
+    max-width: 100%;
+}
+
+.manage-tools select {
+    max-width: 100%;
+}
+
+.manage-tools > .btn-filled {
+    margin-inline-start: auto;
+}
+
+.manage-list {
+    background: var(--color-surface-elevated);
+    border: 1px solid var(--color-border-l1);
+    border-radius: var(--radius-xl);
+}
+
+.manage-list > li {
+    padding: 1.125rem 1.25rem;
+}
+
+.manage-list > li + li {
+    border-top: 1px solid var(--color-border-l1);
+}
+
+.manage-row {
+    gap: 1rem;
+    justify-content: space-between;
+}
+
+.manage-main {
+    flex: 1 1 18rem;
+}
+
+.manage-main > p {
+    margin-top: .375rem;
+    color: var(--color-fg-secondary);
+    font-size: .9375rem;
+    line-height: 1.65;
+}
+
+.manage-main :is(h2, h3),
+.manage-line :is(h2, h3) {
+    font-weight: 600;
+    font-size: 1rem;
+    line-height: 1.5;
+}
+
+.manage-main small {
+    display: block;
+    margin-top: .375rem;
+}
+
+.manage-meta,
+.manage-main small {
+    color: var(--color-fg-secondary);
+    font-size: .8125rem;
+    line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+}
+
+.manage-focus {
+    padding: 1.25rem 1.375rem;
+    border-radius: var(--radius-xl);
+    background: color-mix(in srgb, var(--color-accent) 6%, var(--color-surface-elevated));
+    border: 1px solid color-mix(in srgb, var(--color-accent) 18%, transparent);
+}
+
+.manage-focus h2 {
+    font-size: 1.25rem;
+    line-height: 1.45;
+    letter-spacing: -.02em;
+}
+
+.manage details > summary {
+    cursor: pointer;
+    color: var(--color-fg-secondary);
+    font-size: .875rem;
+    font-weight: 500;
+    padding-block: .5rem;
+    width: fit-content;
+    max-width: 100%;
+}
+
+.manage details > summary:hover,
+.manage details[open] > summary {
+    color: var(--color-accent);
+}
+
+.manage-inset {
+    background: var(--color-surface-inset);
+    padding: .875rem 1rem;
+    border-radius: var(--radius-lg);
+    font-size: .875rem;
+    line-height: 1.75;
+}
+
+.manage-fields {
+    display: grid;
+    gap: 1rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    font-size: .875rem;
+}
+
+.manage-fields label {
+    display: grid;
+    gap: .375rem;
+    align-content: start;
+    color: var(--color-fg-secondary);
+}
+
+.manage-diff {
+    display: grid;
+    gap: 1rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.manage-diff > div {
+    white-space: pre-wrap;
+}
+
+.manage-diff > div:last-child {
+    border-left: 2px solid var(--color-accent);
+    padding-inline-start: .875rem;
+}
+
+.manage-dialog :where(label, h2, input, textarea, select) {
+    overflow-wrap: anywhere;
+    min-width: 0;
+}
+
+@media (max-width: 640px) {
+    .manage-list > li,
+    .manage-focus {
+        padding: 1rem;
+    }
+
+    .manage-row {
+        align-items: flex-start;
+        gap: .5rem;
+    }
+
+    .manage-main {
+        flex-basis: 100%;
+    }
+
+    .manage-tools > .btn-filled {
+        margin-inline-start: 0;
+    }
+
+    .manage-fields,
+    .manage-diff {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .manage-diff > div:last-child {
+        padding-inline-start: .625rem;
+    }
+
+    .manage-actions {
+        gap: .5rem;
+    }
+
+    .manage-dialog :where(input, select, textarea) {
+        max-width: 100%;
+    }
+}

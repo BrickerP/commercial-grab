@@ -19,6 +19,19 @@ export type CompetitorView = { name: string; label: string; tier: 'fixed' | 'ext
 export class IntelService {
   constructor(private readonly store: IntelStore, private readonly strategy: StrategyService, private readonly analytics: AnalyticsService, private readonly db: ClickHouseService) {}
 
+  async cardDetail(id: string) {
+    const card = await this.store.card(id);
+    if (!card) throw new NotFoundException('找不到这条产品信号');
+    return { card, ...await this.store.citations(card.evidence_ids, this.analytics.labeledViewSql()) };
+  }
+
+  async suggestionDetail(id: string) {
+    const suggestion = await this.store.suggestion(id);
+    if (!suggestion) throw new NotFoundException('找不到这项产品建议');
+    const card = suggestion.card_id ? await this.store.card(suggestion.card_id) : null;
+    return { suggestion, card:card ?? null, ...await this.store.citations(suggestion.evidence_ids, this.analytics.labeledViewSql()) };
+  }
+
   async setCardStatus(id: string, body: { status: string; reason: string }, m: MemberCtx): Promise<IntelCard> {
     const card = await this.store.card(id);
     if (!card) throw new NotFoundException('卡片不存在');

@@ -3,6 +3,8 @@ import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { bjDate } from '../src/tasks/schedule';
 import { WeeklyService, conversionOf, evidenceOf, weekDocId, weekRange, weekRangeOf } from '../src/weekly/weekly.service';
 import { FakeLlm, coreModule } from './helpers';
+import { StoreService } from '../src/mentions/store.service';
+import { label, mention } from '../src/mentions/types';
 
 describe('周报统计范围', () => {
   test('上周一到本周日（北京时间）；周一 00:00 起算新的一周，周日深夜还在写上上周', () => {
@@ -39,7 +41,7 @@ describe('周报统计范围', () => {
   });
 });
 
-describe('周报生成与改稿', () => {
+describe('周报生成与历史版本', () => {
   let mod: TestingModule;
   let weekly: WeeklyService, db: ClickHouseService;
   const good = () => ({
@@ -65,6 +67,20 @@ describe('周报生成与改稿', () => {
       lead('Late', { first_seen: at('2026-11-15T16:00:00Z') }),                                     // 下周一 00:00（北京），算下一周
     ]);
     await db.insert('lead_evidence', [{ lead_id: 'Acme', kind: '帖子', signal: '需求', url: 'https://acme.example/live', url_hash: 'h1', excerpt: 'we need more hosts', irrelevant: 0, updated_at: at('2026-11-10T02:00:00Z') }]);
+    const store = mod.get(StoreService);
+    const ids = ['one','official','filtered','deleted'];
+    await store.upsertMentions(ids.map((external_id) => mention({
+      platform:'x',external_id,published_at:at('2026-11-10T02:00:00Z'),author:'name-not-for-model',
+      url:'https://x.com/alias/status/' + external_id,text:external_id === 'deleted' ? '[deleted]' : 'Wizstar clips',
+    })));
+    await store.upsertLabels(ids.map((external_id) => label({
+      platform:'x',external_id,signal_type:'提及 Wizstar',source_role:'user',relevant:true,
+      summary_zh:'录制商品介绍，回复 @test_handle clips@example.org',model:'m',prompt_version:'test',
+    })));
+    await db.insert('label_overrides',[
+      {external_id:'official',field:'source_role',value:'official'},
+      {external_id:'filtered',field:'relevant',value:'0'},
+    ].map((r) => ({...r,platform:'x',updated_by:'test',updated_at:new Date()})));
     const ev = (lead_id: string, action: string, to_status: string, actor: string, when: string, invalid_reason = '') => ({ lead_id, action, from_status: '', to_status, invalid_reason, note: '', actor, at: at(when) });
     await db.insert('lead_events', [
       ev('Acme', 'judge', '待跟进', 'system', '2026-11-10T02:00:00Z'),
@@ -90,7 +106,7 @@ describe('周报生成与改稿', () => {
   test('数据：趋势只算这一周（与上周对比），采纳、转化按人、标注与改法', async () => {
     const d = (await weekly.weekData(weekRangeOf('2026-11-09'))) as unknown as {
       period: { label: string };
-      trends: { leads: { this_week: Record<string, number>; last_week: Record<string, number>; by_track: unknown[] }; cards: { this_week: Record<string, number> }; suggestions: { this_week: number }; top_priority_leads: { name: string; url: string }[] };
+      trends: { leads: { this_week: Record<string, number>; last_week: Record<string, number>; by_track: unknown[] }; cards: { this_week: Record<string, number> }; suggestions: { this_week: number }; wizstar_mentions: { this_week: number; last_week: number } };
       adoption: { cards: { kind: string; status: string; n: number; reasons: string[] }[]; backlog: { cards: number; suggestions: number } };
       conversion: { this_week: Record<string, number>; last_week: Record<string, number>; by_person: { actor: string }[]; invalid_reasons: unknown[] };
       annotations: { by_field: unknown[]; strategy_changes: { title: string }[] };
@@ -99,7 +115,8 @@ describe('周报生成与改稿', () => {
     expect(d.trends.leads.this_week).toEqual({ b2b_priority: 1, b2b_nurture: 0, individual: 1, undetermined: 0, all: 2 });
     expect(d.trends.leads.last_week).toMatchObject({ b2b_nurture: 1, all: 1 });
     expect(d.trends.leads.by_track).toEqual([{ track: 'live_commerce', n: 2 }]);
-    expect(d.trends.top_priority_leads).toEqual([expect.objectContaining({ name: 'Acme', url: 'https://acme.example/live' })]);
+    expect(d.trends).not.toHaveProperty('top_priority_leads');
+    expect(d.trends.wizstar_mentions).toEqual({ this_week:1, last_week:0 });
     expect(d.trends.cards.this_week).toMatchObject({ narrative: 1, gap: 1 });
     expect(d.trends.suggestions.this_week).toBe(1);
     expect(d.adoption.cards).toEqual([{ kind: 'narrative', status: '采纳', n: 1, reasons: ['用户反复提到口播成本'] }]);
@@ -119,13 +136,23 @@ describe('周报生成与改稿', () => {
     const call = llm.calls[llm.calls.length - 1];
     expect(call.opts.task).toBe('weekly');
     expect(call.system).toContain('雷达周报');
+    expect(call.user).not.toContain('alice@x.com');
+    expect(call.user).not.toContain('bob@x.com');
+    expect(call.user).not.toMatch(/name-not-for-model|Acme|test_handle|clips@example\.org|https?:\/\//);
+    expect(call.user).toContain('录制商品介绍');
+    expect(call.user).not.toMatch(/用户反复提到口播成本|个人主播的建联门槛调高|不是目标用户|by_person|invalid_reasons/);
     const doc = (await weekly.get('w-2026-11-09'))!;
     expect(doc).toMatchObject({ kind: 'weekly', period_start: '2026-11-09', period_end: '2026-11-15', version: 1, built_by: 'system' });
-    expect(doc.body_html).toContain('https://acme.example/live');
+    expect(doc.body_html).toContain('https://x.com/alias/status/one');
+    expect(doc.body_html).not.toContain('https://acme.example/live');
     expect(doc.body_html).not.toMatch(/<script|made-up\.example/);
-    expect(doc.markdown).toContain('[Acme](https://acme.example/live)');
+    expect(doc.markdown).toContain('https://x.com/alias/status/one');
+    expect(doc.markdown).not.toMatch(/acme\.example|name-not-for-model|test_handle|clips@example\.org/);
+    expect(doc.markdown).toContain('历史档案变化');
+    expect(doc.markdown).toContain('| 已联系 | 0 | 0 |');
+    expect(doc.markdown).toContain('| 建联 | 1 | 0 |');
     expect(doc.markdown).not.toContain('made-up.example');
-    expect(doc.note).toContain('去掉 2 个输入里没有的链接');
+    expect(doc.note).toContain('去掉 4 个输入里没有的链接');
     expect(JSON.parse(doc.data).conversion.this_week.claim).toBe(1);
 
     expect(await weekly.build({ weekStart: '2026-11-09' })).toMatchObject({ skipped: 'exists' });
@@ -141,15 +168,12 @@ describe('周报生成与改稿', () => {
     expect(await weekly.build({ weekStart: '2026-01-05' })).toMatchObject({ skipped: 'no data' });
   });
 
-  test('改稿：存成新版本、旧版本留着、正文同样清理、Markdown 沿用上一版；不存在的周报报错', async () => {
-    const meta = await weekly.saveEdit('w-2026-11-09', { body_html: '<section class="wk-sec"><h2>一周趋势</h2><p onclick="x()">改过的正文，加一个<a href="https://new.example/a">新链接</a>，足够长的一段文字。</p></section>', headline: '改过的一句话', note: '重写趋势' }, 'zhangbaolin');
-    expect(meta).toMatchObject({ version: 3, built_by: 'zhangbaolin', note: '重写趋势', headline: '改过的一句话', period_start: '2026-11-09', period_end: '2026-11-15' });
-    const latest = (await weekly.get('w-2026-11-09'))!;
-    expect(latest.body_html).toContain('改过的正文');
-    expect(latest.body_html).toContain('https://new.example/a');   // 改稿人可以加链接
-    expect(latest.body_html).not.toContain('onclick');
-    expect(latest.markdown).toContain('[Acme](https://acme.example/live)');
-    expect((await weekly.get('w-2026-11-09', 1))!.body_html).toContain('Acme 直播间');
-    await expect(weekly.saveEdit('w-2099-01-05', { body_html: '<p>x</p>'.repeat(10), note: '' }, 'u')).rejects.toThrow('没有这份周报');
+  test('读取原先版本保留原文、生成者及独立快照；不存在的历史版本不显示为新版', async () => {
+    const [first,second] = await Promise.all([weekly.get('w-2026-11-09',1),weekly.get('w-2026-11-09',2)]);
+    expect(first).toMatchObject({version:1,built_by:'system'});
+    expect(second).toMatchObject({version:2,built_by:'u'});
+    expect(first?.body_html).toContain('Acme 直播间');
+    expect(first?.markdown).toContain('https://x.com/alias/status/one');
+    expect(await weekly.get('w-2026-11-09',3)).toBeUndefined();
   });
 });

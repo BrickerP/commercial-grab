@@ -1,232 +1,153 @@
-// 配置与维护：信息源与策略、Wizstar 能力、平台政策、变更建议、改法收件箱、成员、任务与花费、API 密钥。
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ROLES, ROLE_LABEL, type ChangeProposal, type Member, type Role } from '@medo-radar/shared';
-import { useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
-import { CapabilitiesTable, PoliciesTable } from '../components/baseline';
-import { Empty, ErrorBox, Loading, Modal, Page, Tabs } from '../components/ui';
-import { ExtLink, NO_PERM, errText } from '../components/wiz';
+import { ROLES, ROLE_LABEL, type Member, type Role } from '@medo-radar/shared';
+import { useState, type ReactNode } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { Baseline } from '../components/baseline';
+import { Empty, ErrorBox, Loading, Modal, Page, Select, Tabs } from '../components/ui';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { fmtDateTime } from '../lib/format';
+import { errText, fmtDateTime } from '../lib/format';
 import { ApiKeysPanel } from './ApiKeys';
 import { StrategyPanel } from './Strategy';
 import { TasksPanel } from './Tasks';
+import '../styles/management.css';
 
-const TABS: { value: string; label: string; admin?: boolean }[] = [
-  { value: 'strategy', label: '信息源与策略' },
-  { value: 'capabilities', label: 'Wizstar 能力' },
-  { value: 'policies', label: '平台政策' },
-  { value: 'changes', label: '变更建议' },
-  { value: 'proposals', label: '改法收件箱', admin: true },
-  { value: 'annotations', label: '标注与经验', admin: true },
-  { value: 'members', label: '成员', admin: true },
-  { value: 'tasks', label: '任务与花费', admin: true },
-  { value: 'api-keys', label: 'API 密钥', admin: true },
-];
-const STRATEGY_TABS = ['sources', 'products', 'prompts', 'budget', 'versions'];
-const CP_STATUS: Record<string, { label: string; cls: string }> = { pending: { label: '待审批', cls: 'text-warning' }, accepted: { label: '已批准', cls: 'text-success' }, rejected: { label: '已驳回', cls: 'text-fg-quaternary' } };
-const show = (v: unknown) => (v == null || v === '' ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v));
+type View = { value: string; label: string; admin?: boolean };
 
-function Diff({ before, after }: { before: Record<string, unknown> | null; after: Record<string, unknown> }) {
-  const keys = [...new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])].filter((k) => JSON.stringify(before?.[k]) !== JSON.stringify(after?.[k]));
-  if (!keys.length) return <p className="text-sm text-fg-tertiary">没有字段变化</p>;
-  return (
-    <div className="overflow-x-auto">
-      <table className="w-full min-w-[32rem] text-sm">
-        <thead><tr className="text-left text-xs text-fg-tertiary"><th className="py-1 pr-3 font-medium">字段</th><th className="py-1 pr-3 font-medium">现在</th><th className="py-1 font-medium">改成</th></tr></thead>
-        <tbody>{keys.map((k) => <tr key={k} className="align-top"><td className="py-1 pr-3 font-mono text-xs">{k}</td><td className="py-1 pr-3 text-fg-tertiary line-through decoration-danger/50">{before ? show(before[k]) : '（新增）'}</td><td className="py-1">{show(after?.[k])}</td></tr>)}</tbody>
-      </table>
-    </div>
-  );
-}
-
-function ChangeCard({ p }: { p: ChangeProposal }) {
+function Workspace({ title, views, adminOnly, children }: {
+  title: string; views: View[]; adminOnly?: boolean; children: (view: string, admin: boolean) => ReactNode;
+}) {
   const { can } = useAuth();
-  const qc = useQueryClient();
-  const write = can('baseline_write');
-  const [note, setNote] = useState('');
-  const mut = useMutation({ mutationFn: (d: 'accepted' | 'rejected') => api.decideChange(p.proposal_id, d, note.trim()), onSuccess: () => { ['change-proposals', 'capabilities', 'policies'].forEach((k) => qc.invalidateQueries({ queryKey: [k] })); } });
-  const st = CP_STATUS[p.status] ?? { label: p.status, cls: '' };
+  const [params, setParams] = useSearchParams();
+  const admin = can('admin');
+  if (!can('baseline_write') || (adminOnly && !admin)) return <Page title={title}><Empty text="当前角色无权访问" /></Page>;
+  const available = views.filter((v) => !v.admin || admin);
+  const chosen = params.get('view') || available[0].value;
   return (
-    <li className="card p-4 sm:p-5">
-      <div className="flex flex-wrap items-center gap-2 text-xs text-fg-tertiary">
-        <span className="chip chip-sm">{p.target === 'capability' ? '能力基线' : '平台政策'}</span>
-        <span className="font-mono">{p.target_key}</span>
-        <span className={`font-medium ${st.cls}`}>{st.label}</span>
-        <span className="ml-auto">{fmtDateTime(p.created_at)}{p.judged_by ? ` · 模型档 ${p.judged_by}` : ''}</span>
+    <Page title={title}>
+      <div className="manage">
+        <Tabs label={title} value={chosen} items={available} onChange={(view) => setParams(view === available[0].value ? {} : { view })} />
+        {available.some((v) => v.value === chosen)
+          ? <div className="mt-6" key={chosen}>{children(chosen, admin)}</div>
+          : <div className="mt-6"><Empty text="此视图不可用" hint="请从上方选择一个视图。" /></div>}
       </div>
-      {p.reason && <p className="mt-2 text-sm">{p.reason}</p>}
-      {p.excerpt && <blockquote className="mt-2 whitespace-pre-wrap border-l-2 border-border-l3 pl-3 text-sm text-fg-secondary">{p.excerpt}</blockquote>}
-      {p.source_url && <p className="mt-1 text-xs"><ExtLink href={p.source_url}>出处 ↗</ExtLink></p>}
-      <div className="mt-3 rounded-xl bg-surface-l1 p-3"><Diff before={p.before} after={p.after} /></div>
-      {p.status === 'pending' ? (
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <input className="input w-full sm:w-80" placeholder="审批说明（选填）" aria-label="审批说明" value={note} onChange={(e) => setNote(e.target.value)} disabled={!write} />
-          <button type="button" className="btn-filled btn-sm" disabled={!write || mut.isPending} title={write ? undefined : NO_PERM} onClick={() => mut.mutate('accepted')}>批准</button>
-          <button type="button" className="btn-secondary btn-sm" disabled={!write || mut.isPending} title={write ? undefined : NO_PERM} onClick={() => mut.mutate('rejected')}>驳回</button>
-          {mut.error && <span className="text-sm text-danger">{errText(mut.error)}</span>}
-        </div>
-      ) : p.decided_by && <p className="mt-2 text-xs text-fg-tertiary">{p.decided_by} · {fmtDateTime(p.decided_at ?? '')}</p>}
-    </li>
+    </Page>
   );
 }
 
-function ChangesTab() {
-  const [status, setStatus] = useState('pending');
-  const q = useQuery({ queryKey: ['change-proposals', status], queryFn: () => api.changeProposals(status) });
-  const items = q.data?.items ?? [];
+export function Operations() {
   return (
-    <div className="space-y-4">
-      <p className="text-sm text-fg-secondary">Wizstar 官方页面或平台政策页有变化时，系统对照现有基线提出改动；批准后才写进能力基线或平台政策。</p>
-      <Tabs label="审批状态" value={status} onChange={setStatus} items={[{ value: 'pending', label: '待审批' }, { value: 'accepted', label: '已批准' }, { value: 'rejected', label: '已驳回' }, { value: '', label: '全部' }]} />
-      {q.error && <ErrorBox error={q.error} />}
-      {q.isLoading ? <Loading /> : items.length ? <ul className="space-y-3">{items.map((p) => <ChangeCard key={p.proposal_id} p={p} />)}</ul> : <Empty text="没有变更建议" />}
-    </div>
+    <Workspace adminOnly title="运行与费用" views={[{ value: 'tasks', label: '任务运行' }, { value: 'costs', label: '费用与预算' }]}>
+      {(view) => <TasksPanel view={view} />}
+    </Workspace>
   );
 }
 
-function MemberDialog({ init, onClose }: { init: Member | null; onClose: () => void }) {
+export function Strategy() {
+  return (
+    <Workspace title="采集与判断" views={[
+      { value: 'sources', label: '信息源' }, { value: 'products', label: '跟踪产品' },
+      { value: 'rules', label: '判断规则' }, { value: 'review', label: '变更审批', admin: true },
+      { value: 'history', label: '版本记录' },
+    ]}>
+      {(view, admin) => <StrategyPanel view={view} admin={admin} />}
+    </Workspace>
+  );
+}
+
+export function Standards() {
+  return (
+    <Workspace title="能力与政策" views={[{ value: 'capabilities', label: 'Wizstar 能力' }, { value: 'policies', label: '平台政策' }]}>
+      {(view) => <Baseline target={view === 'policies' ? 'policy' : 'capability'} />}
+    </Workspace>
+  );
+}
+
+export function Access() {
+  return (
+    <Workspace adminOnly title="访问管理" views={[{ value: 'members', label: '团队成员' }, { value: 'keys', label: '接口密钥' }]}>
+      {(view) => view === 'keys' ? <ApiKeysPanel /> : <Members />}
+    </Workspace>
+  );
+}
+
+function MemberDialog({ init, members, onClose }: { init: Member | null; members: Member[]; onClose: () => void }) {
   const qc = useQueryClient();
+  const { user, refresh } = useAuth();
   const [email, setEmail] = useState(init?.email ?? '');
   const [role, setRole] = useState<Role>(init?.role ?? 'sales');
   const [enabled, setEnabled] = useState(init?.enabled ?? true);
   const [password, setPassword] = useState('');
+  const duplicate = !init && members.some((item) => item.email.toLowerCase() === email.trim().toLowerCase());
+  const self = init?.email === user;
   const mut = useMutation({
+    gcTime: 0,
     mutationFn: () => api.upsertMember({ email: email.trim(), role, enabled, ...(password ? { password } : {}) }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['members'] }); onClose(); },
+    onSuccess: () => {
+      if (self && (role !== init.role || !enabled)) void refresh();
+      else void qc.invalidateQueries({ queryKey: ['members'] });
+      onClose();
+    },
   });
   return (
-    <Modal title={init ? `编辑 ${init.email}` : '添加成员'} description={init ? '填了密码就是重置密码，留空不改。' : '新成员要设初始密码（至少 8 位），由你转告本人，登录后自己改。'} onClose={onClose}>
-      <form className="grid gap-3" onSubmit={(e) => { e.preventDefault(); mut.mutate(); }}>
+    <Modal title={init ? `管理 ${init.email}` : '添加成员'} description={init ? '密码留空即可保留原密码。' : '初始密码至少 8 位，请提醒成员首次登录后修改。'} onClose={onClose}>
+      <form className="grid gap-3" onSubmit={(e) => { e.preventDefault(); if (!duplicate && !mut.isPending) mut.mutate(); }}>
         <label className="grid gap-1.5 text-sm text-fg-tertiary">邮箱<input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required disabled={Boolean(init)} /></label>
+        {duplicate && <p role="alert" className="text-sm text-danger">邮箱已存在，请编辑现有成员。</p>}
         <label className="grid gap-1.5 text-sm text-fg-tertiary">角色<select className="input" value={role} onChange={(e) => setRole(e.target.value as Role)}>{ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}</select></label>
         <label className="grid gap-1.5 text-sm text-fg-tertiary">{init ? '重置密码（选填）' : '初始密码'}<input className="input" type="password" autoComplete="new-password" minLength={8} maxLength={200} value={password} onChange={(e) => setPassword(e.target.value)} required={!init} /></label>
         <label className="flex items-center gap-2 text-sm text-fg-secondary"><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />启用（停用后不能登录）</label>
+        {self && (!enabled || role !== init.role) && <p role="alert" className="text-sm text-warning">正在修改自己的权限，保存后会立即生效。请确保还有其他启用的管理员。</p>}
         {mut.error && <p role="alert" className="text-sm text-danger">{errText(mut.error)}</p>}
-        <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={onClose}>取消</button><button type="submit" className="btn-filled" disabled={mut.isPending}>{mut.isPending ? '保存中…' : '保存'}</button></div>
+        <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={onClose}>取消</button><button type="submit" className="btn-filled" disabled={mut.isPending || duplicate}>{mut.isPending ? '保存中…' : '保存'}</button></div>
       </form>
     </Modal>
   );
 }
 
-function AnnotationsTab() {
-  const q = useQuery({ queryKey: ['annotation-stats'], queryFn: () => api.annotationStats(30) });
-  if (q.error) return <ErrorBox error={q.error} />;
-  if (!q.data) return <Loading lines={6} />;
-  const d = q.data;
-  return (
-    <div className="space-y-5">
-      <div className="grid gap-3 sm:grid-cols-4">
-        <div className="card p-4"><div className="text-xs text-fg-tertiary">近 {d.window_days} 天标注</div><div className="mt-1 text-2xl font-semibold tabular-nums">{d.total}</div></div>
-        <div className="card p-4"><div className="text-xs text-fg-tertiary">达标可改提示词字段（≥{d.min_field_samples}）</div><div className="mt-1 text-sm font-medium">{d.eligible_fields.length ? d.eligible_fields.join('、') : '暂未达标'}</div></div>
-        <div className="card p-4"><div className="text-xs text-fg-tertiary">生效经验条目</div><div className="mt-1 text-2xl font-semibold tabular-nums">{d.lessons_active} / {d.lessons_total}</div></div>
-        <div className="card p-4"><div className="text-xs text-fg-tertiary">参与标注人数</div><div className="mt-1 text-2xl font-semibold tabular-nums">{d.by_annotator.length}</div></div>
-      </div>
+const permissions: Record<Role, string> = {
+  sales: '查看日报与跟进联系人',
+  product: '评审产品建议，维护能力与政策',
+  admin: '管理采集、预算与权限，可审批和回滚',
+};
 
-      <section className="card p-5">
-        <h3 className="text-base font-semibold">按赛道 × 用户类型 × 模型档改判率</h3>
-        {!d.slices.length ? <p className="mt-2 text-sm text-fg-tertiary">近 {d.window_days} 天暂无人工改判记录</p> : (
-          <div className="mt-3 overflow-x-auto">
-            <table className="w-full min-w-[40rem] text-sm">
-              <thead><tr className="text-left text-xs text-fg-tertiary"><th className="py-1 pr-3">赛道</th><th className="py-1 pr-3">用户类型</th><th className="py-1 pr-3">模型档</th><th className="py-1 pr-3">字段</th><th className="py-1 pr-3">改判 / 总计</th><th className="py-1">改判率</th></tr></thead>
-              <tbody>{d.slices.slice(0, 30).map((r, i) => (
-                <tr key={i} className="border-t border-border-l1">
-                  <td className="py-1.5 pr-3">{r.track}</td><td className="py-1.5 pr-3">{r.user_type}</td><td className="py-1.5 pr-3 font-mono text-xs">{r.model_tier}</td>
-                  <td className="py-1.5 pr-3 font-mono text-xs">{r.field}</td><td className="py-1.5 pr-3 tabular-nums">{r.changed} / {r.total}</td>
-                  <td className="py-1.5 tabular-nums font-medium">{(r.override_rate * 100).toFixed(1)}%</td>
-                </tr>
-              ))}</tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      <section className="card p-5">
-        <h3 className="text-base font-semibold">经验条目（已批准 / 历史）</h3>
-        {!d.lessons.length ? <p className="mt-2 text-sm text-fg-tertiary">同一范围攒够 5 条且来自至少 2 人的标注后，系统自动提炼候选进「改法收件箱」审批。</p> : (
-          <ul className="mt-3 space-y-2">{d.lessons.map((l) => (
-            <li key={l.lesson_id} className="rounded-xl border border-border-l1 p-3 text-sm">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-fg-tertiary">
-                <span className="chip chip-sm">{l.prompt}</span>
-                <span className="chip chip-sm">{l.status}</span>
-                <span>{l.annotator_count} 人佐证</span>
-                {l.triggers.length > 0 && <span>触发词：{l.triggers.join('、')}</span>}
-                {l.approved_at && <span className="ml-auto">{fmtDateTime(l.approved_at)}</span>}
-              </div>
-              <p className="mt-1.5">{l.body}</p>
-            </li>
-          ))}</ul>
-        )}
-      </section>
-
-      <section className="card p-5">
-        <h3 className="text-base font-semibold">预筛 1% 漏判抽检（按信源 × 语言）</h3>
-        {!d.prefilter_miss_rates.length ? <p className="mt-2 text-sm text-fg-tertiary">暂无抽检样本（开启预筛 v2 后随打标自动累积）</p> : (
-          <div className="mt-3 overflow-x-auto">
-            <table className="w-full min-w-[32rem] text-sm">
-              <thead><tr className="text-left text-xs text-fg-tertiary"><th className="py-1 pr-3">信源</th><th className="py-1 pr-3">语言</th><th className="py-1 pr-3">判相关 / 抽检数</th><th className="py-1">漏判率</th></tr></thead>
-              <tbody>{d.prefilter_miss_rates.map((r, i) => (
-                <tr key={i} className="border-t border-border-l1">
-                  <td className="py-1.5 pr-3 font-mono text-xs">{r.source_id}</td><td className="py-1.5 pr-3">{r.language}</td>
-                  <td className="py-1.5 pr-3 tabular-nums">{r.relevant} / {r.sampled}</td><td className="py-1.5 tabular-nums font-medium">{(r.miss_rate * 100).toFixed(1)}%</td>
-                </tr>
-              ))}</tbody>
-            </table>
-          </div>
-        )}
-      </section>
-    </div>
-  );
-}
-
-function MembersTab() {
+function Members() {
+  const { user } = useAuth();
   const q = useQuery({ queryKey: ['members'], queryFn: api.members });
-  const [edit, setEdit] = useState<Member | null | undefined>(undefined);
-  const items = [...(q.data?.items ?? [])].sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.email.localeCompare(b.email));
+  const [edit, setEdit] = useState<Member | null | undefined>();
+  const [role, setRole] = useState('');
+  const [term, setTerm] = useState('');
+  const members = q.data?.items ?? [];
+  const list = members.filter((m) => (!role || m.role === role) && m.email.toLowerCase().includes(term.trim().toLowerCase()))
+    .sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.email.localeCompare(b.email));
+
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <p className="text-sm text-fg-secondary">邮箱白名单：只有这里的成员能登录。销售领取和推进线索，产品评审建议和维护基线，管理员管全部。</p>
-        <button type="button" className="btn-filled btn-sm ml-auto" onClick={() => setEdit(null)}>添加成员</button>
+    <div className="manage-stack">
+      <div className="manage-tools">
+        <input type="search" className="input" aria-label="搜索成员邮箱" placeholder="搜索成员邮箱" value={term} onChange={(e) => setTerm(e.target.value)} />
+        <Select label="角色" value={role} onChange={setRole}
+          options={[{ value: '', label: '所有角色' }, ...ROLES.map((value) => ({ value, label: ROLE_LABEL[value] }))]} />
+        <button type="button" className="btn-filled" disabled={!q.data} onClick={() => setEdit(null)}>添加成员</button>
       </div>
-      {q.error && <ErrorBox error={q.error} />}
-      {q.isLoading ? <Loading /> : !items.length ? <Empty text="还没有成员" /> : (
-        <ul className="card divide-y divide-border-l1">
-          {items.map((m) => (
-            <li key={m.email} className={`flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-sm ${m.enabled ? '' : 'opacity-60'}`}>
-              <span className="font-medium">{m.email}</span>
-              <span className="chip chip-sm">{ROLE_LABEL[m.role] ?? m.role}</span>
-              {!m.enabled && <span className="text-xs text-danger">已停用</span>}
-              <span className="text-xs text-fg-tertiary">{m.added_by ? `${m.added_by} 添加 · ` : ''}{fmtDateTime(m.added_at)}</span>
-              <button type="button" className="ml-auto text-xs text-fg-link" onClick={() => setEdit(m)}>编辑</button>
+      {q.error ? <ErrorBox error={q.error} /> : q.isLoading ? <Loading /> : !list.length
+        ? <Empty text="没有匹配的成员" hint="试试清空邮箱或切换角色。" />
+        : <ul className="manage-list">
+          {list.map((member) => (
+            <li key={member.email} className="manage-row">
+              <div className="manage-main">
+                <div className="manage-line">
+                  <h2>{member.email}</h2>
+                  {user === member.email && <span className="manage-meta">当前账号</span>}
+                  {!member.enabled && <span className="text-sm text-danger">已停用</span>}
+                </div>
+                <p>{ROLE_LABEL[member.role]} · {permissions[member.role]}</p>
+                <small>{member.added_by ? member.added_by + ' 添加于 ' : '加入于 '}{fmtDateTime(member.added_at)}</small>
+              </div>
+              <button type="button" className="btn-secondary" aria-label={`管理 ${member.email}`} onClick={() => setEdit(member)}>管理</button>
             </li>
           ))}
-        </ul>
-      )}
-      {edit !== undefined && <MemberDialog init={edit} onClose={() => setEdit(undefined)} />}
+        </ul>}
+      {edit !== undefined && <MemberDialog init={edit} members={members} onClose={() => setEdit(undefined)} />}
     </div>
-  );
-}
-
-export function Config() {
-  const { tab: raw, sub } = useParams();
-  const nav = useNavigate();
-  const { can } = useAuth();
-  const tabs = TABS.filter((t) => !t.admin || can('admin'));
-  const tab = tabs.some((t) => t.value === raw) ? raw! : 'strategy';
-  return (
-    <Page eyebrow="白盒策略中心" title="配置与维护" wide intro="雷达抓什么、怎么判断、对照哪些 Wizstar 能力和平台政策，全部公开；改法和基线变更都要审批后生效，有版本可回滚。">
-      <div className="mb-5"><Tabs label="配置分区" value={tab} onChange={(v) => nav(`/config/${v}`)} items={tabs} /></div>
-      {tab === 'strategy' && <StrategyPanel only={STRATEGY_TABS} tab={sub} onTab={(v) => nav(`/config/strategy/${v}`)} />}
-      {tab === 'capabilities' && <CapabilitiesTable />}
-      {tab === 'policies' && <PoliciesTable editable />}
-      {tab === 'changes' && <ChangesTab />}
-      {tab === 'proposals' && <StrategyPanel only={['proposals']} onTab={() => undefined} />}
-      {tab === 'annotations' && <AnnotationsTab />}
-      {tab === 'members' && <MembersTab />}
-      {tab === 'tasks' && <TasksPanel />}
-      {tab === 'api-keys' && <ApiKeysPanel />}
-    </Page>
   );
 }

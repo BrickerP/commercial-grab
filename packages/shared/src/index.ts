@@ -1,6 +1,6 @@
 // 前后端共用的枚举、类型与校验。后端 zod 校验入参，前端拿类型。
 import { z } from 'zod';
-import { DATASET_IDS, type DatasetId } from './datasets';
+import type { DatasetId } from './datasets';
 import { CAPABILITY_DOMAINS, type SOURCE_LABELS } from './wizstar';
 
 // ---------- 枚举 ----------
@@ -69,36 +69,35 @@ import type { DiscoveryPolicy, SearchPath } from './discovery';
 export const STRATEGY_KEYS = ['products', 'sources', 'budget', 'prompts', 'lessons', 'discovery'] as const;
 export type StrategyKey = (typeof STRATEGY_KEYS)[number];
 export const PROMPT_NAMES = ['enrich', 'cluster', 'consolidate', 'merge_check', 'digest', 'weekly', 'review', 'audit', 'lead_judge', 'cards', 'suggest', 'capability_diff', 'lessons', 'buyer_scan', 'buyer_review', 'search_plan', 'buyer_action', 'discovery_review'] as const;
-export const TASK_KINDS = ['collect_hourly', 'collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_digest', 'weekly_report', 'review', 'audit', 'source_state', 'seed_defaults', 'recluster', 'source_test', 'pipeline',
-  'collect_community', 'outreach', 'discovery_search', 'discovery_review', 'lead_judge', 'lead_merge', 'lead_enrich', 'lessons_distill', 'cards', 'suggest', 'capability_diff', 'backup', 'backfill',
-  'pipe_daily', 'pipe_community', 'pipe_morning', 'pipe_digest'] as const;
+/** 仅列实际可分派的任务。历史运行记录的 kind 保持原串。 */
+export const TASK_KINDS = ['collect_daily', 'collect_reddit', 'label', 'cluster', 'consolidate', 'digest', 'weekly_report', 'review', 'audit', 'source_state', 'seed_defaults', 'recluster', 'pipeline',
+  'collect_community', 'outreach', 'discovery_search', 'discovery_review', 'lead_merge', 'lead_enrich', 'lessons_distill', 'cards', 'suggest', 'capability_diff', 'backup', 'backfill',
+  'pipe_daily', 'pipe_community', 'pipe_digest'] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
 /**
- * 任务属于哪个数据集：模型费用按它记到 usage.dataset。'' = 平台级任务（重算信源状态、补出厂名单、试抓），不调模型。
- * 新数据集的任务另起种类，不复用这些：这些任务的逻辑只针对产品情报。
+ * 任务属于哪个数据集：模型费用按它记到 usage.dataset。'' = 平台级任务（重算信源状态、补出厂名单），不调模型。
+ * 采集费用由实际信源单独记账。任务停用时不覆盖历史记录。
  */
 export const TASK_DATASET: Record<TaskKind, DatasetId | ''> = {
-  collect_hourly: 'product_intel', collect_daily: 'product_intel', collect_reddit: 'product_intel', label: 'product_intel', cluster: 'product_intel', consolidate: 'product_intel',
-  digest: 'product_intel', weekly_digest: 'product_intel', weekly_report: 'product_intel', review: 'product_intel', audit: 'product_intel', recluster: 'product_intel', pipeline: 'product_intel',
-  source_state: '', seed_defaults: '', source_test: '',
-  collect_community: 'product_intel', outreach: 'leads', discovery_search: 'leads', discovery_review: 'leads', lead_judge: 'leads', lead_merge: 'leads', lead_enrich: 'leads', lessons_distill: 'leads', cards: 'product_intel', suggest: 'product_suggestions', capability_diff: 'product_intel', backup: '', backfill: '',
+  collect_daily: 'product_intel', collect_reddit: 'product_intel', label: 'product_intel', cluster: 'product_intel', consolidate: 'product_intel',
+  digest: 'product_intel', weekly_report: 'product_intel', review: 'product_intel', audit: 'product_intel', recluster: 'product_intel', pipeline: 'product_intel',
+  source_state: '', seed_defaults: '',
+  collect_community: 'product_intel', outreach: 'leads', discovery_search: 'leads', discovery_review: 'leads', lead_merge: 'leads', lead_enrich: 'leads', lessons_distill: 'leads', cards: 'product_intel', suggest: 'product_suggestions', capability_diff: 'product_intel', backup: '', backfill: '',
   // 整条定时流水线的外层任务：自己不调模型，费用记在里面各步上
-  pipe_daily: '', pipe_community: '', pipe_morning: '', pipe_digest: '',
+  pipe_daily: '', pipe_community: '', pipe_digest: '',
 };
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
-  enrich: 'enrich_v6', cluster: 'cluster_v5', consolidate: 'consolidate_v4', merge_check: 'merge_check_v2', digest: 'digest_v7', weekly: 'weekly_v3', review: 'review_v11', audit: 'audit_v2',
-  lead_judge: 'lead_judge_v1', cards: 'cards_v1', suggest: 'suggest_v1', capability_diff: 'capability_diff_v1', lessons: 'lessons_v1', buyer_scan: 'buyer_scan_v2', buyer_review: 'buyer_review_v2',
-  search_plan: 'search_plan_v1', buyer_action: 'buyer_action_v1', discovery_review: 'discovery_review_v1',
+  enrich: 'enrich_v6', cluster: 'cluster_v5', consolidate: 'consolidate_v4', merge_check: 'merge_check_v2', digest: 'digest_v8', weekly: 'weekly_v4', review: 'review_v11', audit: 'audit_v2',
+  lead_judge: 'lead_judge_v1', cards: 'cards_v1', suggest: 'suggest_v1', capability_diff: 'capability_diff_v1', lessons: 'lessons_v1', buyer_scan: 'buyer_scan_v3', buyer_review: 'buyer_review_v3',
+  search_plan: 'search_plan_v2', buyer_action: 'buyer_action_v4', discovery_review: 'discovery_review_v3',
 };
 /** 打标标签上记的版本，同时充当重洗游标：换 enrich 文件即触发全量重新打标。 */
 export const PROMPT_VERSION = PROMPT_FILES.enrich;
-/** 访客建议：想让雷达多看什么。 */
+/** 历史产品意见的分类与处理状态。 */
 export const FEEDBACK_KINDS = ['信息源', '领域方向', '产品', '其他'] as const;
 export type FeedbackKind = (typeof FEEDBACK_KINDS)[number];
 export const FEEDBACK_STATUS = ['pending', 'adopted', 'dismissed'] as const;
-/** 首页全景表的列：哪些信号值得按产品横向比 */
-export const LANDSCAPE_SIGNALS = ['产品动作', '用户卡点', '用户正反馈', '推广叙事'] as const;
 
 export const PLATFORM_LABEL: Record<string, string> = {
   x: 'X', reddit: 'Reddit', reddit_comment: 'Reddit 评论', hn: 'Hacker News', producthunt: 'Product Hunt', changelog: '更新日志', feed: '博客 / 订阅源',
@@ -244,69 +243,9 @@ export type Task = {
   cost_usd: number; tokens_in: number; tokens_out: number; started_at: string; finished_at: string | null;
 };
 export type Report = { report_type: 'daily' | 'weekly'; period_start: string; period_end: string; summary_md: string; stats: string; built_at: string };
-/** 要点：一句结论 + 指向输入里真实存在的话题或原文（AI 写的要点里，不在输入里的引用会被丢弃）。to 是站内页面，优先于 url（原文，新窗口打开）。 */
-export type Highlight = { text: string; signal: string; topic_id?: string; to?: string; url?: string };
-/** 总览卡上的一段统计：和简报页同一期（start、end 是含头含尾的 UTC 日期），条数按发布时间算。 */
-export type DatasetPeriodCount = { label: string; start: string; end: string; total: number; useful: number };
-/**
- * 首页「数据底座总览」的一张卡：一个已开放的数据集。产品情报的「今日」「近 7 天」和简报页同一期、同一个数，
- * 当期报告已生成时取报告里的数，否则实时统计；待打标与本月花费只对管理员返回，访客拿到 null。
- * 亮点是这个数据集最值得先看的几条（产品情报取当期近 7 天简报的要点，没有就按简报页的规则自动摘取）。
- */
-export type DatasetCard = {
-  id: DatasetId; name: string; description: string;
-  day: DatasetPeriodCount; week: DatasetPeriodCount;
-  /** useful 这个数在该数据集里叫什么：产品情报是「有用」 */
-  useful_label: string;
-  last_collect_at: string | null;
-  sources: Record<SourceHealth, number> & { total: number };
-  unlabeled: number | null; month_spend_usd: number | null;
-  headline: string; highlights: Highlight[];
-};
-/** 简报的结构化部分（reports.stats JSON）。v3 新增的字段都是可选的，旧报告照常显示。 */
-export type Brief = {
-  headline: string;
-  highlights?: Highlight[];
-  /** cost_usd 只对管理员返回，访客看到的是 0 */
-  counts: { total: number; relevant: number; useful: number; cost_usd: number; sources: number; signals?: Record<string, number> };
-  /** 产品 × 信号：本期有用内容按产品分行，每行按 LANDSCAPE_SIGNALS 计数 */
-  landscape?: { product: string; total: number; cells: Record<string, number> }[];
-  /** 本期「用户卡点」按能力域分布 */
-  modules?: Record<string, number>;
-  /** track 是 v5 加的赛道，旧报告没有 */
-  topics: { topic_id: string; kind: string; title: string; count: number; /** 本期提到的不同作者数；旧报告没有 */ people?: number; delta: number; products: string[]; why: string; is_new?: boolean; track?: Track }[];
-  /** source_role / value 是 v4 加的：前者决定转述口吻，后者是排序用的价值分；旧报告没有 */
-  events: { title: string; product: string; dt: string; url: string; summary: string; source_role?: string; value?: number; track?: Track; signal?: string }[];
-  learnables: { title: string; why: string; url: string; source_role?: string; value?: number; track?: Track }[];
-  /** 名单外新冒出来的产品：本期被判为「新品发布」或「产品动作」、主角不在产品名单里的内容，按产品名去重。v5 新增 */
-  newcomers?: { name: string; title: string; summary: string; url: string; dt: string; track: Track; sources: number }[];
-  /** 外部提及 Wizstar：单独成区，不占要点名额 */
-  wizstar: { summary: string; url: string; sentiment: string }[];
-};
-/** 报告里存的 stats 是 Brief 形状（有 topics 与 counts）才用；旧格式或坏 JSON 返回 null，调用方退回实时统计。 */
-export function parseBriefStats(raw: string | undefined): Brief | null {
-  try {
-    const v = JSON.parse(raw || '{}') as Partial<Brief>;
-    return Array.isArray(v.topics) && v.counts && typeof v.counts === 'object' ? { headline: '', events: [], learnables: [], wizstar: [], ...v } as Brief : null;
-  } catch { return null; }
-}
-/**
- * 没有 AI 要点（旧报告 / 还没生成）时，从结构化数据里摘最重要的几条，保证头部永远有一眼能看的结论。
- * 和 AI 要点同一个次序：动态在前，新产品与做法其次，不放用户反馈。简报页与首页总览共用。
- */
-export function autoHighlights(b: Pick<Brief, 'events' | 'learnables' | 'newcomers'>): Highlight[] {
-  const out: Highlight[] = b.events.slice(0, 3).map((e) => ({ text: e.title, signal: e.signal || '产品动作', url: e.url }));
-  const n = b.newcomers?.[0];
-  if (n && !out.some((h) => h.url === n.url)) { out.push({ text: `新产品 ${n.name}：${n.title}`, signal: '新品发布', url: n.url }); }   // 新产品最好的那条可能已经在前三条动态里
-  if (b.learnables[0]) { out.push({ text: `值得借鉴：${b.learnables[0].title}`, signal: '用户正反馈', url: b.learnables[0].url }); }
-  return out.slice(0, 5);
-}
 /** 质检结果：热点里「只读标题会误解原文」的疑似条目，管理员可以一键采纳改写。 */
 export type AuditSuspect = { id: string; platform: string; external_id: string; url: string; topic: string; problem: string; fix: string; source_role: string };
 export type AuditReport = { at: string; checked: number; suspects: AuditSuspect[] };
-/** 判断质量的漂移指标：近 N 天对比再往前 N 天。比率都是 0～1。 */
-export type QualityWindow = { labeled: number; relevant_rate: number; useful_rate: number; override_rate: number };
-export type QualityDrift = { days: number; now: QualityWindow; prev: QualityWindow; pain_topics: number; pain_singleton_rate: number };
 export type Feedback = {
   feedback_id: string; kind: FeedbackKind; text: string; url: string; contact: string; status: (typeof FEEDBACK_STATUS)[number];
   note: string; handled_by: string; created_at: string; updated_at: string;
@@ -363,15 +302,13 @@ export function decodeEntities(s: string): string {
 // ---------- 入参 schema ----------
 export const LoginSchema = z.object({ user: z.string().trim().min(1).max(100).refine((u) => !u.includes('|'), '账号不能包含 |'), password: z.string().min(1).max(200) });
 /** website 是给机器人的陷阱字段：真人看不到，填了就当垃圾丢掉 */
-export const FeedbackSchema = z.object({
-  kind: z.enum(FEEDBACK_KINDS),
-  text: z.string().trim().min(4, '多写几个字，说说为什么值得看').max(1000),
-  url: z.union([z.literal(''), z.string().trim().url('链接格式不对').max(500).refine((u) => /^https?:\/\//i.test(u), '只收 http / https 链接')]).default(''),
-  contact: z.string().trim().max(100).default(''),
-  website: z.string().max(200).default(''),
-});
 export const FeedbackDecisionSchema = z.object({ feedback_id: z.string().min(1).max(64), status: z.enum(['adopted', 'dismissed', 'pending']), note: z.string().max(500).default('') });
-export const StrategyPutSchema = z.object({ key: z.enum(STRATEGY_KEYS), value: z.unknown(), reason: z.string().max(500).default('') });
+const versionedEdit = { reason: z.string().max(500).default(''), expectedVersion: z.number().int().positive() };
+export const StrategyPutSchema = z.discriminatedUnion('key', [
+  z.strictObject({ ...versionedEdit, key:z.enum(['budget','discovery']), value:z.record(z.string(),z.unknown()) }),
+  z.strictObject({ ...versionedEdit, key:z.enum(['products','sources']), op:z.enum(['add','update']), value:z.record(z.string(),z.unknown()) }),
+]);
+export type StrategyEdit = z.infer<typeof StrategyPutSchema>;
 export const StrategyRollbackSchema = z.object({ version: z.number().int().positive(), reason: z.string().max(500).default('') });
 export const OverrideSchema = z.object({ platform: z.string().min(1), external_id: z.string().min(1), field: z.enum(LABEL_OVERRIDE_FIELDS), value: z.string() });
 export const TopicUpdateSchema = z.object({
@@ -380,9 +317,18 @@ export const TopicUpdateSchema = z.object({
 });
 export const ProposalDecisionSchema = z.object({ proposal_id: z.string().min(1), decision: z.enum(['approve', 'reject']), note: z.string().max(500).default('') });
 export const RunTaskSchema = z.object({ kind: z.enum(TASK_KINDS), params: z.record(z.string(), z.unknown()).default({}) });
-export const SourceTestSchema = z.object({ source: z.object({ type: z.enum(SOURCE_TYPES), dataset: z.enum(DATASET_IDS).default('product_intel'), params: z.record(z.string(), z.string()), cap: z.number().int().min(1).max(50).default(10) }) });
+/** 只有这两类数据有独立采集管线。产品建议从已收集的资料生成。 */
+export const COLLECT_DATASETS = ['product_intel', 'leads'] as const;
+export const SourceTestSchema = z.object({ source: z.object({
+  type: z.enum(SOURCE_TYPES), dataset: z.enum(COLLECT_DATASETS), params: z.record(z.string(), z.string()),
+  cap: z.number().int().min(0).max(1000), product: z.string().max(40), language: z.string().max(16).default(''),
+}) });
 export * from './weekly';
 export * from './datasets';
 export * from './open-api';
 export * from './wizstar';
 export * from './outreach';
+export * from './run-status';
+
+/** 只有这些地址由应用接管。单页内的筛选和详情放在查询参数中。 */
+export const WORKSPACE_PATHS = ['/', '/intel', '/profiles', '/evidence', '/discovery', '/standards', '/operations', '/access'] as const;

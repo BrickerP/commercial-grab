@@ -1,9 +1,9 @@
-// 访客建议：匿名提交「这个领域 / 信息源 / 产品值得看」。
+// 仅保留历史产品意见的核查、处理和复盘。
 // 建议只是线索：复盘 Agent 把待处理的建议当不可信输入读，最多据此提提案；真正改策略仍要管理员批准。
 import { Injectable } from '@nestjs/common';
-import type { Feedback, FeedbackKind } from '@medo-radar/shared';
+import type { Feedback } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
-import { chDateTime, esc, newRunId } from '../common/util';
+import { chDateTime, esc } from '../common/util';
 
 const COLS = ['kind', 'text', 'url', 'contact', 'status', 'note', 'handled_by', 'ip_hash'] as const;
 
@@ -11,13 +11,6 @@ const COLS = ['kind', 'text', 'url', 'contact', 'status', 'note', 'handled_by', 
 export class FeedbackService {
   constructor(private readonly db: ClickHouseService) {}
   private get d() { return this.db.database; }
-
-  async create(f: { kind: FeedbackKind; text: string; url: string; contact: string }, ipHash: string): Promise<string> {
-    const id = newRunId('fb');
-    const now = new Date();
-    await this.db.insert('feedback', [{ feedback_id: id, kind: f.kind, text: f.text, url: f.url, contact: f.contact, status: 'pending', note: '', handled_by: '', ip_hash: ipHash, created_at: now, updated_at: now }]);
-    return id;
-  }
 
   async list(o: { status?: string; since?: Date; limit?: number } = {}): Promise<Feedback[]> {
     const having: string[] = [];

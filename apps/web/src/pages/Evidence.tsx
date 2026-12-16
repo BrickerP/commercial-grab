@@ -1,141 +1,133 @@
-// 共享证据库：线索证据与内容表原文统一检索，核查 AI 判断、人工纠偏、补充来源；另有「全部内容」「产品动态」两个页签。
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { SOURCE_LABELS } from '@medo-radar/shared';
-import { Database, Plus, X } from 'kubai-icons-react/line';
+import { Database, Plus } from 'kubai-icons-react/line';
 import { useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { EntityDrawer, useDrawer } from '../components/Drawer';
-import { Empty, ErrorBox, Loading, Modal, Page, Select, Tabs } from '../components/ui';
-import { AddEvidenceForm, ExtLink, NO_PERM, SourceLabel, errText, useAnnotate } from '../components/wiz';
-import { api, PLATFORM_LABEL, SIGNAL_TYPES, type EvidenceItem } from '../lib/api';
+import { MentionCard } from '../components/MentionCard';
+import { RecordFilters } from '../components/RecordFilters';
+import { useRecordFilters } from '../lib/views';
+import { Empty, ErrorBox, Loading, Modal, Page, Select } from '../components/ui';
+import { AddEvidenceForm } from '../components/wiz';
+import { api, PLATFORM_LABEL, SIGNAL_TYPES } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { fmtDate, platformName } from '../lib/format';
-import { StreamPanel } from './Stream';
-import { TimelinePanel } from './Timeline';
+import { useProducts } from '../lib/products';
 
-const TABS = [{ value: 'evidence', label: '证据库' }, { value: 'all', label: '全部内容' }, { value: 'timeline', label: '产品动态' }];
-
-function MentionMarks({ e }: { e: EvidenceItem }) {
-  const mut = useAnnotate();
-  const [signal, setSignal] = useState('');
-  const mark = (field: string, human_value: string) => mut.mutate({ target_type: 'mention', target_id: e.mention_id, field, human_value });
-  return (
-    <span className="flex flex-wrap items-center gap-1">
-      <button type="button" className="btn-ghost btn-sm" disabled={mut.isPending} onClick={() => mark('relevant', '0')}>标为无关</button>
-      <button type="button" className="btn-ghost btn-sm" disabled={mut.isPending} onClick={() => mark('useful', '1')}>标为有用</button>
-      <button type="button" className="btn-ghost btn-sm" disabled={mut.isPending} onClick={() => mark('useful', '0')}>标为没用</button>
-      <select aria-label="改判信号类型" className="input input-sm w-auto" value={signal} onChange={(ev) => { setSignal(ev.target.value); if (ev.target.value) mark('signal_type', ev.target.value); }}>
-        <option value="">改信号类型…</option>{SIGNAL_TYPES.map((s) => <option key={s} value={s}>{s}</option>)}
-      </select>
-      {mut.isSuccess && <span className="text-xs text-success">已记下</span>}
-      {mut.error && <span className="text-xs text-danger">{errText(mut.error)}</span>}
-    </span>
-  );
+const SIZE = 30;
+const platforms: Record<string,string> = {
+  ...PLATFORM_LABEL, web:'独立网站', jobs:'招聘信息', linkedin:'LinkedIn', meta_ad:'Meta 广告',
+  facebook:'Facebook', tiktok:'TikTok', youtube:'YouTube', instagram:'Instagram',
+};
+function siteName(platform:string, url:string) {
+  if (platform !== 'web' && platforms[platform]) return platforms[platform];
+  try { return new URL(url).hostname.replace(/^www\./,'') || '公开网页'; } catch { return '公开网页'; }
 }
+const scopes = [
+  {value:'featured',label:'重点依据'}, {value:'projects',label:'日报引用'}, {value:'profile',label:'档案证据'},
+  {value:'useful',label:'有用原文'}, {value:'relevant',label:'相关原文'},
+  {value:'manual',label:'人工补充'}, {value:'all',label:'全部抓取'},
+];
 
-function EvidenceRow({ e }: { e: EvidenceItem }) {
-  const { can } = useAuth();
-  const { show } = useDrawer();
-  const [open, setOpen] = useState(false);
-  const irr = useAnnotate();
-  const write = can('lead_write');
+function AddSourceDialog({ onClose }: { onClose:() => void }) {
+  const [query, change] = useState('');
+  const [lead, select] = useState<{ id:string; name:string } | null>(null);
+  const found = useQuery({
+    queryKey:['leads','pick',query.trim()], queryFn:() => api.leads({q:query.trim(),limit:12}),
+    enabled:!lead && query.trim().length > 0,
+  });
+  const available = found.data?.items.filter((l) => !l.merged_into && !l.suppressed && l.status !== '无效');
   return (
-    <li className={`card p-4 sm:p-5 ${e.irrelevant ? 'opacity-60' : ''}`}>
-      <div className="flex flex-wrap items-center gap-1.5 text-xs text-fg-tertiary">
-        <span className="chip chip-sm">{e.origin === 'mention' ? '内容' : '线索证据'}</span>
-        <SourceLabel value={e.source_label} />
-        {e.platform && <span>{platformName(e.platform)}</span>}
-        {e.language && <span>{e.language}</span>}
-        {e.observed_at && <span>{fmtDate(e.observed_at)}</span>}
-        {e.irrelevant && <span className="font-medium">已标无关</span>}
-        {e.lead_id && <button type="button" className="ml-auto text-fg-link hover:underline" onClick={() => show('lead', e.lead_id)}>关联线索 →</button>}
-      </div>
-      {e.title && <p className="mt-2 font-medium leading-snug">{e.title}</p>}
-      {e.excerpt && <p className={`mt-1 whitespace-pre-wrap break-words text-sm text-fg-secondary ${open ? '' : 'line-clamp-4'}`}>{e.excerpt}</p>}
-      <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
-        {e.excerpt.length > 240 && <button type="button" className="text-fg-link" onClick={() => setOpen(!open)}>{open ? '收起原文' : '展开原文'}</button>}
-        {e.url && <ExtLink href={e.url}>原文 ↗</ExtLink>}
-        <span className="ml-auto">
-          {e.origin === 'mention' && e.mention_id && <MentionMarks e={e} />}
-          {e.origin === 'lead_evidence' && !e.irrelevant && (
-            <button type="button" className="btn-ghost btn-sm" disabled={!write || irr.isPending} title={write ? undefined : NO_PERM}
-              onClick={() => irr.mutate({ target_type: 'evidence', target_id: e.id, field: 'irrelevant', human_value: '1' })}>与该档案无关</button>
-          )}
-        </span>
-      </div>
-      {irr.error && <p className="mt-1 text-xs text-danger">{errText(irr.error)}</p>}
-    </li>
-  );
-}
-
-/** 补充来源：先选挂在哪个档案上，再贴链接 */
-function AddSourceDialog({ onClose }: { onClose: () => void }) {
-  const { can } = useAuth();
-  const [q, setQ] = useState('');
-  const [lead, setLead] = useState<{ id: string; name: string } | null>(null);
-  const found = useQuery({ queryKey: ['leads', 'pick', q], queryFn: () => api.leads({ q, limit: 10 }), enabled: q.trim().length > 1 });
-  return (
-    <Modal title="补充来源" description="贴一个公开链接，系统抓取正文存为证据，并按新证据重判这条线索；抓不到正文的不入库。" onClose={onClose}>
-      {!lead ? (
-        <div className="grid gap-2">
-          <input className="input" type="search" placeholder="搜线索名称或域名" aria-label="搜索线索" value={q} onChange={(e) => setQ(e.target.value)} autoFocus />
-          {found.isFetching && <Loading lines={2} />}
-          {found.error && <ErrorBox error={found.error} />}
-          <ul className="max-h-72 overflow-y-auto">
-            {(found.data?.items ?? []).map((l) => <li key={l.lead_id}><button type="button" className="link-row w-full px-2 py-2 text-left text-sm" onClick={() => setLead({ id: l.lead_id, name: l.name })}><span className="font-medium">{l.name}</span> <span className="text-xs text-fg-tertiary">{[l.country, l.org_type, l.domain].filter(Boolean).join(' · ')}</span></button></li>)}
-          </ul>
-          {found.data && !found.data.items.length && <p className="text-sm text-fg-tertiary">没找到，换个词试试</p>}
-        </div>
-      ) : (
-        <div className="grid gap-3">
-          <p className="flex items-center gap-2 text-sm">挂到：<span className="font-medium">{lead.name}</span><button type="button" className="text-xs text-fg-link" onClick={() => setLead(null)}>换一个</button></p>
-          <AddEvidenceForm leadId={lead.id} disabled={!can('evidence_add')} />
-        </div>
-      )}
+    <Modal title="补充公开来源" description="先选择归属档案，再提交公开页面。只有取得正文后才会保存并重新核查。" onClose={onClose}>
+      {!lead ? <div className="grid gap-2">
+        <label className="grid gap-1.5 text-sm font-medium">归属档案
+          <input className="input" type="search" placeholder="搜索名称或官网域名" autoFocus
+            value={query} onChange={(e) => change(e.target.value)} maxLength={150} />
+        </label>
+        {found.isFetching && <Loading lines={2} />}
+        {found.error && <ErrorBox error={found.error} />}
+        <ul className="record-copy max-h-72 overflow-y-auto">
+          {available?.map((l) => <li key={l.lead_id}>
+            <button type="button" className="link-row w-full px-2 py-2 text-left text-sm"
+              onClick={() => select({id:l.lead_id,name:l.name || l.domain || '未署名主体'})}>
+              <span className="font-medium">{l.name || l.domain || '未署名主体'}</span>
+              <span className="ml-2 text-xs text-fg-secondary">{[l.country,l.org_type,l.domain].filter(Boolean).join(' · ')}</span>
+            </button>
+          </li>)}
+        </ul>
+        {available && !available.length && <p role="status" className="text-sm text-fg-secondary">未找到有效档案，试试名称或域名中的一部分。</p>}
+      </div> : <div className="grid gap-3">
+        <p className="record-copy flex items-center gap-2 text-sm">
+          <span>归入 <strong>{lead.name}</strong></span>
+          <button type="button" className="shrink-0 text-fg-link" onClick={() => select(null)}>更换</button>
+        </p>
+        <AddEvidenceForm leadId={lead.id} disabled={false} />
+      </div>}
     </Modal>
   );
 }
 
-function EvidenceTab() {
-  const [sp, setSp] = useSearchParams();
-  const f = { q: sp.get('q') || '', platform: sp.get('platform') || '', source_label: sp.get('label') || '', lead_id: sp.get('lead') || '', days: sp.get('days') || '30' };
-  const set = (k: string, v: string) => { const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); setSp(n, { replace: true }); };
-  const q = useQuery({ queryKey: ['evidence', f], queryFn: () => api.evidence({ ...f, limit: 200 }) });
-  const items = q.data?.items ?? [];
-  return (
-    <>
-      <form className="card rise mb-4 p-3" role="search" onSubmit={(e) => e.preventDefault()}>
-        <div className="flex flex-wrap items-center gap-2">
-          <input className="input w-full sm:w-60" type="search" placeholder="搜原文、标题，回车搜索" aria-label="搜索证据" defaultValue={f.q} key={f.q} onKeyDown={(e) => { if (e.key === 'Enter') set('q', (e.target as HTMLInputElement).value.trim()); }} />
-          <Select label="时间" value={f.days} onChange={(v) => set('days', v === '30' ? '' : v)} options={[{ value: '1', label: '24 小时' }, { value: '7', label: '7 天' }, { value: '30', label: '30 天' }, { value: '365', label: '一年' }]} />
-          <Select label="平台" value={f.platform} onChange={(v) => set('platform', v)} options={[{ value: '', label: '全部平台' }, ...Object.entries(PLATFORM_LABEL).map(([value, label]) => ({ value, label }))]} />
-          <Select label="出处标签" value={f.source_label} onChange={(v) => set('label', v)} options={[{ value: '', label: '全部出处' }, ...SOURCE_LABELS.map((v) => ({ value: v, label: v }))]} />
-          {f.lead_id && <span className="chip">只看一条线索<button type="button" className="-mr-1 grid h-5 w-5 place-items-center rounded-full hover:bg-button-ghost-hover" aria-label="清除线索筛选" onClick={() => set('lead', '')}><X size={12} /></button></span>}
-          <span className="ml-auto text-sm text-fg-tertiary tabular-nums">{q.data ? `${items.length} 条` : ''}</span>
-        </div>
-      </form>
-      {q.error && <ErrorBox error={q.error} />}
-      {q.isLoading ? <div className="card p-6"><Loading lines={6} /></div> : items.length ? <ul className="space-y-3">{items.map((e) => <EvidenceRow key={`${e.origin}-${e.id}`} e={e} />)}</ul>
-        : <Empty icon={<Database size={18} />} text="这个筛选条件下没有证据" hint="换个时间范围或出处标签看看" />}
-    </>
-  );
-}
-
 export function Evidence() {
-  const fq = useQuery({ queryKey: ['freshness'], queryFn: api.freshness, staleTime: 60_000 });
-  const [sp, setSp] = useSearchParams();
+  const { params, set, clear } = useRecordFilters();
   const { can } = useAuth();
-  const [adding, setAdding] = useState(false);
-  const tab = TABS.some((t) => t.value === sp.get('tab')) ? sp.get('tab')! : 'evidence';
+  const { products } = useProducts();
+  const [adding, add] = useState(false);
+  const f = {
+    mode:scopes.find((v) => v.value === params.get('mode'))?.value ?? 'featured',
+    q:params.get('q') || '', days:params.get('days') || '30', platform:params.get('platform') || '',
+    source_label:params.get('label') || '', lead_id:params.get('profile') || '',
+    signal_type:params.get('signal') || '', product:params.get('product') || '',
+  };
+  const query = useInfiniteQuery({
+    queryKey:['evidence',f], initialPageParam:0,
+    queryFn:({pageParam}) => api.evidence({...f,limit:SIZE+1,offset:pageParam}),
+    getNextPageParam:(last,pages) => last.items.length > SIZE ? pages.length * SIZE : undefined,
+  });
+  const rows = query.data?.pages.flatMap((p) => p.items.slice(0,SIZE)) ?? [];
+  const fields = [
+    { key:'days',label:'时间', initial:'30', values:[
+      {value:'1',label:'近 24 小时'}, {value:'7',label:'近 7 天'}, {value:'30',label:'近 30 天'},
+      {value:'365',label:'近一年'}, {value:'all',label:'全部时间'},
+    ] },
+    { key:'platform',label:'平台',values:[{value:'',label:'全部平台'},...Object.entries(platforms).map(([value,label]) => ({value,label}))] },
+    { key:'label',label:'出处',values:[{value:'',label:'全部出处'},...SOURCE_LABELS.map((label) => ({value:label,label}))] },
+    { key:'signal',label:'信号',values:[{value:'',label:'全部信号'},...SIGNAL_TYPES.map((label) => ({value:label,label}))] },
+    { key:'product',label:'产品',values:[{value:'',label:'全部产品'},...products.map((p) => ({value:p.name,label:p.label})),{value:'industry',label:'领域整体'}] },
+  ];
+  const active = fields.flatMap(({key,values,initial,label}) => {
+    const value = params.get(key);
+    if (!value || value === initial) return [];
+    return [{label:label + ' · ' + (values.find((o) => o.value === value)?.label || value),clear:() => set(key,'')}];
+  });
+  const profile = rows[0]?.profiles.find((v) => v.id === f.lead_id);
+  if (f.lead_id) active.push({label:profile?.name || '指定档案',clear:() => set('profile','')});
+  const date = fields[0].values.find((v) => v.value === f.days)?.label ?? '近 30 天';
   return (
-    <Page eyebrow={fq.data ? `${fq.data.community?.label ?? ""} · ${fq.data.daily?.label ?? ""}` : "原文与出处"} title="共享证据库" wide intro="线索和卡片引用的每一条原文都在这里：原链接、原语言、出处标签。可以核查 AI 是否误判、当场纠偏，或补充一个公开来源。"
-      actions={<button type="button" className="btn-secondary" disabled={!can('evidence_add')} title={can('evidence_add') ? undefined : NO_PERM} onClick={() => setAdding(true)}><Plus size={16} aria-hidden="true" />补充来源</button>}>
-      <div className="mb-4"><Tabs label="证据库分区" value={tab} onChange={(v) => setSp(v === 'evidence' ? {} : { tab: v }, { replace: true })} items={TABS} /></div>
-      {tab === 'evidence' && <EvidenceTab />}
-      {tab === 'all' && <StreamPanel />}
-      {tab === 'timeline' && <TimelinePanel />}
-      {adding && <AddSourceDialog onClose={() => setAdding(false)} />}
-      <EntityDrawer />
+    <Page title="原文证据" intro="核对原文与出处，修正信号判断或档案归属。"
+      actions={can('evidence_add') && <button type="button" className="btn-filled" onClick={() => add(true)}>
+        <Plus size={16} aria-hidden="true" />补充来源
+      </button>}>
+      <RecordFilters label="资料范围" scope={f.mode} choices={scopes} changeScope={(v) => set('mode',v === 'featured' ? '' : v)}
+        query={f.q} search={(v) => set('q',v)} placeholder="搜索推荐对象、标题、原话或网址" filters={active} clear={clear}>
+        {fields.map(({ key,label,initial,values }) =>
+          <Select key={key} label={label} value={params.get(key) || initial || ''} options={values}
+            onChange={(v) => set(key,v === initial ? '' : v)} />)}
+      </RecordFilters>
+      <p className="mb-3 text-sm text-fg-secondary">{date} · {f.mode === 'featured'
+        ? '先看日报引用，再看档案依据和有用的产品信息'
+        : '最近在前，未标发布日期的资料按收录时间排列'}</p>
+      {query.error && <ErrorBox error={query.error} />}
+      {query.isLoading ? <Loading lines={6} /> : rows.length ?
+        <ul className="card divide-y divide-border-l1 overflow-hidden">
+          {rows.map((item) => <li key={item.origin+':'+item.id}>
+            <MentionCard item={item} source={siteName(item.platform,item.url)} filter={f.lead_id ? undefined : (id) => set('profile',id)} />
+          </li>)}
+        </ul> : !query.error && <Empty icon={<Database size={20} />} text="没有符合条件的证据"
+          hint={f.mode === 'all' ? <button type="button" className="btn-ghost btn-sm" onClick={clear}>清除筛选</button> :
+            <button type="button" className="btn-ghost btn-sm" onClick={() => set('mode','all')}>在全部抓取中查看</button>} />}
+      {query.hasNextPage && <div className="mt-5 text-center">
+        <button type="button" className="btn-secondary" onClick={() => query.fetchNextPage()} disabled={query.isFetchingNextPage}>
+          {query.isFetchingNextPage ? '加载中…' : '查看更多来源'}
+        </button>
+      </div>}
+      {adding && <AddSourceDialog onClose={() => add(false)} />}
     </Page>
   );
 }

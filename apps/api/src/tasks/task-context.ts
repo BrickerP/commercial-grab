@@ -10,6 +10,11 @@ import type { LlmCall } from '../llm/llm.service';
  */
 export type RunState = { runId: string; kind: string; tokens_in: number; cached_in: number; tokens_out: number; cost_usd: number; llm_cost_usd: number; llm_calls: number; calls: LlmCall[]; checkpoint?: () => Promise<void>; afterUsage: (() => void)[] };
 
+/** 保留失败状态，同时把已核对的余额交给运行页和隔离观察。 */
+export class IncompleteTask extends Error {
+  constructor(message: string, readonly output: Record<string, unknown>) { super(message); }
+}
+
 /** 任务级汇总的初始值，tasks.service 与测试共用，避免漏字段。 */
 export function newRunState(runId: string, kind: string): RunState {
   return { runId, kind, tokens_in: 0, cached_in: 0, tokens_out: 0, cost_usd: 0, llm_cost_usd: 0, llm_calls: 0, calls: [], afterUsage: [] };

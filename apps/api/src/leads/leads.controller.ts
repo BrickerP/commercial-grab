@@ -1,10 +1,10 @@
-// /api/leads、/api/annotations、/api/evidence：线索与建联页、共享证据库、人工标注。都要成员登录，写操作按 PERMISSIONS 校验角色。
+// /api/leads、/api/annotations、/api/evidence：档案核查、原文证据、人工标注。都要成员登录，写操作按 PERMISSIONS 校验角色。
 import { Body, Controller, Get, HttpCode, Param, Post, Query, UseGuards } from '@nestjs/common';
-import { AnnotationBody, EvidenceAddBody, LeadListQuery, LeadMergeBody, LeadStatusBody, LeadSuppressBody } from '@medo-radar/shared';
+import { AnnotationBody, EvidenceAddBody, LeadListQuery, LeadMergeBody, LeadValidityBody, LeadSuppressBody } from '@medo-radar/shared';
 import type { z } from 'zod';
 import { CurrentMember, MemberGuard, RequirePermission, type MemberCtx } from '../http/roles';
 import { ZodPipe } from '../http/zod.pipe';
-import { LeadsService } from './leads.service';
+import { LeadsService, profileOf } from './leads.service';
 
 @Controller('api')
 @UseGuards(MemberGuard)
@@ -19,20 +19,17 @@ export class LeadsController {
 
   @Post('leads/merge') @HttpCode(200) @RequirePermission('lead_write')
   async merge(@Body(new ZodPipe(LeadMergeBody)) b: z.infer<typeof LeadMergeBody>, @CurrentMember() m: MemberCtx) {
-    return { ok: true, lead: await this.leads.merge(b.keep, b.merge, m) };
+    return { ok: true, lead: profileOf(await this.leads.merge(b.keep, b.merge, m)) };
   }
 
-  @Post('leads/:id/claim') @HttpCode(200) @RequirePermission('lead_write')
-  async claim(@Param('id') id: string, @CurrentMember() m: MemberCtx) { return { ok: true, lead: await this.leads.claim(id, m) }; }
-
-  @Post('leads/:id/status') @HttpCode(200) @RequirePermission('lead_write')
-  async status(@Param('id') id: string, @Body(new ZodPipe(LeadStatusBody)) b: z.infer<typeof LeadStatusBody>, @CurrentMember() m: MemberCtx) {
-    return { ok: true, lead: await this.leads.setStatus(id, b, m) };
+  @Post('leads/:id/validity') @HttpCode(200) @RequirePermission('lead_write')
+  async validity(@Param('id') id: string, @Body(new ZodPipe(LeadValidityBody)) b: z.infer<typeof LeadValidityBody>, @CurrentMember() m: MemberCtx) {
+    return { ok: true, lead: profileOf(await this.leads.validity(id, b, m)) };
   }
 
   @Post('leads/:id/suppress') @HttpCode(200) @RequirePermission('admin')
   async suppress(@Param('id') id: string, @Body(new ZodPipe(LeadSuppressBody)) b: z.infer<typeof LeadSuppressBody>, @CurrentMember() m: MemberCtx) {
-    await this.leads.suppress(id, b.suppressed, b.note, m);
+    await this.leads.suppress(id, b.note, m);
     return { ok: true };
   }
 

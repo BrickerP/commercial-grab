@@ -30,13 +30,28 @@ export class TierSemaphore {
     }
   }
 
-  async run<T>(fn: () => Promise<T>): Promise<T> {
+  async run<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    signal?.throwIfAborted();
     if (this.active < this.limit) {
       this.active++;
     } else {
-      await new Promise<void>((resolve) => this.queue.push(resolve));
+      await new Promise<void>((resolve, reject) => {
+        const wake = () => {
+          signal?.removeEventListener('abort', cancel);
+          resolve();
+        };
+        const cancel = () => {
+          const pos = this.queue.indexOf(wake);
+          if (pos < 0) return;
+          this.queue.splice(pos, 1);
+          reject(signal?.reason);
+        };
+        this.queue.push(wake);
+        signal?.addEventListener('abort', cancel, { once: true });
+      });
     }
     try {
+      signal?.throwIfAborted();
       return await fn();
     } finally {
       this.active--;
@@ -66,7 +81,7 @@ export class TierConcurrencyLimiter {
     };
   }
 
-  run<T>(tier: ModelTier, fn: () => Promise<T>): Promise<T> {
-    return this.pools[tier].run(fn);
+  run<T>(tier: ModelTier, fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    return this.pools[tier].run(fn, signal);
   }
 }

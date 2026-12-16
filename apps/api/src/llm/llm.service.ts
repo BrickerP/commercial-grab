@@ -4,9 +4,10 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { PROMPT_EFFORT, PROMPT_TIER, type Budget, type ModelTier } from '@medo-radar/shared';
-import { generateObject, NoObjectGeneratedError } from 'ai';
+import { generateObject, NoObjectGeneratedError, Output, streamText, type LanguageModel } from 'ai';
 import { z } from 'zod';
 import { APP_CONFIG, type AppConfig } from '../config/config';
+import { DispatchDeadline, timeLeft } from '../common/dispatch-deadline';
 import { TaskContext } from '../tasks/task-context';
 import { TierConcurrencyLimiter, TierSemaphore } from './concurrency';
 import { defaultPriceForModel, isDeepSeekModel, shouldFallbackOn } from './heavy-chain';
@@ -45,6 +46,10 @@ export type LlmOpts = {
   thinking?: LlmEffort;
   model?: string;
   timeoutMs?: number;
+  /** 业务的绝对截止时间。包含排队、冷却以及本次模型调用的全部尝试。 */
+  deadlineMs?: number;
+  /** 仅第一次派发前核对已有拒绝记录。抛出时不进入队列、不记调用流水。 */
+  beforeRequest?: (fingerprint: string) => void;
   /** 本次调用注入的经验条目 id（落进 llm_calls.lesson_ids，便于追溯与统计） */
   lessonIds?: string[];
 };
@@ -91,12 +96,62 @@ export function extractJson(text: string): unknown {
   }
 }
 
-export type LlmErrKind = 'schema' | 'timeout' | 'network' | 'auth' | 'rate_limit' | 'server' | 'other';
+const shortHash = (value: string) => createHash('sha256').update(value).digest('hex').slice(0,16);
+function requestIdentity(schema: z.ZodType<unknown>, system: string, prompt: string, settings: {
+  task: string; model: string; effort: string; maxOutputTokens: number; temperature?: number; stream: boolean;
+}) {
+  const shape = JSON.stringify(z.toJSONSchema(schema, { unrepresentable:'any', io:'input' }));
+  const contract = shortHash(JSON.stringify([settings,system,shape]));
+  const inputHash = shortHash(prompt);
+  const size = Math.ceil((Buffer.byteLength(system) + Buffer.byteLength(prompt) + Buffer.byteLength(shape)) / 1024);
+  return { contract, inputHash, size, fingerprint:shortHash(contract + inputHash) };
+}
+
+const SAFE_CODES = new Set([
+  'invalid_request_error','invalid_request','invalid_parameter','invalid_value','invalid_type','invalid_json',
+  'missing_required_parameter','unsupported_parameter','unsupported_value','unsupported_model','model_not_found',
+  'context_length_exceeded','input_too_long','request_too_large','invalid_prompt','invalid_json_schema',
+  'content_policy_violation','content_filter','content_filter_error','moderation_blocked',
+]);
+
+function rejectionCode(e: unknown) {
+  const error = e as { code?: unknown; data?: { error?: { code?: unknown; type?: unknown } } };
+  for (const code of [error?.data?.error?.code, error?.code, error?.data?.error?.type]) {
+    if (typeof code === 'string' && SAFE_CODES.has(code)) return code;
+  }
+  return 'unknown';
+}
+
+/** 仅安全枚举和摘要可以进入任务记录，不把上游响应、请求或凭据挂到异常上。 */
+export class ModelRequestRejected extends Error {
+  readonly fingerprint: string;
+  readonly contract: string;
+  readonly inputHash: string;
+  constructor(readonly statusCode: number | undefined, readonly code: string, id: ReturnType<typeof requestIdentity>) {
+    super((statusCode ? 'HTTP ' + statusCode + ' ' : '') + '请求被上游拒绝（' + id.size + ' KiB，' + id.fingerprint +
+      '，合同 ' + id.contract + '，输入 ' + id.inputHash + '，代码 ' + code + '）');
+    this.name = 'ModelRequestRejected';
+    this.fingerprint = id.fingerprint;
+    this.contract = id.contract;
+    this.inputHash = id.inputHash;
+  }
+}
+
+class IncompleteReply extends Error {
+  constructor(readonly finishReason: string, readonly usage: TokenUsage) {
+    super('模型未正常结束');
+    this.name = 'IncompleteReply';
+  }
+}
+
+export type LlmErrKind = 'schema' | 'timeout' | 'network' | 'auth' | 'rejected' | 'rate_limit' | 'server' | 'other';
 export function classifyErr(e: unknown): LlmErrKind {
-  if (NoObjectGeneratedError.isInstance(e)) return 'schema';
+  if (e instanceof ModelRequestRejected) return 'rejected';
+  if (e instanceof IncompleteReply || NoObjectGeneratedError.isInstance(e)) return 'schema';
   const err = e as { name?: string; message?: string; statusCode?: number; status?: number };
   const status = err?.statusCode ?? err?.status;
   if (status === 401 || status === 402 || status === 403) return 'auth';
+  if (status === 400 || status === 413 || status === 422) return 'rejected';
   if (status === 408) return 'timeout';
   if (status === 429) return 'rate_limit';
   if (typeof status === 'number' && status >= 500) return 'server';
@@ -192,35 +247,44 @@ export class LlmService implements LlmApi {
     throw new Error('没有可用的模型服务：MEDO_RADAR_LLM_API_KEY 或 MEDO_RADAR_LLM_ENDPOINT 没配');
   }
 
-  /** 同模型共用冷却时间。先串行放行，连续两次成功后才恢复策略并发。 */
-  private async request(id: string, tier: ModelTier, attempt: number, send: () => Promise<GenResult>) {
-    const entry = this.cooling.get(id);
-    const run = async () => {
-      if (entry) {
-        let observed = 0;
-        while (entry.until > observed) {
-          observed = entry.until;
-          const delay = observed - this.now();
-          if (delay > 0) await this.sleep(delay);
-        }
-      }
-      try {
-        const response = await send();
-        if (entry && this.cooling.get(id) === entry && ++entry.stable >= 2) this.cooling.delete(id);
-        return response;
-      } catch (error) {
-        const retry = capacityDelay(error,this.now());
-        if (retry !== null) {
-          const state = this.cooling.get(id) ?? { until:0,stable:0,gate:new TierSemaphore(1) };
-          const delay = Math.max(retry,backoffMs('rate_limit',attempt,tier)) + 200 + Math.floor(Math.random()*800);
-          state.until = Math.max(state.until,this.now() + delay);
-          state.stable = 0;
-          this.cooling.set(id,state);
-        } else if (entry) entry.stable = 0;
-        throw error;
-      }
-    };
-    return entry ? entry.gate.run(run) : run();
+  /** 冷却只占同一模型的恢复队列。真正发请求才占用档位，避免一条拥堵链拖死其他模型。 */
+  private async request(id: string, tier: ModelTier, attempt: number, deadline: number | undefined,
+    send: (remaining: number) => Promise<GenResult>): Promise<GenResult> {
+    const left = timeLeft(deadline, this.now());
+    const signal = Number.isFinite(left) ? AbortSignal.timeout(left) : undefined;
+    for (;;) {
+      const entry = this.cooling.get(id);
+      timeLeft(deadline, this.now(), entry?.until);
+      const run = async () => {
+        const until = entry?.until ?? 0;
+        timeLeft(deadline, this.now(), until);
+        const delay = until - this.now();
+        if (delay > 0) await this.sleep(delay);
+        timeLeft(deadline, this.now());
+        return this.limiter.run(tier, async () => {
+          // 排队期间其他请求可能才收到 429，重新入恢复队列，不发出旧并发窗口下的请求。
+          const current = this.cooling.get(id);
+          if (current && (current !== entry || current.until > until)) return null;
+          try {
+            const response = await send(timeLeft(deadline, this.now()));
+            if (entry && this.cooling.get(id) === entry && ++entry.stable >= 2) this.cooling.delete(id);
+            return response;
+          } catch (error) {
+            const retry = capacityDelay(error, this.now());
+            if (retry !== null) {
+              const state = this.cooling.get(id) ?? { until: 0, stable: 0, gate: new TierSemaphore(1) };
+              const wait = Math.max(retry, backoffMs('rate_limit', attempt, tier)) + 200 + Math.floor(Math.random() * 800);
+              state.until = Math.max(state.until, this.now() + wait);
+              state.stable = 0;
+              this.cooling.set(id, state);
+            } else if (entry) entry.stable = 0;
+            throw error;
+          }
+        }, signal);
+      };
+      const result = entry ? await entry.gate.run(run, signal) : await run();
+      if (result) return result;
+    }
   }
 
   async object<T>(schema: z.ZodType<T>, system: string, user: string, opts: LlmOpts = {}): Promise<LlmResult<T>> {
@@ -228,78 +292,145 @@ export class LlmService implements LlmApi {
     const rawChain = this.needChain(tier, opts.task);
     // 评测显式指定了 model 时，只跑那一个模型，不走降级链
     const agent = ['search_plan','buyer_action','buyer_review','discovery_review'].includes(opts.task ?? '');
+    const strictCompletion = agent || opts.task === 'buyer_scan';
+    const timeoutMs = opts.timeoutMs ?? (effortOf(opts) === 'off' ? 300_000 : 600_000);
+    const deadline = strictCompletion
+      ? Math.min(opts.deadlineMs ?? Infinity, this.now() + timeoutMs) : opts.deadlineMs;
     const astra = agent && rawChain.find((p) => p.model.toLowerCase() === 'gpt-6.3-astra');
     // 启用了 Astra 的商机链不得在一次观察内悄悄切换决策模型。其余任务沿用各自的模型策略。
     const chain = opts.model ? [rawChain[0]] : astra ? [astra] : rawChain;
     const sha = createHash('sha1').update(system).digest('hex').slice(0, 8);
 
-    return this.limiter.run(tier, async () => {
-      const labelChain = tier === 'fast' && chain.length > 1;
-      let lastErr: unknown;
-      for (let ci = 0; ci < chain.length; ci++) {
-        const p = chain[ci];
-        const id = opts.model || p.model;
-        const hasNext = ci < chain.length - 1;
-        const maxAttempts = labelChain ? 1 : hasNext ? 2 : MAX_ATTEMPTS;
-        // MiniMax 的 off 会由网关适配为 low。重活任务与显式指定模型的评测不受影响。
-        let effort: LlmEffort = labelChain && ci > 0 ? 'off' : effortOf(opts);
-        const prompt = p.schemaInPrompt ? `${system}\n\n---\n输入数据：\n${user}${schemaPrompt(schema)}` : user;
+    const labelChain = tier === 'fast' && chain.length > 1;
+    const investigation = opts.task === 'buyer_action' || opts.task === 'buyer_review';
+    let lastErr: unknown;
+    for (let ci = 0; ci < chain.length; ci++) {
+      const p = chain[ci];
+      const id = opts.model || p.model;
+      const hasNext = ci < chain.length - 1;
+      const streamed = id.toLowerCase() === 'gpt-6.3-astra' && (opts.task === 'search_plan' || opts.task === 'discovery_review' || opts.task === 'buyer_review');
+      const maxAttempts = labelChain ? 1 : hasNext || investigation || streamed ? 2 : MAX_ATTEMPTS;
+      // MiniMax 的 off 会由网关适配为 low。重活任务与显式指定模型的评测不受影响。
+      let effort: LlmEffort = labelChain && ci > 0 ? 'off' : effortOf(opts);
+      let prompt = p.schemaInPrompt ? `${system}\n\n---\n输入数据：\n${user}${schemaPrompt(schema)}` : user;
 
-        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-          const t0 = Date.now(), at = new Date(this.now());
-          const th = p.thinking(effort);
-          const rec = (outcome: LlmCall['outcome'], usage: TokenUsage | undefined, warnings?: unknown[], error = '') =>
-            this.record({ outcome, id, tier, effort: th.level, attempt, sha, usage, t0, at, task: opts.task, warnings, error, lessonIds: opts.lessonIds });
-          try {
-            const r = await this.request(id, tier, attempt, () => this.generate({
-              model: p.languageModel(id), schema, system, prompt,
-              ...(effort === 'off' ? { temperature: opts.temperature ?? 0.1 } : {}),
-              maxOutputTokens: opts.maxOutputTokens ?? 8000, maxRetries: 0,
-              abortSignal: AbortSignal.timeout(opts.timeoutMs ?? (effort === 'off' ? 300_000 : 600_000)),
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        let dispatched = false;
+        let t0 = Date.now(), at = new Date(this.now());
+        const th = p.thinking(effort);
+        const maxOutputTokens = opts.maxOutputTokens ?? 8000;
+        const temperature = effort === 'off' ? opts.temperature ?? 0.1 : undefined;
+        let identity: ReturnType<typeof requestIdentity> | undefined;
+        const identify = () => identity ??= requestIdentity(schema,system,prompt,{
+          task:opts.task ?? '',model:id,effort:th.level,maxOutputTokens,temperature,stream:streamed,
+        });
+        if (ci === 0 && attempt === 1 && opts.beforeRequest) opts.beforeRequest(identify().fingerprint);
+        const rec = (outcome: LlmCall['outcome'], usage: TokenUsage | undefined, warnings?: unknown[], error = '') =>
+          this.record({ outcome, id, tier, effort: th.level, attempt, sha, usage, t0, at, task: opts.task, warnings, error, lessonIds: opts.lessonIds });
+        try {
+          const r = await this.request(id, tier, attempt, deadline, (remaining) => {
+            t0 = Date.now();
+            at = new Date(this.now());
+            const timeout = Math.min(remaining, opts.timeoutMs ?? (effort === 'off' ? 300_000 : 600_000));
+            dispatched = true;
+            return this.generate({
+              model: p.languageModel(id), schema, system, prompt, streamed, strictCompletion,
+              ...(temperature === undefined ? {} : { temperature }),
+              maxOutputTokens, maxRetries: 0,
+              abortSignal: AbortSignal.timeout(timeout),
               providerOptions: th.providerOptions,
-            }));
-            return { value: r.object as T, usage: rec('ok', r.usage, r.warnings), seq: this.ctx.current()?.calls.length };
-          } catch (e) {
-            lastErr = e;
-            const kind = classifyErr(e);
-            const filtered = NoObjectGeneratedError.isInstance(e) && e.finishReason === 'content-filter';
-            if (!filtered && kind === 'schema' && NoObjectGeneratedError.isInstance(e) && e.text) {
-              try {
-                const parsed = schema.safeParse(extractJson(e.text));
-                if (parsed.success) return { value: parsed.data, usage: rec('ok_loose', e.usage), seq: this.ctx.current()?.calls.length };
-                lastErr = new Error(`输出不合 schema: ${parsed.error.issues.slice(0, 3).map((x) => `${x.path.join('.')}: ${x.message}`).join('; ')}`);
-              } catch (e2) { lastErr = e2; }
-            }
-            const status = (e as { statusCode?: number })?.statusCode;
-            const reason = Number.isInteger(status) ? 'HTTP ' + status + ' ' : '';
-            rec('error', (e as { usage?: TokenUsage }).usage, undefined, `${kind}: ${reason}${String((lastErr as Error)?.message ?? lastErr).slice(0, 280)}`);
-            if (kind === 'auth') throw (lastErr instanceof Error ? lastErr : new Error(String(lastErr)));
-            if (filtered || (labelChain && kind === 'other')) throw e;
+            });
+          });
+          return { value: r.object as T, usage: rec('ok', r.usage, r.warnings), seq: this.ctx.current()?.calls.length };
+        } catch (e) {
+          if (!dispatched) {
+            if (classifyErr(e) === 'timeout') throw new DispatchDeadline();
+            throw e;
+          }
+          lastErr = e;
+          const kind = classifyErr(e);
+          const filtered = (NoObjectGeneratedError.isInstance(e) || e instanceof IncompleteReply) && e.finishReason === 'content-filter';
+          const status = (e as { statusCode?: number })?.statusCode ?? (e as { status?: number })?.status;
+          if (kind === 'rejected' || (strictCompletion && filtered)) {
+            const refusal = new ModelRequestRejected(status,filtered ? 'content_filter' : rejectionCode(e),identify());
+            rec('error', (e as {usage?: TokenUsage}).usage, undefined, 'rejected: ' + refusal.message);
+            throw refusal;
+          }
+          if (!agent && !filtered && kind === 'schema' && NoObjectGeneratedError.isInstance(e) && e.text &&
+              (!strictCompletion || e.finishReason === 'stop')) {
+            try {
+              const parsed = schema.safeParse(extractJson(e.text));
+              if (parsed.success) return { value: parsed.data, usage: rec('ok_loose', e.usage), seq: this.ctx.current()?.calls.length };
+              lastErr = new Error(`输出不合 schema: ${parsed.error.issues.slice(0, 3).map((x) => `${x.path.join('.')}: ${x.message}`).join('; ')}`);
+            } catch (e2) { lastErr = e2; }
+          }
+          // 解析提示不能替换 SDK 的结构错误，否则上层会把已耗尽的校验误判为可重试的未知失败。
+          if (strictCompletion && kind === 'schema') lastErr = e;
+          const reason = Number.isInteger(status) ? 'HTTP ' + status + ' ' : '';
+          rec('error', (e as { usage?: TokenUsage }).usage, undefined, `${kind}: ${reason}${String((lastErr as Error)?.message ?? lastErr).slice(0, 280)}`);
+          if (kind === 'auth') throw (lastErr instanceof Error ? lastErr : new Error(String(lastErr)));
+          if (filtered || e instanceof IncompleteReply || (labelChain && kind === 'other')) throw e;
+          // 流式计划和终审若在网关被中断，保留断点，不能在客户端立即重发。
+          if (streamed && (status === 504 || kind === 'timeout' || kind === 'network' || kind === 'other')) throw e;
+          // 动作超时已有按案断点恢复，避免每次重入时又在客户端连发三次相同请求。
+          if (investigation && !hasNext && (kind === 'timeout' || (capacityDelay(e, this.now()) ?? 0) > 120_000)) throw e;
 
-            if (hasNext && shouldFallbackOn(kind) && (attempt === maxAttempts || kind === 'rate_limit' || kind === 'server')) {
-              this.log.warn(`模型切换 [${opts.task ?? '-'}]: ${id} (${kind}, ${attempt}次失败) → ${chain[ci + 1].model}`);
-              break;
-            }
-            if (attempt === maxAttempts) throw (lastErr instanceof Error ? lastErr : new Error(String(lastErr)));
-            if (kind === 'schema' && effort !== 'off' && (!(NoObjectGeneratedError.isInstance(e) && e.text) || (NoObjectGeneratedError.isInstance(e) && e.finishReason === 'length'))) {
-              effort = 'off';
-            }
-            if (capacityDelay(e,this.now()) === null && (kind === 'server' || kind === 'network')) {
-              await this.sleep(backoffMs(kind, attempt, tier) + Math.floor(Math.random() * 300));
-            }
+          if (hasNext && shouldFallbackOn(kind) && (attempt === maxAttempts || kind === 'rate_limit' || kind === 'server')) {
+            this.log.warn(`模型切换 [${opts.task ?? '-'}]: ${id} (${kind}, ${attempt}次失败) → ${chain[ci + 1].model}`);
+            break;
+          }
+          if (attempt === maxAttempts) throw (lastErr instanceof Error ? lastErr : new Error(String(lastErr)));
+          if (agent && kind === 'schema') {
+            // 只对结构不符追加一次字段约束。不得补全被截断的动作，也不把失败原文再次拼入指令。
+            prompt = user + '\n严格按下列结构重写。只返回一个完整对象，字段不得超长、增补或改名。' + schemaPrompt(schema);
+          } else if (!streamed && kind === 'schema' && effort !== 'off' && (!(NoObjectGeneratedError.isInstance(e) && e.text) || (NoObjectGeneratedError.isInstance(e) && e.finishReason === 'length'))) {
+            effort = 'off';
+          }
+          if (capacityDelay(e,this.now()) === null && (kind === 'server' || kind === 'network')) {
+            const delay = backoffMs(kind, attempt, tier) + Math.floor(Math.random() * 300);
+            timeLeft(deadline, this.now(), this.now() + delay);
+            await this.sleep(delay);
           }
         }
       }
-      throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
-    });
+    }
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
   }
 
-  protected generate(args: GenArgs): Promise<GenResult> {
-    return generateObject(args as Parameters<typeof generateObject>[0]) as unknown as Promise<GenResult>;
+  protected async generate({ streamed, strictCompletion, ...args }: GenArgs): Promise<GenResult> {
+    // 在 SDK 边界检查结束原因。结构恰好完整也不能采纳内容过滤或输出截断前留下的前缀。
+    if (!streamed) {
+      const result = await generateObject(args as Parameters<typeof generateObject>[0]);
+      if (strictCompletion && result.finishReason !== 'stop') throw new IncompleteReply(result.finishReason, result.usage);
+      return { object:result.object, usage:result.usage, warnings:result.warnings };
+    }
+    // 先接收网关的流式分帧，只有请求完整结束且最终对象过校验时才允许落地。中途不执行任何动作。
+    const { model, schema, providerOptions, ...options } = args;
+    let failure: unknown;
+    const stream = streamText({
+      ...options, model: model as LanguageModel,
+      providerOptions: providerOptions as Parameters<typeof streamText>[0]['providerOptions'],
+      output: Output.object({ schema: schema as z.ZodType }),
+      onError: ({ error }) => { failure ??= error; },
+    });
+    try {
+      const step = await stream.finalStep;
+      args.abortSignal.throwIfAborted();
+      if (failure) throw failure;
+      if (step.finishReason !== 'stop') {
+        throw new IncompleteReply(step.finishReason, step.usage);
+      }
+      const object = await stream.output;
+      return { object, usage:step.usage, warnings:step.warnings };
+    } catch (err) {
+      // SDK 在没有产出时可能只抛通用错误；保留原始限流状态和 Retry-After。
+      args.abortSignal.throwIfAborted();
+      throw failure ?? err;
+    }
   }
 
   private record(c: { outcome: LlmCall['outcome']; id: string; tier: ModelTier; effort: string; attempt: number; sha: string; usage: TokenUsage | undefined; t0: number; at: Date; task?: string; warnings?: unknown[]; error?: string; lessonIds?: string[] }): LlmUsage {
-    const usage = c.usage;
+    const usage = reportedUsage(c.usage);
     const tokens_in = usage?.inputTokens ?? 0, tokens_out = usage?.outputTokens ?? 0, cached_in = cachedIn(usage);
     const u: LlmUsage = { model: c.id, tokens_in, cached_in, tokens_out, reasoning_out: reasoningOut(usage), cost_usd: this.cost(tokens_in, tokens_out, cached_in, c.at, c.tier, c.id), ms: Date.now() - c.t0 };
     const unknown = !Number.isFinite(usage?.inputTokens) || !Number.isFinite(usage?.outputTokens);
@@ -311,12 +442,25 @@ export class LlmService implements LlmApi {
 }
 
 type TokenUsage = {
+  raw?: Record<string,unknown>;
   inputTokens?: number; outputTokens?: number; cachedInputTokens?: number; reasoningTokens?: number;
   inputTokenDetails?: { cacheReadTokens?: number }; outputTokenDetails?: { reasoningTokens?: number };
 };
+// 提供商兼容层可能把只上报一侧的用量补成 0。实际回执缺失时不把它当成完整账单。
+function reportedUsage(u?: TokenUsage): TokenUsage | undefined {
+  const raw = u?.raw;
+  if (!raw || !('prompt_tokens' in raw || 'completion_tokens' in raw || 'total_tokens' in raw)) return u;
+  const n = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
+  const inputTokens = n(raw.prompt_tokens), outputTokens = n(raw.completion_tokens);
+  const cached = n(raw.prompt_cache_hit_tokens) ?? n((raw.prompt_tokens_details as {cached_tokens?:number})?.cached_tokens)
+    ?? n(raw.cache_read_input_tokens) ?? cachedIn(u);
+  const reason = n((raw.completion_tokens_details as {reasoning_tokens?:number})?.reasoning_tokens)
+    ?? n(raw.thoughts_tokens) ?? reasoningOut(u);
+  return { inputTokens, outputTokens, cachedInputTokens:Math.min(cached,inputTokens ?? 0), reasoningTokens:reason };
+}
 export function cachedIn(u?: TokenUsage): number { return u?.inputTokenDetails?.cacheReadTokens ?? u?.cachedInputTokens ?? 0; }
 export function reasoningOut(u?: TokenUsage): number { return u?.outputTokenDetails?.reasoningTokens ?? u?.reasoningTokens ?? 0; }
-export type GenArgs = { model: unknown; schema: unknown; system: string; prompt: string; temperature?: number; maxOutputTokens: number; maxRetries: number; abortSignal: AbortSignal; providerOptions: Record<string, unknown> };
+export type GenArgs = { streamed?: boolean; strictCompletion?: boolean; model: unknown; schema: unknown; system: string; prompt: string; temperature?: number; maxOutputTokens: number; maxRetries: number; abortSignal: AbortSignal; providerOptions: Record<string, unknown> };
 export type GenResult = { object: unknown; usage?: TokenUsage; warnings?: unknown[] };
 
 export function warnLine(warnings?: unknown[]): string {

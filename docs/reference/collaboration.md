@@ -8,14 +8,10 @@ status: active
 
 ## 提交与 CR
 
-- 克隆后先装 iCode 的 `commit-msg` hook，否则提交没有 `Change-Id`：`curl -sf http://icode.baidu.com/tools/hooks/commit-msg -o .git/hooks/commit-msg && chmod +x .git/hooks/commit-msg`。
-- 独立的改动各自基于最新 `origin/master`，不在未合入的提交上叠加。只走 CR：`git push origin HEAD:refs/for/master`。
-- 标题格式 `MIAODA-178209 MeDo 雷达：<改动说明>`；没有 iCafe 卡号的推送会被拒。
-- 暂存用 `git add -- <路径>` 白名单，提交前确认没带进 `.gitignore` 里的个人文件和凭据。
-- 提交信息、CR 描述与代码注释里不写 AI 署名或会话痕迹；保留 `Change-Id`。已推送的提交要改时 `git commit --amend` 保留同一个 `Change-Id` 推新 Patch Set，不新建 CR；amend 前先 `git fetch` 确认 CR 还没合入，已合入就新开 CR。
-- 评审人由负责人指定，不自动、不随机添加，也不调用「按历史 CR 自动选人」的脚本。推送后用 `icode-cli api get_review_info -n <CR 号>` 回读 `globalReviewers`，名单里有平台自动挂上的人就在交付说明里写出来。
-- 发给别人的 CR 链接写成 `https://console.cloud.baidu-int.com/devops/icode/repos/baidu/miaoda/medo-radar/reviews/<CR 号>`；推送输出里的 `icode.baidu.com/myreview/…` 地址打不开评审页。
-- 合入即发版（`docs/reference/operations.md`「发版」），合入前确认没有在跑的长任务。
+- Wizstar 对应 GitHub `BrickerP/commercial-grab`。核对远端仓库与基准分支，基于最新 `master` 创建 `codex/` 开发分支，推送该分支后开草稿 PR。既有评审开放时向同一分支追加提交，已合并的改动从最新基线另开 PR。
+- 保留 `MIAODA-178209 MeDo 雷达` 标题前缀和提交中的 `Change-Id`。暂存用 `git add -- <路径>` 白名单，检查暂存内容和是否含有本机配置、客户资料或凭据。提交、描述和代码注释不带 AI 署名或会话痕迹。
+- 不自行添加评审人。编译、代码检查与测试走 GitHub Actions，运行包用于隔离验证。没有合并和发布授权时保留草稿，提交后回读 PR 状态与检查对应的提交。
+- 独立的 iCode 仓库及 iPipe 部署属于原 MeDo。禁止将 Wizstar 变更推向该仓库或其 EKS 实例。
 
 ## 审查
 
@@ -24,7 +20,7 @@ status: active
 - 正确性：并发与竞态、幂等、错误路径、有没有上限、会不会悄悄丢数据或重复扣费（Monid 的「可能已扣费」错误不能换家重试）。
 - 安全：鉴权与越权（管理员接口、`/v1` 的 Key 与数据集）、外部输入（抓取的地址、SQL）、凭据有没有进日志或代码。
 - 钱：采集与模型费用有没有记账、预算闸门有没有绕过。
-- 对外不变的东西：`/v1` 的路径和字段、提示词与评测数字、简报页门槛。
+- 对外不变的东西：`/v1` 的路径和字段、提示词与评测数字、项目准入及日报证据约束。
 - 文档与代码一致：动了模块结构、接口、表、阈值的，对应文档在同一个改动里改了没有（`docs/CLAUDE.md`「大需求收尾时整理知识库」）。
 - 数字有没有依据：阈值、上限、默认值是量出来的、负责人定的，还是估的。
 

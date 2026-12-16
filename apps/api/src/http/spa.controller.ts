@@ -1,4 +1,5 @@
-// 静态站点：web 构建产物由同一进程托管，未知路径回退 index.html；/assets 由 ServeStatic 处理。
+import { WORKSPACE_PATHS } from '@medo-radar/shared';
+// 静态站点：web 构建产物由同一进程托管，只有在用的路由可以取得入口页；/assets 由 ServeStatic 处理。
 import { Controller, Get, NotFoundException, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { existsSync, statSync } from 'node:fs';
@@ -25,7 +26,7 @@ export class SpaController {
       return res.sendFile(f, { dotfiles: 'allow' });
     }
     // 发版后旧页面还会请求上一版的分块文件：直接 404，别回退成 index.html（nosniff 下会被当成坏脚本），前端收到加载失败会自动刷新一次
-    if (rel.startsWith('/assets/')) throw new NotFoundException('asset not found');
+    if (!WORKSPACE_PATHS.some((p) => p === (rel.replace(/\/+$/, '') || '/'))) throw new NotFoundException('页面不存在');
     res.setHeader('Cache-Control', 'no-cache'); // 入口页每次校验，发版后立即拿到新资源清单
     return res.sendFile(join(dist, 'index.html'), { dotfiles: 'allow' });
   }

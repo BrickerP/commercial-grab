@@ -101,7 +101,7 @@ export function normTitle(s: string): string {
   return s.toLowerCase().replace(/[\s，。,.!！?？:：;；、「」【】()（）"'“”]/g, '').replace(/^(希望能|希望|想要|想|需要|请|求)/, '');
 }
 export const topicId = (kind: string, title: string) => sha1(`${kind}|${normTitle(title)}`).slice(0, 16);
-type ListOpts = { kind?: string; status?: string; q?: string; product?: string; limit?: number; order?: 'hot' | 'new' | 'count'; min_count?: number };
+type ListOpts = { products?: string[]; offset?: number; kind?: string; status?: string; q?: string; product?: string; limit?: number; order?: 'hot' | 'new' | 'count'; min_count?: number };
 
 @Injectable()
 export class TopicsService {
@@ -123,13 +123,14 @@ export class TopicsService {
     if (o.kind) where.push(`kind = '${esc(o.kind)}'`);
     if (o.status) where.push(`status = '${esc(o.status)}'`);
     if (o.product) where.push(`has(products, '${esc(o.product)}')`);
+    if (o.products) where.push(o.products.length ? `hasAny(products,[${o.products.map((p) => "'"+esc(p)+"'").join(',')}])` : '0');
     if (o.q) where.push(`(positionCaseInsensitive(title, '${esc(o.q)}') > 0 OR positionCaseInsensitive(title_override, '${esc(o.q)}') > 0 OR positionCaseInsensitive(description, '${esc(o.q)}') > 0)`);
     return where;
   }
   async list(o: ListOpts = {}): Promise<Topic[]> {
     const where = this.listWhere(o);
     const order = o.order === 'new' ? 'last_seen DESC' : o.order === 'count' ? 'mention_count DESC, last_seen DESC' : 'new_7d DESC, mention_count DESC, last_seen DESC';
-    const rows = await this.db.query<Row>(`${this.latestSql(where.join(' AND '))} ORDER BY ${order} LIMIT ${Math.trunc(o.limit ?? 100)}`);
+    const rows = await this.db.query<Row>(`${this.latestSql(where.join(' AND '))} ORDER BY ${order}, topic_id LIMIT ${Math.trunc(o.limit ?? 100)} OFFSET ${Math.trunc(o.offset ?? 0)}`);
     return rows.map((r) => this.parse(r));
   }
   /** 同样条件下、条数不到 min_count 的话题有多少个（页面提示「还有 N 个单条话题」）。 */

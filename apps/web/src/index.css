@@ -1,11 +1,12 @@
 @import "tailwindcss";
 @import "./styles/base.css" layer(base);
 @import "./styles/components.css" layer(components);
-@import "./styles/contact-desk.css" layer(components);
+@import "./styles/workspace.css" layer(components);
+@import "./styles/daily.css" layer(components);
 
 /*
   Wizstar 雷达 设计系统 · 令牌
-  色板 / 圆角 / 字体参考 grok.com（暖灰中性色、按层级命名的 surface / border / fg、透明底按钮）。
+  底色与文字按阅读层级分组，强调色仅用于焦点、选中和主要操作。
   尺寸层级按 C 端产品定：正文 16px、侧栏项 44px 高 + 20px 图标、卡片留白 20/24、页面最大宽 1200。
   字体用 Inter（系统回退），等宽 IBM Plex Mono。颜色统一 HSL，方便透明度变体。
 */
@@ -67,8 +68,8 @@
     --color-danger: hsl(4 72% 50%);
     --color-warning: hsl(38 95% 40%);
     --color-info: hsl(222 100% 55%);
-    /* grok --solar：强调色 */
-    --color-accent: hsl(22 100% 52%);
+    /* 强调色 */
+    --color-accent: #096b5a;
     /* 信号类型色 */
     --color-signal-demand: hsl(222 90% 56%);
     --color-signal-blocker: hsl(4 72% 50%);
@@ -77,9 +78,9 @@
     --color-signal-learn: hsl(142 45% 40%);
     --color-signal-voice: hsl(38 95% 45%);
     /* 语义层：浅色默认 */
-    --color-surface-base: hsl(0 0% 99%);
-    --color-surface-inset: hsl(30 15% 97%);
-    --color-surface-l1: hsl(30 15% 97%);
+    --color-surface-base: #f8f9f6;
+    --color-surface-inset: #f1f3ef;
+    --color-surface-l1: #f2f5f2;
     --color-surface-l1-hover: hsl(20 11% 95%);
     --color-surface-l2: hsl(20 11% 95%);
     --color-surface-l3: hsl(24 8% 92%);
@@ -88,15 +89,15 @@
     --color-border-l1: hsl(0 0% 2% / 6%);
     --color-border-l2: hsl(0 0% 2% / 10%);
     --color-border-l3: hsl(0 0% 2% / 15%);
-    --color-fg-primary: hsl(30 1% 2%);
-    --color-fg-secondary: hsl(30 1% 38%);
-    --color-fg-tertiary: hsl(30 2% 52%);
-    --color-fg-quaternary: hsl(30 1% 62%);
+    --color-fg-primary: #172622;
+    --color-fg-secondary: #455650;
+    --color-fg-tertiary: #606f6a;
+    --color-fg-quaternary: #697771;
     --color-fg-invert: hsl(0 0% 99%);
-    --color-fg-link: hsl(222 100% 45%);
-    --color-ring: hsl(30 2% 52%);
-    --color-button-filled: hsl(30 1% 2%);
-    --color-button-filled-hover: hsl(30 1% 14%);
+    --color-fg-link: #096c5b;
+    --color-ring: #168f78;
+    --color-button-filled: #095f52;
+    --color-button-filled-hover: #00493f;
     --color-button-ghost-hover: hsl(0 0% 2% / 4%);
     --color-button-ghost-active: hsl(0 0% 2% / 8%);
     --color-button-secondary: hsl(0 0% 2% / 4%);
@@ -145,13 +146,14 @@
         --color-border-l3: hsl(0 0% 99% / 20%);
         --color-fg-primary: hsl(0 0% 99%);
         --color-fg-secondary: hsl(30 1% 70%);
-        --color-fg-tertiary: hsl(30 2% 55%);
-        --color-fg-quaternary: hsl(30 1% 40%);
+        --color-fg-tertiary: #a5b1ae;
+        --color-fg-quaternary: #95a19e;
         --color-fg-invert: hsl(30 1% 2%);
-        --color-fg-link: hsl(221 100% 72%);
-        --color-ring: hsl(30 1% 38%);
-        --color-button-filled: hsl(0 0% 99%);
-        --color-button-filled-hover: hsl(30 3% 87%);
+        --color-fg-link: #81d7c2;
+        --color-accent: #86dbc6;
+        --color-ring: #67c3b0;
+        --color-button-filled: #90dbc8;
+        --color-button-filled-hover: #b1eddf;
         --color-button-ghost-hover: hsl(0 0% 99% / 8%);
         --color-button-ghost-active: hsl(0 0% 99% / 10%);
         --color-button-secondary: hsl(0 0% 99% / 8%);
@@ -181,13 +183,14 @@
     --color-border-l3: hsl(0 0% 99% / 20%);
     --color-fg-primary: hsl(0 0% 99%);
     --color-fg-secondary: hsl(30 1% 70%);
-    --color-fg-tertiary: hsl(30 2% 55%);
-    --color-fg-quaternary: hsl(30 1% 40%);
+    --color-fg-tertiary: #a5b1ae;
+    --color-fg-quaternary: #95a19e;
     --color-fg-invert: hsl(30 1% 2%);
-    --color-fg-link: hsl(221 100% 72%);
-    --color-ring: hsl(30 1% 38%);
-    --color-button-filled: hsl(0 0% 99%);
-    --color-button-filled-hover: hsl(30 3% 87%);
+    --color-fg-link: #81d7c2;
+    --color-accent: #86dbc6;
+    --color-ring: #67c3b0;
+    --color-button-filled: #90dbc8;
+    --color-button-filled-hover: #b1eddf;
     --color-button-ghost-hover: hsl(0 0% 99% / 8%);
     --color-button-ghost-active: hsl(0 0% 99% / 10%);
     --color-button-secondary: hsl(0 0% 99% / 8%);

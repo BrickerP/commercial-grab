@@ -108,15 +108,31 @@ export function validateMonidSource(s: { params: Record<string, string>; cap: nu
   return null;
 }
 
+/** 上游要求的最低量大于本次可用额度时不能向上取整购买。显式参数只能收紧上限。 */
+export function boundedCount(spec: { min: number; max: number }, requested: unknown, remaining: number) {
+  const explicit = requested === undefined ? spec.max : Number(requested);
+  if (![spec.min, spec.max, explicit, remaining].every(Number.isSafeInteger) || spec.min < 1) throw new Error('无法核实本页请求数量');
+  const n = Math.min(spec.max, explicit, remaining);
+  if (n < spec.min) throw new Error('该端点的最低请求量超过当前上限');
+  return n;
+}
+
 /**
  * 一次调用的 input：queryParams 类端点包成 { queryParams }（scrapecreators 由 GlasserClient 自己包，传普通对象），body 类直接给对象。
- * limit：本轮想要的条数，端点有条数参数且 input 没写时按它填（夹在端点的最小值与最大值之间）。
+ * limit：本次还能购买的条数，与已配置参数及端点上限取小。
  * cursor：翻页游标；cursorAlone 的端点只发游标。
  */
 export function monidInput(e: MonidEndpoint, base: Record<string, unknown>, opts: { limit?: number; cursor?: string | number; windowDays?: number } = {}): Record<string, unknown> {
+  if (e.per === 'item' && ['body','queryParams','pathParams'].some((k) => Object.hasOwn(base,k))) {
+    throw new Error('按条计费的源只接收直接请求参数，不能嵌套请求上限');
+  }
   let input: Record<string, unknown> = { ...(e.normalize ? e.normalize(base) : base) };
   if (opts.windowDays && e.window) input = { ...input, ...e.window(opts.windowDays) };
-  if (e.limit && opts.limit && input[e.limit.param] === undefined) input[e.limit.param] = Math.min(e.limit.max, Math.max(e.limit.min, Math.trunc(opts.limit)));
+  if (e.limit && (opts.limit !== undefined || input[e.limit.param] !== undefined)) {
+    input[e.limit.param] = boundedCount(e.limit, input[e.limit.param], opts.limit ?? e.limit.max);
+  } else if (e.per === 'item' && opts.limit !== undefined && Object.hasOwn(input,'limit')) {
+    input.limit = boundedCount({ min:1, max:opts.limit },input.limit,opts.limit);
+  }
   if (opts.cursor !== undefined && e.cursor) input = e.cursorAlone ? { [e.cursor]: opts.cursor } : { ...input, [e.cursor]: opts.cursor };
   if (e.input === 'query' && e.provider !== 'scrapecreators') return { queryParams: input };
   return input;
@@ -127,7 +143,7 @@ const isObj = (v: unknown): v is Raw => Boolean(v) && typeof v === 'object' && !
 const str = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '');
 
 /** 下一页的游标：页码类按本页的页码 + 1；其余在返回里找常见的游标字段。没有下一页返回 undefined。 */
-export function monidNext(e: MonidEndpoint, output: unknown, page: number | string | undefined): string | number | undefined {
+export function monidNext(e: Pick<MonidEndpoint, 'provider' | 'endpoint' | 'cursor'>, output: unknown, page: number | string | undefined): string | number | undefined {
   if (!e.cursor) return undefined;
   if (e.endpoint === '/google.search') {
     // Google 不足一页时仍可能带 nextCursor，继续请求空页会产生 502。
@@ -138,7 +154,9 @@ export function monidNext(e: MonidEndpoint, output: unknown, page: number | stri
   const o = unwrap(output);
   for (const x of [o, o.pagination, o.litescrape_pagination, o.serpapi_pagination]) {
     if (!isObj(x)) continue;
-    for (const k of ['nextCursor', 'next_cursor', 'next_page_token', 'nextPageToken', 'cursor']) {
+    const keys = e.cursor === 'after' ? ['after','nextCursor','next_cursor'] :
+      ['nextCursor','next_cursor','next_page_token','nextPageToken','cursor'];
+    for (const k of keys) {
       const v = x[k];
       if ((typeof v === 'string' && v) || typeof v === 'number') return v;
     }
@@ -206,6 +224,17 @@ export function parseWhen(v: unknown, now = new Date()): Date | null {
   return d;
 }
 
+/** 只读指向原始事件的时间。空值或损坏字段不能挡住后续可解析字段，缺失时由调用方区分收录时间。 */
+export function publicationDate(row: Record<string, unknown>, now: Date): Date | null {
+  for (const field of ['createdUtc', 'created_utc', 'created_at_iso', 'postedAt', 'start_date', 'datePublished',
+    'publishedUtc', 'published_at', 'publishedAt', 'created_at', 'posted_on', 'posted_at', 'published_date',
+    'publishTime', 'creation_time', 'review_date', 'createdAt', 'firstShownUtc', 'startTime', 'timestamp', 'date', 'created']) {
+    const d = parseWhen(row[field], now);
+    if (d) return d;
+  }
+  return null;
+}
+
 /** 「41 views」「1.2K」「3,400」→ 数字 */
 export function parseCount(v: unknown): number | undefined {
   if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
@@ -251,7 +280,7 @@ export function monidMention(rec: Raw, ctx: MonidMentionCtx, now = new Date()): 
   const author = nameOf(first(r, ['author', 'authorName', 'user', 'channel', 'company_name', 'company', 'brandName', 'brand_name', 'advertiser', 'username']));
   const authorId = str(first(r, ['authorId', 'authorUserId', 'author_id'])) || (isObj(r.author) ? str(first(r.author, ['id', 'url'])) : '') || (isObj(r.channel) ? str(first(r.channel, ['channel_id', 'id'])) : '') || (isObj(r.user) ? str(first(r.user, ['id', 'uniqueId'])) : '');
   const id = str(first(r, ['id', 'post_id', 'postId', 'video_id', 'job_id', 'adId', 'ad_id', 'review_id', 'activityUrn', 'share_urn', 'urn', 'page_id', 'shop_id']));
-  const published = parseWhen(first(r, ['createdUtc', 'publishedUtc', 'datePublished', 'posted_on', 'published_at', 'publishTime', 'creation_time', 'posted_at', 'published_date', 'review_date', 'date', 'created_at', 'createdAt', 'firstShownUtc', 'startTime', 'timestamp']), now);
+  const published = publicationDate(r, now);
   return {
     platform: ctx.platform, external_id: (id || sha1(url || `${title}|${text}`).slice(0, 24)).slice(0, 200), kind: ctx.kind, brand_hint: ctx.brand, keyword: ctx.keyword.slice(0, 200), source_id: ctx.sourceId,
     author: author.slice(0, 200), author_id: authorId.slice(0, 200), title, text, url, lang: ctx.lang || str(r.language).slice(0, 10), community: ctx.community.slice(0, 80),

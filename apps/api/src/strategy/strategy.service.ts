@@ -1,8 +1,8 @@
 // 策略（白盒配置）：产品名单 / 信息源 / 预算 / 提示词。每次改动写一行 strategy_versions（含完整快照，可回滚），读取取最新版本。
 // 提案（proposals）：复盘 Agent 或人提出的改动，批准时通过 applyChanges 落成新版本。
 // 提案一律等管理员批准才落地，复盘 Agent 和系统任务都只能提。
-import { Inject, Injectable } from '@nestjs/common';
-import { DiscoveryPolicy, type SearchPath, DATASET_IDS, isDatasetId, TRACKS, TRACK_LABEL, PROMPT_FILES, isTrack, DEFAULT_TRACK, PRODUCT_TIERS, PRODUCT_TIER_LABEL, PROMPT_NAMES, SOURCE_SCHEDULES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type DatasetId, type Change, type Product, type Proposal, type Source, type SourceSchedule, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
+import { ConflictException, Inject, Injectable } from '@nestjs/common';
+import { DiscoveryPolicy, type SearchPath, COLLECT_DATASETS, DATASET_IDS, isDatasetId, TRACKS, TRACK_LABEL, PROMPT_FILES, isTrack, DEFAULT_TRACK, PRODUCT_TIERS, PRODUCT_TIER_LABEL, PROMPT_NAMES, SOURCE_SCHEDULES, SOURCE_TYPES, STRATEGY_KEYS, type Budget, type DatasetId, type Change, type Product, type Proposal, type Source, type SourceSchedule, type Strategy, type StrategyKey, type StrategyVersion, type Track } from '@medo-radar/shared';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -66,8 +66,9 @@ export function sourceKey(s: Source): string {
 }
 
 export function validateSource(s: Source): string | null {
+  if (!COLLECT_DATASETS.some((id) => s.dataset === id)) return '请选择有采集任务的产品情报或线索';
   const p = REQUIRED_PARAM[s.type];
-  if (p && !s.params[p]) return `${s.type} 需要参数 ${p}`;
+  if (p && !s.params[p]?.trim()) return `${s.type} 需要参数 ${p}`;
   if ((s.type === 'feed' || s.type === 'changelog') && !/^https?:\/\//.test(s.params.url)) return 'url 必须以 http(s):// 开头';
   // 竞品广告只有产品情报的每日采集会跑，挂到别的数据集上没人抓；广告按竞品查看，必须指向一个产品
   if (s.type === 'ugc_ads') {
@@ -99,7 +100,10 @@ export class StrategyService {
     const got = rows.length && rows[0].snapshot ? (JSON.parse(rows[0].snapshot) as Partial<Strategy>) : {};
     if (!got.products || !got.sources) {
       // 第一次启动：写默认值成第 1 版
-      const s: Strategy = { products: DEFAULT_PRODUCTS, sources: DEFAULT_SOURCES, budget: { ...DEFAULT_BUDGET }, prompts: {}, lessons: [] };
+      const s: Strategy = {
+        products: DEFAULT_PRODUCTS.map(withTracks), sources: DEFAULT_SOURCES.map((v) => SourceSchema.parse(v)),
+        discovery: DiscoveryPolicy.parse({}), paths: [], budget: { ...DEFAULT_BUDGET }, prompts: {}, lessons: [],
+      };
       // 不走 writeAll 的锁：get() 本身会在锁内被调用，再抢同一把锁会死锁；并发的首次调用共用同一次初始化
       this.initOnce ??= this.insertVersion(s, 'system', '初始化默认策略', STRATEGY_KEYS).finally(() => { this.initOnce = undefined; });
       await this.initOnce;
@@ -149,8 +153,8 @@ export class StrategyService {
     const s = await this.get();
     return (s.prompts[name] ?? '').trim() || this.promptDefault(name);
   }
-  async promptsView(): Promise<{ name: string; text: string; customized: boolean }[]> {
-    const s = await this.get();
+  async promptsView(snapshot?: Strategy): Promise<{ name: string; text: string; customized: boolean }[]> {
+    const s = snapshot ?? await this.get();
     return PROMPT_NAMES.map((name) => ({ name, text: (s.prompts[name] ?? '').trim() || this.promptDefault(name), customized: Boolean((s.prompts[name] ?? '').trim()) }));
   }
 
@@ -226,8 +230,12 @@ export class StrategyService {
     return p;
   }
   /** 读当前策略、算出新策略、写入新版本，三步都在同一把锁里，避免并发改不同键时后写的覆盖先写的。 */
-  private writeAll(by: string, build: () => Promise<{ next: Strategy; keys: readonly StrategyKey[]; reason: string }>): Promise<number> {
+  private writeAll(by: string, build: () => Promise<{ next: Strategy; keys: readonly StrategyKey[]; reason: string }>,
+    expectedVersion?: number): Promise<number> {
     return this.serial('version', async () => {
+      if (expectedVersion !== undefined && await this.currentVersion() !== expectedVersion) {
+        throw new ConflictException('策略已更新，请关闭编辑框，核对最新内容后再保存');
+      }
       const { next, keys, reason } = await build();
       return this.insertVersion(next, by, reason, keys);
     });
@@ -244,7 +252,7 @@ export class StrategyService {
     const version = await this.currentVersion();
     if (!version) { await this.get(); return this.pinned(); }
     const strategy = await this.snapshot(version);
-    return { version, strategy: { ...strategy, sources: withDatasetDefaults(strategy.sources),
+    return { version, strategy: { ...strategy, products: strategy.products.map(withTracks), sources: withDatasetDefaults(strategy.sources),
       budget: knownBudget(strategy.budget), discovery: DiscoveryPolicy.parse(strategy.discovery ?? {}) } };
   }
 
@@ -258,8 +266,11 @@ export class StrategyService {
     });
   }
 
-  async set(key: StrategyKey, value: unknown, by: string, reason = ''): Promise<number> {
-    return this.writeAll(by, async () => ({ next: { ...(await this.get()), [key]: this.validate(key, value) } as Strategy, keys: [key], reason: reason || `修改 ${key}` }));
+  async set(key: StrategyKey, value: unknown, by: string, reason = '', expectedVersion?: number): Promise<number> {
+    return this.writeAll(by, async () => {
+      return { next: { ...(await this.get()), [key]: this.validate(key,value) } as Strategy,
+        keys: [key], reason: reason || `修改 ${key}` };
+    },expectedVersion);
   }
   async setMany(patch: Partial<Strategy>, by: string, reason: string): Promise<number> {
     const keys = STRATEGY_KEYS.filter((k) => patch[k] !== undefined);
@@ -291,9 +302,14 @@ export class StrategyService {
         disabled: [...new Set([...enabled.disabled, ...prior.disabled])],
         dailyCalls: Math.min(prior.dailyCalls, enabled.dailyCalls),
         exploratoryCalls: Math.min(prior.exploratoryCalls, enabled.exploratoryCalls),
+        perCompany: Math.min(prior.perCompany, enabled.perCompany),
+        maxInvestigations: Math.min(prior.maxInvestigations, enabled.maxInvestigations),
+        maxActions: Math.min(prior.maxActions, enabled.maxActions),
+        maxSeconds: Math.min(prior.maxSeconds, enabled.maxSeconds),
         dailyUsd: prior.dailyUsd === -1 ? enabled.dailyUsd : enabled.dailyUsd === -1 ? prior.dailyUsd : Math.min(prior.dailyUsd, enabled.dailyUsd),
       });
-      return { next: { ...s, discovery, budget: knownBudget(s.budget), prompts: s.prompts ?? {}, lessons: Array.isArray(s.lessons) ? s.lessons : [] },
+      // 检索知识属于期间积累的事实，不随历史规则一起倒退。实际派发仍受新的收紧结果约束。
+      return { next: { ...s, paths: current.paths ?? [], discovery, budget: knownBudget(s.budget), prompts: s.prompts ?? {}, lessons: Array.isArray(s.lessons) ? s.lessons : [] },
         keys: STRATEGY_KEYS, reason: reason || `回滚到第 ${version} 版` };
     });
   }
@@ -384,8 +400,8 @@ export class StrategyService {
     for (const k of keys) (next as any)[k] = this.validate(k, next[k]);
     return { next, keys: [...keys] };
   }
-  async applyChanges(changes: Change[], by: string, reason: string): Promise<number> {
-    return this.writeAll(by, async () => ({ ...(await this.preview(changes)), reason }));
+  async applyChanges(changes: Change[], by: string, reason: string, expectedVersion?: number): Promise<number> {
+    return this.writeAll(by, async () => ({ ...(await this.preview(changes)), reason }),expectedVersion);
   }
 
   // ---------- 提案 ----------

@@ -1,6 +1,6 @@
 // 查询与聚合：网页、简报、复盘共用。人工覆盖优先于 AI 标签，在 SQL 里合并；话题归属 join 进来。
 import { Injectable } from '@nestjs/common';
-import type { Overview, QualityDrift, QualityWindow, SourceStat } from '@medo-radar/shared';
+import type { Overview, SourceStat } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { chDateTime, esc } from '../common/util';
 
@@ -82,17 +82,6 @@ export class AnalyticsService {
       LIMIT ${Math.trunc(o.limit ?? 50)} OFFSET ${Math.trunc(o.offset ?? 0)}`);
   }
 
-  /** 几段时间内各自发布的内容条数与其中判为有用的条数，一条 SQL 算完（首页总览卡用，口径同 overview 的 total / useful）。 */
-  async volumes(ranges: Range[]): Promise<{ total: number; useful: number }[]> {
-    if (!ranges.length) { return []; }
-    const inRange = (r: Range) => `m.published_at >= '${chDateTime(r.start)}' AND m.published_at < '${chDateTime(r.end)}'`;
-    const cols = ranges.map((r, i) => `countIf(${inRange(r)}) AS t${i}, countIf(${inRange(r)} AND v.useful = 1) AS u${i}`).join(', ');
-    const row = await this.db.queryOne<Row>(`SELECT ${cols} FROM ${this.d}.mentions AS m
-      LEFT JOIN ${this.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
-      WHERE ${ranges.map((r) => `(${inRange(r)})`).join(' OR ')}`);
-    return ranges.map((_, i) => ({ total: Number(row[`t${i}`] ?? 0), useful: Number(row[`u${i}`] ?? 0) }));
-  }
-
   async overview(r: Range, brand = ''): Promise<Overview> {
     const d = this.d;
     const rangeSql = `m.published_at >= '${chDateTime(r.start)}' AND m.published_at < '${chDateTime(r.end)}'`;
@@ -129,16 +118,18 @@ export class AnalyticsService {
     return { rows: [...byProduct.values()].sort((a, b) => b.total - a.total).slice(0, maxProducts), signals: bySignal, modules };
   }
 
-  async usageSummary(month?: string): Promise<{ month: string; total_cost: number; llm_cost: number; by_source: Row[]; daily: Row[] }> {
+  async usageSummary(month?: string): Promise<{ month: string; total_cost: number; llm_cost: number; missing_calls: number; by_source: Row[]; daily: Row[] }> {
     const m = month && /^\d{4}-\d{2}$/.test(month) ? month : new Date().toISOString().slice(0, 7); // 直接拼进 SQL，只认 YYYY-MM
     const ym = m.replace('-', '');
-    const rows: Row[] = (await this.db.query<Row>(`SELECT provider, source, source_id, sum(records) AS records, sum(new_records) AS new_records, sum(cost_usd) AS cost FROM ${this.d}.usage WHERE toYYYYMM(dt) = ${ym} GROUP BY provider, source, source_id ORDER BY cost DESC`))
+    const rows: Row[] = (await this.db.query<Row>(`SELECT provider, source, source_id, sum(records) AS records, sum(new_records) AS new_records, sum(cost_usd) AS cost FROM ${this.d}.usage FINAL WHERE toYYYYMM(dt) = ${ym} GROUP BY provider, source, source_id ORDER BY cost DESC`))
       .map((r) => ({ ...r, records: Number(r.records), new_records: Number(r.new_records), cost: Number(r.cost) }));
-    const daily: Row[] = (await this.db.query<Row>(`SELECT dt, provider, sum(cost_usd) AS cost, sum(records) AS records FROM ${this.d}.usage WHERE toYYYYMM(dt) = ${ym} GROUP BY dt, provider ORDER BY dt`))
+    const daily: Row[] = (await this.db.query<Row>(`SELECT dt, provider, sum(cost_usd) AS cost, sum(records) AS records FROM ${this.d}.usage FINAL WHERE toYYYYMM(dt) = ${ym} GROUP BY dt, provider ORDER BY dt`))
       .map((r) => ({ ...r, cost: Number(r.cost), records: Number(r.records) }));
     const total = rows.reduce((a, r) => a + Number(r.cost), 0);
     const llm = rows.filter((r) => r.provider === 'llm').reduce((a, r) => a + Number(r.cost), 0);
-    return { month: m, by_source: rows, daily, total_cost: Math.round(total * 1000) / 1000, llm_cost: Math.round(llm * 1000) / 1000 };
+    const missing = await this.db.queryOne<Row>(`SELECT count() AS n FROM ${this.d}.llm_calls FINAL
+      WHERE toYYYYMM(dt) = ${ym} AND position(warnings,'usage_not_reported') > 0`);
+    return { month: m, missing_calls: Number(missing.n), by_source: rows, daily, total_cost: Math.round(total * 1000) / 1000, llm_cost: Math.round(llm * 1000) / 1000 };
   }
 
   /** 每个信息源近 N 天：抓了多少、新入库多少、花了多少、打标后相关 / 有用多少。策略中心与复盘 Agent 用。 */
@@ -202,28 +193,6 @@ export class AnalyticsService {
       WHERE m.published_at >= now() - INTERVAL ${Math.trunc(days)} DAY AND v.useful = 1 AND v.topic != '' AND v.source_role != 'official'
         AND (m.platform, m.external_id) NOT IN (SELECT platform, external_id FROM ${this.d}.label_overrides WHERE field = 'topic')
       ORDER BY v.impact DESC, m.published_at DESC LIMIT ${Math.trunc(limit)}`);
-  }
-
-  /**
-   * 漂移指标：近 N 天对比再往前 N 天（按发布时间）。人工改得多 = 模型判得不准；相关率 / 有用率骤变 = 信息源或提示词出了问题；
-   * 需求与卡点的单条话题占比高 = 归并在碎（产品动作、可学做法天然一事一话题，不算）。
-   */
-  async qualityDrift(days = 7): Promise<QualityDrift> {
-    const d = this.d, n = Math.trunc(days);
-    const rows = await this.db.query<Row>(`SELECT if(m.published_at >= now() - INTERVAL ${n} DAY, 'now', 'prev') AS w, count() AS labeled, countIf(v.relevant = 1) AS relevant,
-        countIf(v.relevant = 1 AND v.useful = 1) AS useful, countIf((m.platform, m.external_id) IN (SELECT platform, external_id FROM ${d}.label_overrides)) AS overridden
-      FROM ${d}.mentions AS m INNER JOIN ${this.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
-      WHERE m.published_at >= now() - INTERVAL ${n * 2} DAY GROUP BY w`);
-    const win = (w: string): QualityWindow => {
-      const r = rows.find((x) => x.w === w), labeled = Number(r?.labeled ?? 0), relevant = Number(r?.relevant ?? 0);
-      return { labeled, relevant_rate: rate(relevant, labeled), useful_rate: rate(Number(r?.useful ?? 0), relevant), override_rate: rate(Number(r?.overridden ?? 0), labeled) };
-    };
-    const t = (await this.db.query<Row>(`SELECT count() AS topics, countIf(a.c = 1) AS singles
-      FROM (SELECT topic_id, count() AS c FROM ${this.assignmentsSql()} WHERE topic_id != '' GROUP BY topic_id) AS a
-      INNER JOIN (SELECT topic_id, argMax(kind, updated_at) AS topic_kind, argMax(merged_into, updated_at) AS mi FROM ${d}.topics GROUP BY topic_id) AS t ON t.topic_id = a.topic_id
-      WHERE t.mi = '' AND t.topic_kind IN ('需求求助', '用户卡点')`))[0];
-    const topics = Number(t?.topics ?? 0);
-    return { days: n, now: win('now'), prev: win('prev'), pain_topics: topics, pain_singleton_rate: rate(Number(t?.singles ?? 0), topics) };
   }
 
   /**
@@ -309,5 +278,3 @@ export function sourceErrors(o: unknown, out: [string, string][] = []): [string,
   for (const [k, v] of Object.entries(o as Record<string, unknown>)) if (k !== 'sources' && v && typeof v === 'object') sourceErrors(v, out);
   return out;
 }
-
-function rate(a: number, b: number): number { return b ? Math.round((a / b) * 1000) / 1000 : 0; }

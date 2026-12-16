@@ -65,7 +65,7 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app.get(ClickHouseService).command(`DROP DATABASE IF EXISTS ${DB}`); await app.close(); });
 
-it('判定 → 复核 → 销售待领取 → 领取 → 改状态 → 标注锁定 → 补充来源重判 → 屏蔽', async () => {
+it('判定 → 复核 → 历史档案 → 标记和撤销无效 → 标注锁定 → 补充来源重判 → 屏蔽', async () => {
   const original = await historicalProfile('m1', 'https://www.reddit.com/r/ShopeeID/comments/m1/');
   await seedMention('noise', 'https://www.reddit.com/r/x/comments/noise/', '产品动作');   // 信号不在线索口径里，不进候选
   const judge = app.get(LeadJudgeService);
@@ -81,10 +81,14 @@ it('判定 → 复核 → 销售待领取 → 领取 → 改状态 → 标注锁
   const lead = list.items[0];
   expect(lead).toMatchObject({
     name: 'Acme Live Studio', domain: 'acme-live.co.id', country: 'ID', platforms: ['Shopee'], queue: 'priority', status: '销售待领取', judged_by: 'heavy:fake', prompt_version: 'lead_judge_v1',
-    draft: 'Halo tim Acme, ...', draft_channel: '商务邮件', business_contacts: [{ kind: '商务邮箱', value: 'partner@acme-live.co.id', url: 'https://acme-live.co.id/contact' }],
     wizstar_support: [{ platform: 'Shopee', market: 'ID', status: '官方确认支持', capability_id: 'cap_shopee' }],
   });
-  expect(lead.draft_evidence_ids).toHaveLength(1);
+  expect(lead).not.toHaveProperty('draft');
+  expect(lead).not.toHaveProperty('business_contacts');
+  const archived = await app.get(LeadStore).lead(lead.lead_id);
+  expect(archived?.draft_evidence_ids).toHaveLength(1);
+  expect(archived).toMatchObject({ draft:'Halo tim Acme, ...', draft_channel:'商务邮件',
+    business_contacts:[{ kind:'商务邮箱', value:'partner@acme-live.co.id', url:'https://acme-live.co.id/contact' }] });
   expect(lead.reason).toMatch(/^在招 Shopee 直播运营 \[[0-9a-f]{16}\]$/);
   expect(list.facets.queue).toEqual([{ value: 'priority', count: 1 }]);
   expect((await request(srv()).get('/api/leads')).status).toBe(401);
@@ -103,26 +107,29 @@ it('判定 → 复核 → 销售待领取 → 领取 → 改状态 → 标注锁
   ]);
   expect(detail.timeline.length).toBeGreaterThanOrEqual(detail.events.length);
 
-  const claimed = (await request(srv()).post(`/api/leads/${id}/claim`).set('Cookie', sales)).body;
-  expect(claimed.lead).toMatchObject({ owner_email: 'sales@x.com' });
-  expect((await request(srv()).post(`/api/leads/${id}/status`).set('Cookie', sales).send({ status: '已使用' })).status).toBe(400);   // 个人用户的状态
-  expect((await request(srv()).post(`/api/leads/${id}/status`).set('Cookie', sales).send({ status: '无效' })).status).toBe(400);   // 无效必须带原因
-  const moved = (await request(srv()).post(`/api/leads/${id}/status`).set('Cookie', sales).send({ status: '已建联' })).body;
-  expect(moved.lead.status).toBe('已建联');
+  for (const route of ['claim','status']) {
+    await request(srv()).post(`/api/leads/${id}/${route}`).set('Cookie', sales).send({ status:'已建联' }).expect(404);
+  }
+  const mark = (body: object) => request(srv()).post(`/api/leads/${id}/validity`).set('Cookie', sales).send(body);
+  await mark({ invalid: true }).expect(400);
+  await mark({ invalid: true, invalid_reason:'其他' }).expect(400);
+  await mark({ invalid:false, status:'已建联' }).expect(400);
+  expect((await mark({ invalid:true, invalid_reason:'无需求' }).expect(200)).body.lead.status).toBe('无效');
+  expect((await mark({ invalid:false }).expect(200)).body.lead).toMatchObject({status:'销售待领取',invalid_reason:''});
 
   const ann = (await request(srv()).post('/api/annotations').set('Cookie', sales).send({ target_type: 'lead', target_id: id, field: 'intent', human_value: '低', note: '只是在招人' })).body;
   expect(ann.annotation).toMatchObject({ model_value: '高', human_value: '低', model_tier: 'heavy', prompt_version: 'lead_judge_v1', track: 'live_avatar', user_type: 'b2b', annotator_email: 'sales@x.com' });
   expect((await request(srv()).post('/api/annotations').set('Cookie', sales).send({ target_type: 'lead', target_id: id, field: 'fit', human_value: '很高' })).status).toBe(400);
 
-  // 补充来源后立即重判：模型仍判意向高，人工锁定的「低」不被覆盖；状态是人推进的，也不动
+  // 补充来源后立即重判：模型仍判意向高，人工锁定的「低」不被覆盖；撤销无效后的状态仍受保护
   nextIntent = '高';
   app.get(LeadsService).fetcher = async () => ({ title: 'Acme Live Studio — Agency live streaming Shopee', text: 'Kami adalah agency live streaming untuk brand di Shopee Indonesia. Hubungi partner@acme-live.co.id untuk kerja sama.' });
   const added = (await request(srv()).post('/api/evidence').set('Cookie', sales).send({ lead_id: id, url: 'https://acme-live.co.id/about' })).body;
   expect(added).toMatchObject({ ok: true, rejudged: true, evidence: { added_by: 'sales@x.com', title: 'Acme Live Studio — Agency live streaming Shopee' } });
   detail = (await request(srv()).get(`/api/leads/${id}`).set('Cookie', sales)).body;
-  expect(detail.lead).toMatchObject({ intent: '低', queue: 'nurture', status: '已建联', locked_fields: ['status', 'intent'] });
+  expect(detail.lead).toMatchObject({ intent: '低', queue: 'nurture', status: '销售待领取', locked_fields: ['status', 'intent'] });
   expect(detail.evidence).toHaveLength(2);
-  expect(detail.annotations.map((a: { field: string }) => a.field)).toEqual(['intent']);
+  expect(detail.annotations.map((a: { field: string }) => a.field).sort()).toEqual(['intent', 'invalid_reason', 'invalid_reason']);
 
   // 证据标无关；证据库能按档案查到两条
   const evId = `${id}:${detail.evidence.find((e: { url: string }) => e.url.includes('about')).url_hash}`;
@@ -132,9 +139,22 @@ it('判定 → 复核 → 销售待领取 → 领取 → 改状态 → 标注锁
   const lib = (await request(srv()).get('/api/evidence?days=3').set('Cookie', sales)).body.items;
   expect(lib.find((e: { id: string }) => e.id === 'reddit:m1')).toMatchObject({ origin: 'mention', lead_id: id, source_label: '用户自述' });
 
-  // 屏蔽：只有管理员能做；之后同域名的内容不再建档
-  expect((await request(srv()).post(`/api/leads/${id}/suppress`).set('Cookie', admin).send({ note: '本人要求' })).body).toEqual({ ok: true });
+  // 屏蔽与可撤销无效是两种操作。旧布尔开关既不能解除禁联，也不能被剥掉后误当作屏蔽请求。
+  const block = (body: object) => request(srv()).post(`/api/leads/${id}/suppress`).set('Cookie', admin).send(body);
+  await request(srv()).post(`/api/leads/${id}/suppress`).set('Cookie', sales).send({ note: '本人要求' }).expect(403);
+  await block({ note: '   ' }).expect(400);
+  await block({ suppressed: false, note: '错误操作' }).expect(400);
+  expect((await app.get(LeadStore).lead(id))?.suppressed).toBe(false);
+  expect((await block({ note: '  本人要求  ' }).expect(200)).body).toEqual({ ok: true });
+  await block({ suppressed: false, note: '请求解除' }).expect(400);
+  await mark({invalid:false}).expect(400);
+  expect((await app.get(LeadStore).events(id)).filter((e) => e.action === 'suppress')).toMatchObject([
+    { actor:'admin@x.com', note:'屏蔽：本人要求', to_status:'suppressed' },
+  ]);
   expect((await request(srv()).get('/api/leads').set('Cookie', sales)).body.total).toBe(0);
+  await request(srv()).get(`/api/leads/${id}`).set('Cookie', sales).expect(404);
+  await request(srv()).post('/api/annotations').set('Cookie', sales)
+    .send({target_type:'evidence',target_id:evId,field:'irrelevant',human_value:'false'}).expect(400);
   await seedMention('m2', 'https://www.reddit.com/r/ShopeeID/comments/m2/');
   const n = llm.calls.length;
   await expect(judge.rejudgeLead(id)).rejects.toThrow('不可重判');
@@ -217,7 +237,9 @@ it('拒收未确认能力的草稿并重写，补跑只补活跃优先档案的�
     expect(await judge.backfillMissingDrafts()).toMatchObject({ checked: 1, generated: 1, remaining: 0 });
     expect(llm.calls.slice(beforeBackfill).map((c) => c.opts.task)).toEqual(['lead_recheck']);
     const detail = (await request(srv()).get(`/api/leads/${lead.lead_id}`).set('Cookie', sales).expect(200)).body;
-    expect(detail.lead).toMatchObject({ draft: expect.stringMatching(/^Halo, saya dari tim Wizstar/), draft_zh: expect.stringContaining('Wizstar 团队'), draft_channel: '商务邮件', status: '销售待领取', locked_fields: ['intent'], judged_at: lead.judged_at });
+    expect(detail.lead).not.toHaveProperty('draft');
+    expect(detail.lead).not.toHaveProperty('business_contacts');
+    expect(await store.lead(lead.lead_id)).toMatchObject({ draft: expect.stringMatching(/^Halo, saya dari tim Wizstar/), draft_zh: expect.stringContaining('Wizstar 团队'), draft_channel: '商务邮件', status: '销售待领取', locked_fields: ['intent'], judged_at: lead.judged_at });
     expect((await store.lead('ld_merged_draft'))?.draft).toBe('');
     expect(await judge.backfillMissingDrafts()).toMatchObject({ checked: 0, generated: 0, remaining: 0 });
 
@@ -237,4 +259,20 @@ it('拒收未确认能力的草稿并重写，补跑只补活跃优先档案的�
   } finally {
     llm.handler = original;
   }
+});
+
+
+it('历史取消记录仍按时间生效，后续明确禁联不会被旧档案副本重新开启', async () => {
+  const store = app.get(LeadStore);
+  const id = 'ld_prior_suppression';
+  const lead = blankLead(id, '2026-12-01 00:00:00.000');
+  await store.saveLeads([{ ...lead, suppressed:true }]);
+  const base = { lead_id:id, actor:'admin@x.com', action:'suppress', from_status:lead.status, to_status:lead.status, invalid_reason:'' };
+  await store.addEvents([{ ...base, note:'屏蔽：历史记录' }, { ...base, note:'取消屏蔽：历史记录' }]);
+  expect((await store.lead(id))?.suppressed).toBe(false);
+  await request(srv()).post(`/api/leads/${id}/suppress`).set('Cookie',admin).send({note:'对方要求停止联系'}).expect(200);
+  await store.saveLeads([lead]);
+  expect((await store.lead(id))?.suppressed).toBe(true);
+  expect((await store.events(id)).map((e) => e.note)).toEqual(['屏蔽：历史记录','取消屏蔽：历史记录','屏蔽：对方要求停止联系']);
+  await request(srv()).get(`/api/leads/${id}`).set('Cookie',admin).expect(404);
 });

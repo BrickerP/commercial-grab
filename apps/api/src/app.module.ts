@@ -7,7 +7,6 @@ import { AdsController } from './ads/ads.controller';
 import { AdsService } from './ads/ads.service';
 import { AdsStore } from './ads/ads.store';
 import { AnalyticsService } from './analytics/analytics.service';
-import { DatasetOverviewService } from './analytics/dataset-overview.service';
 import { ClickHouseModule } from './clickhouse/clickhouse.module';
 import { GlasserService } from './collectors/glasser';
 import { BackfillService } from './collectors/backfill.service';
@@ -53,7 +52,7 @@ import { WeeklyService } from './weekly/weekly.service';
 
 export const CORE_PROVIDERS = [TaskContext, StrategyService, StoreService, AnalyticsService, LlmService, LabelingService, TopicsService, DigestService, AnnotationReplayService, LessonsService, ReviewService,
   GlasserService, XService, FreeSourcesService, RedditService, RedditHistory, MonidCollectService, BackfillService, SourceStateService, TasksService, PipelineService, SessionService, FeedbackService, EvalService, WeeklyService,
-  ApiKeysService, RequestLogService, V1Service, SqlService, DatasetOverviewService, PurseService, AdsStore, AdsService, MemberGuard, BackupService, ...LEADS_PROVIDERS, ...INTEL_PROVIDERS, ...AUTH_PROVIDERS];
+  ApiKeysService, RequestLogService, V1Service, SqlService, PurseService, AdsStore, AdsService, MemberGuard, BackupService, ...LEADS_PROVIDERS, ...INTEL_PROVIDERS, ...AUTH_PROVIDERS];
 
 const scheduler = loadConfig().MEDO_RADAR_SCHEDULER && process.env.NODE_ENV !== 'test';
 

@@ -1,94 +1,240 @@
-// 每日简报（默认入口）：今日要点（最多 8 条）+ 按 BRIEF_SECTIONS 分区；外部提及 Wizstar 单独一区。可切到本周周报。
-import { useQuery } from '@tanstack/react-query';
-import { BRIEF_SECTIONS, BRIEF_SECTION_LABEL, type WizBriefItem } from '@medo-radar/shared';
-import { ArrowUpRight, Newspaper } from 'kubai-icons-react/line';
-import { lazy, Suspense } from 'react';
+import { CONTACT_LABEL, STAGE_LABEL, type ContactOpportunity, type DailyEdition, type OutreachStage } from '@medo-radar/shared';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowUpRight, BookOpen, ChevronLeft, ChevronRight, Clock, Newspaper, Search } from 'kubai-icons-react/line';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { EntityDrawer, useDrawer } from '../components/Drawer';
-import { Empty, ErrorBox, Loading, Page, Section, Tabs } from '../components/ui';
+import { actionLabel, day } from '../lib/format';
+import { Evidence, Opening } from '../components/ContactAction';
+import { EntityDrawer } from '../components/Drawer';
+import { useDrawer } from '../lib/views';
+import { Empty, ErrorBox, Loading, Modal, Page, Tabs } from '../components/ui';
 import { api } from '../lib/api';
-import { fmtDateTime } from '../lib/format';
+import { useAuth } from '../lib/auth';
 
 const WeeklyContent = lazy(() => import('./Weekly').then((m) => ({ default: m.WeeklyContent })));
-const HIGHLIGHT_MAX = 8;
-const md = (d: string) => `${Number(d.slice(5, 7))} 月 ${Number(d.slice(8, 10))} 日`;
+const briefKey = ['brief'];
+const bj = { timeZone:'Asia/Shanghai' };
+const dateLabel = (date: string) => new Date(date + 'T12:00:00+08:00')
+  .toLocaleDateString('zh-CN', { ...bj, month:'long', day:'numeric', weekday:'long' });
+const stateOf = (p: ContactOpportunity) => p.stage === 'new' ? 'new' :
+  p.stage === 'won' || p.stage === 'skipped' ? 'closed' : 'active';
+type Move = { item: ContactOpportunity; next: OutreachStage };
+const changeText = (m: Move) => m.item.stage === 'new' && m.next === 'contacted' ? '确认已联系' : actionLabel(m.item.stage, m.next);
 
-/** 点条目：线索、建议、卡片开抽屉；内容开原文 */
-function ItemRow({ it, i }: { it: WizBriefItem; i?: number }) {
+function News({ edition }: { edition: DailyEdition }) {
   const { show } = useDrawer();
-  const url = it.urls?.[0];
-  const inner = (
-    <>
-      {i !== undefined && <span className="w-6 shrink-0 pt-px text-sm font-medium tabular-nums text-fg-quaternary">{String(i + 1).padStart(2, '0')}</span>}
-      <span className="min-w-0 flex-1">
-        <span className="block text-[15px] font-medium leading-relaxed text-fg-primary">{it.title}</span>
-        {it.body && <span className="mt-0.5 block text-sm leading-relaxed text-fg-secondary">{it.body}</span>}
-        {it.ref_type === 'lead' && it.current_status && (
-          <span className="mt-1 inline-flex flex-wrap items-center gap-1.5 text-xs text-fg-tertiary">
-            <span>简报生成时：{it.snapshot_status ?? '待评估'}</span>
-            <span>→</span>
-            <span className={it.current_owner || it.current_status !== it.snapshot_status ? 'font-medium text-accent' : ''}>
-              现在：{it.current_status}{it.current_owner ? `（${it.current_owner}）` : ''}
-            </span>
-          </span>
-        )}
-      </span>
-      {(it.ref_type !== 'mention' || url) && <ArrowUpRight size={16} className="mt-1 shrink-0 text-fg-quaternary transition-colors group-hover:text-fg-primary" aria-hidden="true" />}
-    </>
-  );
-  const cls = 'group -mx-2 flex w-[calc(100%+1rem)] items-start gap-3 rounded-lg px-2 py-2.5 text-left transition-colors hover:bg-button-ghost-hover';
-  if (it.ref_type === 'mention') return <li>{url ? <a href={url} target="_blank" rel="noopener noreferrer" className={cls}>{inner}</a> : <div className={cls}>{inner}</div>}</li>;
-  const kind = it.ref_type;
-  return <li><button type="button" className={cls} onClick={() => show(kind, it.ref_id)}>{inner}</button></li>;
-}
-
-function SectionList({ items }: { items: WizBriefItem[] }) {
-  if (!items?.length) return <p className="text-sm text-fg-tertiary">今日无新动态</p>;
-  return <ul className="space-y-0.5">{items.map((it, i) => <ItemRow key={`${it.ref_type}-${it.ref_id}-${i}`} it={it} />)}</ul>;
-}
-
-function Daily() {
-  const q = useQuery({ queryKey: ['brief', 'daily'], queryFn: () => api.brief('daily') });
-  const fq = useQuery({ queryKey: ['freshness'], queryFn: api.freshness, staleTime: 60_000 });
-  if (q.error) return <ErrorBox error={q.error} />;
-  if (!q.data) return <div className="card p-6"><Loading lines={6} /></div>;
-  const b = q.data.brief;
-  if (!b) return <Empty icon={<Newspaper size={18} />} text="今天的简报还没生成" hint="每天 09:00（北京时间）生成；生成前可以先去线索与建联、产品情报看最新数据。" />;
-  const main = BRIEF_SECTIONS.filter((s) => s !== 'wizstar_mentions');
+  const [full, setFull] = useState(false);
+  const { news, generatedAt, newsUnavailable } = edition;
   return (
-    <div className="space-y-5">
-      <section aria-labelledby="hl" className="card rise p-5 sm:p-7">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 id="hl" className="text-lg font-semibold tracking-tight">今日要点</h2>
-          <span className="text-xs text-fg-quaternary">{md(b.date)} · {fq.data?.digest?.label ?? `${fmtDateTime(b.generated_at)} 生成`}{b.judged_by ? ` · 模型 ${b.judged_by}` : ''}</span>
-        </div>
-        {b.highlights.length ? <ol className="mt-3 space-y-0.5">{b.highlights.slice(0, HIGHLIGHT_MAX).map((h, i) => <ItemRow key={i} it={h} i={i} />)}</ol> : <p className="mt-2 text-sm text-fg-tertiary">今日无新动态</p>}
-      </section>
-      <div className="grid gap-5 lg:grid-cols-2">
-        {main.map((s) => <Section key={s} title={BRIEF_SECTION_LABEL[s]} aside={<span className="text-xs tabular-nums text-fg-quaternary">{b.sections[s]?.length ?? 0} 条</span>}><SectionList items={b.sections[s] ?? []} /></Section>)}
+    <section className="daily-news" aria-labelledby="news-heading">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="news-heading">产品与行业要点</h2>
+        {generatedAt && <time dateTime={generatedAt} className="text-xs text-fg-tertiary">
+          {new Date(generatedAt).toLocaleTimeString('zh-CN', { ...bj, hour:'2-digit', minute:'2-digit',hour12:false })} 更新</time>}
       </div>
-      <section aria-labelledby="wz" className="rise rounded-2xl border border-accent/30 bg-accent/5 p-5 sm:p-6">
-        <h2 id="wz" className="mb-3 text-lg font-semibold tracking-tight">{BRIEF_SECTION_LABEL.wizstar_mentions}</h2>
-        <SectionList items={b.sections.wizstar_mentions ?? []} />
-      </section>
-    </div>
+      {!news.length && <p className="mt-2 text-sm text-fg-tertiary">{newsUnavailable ? '今日要点暂时无法读取。' :
+        generatedAt ? '今天没有需要处理的新动态。' : '今天的产品要点尚未生成。'}</p>}
+      <ul>
+        {(full ? news : news.slice(0,3)).map((item) => {
+          const content = <><span className="min-w-0"><strong>{item.title}</strong>
+            {item.body && item.body !== item.title && <span className="mt-1 block text-sm text-fg-secondary">{item.body}</span>}</span>
+            {item.ref_type === 'mention' ? <ArrowUpRight size={16} /> : <ChevronRight size={16} />}</>;
+          const type = item.ref_type;
+          return <li key={type + item.ref_id}>
+            {type === 'mention' ? <a className="news-line" target="_blank" rel="noreferrer" href={item.urls[0]}>{content}</a> :
+              (type === 'card' || type === 'suggestion') && <button type="button" className="news-line" onClick={() => show(type,item.ref_id)}>{content}</button>}
+          </li>;
+        })}
+      </ul>
+      {news.length > 3 && <button type="button" className="brief-link mt-3" onClick={() => setFull(!full)}>{full ? '收起' : '展开其余 ' + (news.length - 3) + ' 条'}</button>}
+    </section>
+  );
+}
+
+function Project({ item, choose, pending }: { item: ContactOpportunity; choose: (m: Move) => void; pending: boolean }) {
+  const { can } = useAuth();
+  const [proof, setProof] = useState(false);
+  const [expanded,setExpanded] = useState(false);
+  const isNew = item.stage === 'new';
+  const closed = stateOf(item) === 'closed';
+  const [expired, setExpired] = useState(() => Date.parse(item.expiresAt) <= Date.now());
+  useEffect(() => {
+    let timer: number;
+    const check = () => {
+      const ms = Date.parse(item.expiresAt) - Date.now();
+      if (ms > 0) timer = window.setTimeout(check, Math.min(ms, 2_147_000_000));
+      else setExpired(true);
+    };
+    check();
+    return () => clearTimeout(timer);
+  },[item.expiresAt]);
+  const valid = item.route && !expired;
+  const link = valid && item.mine && !closed ? item.route : null;
+  const write = can('lead_write') && item.mine;
+  return (
+    <article className="daily-project" aria-label={item.who}>
+      <div className="project-meta">
+        <span className="project-kind">{item.direct ? '直接需求' : '合作假设'}</span>
+        {item.region && <span>{item.region}</span>}
+        <time dateTime={item.postedAt ?? item.collectedAt}>{day(item.postedAt ?? item.collectedAt)}{item.postedAt ? ' 发布' : ' 收录'}</time>
+        <button className="brief-link ml-auto" type="button" onClick={() => setProof(true)}>
+          <BookOpen size={16} /> 查看依据</button>
+      </div>
+      <h2>{item.who}</h2>
+      <h3>{item.headline}</h3>
+      <p className="project-context">{item.context}</p>
+      {item.hypothesis && <div className="hypothesis">
+        <button type="button" className="brief-link" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? '收起合作思路' : '为什么考虑合作'}<ChevronRight size={14} className={expanded ? 'rotate-90' : ''} />
+        </button>
+        {expanded && <p>{item.hypothesis}</p>}
+      </div>}
+      {!closed && item.angle && <p className="project-angle"><span>先确认</span>{item.angle}</p>}
+      {!isNew && <p className="flex items-center gap-2 text-sm text-fg-secondary"><Clock size={15} />
+        {STAGE_LABEL[item.stage]} · {day(item.updatedAt)} 更新</p>}
+      {isNew && link && item.opening && <Opening item={item} />}
+      {!isNew && link && item.opening && <details className="mt-4"><summary className="brief-link">回看开场白</summary><Opening item={item} /></details>}
+      <div className="project-actions">
+        {link && <a className="btn-filled" href={link.url} target={link.kind === 'email' ? undefined : '_blank'} rel="noreferrer"
+          onClick={(ev) => { if (Date.parse(item.expiresAt) <= Date.now()) { ev.preventDefault(); window.location.reload(); } }}>
+          {CONTACT_LABEL[link.kind]}<ArrowUpRight size={16} /></a>}
+        {write && (isNew || closed ? item.next.map((next) => <button type="button" key={next}
+          className={next === 'skipped' ? 'btn-ghost' : 'btn-secondary'} disabled={pending}
+          onClick={() => choose({item,next})}>{changeText({item,next})}</button>) :
+          <select className="input w-auto" aria-label="更新跟进进度" value="" disabled={pending}
+            onChange={(ev) => { const next = item.next.find((v) => v === ev.target.value); if (next) choose({item,next}); }}>
+            <option value="" disabled>更新进度</option>
+            {item.next.map((next) => <option key={next} value={next}>{changeText({item,next})}</option>)}
+          </select>)}
+        {!item.mine && <span className="text-sm text-fg-secondary">已有团队成员跟进</span>}
+        {item.mine && !valid && !closed && <span className="text-sm text-fg-secondary">联系入口已失效</span>}
+      </div>
+      {proof && <Evidence item={item} close={() => setProof(false)} />}
+    </article>
+  );
+}
+
+function Today() {
+  const [sp, setSp] = useSearchParams();
+  const { open: detail } = useDrawer();
+  const [keyword,setKeyword] = useState('');
+  const [confirm,setConfirm] = useState<Move | null>(null);
+  const [notice,setNotice] = useState<{ text: string; undo?: Move } | null>(null);
+  const qc = useQueryClient();
+  const query = useQuery({ queryKey:briefKey, queryFn: api.brief, refetchInterval:60_000, staleTime:15_000, refetchOnWindowFocus:true });
+  const mutation = useMutation({
+    mutationFn: ({ item, next }: Move) => api.progress(item.id,item.revision,next),
+    onSuccess: (result,{item}) => {
+      const updated = { ...item,...result, updatedAt:new Date().toISOString() };
+      qc.setQueryData<DailyEdition>(briefKey,(old) => old && { ...old, items:old.items.map((r) => r.id === item.id ? updated : r) });
+      setNotice({ text:item.who + ' · ' + STAGE_LABEL[result.stage],
+        undo:result.next.includes(item.stage) ? { item:updated, next:item.stage } : undefined });
+      setConfirm(null);
+    },
+    onError: () => setConfirm(null),
+    onSettled: () => qc.invalidateQueries({ queryKey:briefKey }),
+  });
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null),7000);
+    return () => clearTimeout(timer);
+  },[notice]);
+  const data = query.data;
+  if (!data) return query.error ? <ErrorBox error={query.error} /> : <Loading lines={7} />;
+  const fresh = data.items.filter((p) => stateOf(p) === 'new');
+  const recent = (a: ContactOpportunity,b: ContactOpportunity) => b.updatedAt.localeCompare(a.updatedAt);
+  const active = data.items.filter((p) => stateOf(p) === 'active').sort(recent);
+  const closed = data.items.filter((p) => stateOf(p) === 'closed').sort(recent);
+  const groups = [
+    { value:'new', label:'推荐联系', items:fresh },
+    { value:'active', label:'跟进中', items:active },
+    { value:'closed', label:'已处理', items:closed },
+  ];
+  const group = groups.find((g) => g.value === sp.get('list')) ?? (fresh.length || !active.length ? groups[0] : groups[1]);
+  const term = keyword.trim().toLowerCase();
+  const items = group.items.filter((r) => !term || [r.who,r.region,r.headline,r.context].join(' ').toLowerCase().includes(term));
+  const current = items.find((p) => p.id === sp.get('project')) ?? items[0];
+  const index = items.indexOf(current);
+  const open = (v: string, item?: ContactOpportunity) => {
+    const params = new URLSearchParams({ list:v });
+    if (item) params.set('project',item.id);
+    if (group.value !== v) setKeyword('');
+    setSp(params,{replace:true});
+  };
+  const select = (item: ContactOpportunity) => {
+    open(group.value,item);
+    if (window.matchMedia('(max-width: 799px)').matches) document.getElementById('today-action')?.scrollIntoView({block:'start'});
+  };
+  return (
+    <>
+      <div className="brief-switch">
+        <Tabs label="联系进度" value={group.value} onChange={(v) => open(v)}
+          items={groups.map((g) => ({value:g.value,label:g.label,count:g.items.length}))} />
+        {items.length > 1 && <div className="step-through">
+          <button type="button" className="btn-icon" aria-label="上一条" disabled={index <= 0} onClick={() => select(items[index-1])}><ChevronLeft size={16} /></button>
+          <span>{index + 1} / {items.length}</span>
+          <button type="button" className="btn-icon" aria-label="下一条" disabled={index === items.length-1} onClick={() => select(items[index+1])}><ChevronRight size={16} /></button>
+        </div>}
+      </div>
+      {query.error && <p className="mb-3 text-sm text-warning" role="alert">刷新失败，当前显示上次加载的内容。<button type="button" className="brief-link" onClick={() => query.refetch()}>重试</button></p>}
+      {mutation.error && <div role="alert" className="mb-3 text-danger">{mutation.error.message} <button type="button" className="brief-link" onClick={mutation.reset}>关闭</button></div>}
+      {notice && <div className="brief-notice" role="status">{notice.text}
+        {notice.undo && <button type="button" className="brief-link" disabled={mutation.isPending} onClick={() => { setNotice(null); mutation.mutate(notice.undo!); }}>撤销</button>}
+      </div>}
+      <div className="brief-layout">
+        <div id="today-action" className="min-w-0">
+          {current ? <Project key={current.id + current.revision} item={current} choose={setConfirm} pending={mutation.isPending} /> :
+            <Empty icon={<Newspaper size={20} />} text={term ? '没有符合条件的项目' :
+              group.value === 'new' ? '暂无符合联系条件的项目' : group.value === 'active' ? '暂无跟进中的项目' : '暂无处理记录'}
+              hint={term ? <button type="button" className="brief-link" onClick={() => setKeyword('')}>清除搜索</button> : undefined} />}
+        </div>
+        {group.items.length > 1 && <aside className="reading-list" aria-label="联系清单">
+          <label className="brief-search">
+            <Search size={16} /><input aria-label="搜索联系人和业务" type="search" placeholder="搜索联系人和业务" value={keyword} onChange={(e) => setKeyword(e.target.value)} />
+          </label>
+          <ol>
+            {items.map((p,i) => <li key={p.id}>
+              <button type="button" aria-current={p.id === current?.id ? 'true':undefined} onClick={() => select(p)}>
+                <span className="item-index">{String(i+1).padStart(2,'0')}</span>
+                <span className="min-w-0"><strong>{p.who}</strong><span className="line-clamp-2">{p.headline}</span>
+                  {p.stage !== 'new' && <span className="mt-1 block text-xs">{STAGE_LABEL[p.stage]}</span>}</span>
+              </button>
+            </li>)}
+          </ol>
+        </aside>}
+        <News edition={data} />
+      </div>
+      {confirm && <Modal title={changeText(confirm)} onClose={() => setConfirm(null)}>
+        <p className="mb-2 font-semibold">{confirm.item.who}</p>
+        <p className="text-sm text-fg-secondary">{confirm.item.headline}</p>
+        <p className="mt-3 text-sm">{confirm.next === 'contacted' && confirm.item.stage === 'new' ?
+          '请在实际联系对方后再确认。这里只记录进度，不会发送消息。' : '将这项工作的进度更新为「' + STAGE_LABEL[confirm.next] + '」？'}</p>
+        <div className="mt-6 flex justify-end gap-2">
+          <button type="button" className="btn-ghost" onClick={() => setConfirm(null)}>取消</button>
+          <button type="button" className="btn-filled" disabled={mutation.isPending} onClick={() => mutation.mutate(confirm)}>确认记录</button>
+        </div>
+      </Modal>}
+      {detail && (detail.kind === 'card' || detail.kind === 'suggestion') &&
+        data.news.some((it) => it.ref_type === detail.kind && it.ref_id === detail.id) && <EntityDrawer />}
+    </>
   );
 }
 
 export function DailyBrief() {
-  const [sp, setSp] = useSearchParams();
-  const view = sp.get('view') === 'weekly' ? 'weekly' : 'daily';
-  const setView = (v: string) => { const n = new URLSearchParams(); if (v === 'weekly') n.set('view', 'weekly'); setSp(n, { replace: true }); };
+  const [sp,setSp] = useSearchParams();
+  const weekly = sp.get('period') === 'week';
+  const [clock, setClock] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setClock(Date.now()),60_000);
+    return () => clearInterval(timer);
+  },[]);
+  const date = new Date(clock).toLocaleDateString('sv-SE',bj);
   return (
-    <Page eyebrow="每天 09:00 · 北京时间" title="每日简报" wide={view === 'weekly'}
-      intro="今天最值得先看的线索、产品建议和竞品动向。点条目在右侧直接处理。"
-      actions={<Tabs label="简报类型" value={view} onChange={setView} items={[{ value: 'daily', label: '今日简报' }, { value: 'weekly', label: '本周周报' }]} />}>
-      {view === 'daily' ? <Daily /> : (
-        <Suspense fallback={<Loading lines={5} />}>
-          <WeeklyContent docId={sp.get('doc') || undefined} hrefOf={(d) => `/?view=weekly&doc=${encodeURIComponent(d)}`} />
-        </Suspense>
-      )}
-      <EntityDrawer />
+    <Page title={weekly ? '周报' : <span className="daily-title">日报 <span>{dateLabel(date)}</span></span>} wide
+      actions={<button className="btn-secondary" type="button" onClick={() => setSp(weekly ? {} : { period:'week' })}>
+        <Newspaper size={16} />{weekly ? '回到日报' : '查看周报'}</button>}>
+      {weekly ? <Suspense fallback={<Loading lines={5} />}><WeeklyContent docId={sp.get('doc') ?? undefined}
+        hrefOf={(id) => '/?period=week&doc=' + encodeURIComponent(id)} /></Suspense> : <Today />}
     </Page>
   );
 }

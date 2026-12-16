@@ -1,9 +1,5 @@
-// 调度与补跑 v2（PRD PR 3「运行机制与定时」「失败与补跑」+「时间标记」纯函数）：
-// 1) 去掉 08:00 晨间流水线：每轮采集（daily 00:00、community 01/07/13/19）把整条链跑完，09:00 简报直接取库里已有内容。
-// 2) 复盘改到周日 22:00（排在周一 09:00 周报之前，周报写本周的改法）。
-// 3) 补跑只认成功记录（status === 'ok' | 'done' | 'running'）；失败按退避（15 / 30 / 60 分钟，最多 3 次）；
-//    简报从 09:00 起每 15 分钟重试到 11:00 为止；进程重启打断的立刻重跑。
-// 4) 供前端「时间标记」直接算出各信源类别 / 固定任务的「下一轮时间」，不在前端写死时刻表。
+// 唯一的业务时刻表。调度、手动流水线、隔离观察和页面时间标记都从这里读取。
+import type { TaskKind } from '@medo-radar/shared';
 import { BJ_OFFSET_MS, INTERRUPTED_ERROR, bjAt, bjWeekday, type TaskRun } from './schedule';
 
 export const PIPELINE_V2_NAMES = ['daily', 'community', 'backup', 'digest', 'weekly', 'review'] as const;
@@ -11,7 +7,7 @@ export type PipelineV2Name = (typeof PIPELINE_V2_NAMES)[number];
 
 export type PipelineV2Spec = {
   name: PipelineV2Name;
-  kind: string;
+  kind: TaskKind;
   /** 北京时间整点 */
   hours: readonly number[];
   /** 限定星期几（0 = 周日，1 = 周一），省略表示每天 */
@@ -65,7 +61,7 @@ const isSuccess = (status: string) => status === 'ok' || status === 'done' || st
  *   - 若最近一次是被进程重启打断的：立刻重跑；
  *   - 若无重试配置（backup）：不再跑；
  *   - 若过了 retryDeadlineHour（例如简报过了 11:00）：不再跑；
- *   - 普通退避：失败次数（不含重启打断）≥ retryBackoffMins.length 时停止；否则等够对应退避分钟数再跑；
+ *   - 普通退避：失败次数（不含重启打断）超过 retryBackoffMins.length 时停止；否则等够对应退避分钟数再跑；
  *   - 固定间隔（简报）：距上次失败满 retryBackoffMins[0] 分钟即重跑，直到截止时间。
  */
 export function needsRunV2(spec: PipelineV2Spec, now: Date, runs: readonly TaskRun[]): boolean {

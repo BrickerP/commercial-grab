@@ -5,13 +5,10 @@ import { CurrentMember, MemberGuard, RequirePermission, type MemberCtx } from '.
 import { ZodPipe } from '../http/zod.pipe';
 import { OutreachStore } from './outreach.store';
 
-@Controller('api/outreach')
+@Controller('api/brief/contacts')
 @UseGuards(MemberGuard)
 export class OutreachController {
   constructor(private readonly store: OutreachStore) {}
-
-  @Get()
-  inbox(@CurrentMember() member: MemberCtx) { return this.store.inbox(member); }
 
   @Get(':id/proof')
   proof(@Param('id') id: string) { return this.store.proof(id); }

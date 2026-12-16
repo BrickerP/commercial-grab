@@ -6,7 +6,7 @@ import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { chDate, chDateTime, esc, newRunId } from '../common/util';
 import { StoreService } from '../mentions/store.service';
 import { INTERRUPTED_ERROR, type TaskRun } from './schedule';
-import { TaskContext, newRunState, type RunState } from './task-context';
+import { IncompleteTask, TaskContext, newRunState, type RunState } from './task-context';
 
 export class TaskBusyError extends Error { constructor(kind: string) { super(`任务 ${kind} 正在运行`); } }
 
@@ -68,7 +68,8 @@ export class TasksService {
         const msg = `${(e as Error).name}: ${String((e as Error).message).slice(0, 1000)}`;
         if (state.calls.length) await this.store.recordUsage(llmUsage(kind, state)).catch(() => undefined);
         await checkpoint().catch(() => undefined);
-        await this.write(state, 'failed', trigger, input, null, msg, started, new Date()).catch(() => undefined);
+        const output = e instanceof IncompleteTask ? withWarnings(e.output, state) : null;
+        await this.write(state, 'failed', trigger, input, output, msg, started, new Date()).catch(() => undefined);
         throw e;
       } finally {
         // 模型费已经记进 usage（成功、失败两条路径都在上面记过），这时才放掉打标先占的预算
@@ -125,16 +126,16 @@ export class TasksService {
       error, cost_usd: Math.round(s.cost_usd * 1e5) / 1e5, tokens_in: s.tokens_in, tokens_out: s.tokens_out, started_at: started, finished_at: finished, updated_at: new Date() }]);
   }
 
-  async list(limit = 50, kind = ''): Promise<Task[]> {
+  async list(limit = 50, kind = '', runId = ''): Promise<Task[]> {
     const rows = await this.db.query<Row>(`SELECT run_id, argMax(kind, updated_at) AS kind, argMax(status, updated_at) AS status, argMax(trigger, updated_at) AS trigger, argMax(input, updated_at) AS input,
         argMax(output, updated_at) AS output, argMax(error, updated_at) AS error, argMax(cost_usd, updated_at) AS cost_usd, argMax(tokens_in, updated_at) AS tokens_in, argMax(tokens_out, updated_at) AS tokens_out,
         min(started_at) AS started_first, argMax(finished_at, updated_at) AS finished_at
-      FROM ${this.d}.tasks GROUP BY run_id ${kind ? `HAVING kind = '${esc(kind)}'` : ''} ORDER BY started_first DESC LIMIT ${Math.trunc(limit)}`);
+      FROM ${this.d}.tasks ${runId ? `WHERE run_id = '${esc(runId)}'` : ''} GROUP BY run_id ${kind ? `HAVING kind = '${esc(kind)}'` : ''} ORDER BY started_first DESC LIMIT ${Math.trunc(limit)}`);
     return rows.map(({ started_first, ...r }) => ({ ...r, started_at: started_first, cost_usd: Number(r.cost_usd), tokens_in: Number(r.tokens_in), tokens_out: Number(r.tokens_out) })) as unknown as Task[];
   }
   async get(runId: string): Promise<Task | undefined> {
-    const rows = await this.list(1000);
-    return rows.find((t) => t.run_id === runId);
+    const [row] = await this.list(1, '', runId);
+    return row;
   }
   /** 这几类任务在 since 之后开始的记录（补跑判断用，只查当天，量很小）。 */
   async runsSince(kinds: string[], since: Date): Promise<TaskRun[]> {

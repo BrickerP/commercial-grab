@@ -318,6 +318,9 @@ describe('两档模型', () => {
 
   test('PROMPT_EFFORT 列了的提示词按表里的强度，其余按调用方传的，不传就是 off', () => {
     expect(effortOf({ task: 'review', thinking: EFFORT_MID })).toBe('max');
+    for (const task of ['search_plan', 'discovery_review']) expect(effortOf({task, thinking:EFFORT_MID})).toBe('high');
+    expect(effortOf({ task:'buyer_action', thinking:EFFORT_MID })).toBe('low');
+    expect(effortOf({ task:'buyer_review' })).toBe('max');
     expect(effortOf({ task: 'digest', thinking: EFFORT_MID })).toBe('max');
     expect(effortOf({ task: 'digest' })).toBe('off');
   });

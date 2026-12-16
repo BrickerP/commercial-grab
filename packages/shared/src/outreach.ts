@@ -1,3 +1,4 @@
+import type { WizBriefItem } from './wizstar';
 import { z } from 'zod';
 
 /** 联系动作由成员确认；点开链接或复制文本不会改变进度。 */
@@ -37,6 +38,8 @@ export type ContactOpportunity = {
   headline: string;
   context: string;
   angle: string;
+  direct: boolean;
+  hypothesis: string;
   opening: string;
   openingZh: string;
   route: ContactRoute | null;
@@ -50,7 +53,17 @@ export type ContactOpportunity = {
 };
 export type ContactExplanation = {
   evidence: ContactProof[];
+  experiment: string;
+  exit: string;
   verifiedAt: string;
   history: { at: string; stage: OutreachStage }[];
 };
 export type ContactInbox = { items: ContactOpportunity[] };
+
+/** 日报的联系人是实时授权结果。当天的其他重点独立生成，旧快照不恢复失效入口。 */
+export type DailyEdition = ContactInbox & {
+  date: string;
+  generatedAt: string | null;
+  news: WizBriefItem[];
+  newsUnavailable: boolean;
+};

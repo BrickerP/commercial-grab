@@ -12,6 +12,8 @@ status: active
 
 ## 入口与鉴权
 
+以下公网、办公网和现有调用方描述原 MeDo 云端实例。Wizstar 的成员页面和内部数据接口独立鉴权。日报、项目及人工跟进记录不因网页入口调整而对外开放。Wizstar 的实例边界见 `docs/design/core/wizstar-radar-prd.md`「代码与线上的关系」。
+
 - 办公网 `https://radar.dev.medo.dev/v1`：读接口可以不带 Key（主机名列表 `MEDO_RADAR_OFFICE_HOSTS`）。
 - 公网 `https://radar-api.dev.medo.dev/v1`：一律要 Key。入口判断只看原始 `Host`，原因见 `docs/design/core/architecture.md`「网络与凭据」。
 - Key 放在 `Authorization: Bearer rdr_…` 或 `X-API-Key`。库里只存 sha256，明文只在发放时显示一次。权限分 `read`（全部读接口）与 `sql`（另加只读 SQL），并按数据集授权（`*` 或数据集 id 的列表，未开放的数据集也可以预先授权，写错的 id 发不出 Key）。

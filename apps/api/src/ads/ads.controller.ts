@@ -13,6 +13,6 @@ export class AdsController {
   /** product：竞品 slug（产品名单里的 name）；days：近多少天见到过的，默认 30。 */
   @Get()
   async list(@Query() q: P.Q): Promise<{ items: AdView[] }> {
-    return { items: await this.ads.list({ product: P.str(q, 'product', 40), days: P.int(q, 'days', 30, 1, 365) }, P.limit(q, 200, 500)) };
+    return { items: await this.ads.list({ product: P.str(q, 'product', 40), days: P.int(q, 'days', 30, 1, 365) }, P.limit(q, 200, 500), P.int(q, 'offset', 0, 0, 1000000)) };
   }
 }

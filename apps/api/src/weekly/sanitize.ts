@@ -67,3 +67,18 @@ export function sanitizeWeeklyHtml(raw: string, opts: { allowedUrls?: Set<string
   const html = (root.html() ?? '').trim();
   return { html: html.slice(0, MAX_BODY_CHARS), removed_links: removedLinks, removed_quotes: removedQuotes };
 }
+
+/** 去掉 Markdown 里不在 allowed 中的链接：[文字](链接) 留文字，裸链接直接删。 */
+export function sanitizeMarkdownLinks(md: string, allowed: Set<string>): { markdown: string; removed: number } {
+  let removed = 0;
+  const kept: string[] = [];
+  let out = md.replace(/\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, (_m, text: string, url: string) => {
+    if (allowed.has(url)) { kept.push(`[${text}](${url})`); return `\uE000${kept.length - 1}\uE000`; }
+    removed++; return text;
+  });
+  out = out.replace(/<?(https?:\/\/[^\s<>)\]]+)>?/g, (m, url: string) => {
+    if (allowed.has(url)) return m;
+    removed++; return '';
+  });
+  return { markdown: out.replace(/\uE000(\d+)\uE000/g, (_m, i: string) => kept[Number(i)]), removed };
+}
