@@ -10,6 +10,8 @@ import { publicUrl } from '../leads/outreach.rules';
 export const RAW_HYDRATION_SCOPE = 'raw_hydration';
 /** 一次命令最多处理的记录数：历史补齐必须由操作者显式指定，默认不接调度。 */
 export const WEB_HYDRATION_MAX_LIMIT = 500;
+/** 同一条提及累计最多尝试次数（含首次）；旧状态没有 attempts 时按已尝试 1 次归一。 */
+export const RAW_HYDRATION_MAX_ATTEMPTS = 3;
 export const HYDRATION_TIMEOUT_MS = 9000;
 export const HYDRATION_MAX_BYTES = 1_500_000;
 export const HYDRATION_MIN_TEXT_CHARS = 90;
@@ -189,7 +191,8 @@ export function classifyFetchError(error: unknown): { result: HydrationFailure; 
 
 export function classifyHttpStatus(status: number): { result: 'login_required' | 'access_denied' | 'http_failed'; reason: string } {
   if (status === 401 || status === 407) return { result: 'login_required', reason: `HTTP ${status}：需要登录` };
-  if (status === 403 || status === 429 || status === 451) return { result: 'access_denied', reason: `HTTP ${status}：站点拒绝访问或限流` };
+  if (status === 403 || status === 451) return { result: 'access_denied', reason: `HTTP ${status}：站点拒绝访问` };
+  if (status === 429) return { result: 'http_failed', reason: `HTTP ${status}：请求过多，稍后可重试` };
   return { result: 'http_failed', reason: `HTTP ${status}` };
 }
 
@@ -311,10 +314,49 @@ export type RawHydrationState = {
   text_sha1: string;
   mentions_updated: boolean;
   url_updated: boolean;
+  /** 累计尝试次数；旧格式状态没有该字段时按 1 次计算。 */
+  attempts?: number;
+  /** 首次尝试时间；旧格式缺失时退回 at。 */
+  first_at?: string;
+  /** 最近一次尝试时间。 */
+  last_at?: string;
 };
 
 export function hydrationStateKey(row: { platform: string; external_id: string }): string {
   return `${row.platform}:${row.external_id}`;
+}
+
+/** 解析 state 里的历史补全记录；损坏或空值返回 null，由调用方跳过而不盲目重试。 */
+export function parseRawHydrationState(raw: string): RawHydrationState | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const state = parsed as Partial<RawHydrationState>;
+    return typeof state.result === 'string' && state.result ? (state as RawHydrationState) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function hydrationAttemptCount(state: Pick<RawHydrationState, 'attempts'> | null | undefined): number {
+  const value = state?.attempts;
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : 1;
+}
+
+/**
+ * 只有可恢复的临时失败在未耗尽时允许重试：
+ * timeout、网络/技术失败 fetch_failed、HTTP 408/429/5xx（旧状态把 429 记在 access_denied，也按状态码允许）。
+ * 登录、付费、JS、搜索页、目标校验、非 HTML、低质量、访问拒绝与超限都不重试；hydrated 始终跳过。
+ */
+export function canRetryHydrationState(state: Pick<RawHydrationState, 'result' | 'http_status' | 'attempts'> | null | undefined): boolean {
+  if (!state || state.result === 'hydrated' || hydrationAttemptCount(state) >= RAW_HYDRATION_MAX_ATTEMPTS) return false;
+  if (state.result === 'timeout' || state.result === 'fetch_failed') return true;
+  const status = state.http_status;
+  if (typeof status !== 'number' || !Number.isInteger(status)) return false;
+  if (state.result === 'http_failed' && (status === 408 || status === 429 || (status >= 500 && status <= 599))) return true;
+  // 旧版本把 429 归类为 access_denied；仅限流状态码按临时失败处理，其他 access_denied 不重试。
+  return state.result === 'access_denied' && status === 429;
 }
 
 export function textDigest(text: string): string {
