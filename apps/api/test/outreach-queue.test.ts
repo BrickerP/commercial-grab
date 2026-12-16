@@ -6,7 +6,7 @@ import { GlasserService } from '../src/collectors/glasser';
 import type { AppConfig } from '../src/config/config';
 import { IntelJobsService } from '../src/intel/intel-jobs.service';
 import { BuyerInquiry } from '../src/leads/buyer-inquiry.service';
-import { queueTotals, resumeReviews, supportingContext, type WorkState } from '../src/leads/outreach.queue';
+import { expiringFirst, intake, queueTotals, resumeReviews, supportingContext, type WorkState } from '../src/leads/outreach.queue';
 import { ScanBatch } from '../src/leads/outreach.rules';
 import { interleaveOrigins, OutreachService, screenAhead } from '../src/leads/outreach.service';
 import { LlmService, ModelRequestRejected, type GenArgs, type GenResult } from '../src/llm/llm.service';
@@ -33,6 +33,15 @@ test('原文按检索路径轮转，补证背景只在无独立活动且有判�
     expect(supportingContext(true, { ...scan, ...detail })).toBe(false);
   }
   expect(supportingContext(true, { ...scan, kind: 'service' })).toBe(false);
+});
+
+test('历史抢救只允许显式到期优先排序，先处理最早过期再比较信号', () => {
+  expect(intake({scope:'history',days:30,limit:5,order:'expiry'}).order).toBe('expiry');
+  expect(intake({scope:'history',days:30,limit:5}).order).toBeUndefined();
+  expect(() => intake({order:'expiry'})).toThrow('只有历史复核');
+  expect(() => intake({scope:'history',days:30,limit:5,order:'newest'})).toThrow('未知排序方式');
+  const rows = [{id:'fresh-high',at:300,score:9},{id:'urgent-low',at:100,score:1},{id:'urgent-high',at:100,score:8}];
+  expect(expiringFirst(rows,(r)=>r.at,(r)=>r.score).map((r)=>r.id)).toEqual(['urgent-high','urgent-low','fresh-high']);
 });
 
 test('积压按未选、已选待查、报错三组核算，快筛和缓存命中不能抵扣未完成数', () => {
