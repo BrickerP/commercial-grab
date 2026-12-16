@@ -83,7 +83,7 @@ test('商业合格与联系可达分开判断，缺入口不抹掉已验证的�
   expect(validateCommercial({ ...proposal, trigger: 'made up quote' },{ ...input, routes: [] })).toBe('时间或需求触发点缺少原话');
   const indirect = { ...proposal, direct: false, hypothesis: '需要重复制作演示', experiment: '核对一轮小样', exit: '仅需一次性成片',
     facts: [...proposal.facts, { ref:'m2', role:'constraint' as const, quote:'每周交付二十个变体', fact:'每周反复制作' }] };
-  const verified = { ...original, ref:'m2', url:'https://acme.example/cases', platform:'company', kind:'官网', origin:'company:acme',
+  const verified = { ...original, ref:'m2', url:'https://acme.example/cases', platform:'company', kind:'官网', origin:'company:acme', independentKey:'acme-case',
     title:'客户案例', text:'每周交付二十个变体，团队制作商品视频。' };
   expect(validateCommercial(indirect,{ ...input, routes: [], lead: undefined, domain:'acme.example', materials:[original, verified] }))
     .toMatchObject({ proposal: { direct: false } });
