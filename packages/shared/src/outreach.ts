@@ -7,6 +7,12 @@ export type OutreachStage = (typeof OUTREACH_STAGES)[number];
 export const STAGE_LABEL: Record<OutreachStage, string> = {
   new: '值得联系', contacted: '已联系', replied: '有回复', demo: '约了 Demo', won: '已成交', skipped: '已跳过',
 };
+/** 直接需求的强度由程序按原文请求语气复核，不把模型给出的 direct 布尔值直接当作销售优先级。 */
+export const REQUEST_STRENGTHS = ['explicit', 'pain', 'exploratory'] as const;
+export type RequestStrength = (typeof REQUEST_STRENGTHS)[number];
+export const REQUEST_STRENGTH_LABEL: Record<RequestStrength, string> = {
+  explicit: '直接需求', pain: '痛点反馈', exploratory: '观望信号',
+};
 export const OutreachUpdate = z.object({
   stage: z.enum(OUTREACH_STAGES),
   revision: z.string().min(1).max(80),
@@ -50,6 +56,8 @@ export type ContactOpportunity = {
   updatedAt: string;
   mine: boolean;
   next: OutreachStage[];
+  /** 仅直接渠道项目有值；旧快照或非直接项目为空。 */
+  requestStrength?: RequestStrength | null;
 };
 export type ContactExplanation = {
   evidence: ContactProof[];

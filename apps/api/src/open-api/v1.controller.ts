@@ -1,11 +1,12 @@
 // 对外 API：/v1/*。鉴权、限流与调用日志在 ApiAuthGuard，错误统一 RFC 9457 problem+json。
 // 接口只读；SQL 走单独的只读数据库账号。字段与口径说明见 /v1/docs 与 /v1/openapi.json。
-import { Body, Controller, Get, Header, HttpCode, Param, Post, Query, Req, Res, UseFilters, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, Inject, Param, Post, Query, Req, Res, UseFilters, UseGuards } from '@nestjs/common';
 import { DATASETS, SqlQuerySchema, type SqlQuery } from '@medo-radar/shared';
 import type { Response } from 'express';
 import { ZodPipe } from '../http/zod.pipe';
 import { ApiAuthGuard, Dataset, Scope, type V1Request } from './auth.guard';
-import { docsHtml, openApiSpec } from './spec';
+import { API_DISPLAY_NAME, docsHtml, openApiSpec } from './spec';
+import { APP_CONFIG, type AppConfig } from '../config/config';
 import * as P from './params';
 import { ApiProblem, ProblemFilter } from './problem';
 import { SQL_HIDDEN_COLUMNS, SQL_TABLES, SqlService } from './sql.service';
@@ -23,16 +24,17 @@ const OPEN_DATASETS = DATASETS.filter((d) => d.open).map(({ id, name, descriptio
 @UseGuards(ApiAuthGuard)
 @UseFilters(ProblemFilter)
 export class V1Controller {
-  constructor(private readonly v1: V1Service, private readonly sql: SqlService, private readonly db: ClickHouseService, private readonly purse: PurseService) {}
+  constructor(private readonly v1: V1Service, private readonly sql: SqlService, private readonly db: ClickHouseService, private readonly purse: PurseService,
+    @Inject(APP_CONFIG) private readonly cfg: AppConfig) {}
 
   @Get() @Scope('public')
   index() {
-    return { name: 'MeDo 雷达数据 API', version: '1', docs: '/v1/docs', openapi: '/v1/openapi.json', datasets: OPEN_DATASETS.map((d) => d.id) };
+    return { name: API_DISPLAY_NAME, version: '1', docs: '/v1/docs', openapi: '/v1/openapi.json', datasets: OPEN_DATASETS.map((d) => d.id) };
   }
   @Get('openapi.json') @Scope('public')
-  spec() { return openApiSpec(); }
+  spec() { return openApiSpec(this.cfg.MEDO_RADAR_PUBLIC_API_URL); }
   @Get('docs') @Scope('public') @Header('Content-Type', 'text/html; charset=utf-8') @Header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:")
-  docs() { return docsHtml(); }
+  docs() { return docsHtml(this.cfg.MEDO_RADAR_PUBLIC_API_URL); }
 
   /** 我是谁：调用方名称、权限、限额（匿名时 anonymous = true）。 */
   @Get('me') @Dataset(null)
@@ -135,4 +137,3 @@ export class V1Controller {
       in: P.oneOf(q, 'in', ['summary', 'all'] as const), days: P.days(q), since: P.str(q, 'since', 40), until: P.str(q, 'until', 40) };
   }
 }
-

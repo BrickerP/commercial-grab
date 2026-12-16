@@ -47,7 +47,7 @@ export const ConfigSchema = z.object({
   MEDO_RADAR_EVAL_DIR: z.string().default(''),
   // 对外 API：办公网入口的主机名（逗号分隔），从这里进来的读请求可以不带 Key，默认空 = 一律要 Key；公网入口的完整地址（文档与示例里用）
   MEDO_RADAR_OFFICE_HOSTS: z.string().default(''),
-  MEDO_RADAR_PUBLIC_API_URL: z.string().default('https://radar-api.dev.medo.dev'),
+  MEDO_RADAR_PUBLIC_API_URL: z.string().default('https://wizstar.oakrelay.dpdns.org'),
   // SQL 接口用的只读账号：只授权了内容、标签、话题与去掉花费的报告，写不了库，也看不到花费与模型调用记录。不配就关掉 SQL 接口
   MEDO_RADAR_READER_USER: z.string().default(''),
   MEDO_RADAR_READER_PASS: z.string().default(''),

@@ -9,7 +9,7 @@ import { blankLead } from '../src/leads/lead-judge.service';
 import { BuyerResearch, postMatches, postReceipt } from '../src/leads/outreach.research';
 import { OutreachService } from '../src/leads/outreach.service';
 import { OutreachStore, appliesToProject, type Recommendation } from '../src/leads/outreach.store';
-import { directLink, discoveryPriority, hasBusinessTask, hasCommercialContext, publicUrl, safePlan, validateCommercial, validateOpportunity, type Material, type Proposal, type ReviewInput } from '../src/leads/outreach.rules';
+import { directLink, discoveryPriority, hasBusinessTask, hasCommercialContext, publicUrl, requestStrength, safePlan, validateCommercial, validateOpportunity, type Material, type Proposal, type ReviewInput } from '../src/leads/outreach.rules';
 import { REDDIT_CLOSED, fromRedditPost, redditPostsFrom } from '../src/mentions/normalize';
 import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
@@ -60,6 +60,19 @@ test('起号和涨粉本身不足以推荐，保留明确的制作任务', () =>
   expect(hasCommercialContext(['I own a small cleaning business and want to create short video ads.'])).toBe(true);
   expect(hasCommercialContext(['I sell phone accessories, 30 SKUs.'])).toBe(true);
   expect(hasCommercialContext(['I heard about a new video tool.'])).toBe(false);
+});
+
+test('直接渠道的原文按请求语气分层，不把抱怨和观望当作明确需求', () => {
+  expect(requestStrength(proposal)).toBe('explicit');
+  const q = (quote: string, kind: Proposal['kind'] = 'software'): Proposal => ({ ...proposal, kind, trigger: quote,
+    facts: [{ ref: 'm1', role: 'request', quote, fact: quote }] });
+  expect(requestStrength(q('Looking for an alternative to HeyGen for our weekly product videos.'))).toBe('explicit');
+  expect(requestStrength(q('有没有适合跨境直播的 AI 主播工具？'))).toBe('explicit');
+  expect(requestStrength(q('The avatar keeps smiling when it should look impatient, terrible.'))).toBe('pain');
+  expect(requestStrength(q('Why does the avatar always smile? This is frustrating.'))).toBe('pain');
+  expect(requestStrength(q('The avatar keeps smiling when it should look impatient, terrible.', 'pain'))).toBe('pain');
+  expect(requestStrength(q('I may try making short videos sometime.'))).toBe('exploratory');
+  expect(requestStrength({ ...proposal, direct: false })).toBeNull();
 });
 
 test('有效需求要有原话、时效、核实渠道和能力，转载不能自证，招聘与购买成片不能晋级', () => {
@@ -227,7 +240,7 @@ describe('联系人从原文到人工跟进', () => {
     const [card, second] = cards;
     expect(card.route?.url).toEqual(url);
     expect(card).not.toHaveProperty('trace');
-    expect(card).toMatchObject({ direct: true, hypothesis: '', stage: 'new' });
+    expect(card).toMatchObject({ direct: true, requestStrength: 'explicit', hypothesis: '', stage: 'new' });
     const daily = (await http().get('/api/brief').set('Cookie',sales)).body;
     expect(daily.news).toEqual([]);
     expect(daily.items).toEqual(cards);

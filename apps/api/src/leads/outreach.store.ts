@@ -6,7 +6,7 @@ import type { MemberCtx } from '../http/roles';
 import { LeadStore } from './lead.store';
 import type { PostReceipt } from './outreach.research';
 import { isSuppressed, normName, suppressSetOf, urlHash } from './lead-rules';
-import { safePlan, unavailableSql, type Approved, type Material, type Scan } from './outreach.rules';
+import { requestStrength, safePlan, unavailableSql, type Approved, type Material, type Scan } from './outreach.rules';
 
 export type ActionStep = {
   site?: { domain: string; target: string; reused: boolean; content?: string; fetchedAt?: string; verified?: boolean; routes?: string[]; purposeCheck?: string };
@@ -161,7 +161,14 @@ export function displayOrder(items: readonly StoredOpportunity[], weights: Displ
     return Number(production) * weights.production + Number(recurring) * weights.recurring +
       Number(pressure) * weights.pressure + Number(integrated) * weights.integration + Number(agency) * weights.agency;
   };
-  return [...items].sort((a, b) => value(b) - value(a) || a.data.expiresAt.localeCompare(b.data.expiresAt) || a.id.localeCompare(b.id));
+  // 明确请求优先展示；只有痛点或观望语气的内容保留在结果里，但不占据最前面的可联系位置。
+  const strengthRank = (item: StoredOpportunity) => {
+    const p = item.data.proposal;
+    const strength = p.direct ? requestStrength(p) : null;
+    return strength === 'pain' ? 1 : strength === 'exploratory' ? 2 : 0;
+  };
+  return [...items].sort((a, b) => strengthRank(a) - strengthRank(b)
+    || value(b) - value(a) || a.data.expiresAt.localeCompare(b.data.expiresAt) || a.id.localeCompare(b.id));
 }
 
 export function opportunityId(subject: string, data: Approved, original: Material, previous: StoredOpportunity[], singleTopic = true): string {
@@ -306,6 +313,7 @@ export class OutreachStore {
         direct: p.direct, hypothesis: !p.direct && safePlan(p,row.data.trace.capabilities ?? []) ? p.hypothesis ?? '' : '',
         opening: actionable ? p.opening : '', openingZh: actionable ? p.openingZh : '', route: actionable ? row.data.route : null,
         postedAt: row.data.trace.input[0].publishedAt, collectedAt: row.data.trace.input[0].fetchedAt, expiresAt: row.data.expiresAt, updatedAt: row.updatedAt,
+        requestStrength: p.direct ? requestStrength(p) : null,
       };
     }) };
   }

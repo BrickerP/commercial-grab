@@ -98,8 +98,11 @@ test('卡片 → 建议 → 评审', async () => {
   expect(items.find((c) => c.kind === 'learnable')!.fields['用户正反馈']).toBe('暂无独立用户正反馈');
   expect(items.find((c) => c.kind === 'newcomer')!.status).toBe('观察中');
 
-  // 再跑一轮：同样的卡片只补证据，不新建；新兴竞品当天已有一个，不再出
-  await jobs.cards({ runId: 't2' });
+  // 再跑一轮：输入没有新标注时不再调用重模型，不新建、不空写卡片。
+  const cardCalls = () => llm.calls.filter((c) => c.opts.task === 'cards').length;
+  const callsAfterFirst = cardCalls();
+  expect(await jobs.cards({ runId: 't2' })).toMatchObject({ cards: 0, cost: 0 });
+  expect(cardCalls()).toBe(callsAfterFirst);
   items = (await request(srv()).get('/api/cards').set('Cookie', cookie)).body.items;
   expect(items).toHaveLength(3);
 
@@ -146,6 +149,22 @@ test('卡片 → 建议 → 评审', async () => {
   const comp = (await request(srv()).get('/api/competitors').set('Cookie', cookie)).body.items as { name: string; tier: string; mentions_7d: number; cards: number }[];
   expect(comp.find((c) => c.name === 'heygen')).toMatchObject({ tier: 'fixed', mentions_7d: 4, cards: 2 });
   expect(comp.find((c) => c.tier === 'newcomer')).toMatchObject({ name: 'NovaLive' });
+});
+
+test('卡片生成只把新增或内容变化的已判原文送给重模型，已处理证据不重复计费', async () => {
+  const store = app.get(StoreService);
+  const before = llm.calls.filter((c) => c.opts.task === 'cards').length;
+  expect(await jobs.cards({ runId: 'dedupe-check' })).toMatchObject({ cards: 0, cost: 0 });
+  expect(llm.calls.filter((c) => c.opts.task === 'cards').length).toBe(before);
+
+  await store.upsertMentions([mention({ platform: 'reddit', external_id: 'p4', author: 'seller_c', title: 'new voice pain', text: 'Our team keeps reshooting tutorial videos after every UI change', url: 'https://reddit.com/r/Shopee/comments/p4/' })]);
+  await store.upsertLabels([label({ relevant: true, useful: true, brand: 'other-brand', products: ['other-brand'], track: 'video_gen', signal_type: '用户卡点', source_role: 'user', model: 'm', prompt_version: PROMPT_VERSION, impact: 5, platform: 'reddit', external_id: 'p4', quote: 'keeps reshooting tutorial videos after every UI change', summary_zh: '界面变化后反复重录教程' })]);
+  await jobs.cards({ runId: 'incremental-check' });
+  const calls = llm.calls.filter((c) => c.opts.task === 'cards');
+  expect(calls.length).toBe(before + 1);
+  expect(calls.at(-1)!.user).toContain('reddit:p4');
+  expect(calls.at(-1)!.user).not.toContain('reddit:p1');
+  expect(calls.at(-1)!.user).not.toContain('reddit:p2');
 });
 
 test('能力变更建议：批准前基线不变，批准后写新行并记标注', async () => {

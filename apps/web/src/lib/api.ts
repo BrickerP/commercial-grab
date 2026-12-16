@@ -55,6 +55,7 @@ export type Competitor = { name: string; label: string; tier: CompetitorTier; tr
 export type AdItem = {
   network: string; ad_id: string; advertiser: string; product?: string; page_id?: string; domain: string; text: string; title: string; cta: string;
   landing_url: string; media_url: string; started_at: string; ended_at: string; active: boolean; fetched_at?: string;
+  format?: string; ad_url?: string; advertiser_name?: string;
 };
 export type LeadFilters = Partial<Record<'user_type' | 'track' | 'country' | 'platform' | 'org_type' | 'fit' | 'intent' | 'reachability' | 'queue' | 'status' | 'owner' | 'support' | 'q', string>> & { limit?: number; offset?: number };
 export type AnnotationInput = { target_type: Annotation['target_type']; target_id: string; field: string; human_value: string; note?: string };

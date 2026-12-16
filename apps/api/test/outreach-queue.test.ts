@@ -24,6 +24,11 @@ test('原文按检索路径轮转，补证背景只在无独立活动且有判�
   expect(interleaveOrigins(rows).slice(0,4)).toEqual([rows[0], rows[53], rows[1], rows[54]]);
   const trials = rows.map((r,i) => ({ ...r, freshTrial: i === 48 }));
   expect(interleaveOrigins(trials).slice(0,2)).toEqual([trials[0], trials[48]]);
+  // 产品情报与商业线索同分竞争调查名额时交替取用，任何一池都不能靠量大把另一池挤到队尾。
+  const mixed = Array.from({ length: 10 }, (_, i) => ({
+    followup: false, group: 'g-' + i, pool: i < 5 ? 'product_intel' : 'leads', primary: { sourceId: i < 5 ? 'intel' : 'leads' },
+  }));
+  expect(interleaveOrigins(mixed).map((r) => r.group)).toEqual(['g-0', 'g-5', 'g-1', 'g-6', 'g-2', 'g-7', 'g-3', 'g-8', 'g-4', 'g-9']);
   const scan = ScanBatch.parse({ items: [{ id: 'a', kind: 'watch', request: '背景资料不足以判断',
     reason: '企业的常设帮助中心', evidenceOnly: true }] }).items[0];
   expect(supportingContext(true, scan)).toBe(true);

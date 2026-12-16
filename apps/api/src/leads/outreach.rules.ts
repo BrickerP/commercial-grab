@@ -1,4 +1,4 @@
-import type { Capability, ContactProof, ContactRoute, Lead } from '@medo-radar/shared';
+import type { Capability, ContactProof, ContactRoute, Lead, RequestStrength } from '@medo-radar/shared';
 import { z } from 'zod';
 import { isIP } from 'node:net';
 import { isPrivateAddress } from '../common/safe-fetch';
@@ -77,6 +77,20 @@ const question = /(?:[?？]|looking (?:for|to)|need help|any recommendations|who
 const hiring = /(?:\b(?:hiring|vacan(?:cy|cies)|job opening|apply now|lowongan|recruiting|tuyen dung|vagas|recrutamento)\b|招聘|徵才|招募|求人|採用情報|รับสมัคร)/iu;
 const closed = /(?:applications? (?:are )?closed|no longer accepting|position (?:is )?filled|project (?:is )?(?:closed|cancelled)|no (?:generative )?ai (?:tools|allowed)|do not (?:contact|use (?:any )?ai)|ai (?:is )?(?:not allowed|prohibited)|已截标|已结束|已結束|禁止使用.{0,5}(?:ai|生成式)|募集終了|生成ai.{0,8}(?:禁止|不可)|proibido (?:usar )?ia)/iu;
 const seller = /(?:^|\s)(?:i will (?:create|make|edit)|i offer|my services|for hire|available for work|use (?:my|our) (?:promo|referral)|use (?:code|coupon)|affiliate disclosure|sponsored post|join my course|dm me for (?:a )?free|接单中|承接各类|我司提供)/iu;
+
+// direct=true 只说明原文渠道适合直接回复，不说明对方已经明确提出选型、合作或采购请求。
+// 以下只按原文的请求语气给销售展示分层；不改变商业资格，也不因语气降级删除原文。
+const explicitRequest = /\b(?:any (?:recommendations?|suggestions?|ideas|advice|tools?|one)|recommend(?:ations?)?|suggest(?:ions?)?|looking (?:for|to)|searching for|seeking|need(?:ing)?(?: help| advice| a| an| some| a new| an alternative)?|would (?:love|like|appreciate)|interested in|where (?:can|do)|how (?:can|do|to)|which (?:one|tool|platform|software|provider|plan|package)|what (?:tool|platform|software)|who can|can (?:anyone|someone|you)|does anyone|is there (?:a|an|any)|help me|alternative(?:s)?|switch(?:ing)? (?:from|to)|migrat(?:e|ing)|replace(?:ment|s)? for|best\b.*\bfor)\b|求助|求推荐|请问|請問|推荐|推薦|有没有|有沒有|哪个|哪個|哪款|哪档|哪檔|哪家|怎么|怎麼|如何|想找|寻找|尋找|需要.{0,12}(?:帮助|幫助|建议|建議|工具|方案|供应商)|替代|切换|切換|选型|選型|求教|求解|想知道|想了解|想选|想選|不知.{0,8}(?:哪|怎么|如何|是否)|探して|探している|おすすめ|お勧め|教えて|相談|見積|乗り換え|切り替え|導入を検討|必要|どの|どれ|ありませんか|困って|butuh|cari|mencari|rekomendasi|saran|gimana|bagaimana|ingin|buscamos|buscando|necesito|necesitamos|recomiendan|recomendaciones?|alternativa|qual|qué herramienta|preciso|procuro|procuramos|recomendação|recomendacao/iu;
+const complaintSignal = /\b(?:too expensive|expensive|costs? too much|problem|issues?|bugs?|broken|doesn.t work|does not work|not working|can.t|cannot|struggl\w*|frustrat\w*|hate|annoying|poor|terrible|awful|useless|confusing|wrong|weird|inconsistent|glitch\w*|jitter\w*|lag\w*|slow|awkward|unhappy|disappointed)\b|太贵|太貴|不理想|卡顿|卡頓|僵硬|抖动|抖動|穿帮|穿幫|不像|不一致|出错|出錯|错误|錯誤|问题|問題|不行|不好用|太麻烦|麻烦|困擾|困扰|无法|無法|不能|崩溃|崩潰|吐槽|抱怨|明明|却|卻|总是|總是|一直/iu;
+
+/** 直接渠道项目的需求强度：明确请求 > 体验/痛点反馈 > 观望信号；非直接项目返回 null。 */
+export function requestStrength(p: Pick<Proposal, 'direct' | 'kind' | 'facts'> & { intentQuote?: string; trigger?: string }): RequestStrength | null {
+  if (!p.direct) return null;
+  const requests = (p.facts ?? []).filter((f) => f.role === 'request').map((f) => f.quote).join(' ');
+  if (p.intentQuote?.trim() || explicitRequest.test(requests)) return 'explicit';
+  if (p.kind === 'pain' || complaintSignal.test(`${requests} ${p.trigger ?? ''}`)) return 'pain';
+  return 'exploratory';
+}
 
 // 问涨粉、如何起号等泛运营建议，只有同时给出明确制作任务、交付限制或采购条件才考虑。
 const generalAdvice = /(?:grow(?:ing)? (?:my |our |a )?(?:following|followers?|audience)|get(?:ting)? more followers|how (?:do i|to) (?:go viral|grow (?:my|our) (?:channel|account))|tips for getting started|(?:thinking (?:of|about)|considering) (?:starting|launching|opening) (?:an? |my )?|如何涨粉|怎么起号|打算开个频道|フォロワーを増や|conseguir (?:más |mais )?seguidores|menambah followers)/iu;

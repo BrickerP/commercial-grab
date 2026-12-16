@@ -49,7 +49,7 @@ type Previous = { key: string; fingerprint: string; basis: string; due: string; 
 type SearchOrigin = { run: string; task: string; parent: string; secondary: number; day: string; purpose: string;
   reused: number; restricted: number; fresh: string[] };
 type Candidate = ContactCandidate & { followup: boolean; inquiry?: SearchOrigin; freshTrial: boolean; group: string;
-  fingerprint: string; basis: string; fact: string; rules: string; retry: string; attempt: string; venue: string; historical?: boolean; proof?: string };
+  fingerprint: string; basis: string; fact: string; rules: string; retry: string; attempt: string; venue: string; pool: 'leads' | 'product_intel'; historical?: boolean; proof?: string };
 type Declined = { attempt: string; first: string; actual: string; code:string; nextDay:string; run:string };
 type Work = WorkState & { candidate: Candidate; facts?: Extracted; deadlineMs?: number;
   declined?:Declined; first?:string; invalidOutput?:boolean };
@@ -73,6 +73,7 @@ type Context = CaseContext & {
   scan: string; review: string; version: number; runId: string;
   profiles: Map<string, Lead>; policies: PlatformPolicy[]; evidence: Map<string, LeadEvidence[]>;
   materials: Map<string, Material[]>; existing: StoredOpportunity[]; capabilities: Capability[];
+  sourcePools: Map<string, string>;
 };
 type ScanResult = { unverifiedOriginal:boolean; missingContactRoute:boolean; verifyDelivery:boolean;
   commercial:'unknown'|'qualified'|'unqualified'; commercialQualified:number; cross: boolean; corroborated: boolean;
@@ -162,12 +163,12 @@ function attemptFor(c: Candidate, basis: string) {
 }
 
 /** 补证发现的新内容仍可独立调查。两类队列互相让出空位，连续派生页面不能占满整个批次。 */
-export function interleaveOrigins<T extends { followup: boolean; freshTrial?: boolean; group?: string; primary?: { sourceId: string } }>(ordered: readonly T[]): T[] {
+export function interleaveOrigins<T extends { followup: boolean; freshTrial?: boolean; group?: string; pool?: string; primary?: { sourceId: string } }>(ordered: readonly T[]): T[] {
   // 先轮转检索路径，再轮转发布者。同一渠道集中回来的大量相似结果不能把新路径挤到最后。
   const rotate = (followup: boolean) => rotateBy(rotateBy(ordered.filter((r) => r.followup === followup),
     (r) => r.primary?.sourceId), (r) => r.group);
   // 试抓与常规、历史待判交替取用，避免新流量再次淹没尚未结案的旧材料。
-  const first = rotateBy(rotate(false), (r) => r.freshTrial ? 'trial' : 'other');
+  const first = rotateBy(rotateBy(rotate(false), (r) => r.freshTrial ? 'trial' : 'other'), (r) => r.pool);
   return newestFirst(first, rotate(true));
 }
 
@@ -411,7 +412,8 @@ export class OutreachService {
       const owner = (m.platform === 'jobs' || m.kind === '广告') && normName(m.author);
       const group = owner ? 'publisher:' + sha1(owner) : subject.startsWith('post:') ? m.independentKey : subject;
       pending.push({ primary: m, group, inquiry, freshTrial, followup: !!inquiry, score, lead, subject, basis, fingerprint: '', fact, rules, retry: '',
-        attempt: '', venue: ['reddit','reddit_comment','web'].includes(m.platform) && /^[a-zA-Z0-9_]{2,24}$/.test(row.community) ? row.community : '' });
+        attempt: '', pool: ctx.sourcePools.get(m.sourceId) === 'product_intel' ? 'product_intel' : 'leads',
+        venue: ['reddit','reddit_comment','web'].includes(m.platform) && /^[a-zA-Z0-9_]{2,24}$/.test(row.community) ? row.community : '' });
     }
     // 新佐证会触发重新调查，只有查询词和抓取时间变化则不重复计费。
     const todo = pending.filter((c) => {
@@ -837,7 +839,7 @@ export class OutreachService {
     const prompt = (k: string) => pinned.strategy.prompts?.[k]?.trim() || this.strategy.promptDefault(k);
     const ctx: Context = { pageReads: new Map(), sites: new Map(), day: businessDay, deadlineMs: round?.deadline,
       intake: plan, activation,
-      scan: prompt('buyer_scan'), review: prompt('buyer_review'), action: prompt('buyer_action'),
+      scan: prompt('buyer_scan'), review: prompt('buyer_review'), action: prompt('buyer_action'), sourcePools: new Map(pinned.strategy.sources.map((s) => [s.id, s.dataset])),
       policy: pinned.strategy.discovery!, version: pinned.version, investigations: new Set(), runId, existing, policies, profiles: new Map(), evidence: new Map(), materials: new Map(),
       capabilities: caps.filter((c) => c.status === '官方确认' && !c.conflict) };
     if (!ctx.capabilities.length) throw new Error('没有可用的官方能力基线');

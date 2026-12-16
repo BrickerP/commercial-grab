@@ -201,12 +201,15 @@ function AdLine({ ad }: { ad: AdItem }) {
   const label = useProductLabel();
   const title = ad.title || ad.advertiser || (ad.product && label(ad.product)) || '广告创意';
   const publisher = ad.product ? label(ad.product) : ad.advertiser;
+  const format = ({ text: '文字素材', image: '图片素材', video: '视频素材' } as Record<string, string>)[ad.format ?? ''] ?? ad.format ?? '';
   const [open, setOpen] = useState(false);
   return (
     <li className="intel-text">
       <div className="intel-meta">
         <strong>{ad.network === 'meta' ? 'Meta' : ad.network === 'google' ? 'Google' : ad.network}</strong>
         {publisher && publisher !== title && <span>{publisher}</span>}
+        {ad.advertiser_name && ad.advertiser_name !== publisher && <span>广告主 {ad.advertiser_name}</span>}
+        {format && <span>{format}</span>}
         <span>{ad.active ? '采集时在投' : '采集时已停'}</span>
         {ad.started_at && <span>开始投放 {fmtDate(ad.started_at)}</span>}
       </div>
@@ -219,7 +222,8 @@ function AdLine({ ad }: { ad: AdItem }) {
         {ad.cta && <span>引导动作　{ad.cta}</span>}
         {ad.landing_url && <ExtLink href={ad.landing_url}>落地页 ↗</ExtLink>}
         {ad.media_url && <ExtLink href={ad.media_url}>原始素材 ↗</ExtLink>}
-        {!ad.landing_url && !ad.media_url && <span>未取得可打开的素材链接</span>}
+        {ad.ad_url && /^https?:\/\//i.test(ad.ad_url) && <ExtLink href={ad.ad_url}>透明度中心来源 ↗</ExtLink>}
+        {!ad.landing_url && !ad.media_url && !ad.ad_url && <span>未取得可打开的素材链接</span>}
         {ad.fetched_at && <time>采集于 {fmtDateTime(ad.fetched_at)}</time>}
       </div>
     </li>
@@ -237,7 +241,8 @@ function Ads() {
     getNextPageParam: (last, _pages, offset) => last.items.length === 30 ? offset + 30 : undefined,
   });
   const rows = q.data?.pages.flatMap((p) => p.items) ?? [];
-  const items = [...new Map(rows.map((a) => [a.network + ':' + a.ad_id, a])).values()];
+  const items = [...new Map(rows.map((a) => [a.network + ':' + a.ad_id, a])).values()]
+    .filter((a) => a.ad_url || a.media_url || a.title || a.text);
   return (
     <section className="intel-stack">
       <div className="intel-controls">
@@ -247,6 +252,9 @@ function Ads() {
           options={[{ value: '', label: '全部产品' }, ...products.map((p) => ({ value: p.name, label: p.label }))]} />
         <span className="intel-note">按采集时间筛选，广告说法仅代表投放方。</span>
       </div>
+      {items.some((a) => a.network === 'google') && <div className="manage-inset text-sm text-fg-secondary" role="note">
+        <strong>Google 数据范围说明：</strong>广告透明度中心只返回广告主、创意编号、素材格式、首末展示时间、素材图和来源链接，不提供广告文案、投放地区、受众或可打开的落地页；页面不推断投放策略。“采集时在投”按最近展示时间判断，不等于确认当前仍在投放。
+      </div>}
       {q.error && <ErrorBox error={q.error} />}
       {q.isLoading ? <Loading /> : items.length ? <ul className="intel-list">
         {items.map((item) => <AdLine key={item.network + ':' + item.ad_id} ad={item} />)}

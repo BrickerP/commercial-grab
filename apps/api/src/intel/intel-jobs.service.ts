@@ -43,6 +43,7 @@ const DIFF_PAGES_PER_CALL = 8;
 /** 变更建议只看最近有变化的官方页与政策页：第一次跑往回看这么多天 */
 const DIFF_FIRST_LOOKBACK_DAYS = 2;
 const STATE_SCOPE = 'intel';
+const CARD_INPUT_SCOPE = 'intel_cards';
 const effortOf = (task: string): LlmEffort => PROMPT_EFFORT[task] ?? EFFORT_MID;
 const compactCap = (c: Capability) => ({ id: c.capability_id, basis: c.basis, domain: c.domain, name: c.name, status: c.status, statement: clip(c.statement, 400), limits: clip(c.limits, 200), languages: c.languages, source_type: c.source_type, conflict: c.conflict });
 
@@ -58,7 +59,7 @@ export class IntelJobsService {
     const days = Math.max(1, Math.trunc(opts.days ?? 1));
     const s = await this.strategy.get();
     const otherSources = s.sources.filter((x) => x.dataset !== 'product_intel').map((x) => x.id);
-    const rows = await this.db.query<Row>(`
+    const fetched = await this.db.query<Row>(`
       SELECT m.platform AS platform, m.external_id AS external_id, m.url AS url, m.title AS title, m.text AS text, m.author AS author, m.source_id AS source_id, toString(m.published_at) AS published_at,
              v.signal_type AS signal_type, v.source_role AS source_role, v.brand AS brand, v.products AS products, v.track AS track, v.summary_zh AS summary_zh,
              v.quote AS quote, v.quote_zh AS quote_zh, v.topic AS topic, v.impact AS impact, ta.topic_id AS topic_id
@@ -68,6 +69,17 @@ export class IntelJobsService {
       WHERE v.relevant = 1 AND v.useful = 1 AND startsWith(m.url, 'http') AND m.fetched_at >= now() - INTERVAL ${days} DAY
         ${otherSources.length ? `AND m.source_id NOT IN (${otherSources.map((x) => `'${esc(x)}'`).join(',')})` : ''}
       ORDER BY v.impact DESC, m.published_at DESC LIMIT 2000`);
+    // 同一份已判内容被日采、社区轮和手动任务反复扫到，不能每次都为它重新调用重模型。
+    // 以原文 id 为键记住最近一次实际送给模型的输入指纹；只有新证据或证据字段变化才再生成。
+    const seenRows = await this.db.query<{ key: string; value: string }>(`SELECT key,value FROM ${this.d}.state FINAL WHERE scope='${CARD_INPUT_SCOPE}'`);
+    const seen = new Map(seenRows.map((r) => [r.key, JSON.parse(r.value) as string]));
+    const signatures = new Map<string, string>();
+    const rows = fetched.filter((r) => {
+      const id = `${r.platform}:${r.external_id}`;
+      const signature = sha1(JSON.stringify([id, r.url, r.title, r.text, r.author, r.published_at, r.signal_type, r.source_role, r.brand, r.products, r.track, r.summary_zh, r.quote, r.quote_zh, r.topic, r.impact, r.topic_id]));
+      signatures.set(id, signature);
+      return seen.get(id) !== signature;
+    });
     if (!rows.length) return { cards: 0, newcomers: 0, cost: 0 };
 
     const evidence = new Map<string, EvidenceRef>();
@@ -128,7 +140,8 @@ export class IntelJobsService {
         const c = checked.value;
         const dup = findDuplicateCard(c, existing) ?? existing.find((x) => x.card_id === cardId(c));
         if (dup) {
-          out.push(await this.mergeEvidence(dup, c, now));
+          const merged = await this.mergeEvidence(dup, c, now);
+          if (merged) out.push(merged);
           continue;
         }
         if (c.kind === 'newcomer') { if (newcomerSlots <= 0) continue; newcomerSlots--; newcomers++; }
@@ -141,13 +154,19 @@ export class IntelJobsService {
         existing.push(card);
       }
       if (out.length) written += await this.intel.writeCards(out.map((c) => ({ ...c, created_at: chTime(c.created_at), updated_at: now }) as unknown as IntelCard));
+      // 只有成功交给模型的这一组才记输入指纹；某赛道请求失败时，下一轮只重试失败组，不重复处理已成功组。
+      await this.db.insert('state', items.map((r) => {
+        const id = `${r.platform}:${r.external_id}`;
+        return { scope: CARD_INPUT_SCOPE, key: id, value: JSON.stringify(signatures.get(id)), updated_at: new Date() };
+      }));
     }));
     return { cards: written, newcomers, cost: Math.round(cost * 1e5) / 1e5, ...(Object.keys(dropped).length ? { dropped } : {}) };
   }
 
   /** 相近的已有卡片：补上新证据和对照能力，差异点重算去重独立用户数；状态和人的处理不动 */
-  private async mergeEvidence(card: IntelCard, add: CardDraft, now: Date): Promise<IntelCard> {
+  private async mergeEvidence(card: IntelCard, add: CardDraft, now: Date): Promise<IntelCard | null> {
     const evidence_ids = [...new Set([...card.evidence_ids, ...add.evidence_ids])];
+    const capability_ids = [...new Set([...card.capability_ids, ...add.capability_ids])];
     const fields = { ...card.fields };
     if (card.kind === 'gap') {
       const refs = await this.intel.evidenceRefs(evidence_ids, this.analytics.labeledViewSql());
@@ -155,7 +174,10 @@ export class IntelJobsService {
       fields['去重独立用户数'] = users;
       fields['单案例标记'] = users < 2;
     }
-    const next: IntelCard = { ...card, evidence_ids, capability_ids: [...new Set([...card.capability_ids, ...add.capability_ids])], fields, updated_at: now.toISOString() };
+    // 没有新证据、新能力引用或字段变化时不写新版本，避免无变化卡片反复触发下游建议生成。
+    if (evidence_ids.length === card.evidence_ids.length && capability_ids.length === card.capability_ids.length
+      && JSON.stringify(fields) === JSON.stringify(card.fields)) return null;
+    const next: IntelCard = { ...card, evidence_ids, capability_ids, fields, updated_at: now.toISOString() };
     Object.assign(card, next);
     return next;
   }
