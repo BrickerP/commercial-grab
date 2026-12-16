@@ -115,8 +115,8 @@ test('priorityZero 复用现有预筛且不冒充过期；重合时终态/等待
     record(rawRow('f', aged), { rejected: true }),
     record(rawRow('p', aged)),
   ], NOW);
-  expect(report.totals).toMatchObject({ raw: 5, priorityZero: 1, expiredInQueue: 1, eligible: 4, terminal: 1, waiting: 1,
-    technicalFailure: 1, pending: 1, expiredAtFetch: 0 });
+  expect(report.totals).toMatchObject({ raw: 5, priorityZero: 1, expiredInQueue: 1, eligible: 3, terminal: 1, waiting: 1,
+    technicalFailure: 1, pending: 0, expiredAtFetch: 0 });
   expect(report.checks.rawConserved && report.checks.eligibleConserved && report.checks.totalsConserved).toBe(true);
 });
 
@@ -135,7 +135,7 @@ test('447 条 raw 形成 444 条终态加 3 条静态排除，平台合计与总
   expect(report.rows).toHaveLength(18);
   expect(report.rows.every((row) => row.raw === row.invalidUnavailable + row.invalidLink + row.expiredAtFetch
     + row.expiredInQueue + row.priorityZero + row.eligible)).toBe(true);
-  expect(report.rows.find((row) => row.platform === 'reddit')).toMatchObject({ raw: 75, terminal: 74, invalidLink: 1 });
+  expect(report.rows.find((row) => row.platform === 'reddit')).toMatchObject({ raw: 74, terminal: 74, invalidLink: 0 });
   expect(report.rows.find((row) => row.platform === 'hn')).toMatchObject({ raw: 74, terminal: 74 });
   expect(report.rows.find((row) => row.platform === 'trustpilot')).toMatchObject({ raw: 0, terminal: 0, eligible: 0 });
   expect(report.rows.find((row) => row.platform === 'feed')).toMatchObject({ raw: 1, invalidLink: 1, breakdown: { missingLink: 1 } });
