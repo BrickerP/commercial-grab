@@ -49,7 +49,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 - 竞品广告：daily 流水线里 `AdsService.collect` 按 `ugc_ads` 源调 Monid，写 `ads` 表，花费按产品情报的闸门（`docs/design/features/collection.md`「信息源类型」）。
 - 产品情报以外的数据集每次花钱都先过 `PurseService`（`apps/api/src/sources/purse.service.ts`）；模型调用的占位用 `TaskContext.releaseAfterUsage` 等模型费记账后再放，模型费为 0 的批次马上放。
 - 网页 API 从 `AnalyticsService` 读，`/v1` 从 `V1Service` 读，两边读取时都合并 `label_overrides`（管理员改标签的写入在 `apps/api/src/http/admin.controller.ts`）。
-- 管理员用 `GET /api/admin/raw-ledger` 读取原始提及账本：`RawLedgerService` 读取 `mentions FINAL`、`leads`/`lead_evidence`、`buyer_decision_v2` 与 `discovery_incomplete`，交给纯函数 `buildRawLedger` 逐平台给出互斥分类；筛选与日期口径直接复用 `outreach.service.ts` 导出的候选纯函数和 `unavailableSql`。
+- 管理员用 `GET /api/admin/raw-ledger` 读取原始提及账本：`RawLedgerService` 读取 `mentions FINAL`、`leads`/`lead_evidence`、`buyer_decision_v2`、`discovery_incomplete` 与 `discovery_error`，交给纯函数 `buildRawLedger` 逐平台给出互斥分类；筛选与日期口径直接复用 `outreach.service.ts` 导出的候选纯函数和 `unavailableSql`。`OutreachService` 在抽取或深查实际失败时按原文写 `discovery_error`（仅 `runId`/`stage`/`errorKind`/`at` 安全分类），终局或 `wait`/`evidence` 决定在账本里优先于历史失败，口径见 `docs/design/features/raw-ledger.md`。
 
 ## 上下游
 

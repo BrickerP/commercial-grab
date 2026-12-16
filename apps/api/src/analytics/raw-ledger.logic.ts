@@ -24,21 +24,23 @@ export type RawLedgerRecord = {
   decisionStatus?: string | null;
   /** 是否出现在持久化的 outreach 未完成记录 rejected 列表。 */
   rejected?: boolean;
+  /** 是否已持久化尚未被终局/wait/evidence 覆盖的 discovery_error。 */
+  discoveryError?: boolean;
 };
 
-export type RawLedgerContext = Pick<RawLedgerRecord, 'evidenceReason' | 'decisionStatus' | 'rejected'> & { now?: Date | number };
+export type RawLedgerContext = Pick<RawLedgerRecord, 'evidenceReason' | 'decisionStatus' | 'rejected' | 'discoveryError'> & { now?: Date | number };
 
 const TERMINAL = new Set(['qualified', 'stop', 'stopped', 'exclude', 'excluded', 'unqualified', 'evidence']);
 const WAITING = new Set(['wait', 'waiting']);
 const FAILED = new Set(['error', 'failed', 'failure', 'technical_failure', 'rejected']);
 
-/** 决定状态与拒答标记的合并口径；有明确决定时决定优先于历史上的未完成拒答标记。 */
-export function rawLedgerOutcome(status?: string | null, rejected = false): RawLedgerOutcome {
+/** 决定状态优先于历史失败：已有终局/wait/evidence 时不再计为技术失败。 */
+export function rawLedgerOutcome(status?: string | null, rejected = false, discoveryError = false): RawLedgerOutcome {
   const value = String(status ?? '').trim().toLowerCase();
   if (TERMINAL.has(value)) return 'terminal';
   if (WAITING.has(value)) return 'waiting';
   if (FAILED.has(value)) return 'technicalFailure';
-  return rejected ? 'technicalFailure' : 'pending';
+  return rejected || discoveryError ? 'technicalFailure' : 'pending';
 }
 
 /**
@@ -56,7 +58,7 @@ export function classifyRawMention(row: RawLedgerMentionRow, ctx: RawLedgerConte
   const fetchedMs = Date.parse(material.fetchedAt);
   if (missingSource(material, fetchedMs) === 'expired') return { category: 'expiredAtFetch' };
   if (!discoveryPriority(material)) return { category: 'priorityZero' };
-  const outcome = rawLedgerOutcome(ctx.decisionStatus, Boolean(ctx.rejected));
+  const outcome = rawLedgerOutcome(ctx.decisionStatus, Boolean(ctx.rejected), Boolean(ctx.discoveryError));
   if (outcome !== 'pending') return { category: outcome };
   const nowMs = typeof ctx.now === 'number' ? ctx.now : (ctx.now ?? new Date()).getTime();
   const fetchedExpired = fetchedMs < nowMs - ACTIVE_DAYS * DAY_MS;
