@@ -2,6 +2,7 @@
 import { BadRequestException, Body, Controller, ConflictException, Get, HttpCode, NotFoundException, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { FeedbackDecisionSchema, OverrideSchema, ProposalDecisionSchema, RunTaskSchema, TASK_KINDS, SourceTestSchema, StrategyPutSchema, StrategyRollbackSchema, TopicUpdateSchema, type Change, type Source, type TaskKind, type StrategyEdit } from '@medo-radar/shared';
 import { AnalyticsService } from '../analytics/analytics.service';
+import { RawLedgerService } from '../analytics/raw-ledger.service';
 import { ClickHouseService } from '../clickhouse/clickhouse.service';
 import { FeedbackService } from '../feedback/feedback.service';
 import { ReviewService } from '../review/review.service';
@@ -18,7 +19,7 @@ import { PurseService } from '../sources/purse.service';
 @UseGuards(MemberGuard) @RequirePermission('admin')
 export class AdminController {
   constructor(private readonly db: ClickHouseService, private readonly strategy: StrategyService, private readonly topics: TopicsService, private readonly pipeline: PipelineService,
-    private readonly analytics: AnalyticsService, private readonly tasks: TasksService, private readonly review: ReviewService, private readonly feedback: FeedbackService,
+    private readonly analytics: AnalyticsService, private readonly rawLedger: RawLedgerService, private readonly tasks: TasksService, private readonly review: ReviewService, private readonly feedback: FeedbackService,
     private readonly purse: PurseService, private readonly discovery: DiscoveryService) {}
 
   /** 限管理员，展示偏好和实际跟进单独查询。 */
@@ -67,6 +68,10 @@ export class AdminController {
   budgetStatus() { return this.purse.status(); }
   @Get('annotation-stats')
   annotationStats(@Query('days') days = '30') { return this.review.annotationStats(Math.min(180, Math.max(1, Number(days) || 30))); }
+
+  /** 全平台原始提及账本：每个 raw 只能归入一个分类，零值平台也返回。 */
+  @Get('raw-ledger')
+  rawLedgerReport() { return this.rawLedger.report(); }
 
   @Get('usage')
   async usage(@Query('month') month?: string) {
