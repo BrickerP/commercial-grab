@@ -52,7 +52,7 @@ test('extract 失败落安全分类并计入 technicalFailure，后续成功结�
     phase = 'recover';
     const recovered = await svc.run('extract-recover', {});
     expect(recovered).toMatchObject({ pending: 1, screened: 1, errors: 0, excluded: 1, waiting: 0 });
-    expect(await store.getState<{ status?: string } | null>('buyer_decision_v2', origin, null)).toMatchObject({ status: 'exclude' });
+    expect(await store.getState<{ status?: string } | null>('buyer_decision_v2', origin, null)).toMatchObject({ status: 'stop' });
     expect(await store.getState(DISCOVERY_ERROR_SCOPE, origin, null)).toMatchObject({ cleared: true, runId: 'extract-recover' });
     const closed = await ledger.report();
     expect(closed.totals).toMatchObject({ raw: 1, eligible: 1, terminal: 1, technicalFailure: 0, waiting: 0, pending: 0 });
@@ -149,12 +149,13 @@ test('只有真实尝试后报错的原文写 discovery_error，调查额度用�
     const items = [310, 311, 312].map((i) => ({ ...job(i, 'Materials to re-record next quarter.'), author: 'Same Publisher' }));
     await store.upsertMentions(items);
     await expect(svc.run('capacity-deferred', {})).rejects.toThrow('未完成');
-    const errors = await db.query<{ key: string; value: string }>(`SELECT key, value FROM ${name}.state FINAL WHERE scope = '${DISCOVERY_ERROR_SCOPE}'`);
+    const states = await db.query<{ key: string; value: string }>(`SELECT key, value FROM ${name}.state FINAL WHERE scope = '${DISCOVERY_ERROR_SCOPE}'`);
+    const errors = states.filter((row) => failureState(row.value).cleared !== true);
     expect(errors).toHaveLength(1);
     expect(errors[0].key).toMatch(/^jobs:job-31[0-2]$/);
     expect(failureState(errors[0].value)).toMatchObject({ runId: 'capacity-deferred', stage: 'investigate', errorKind: 'rate_limit' });
     for (const id of [310, 311, 312].filter((id) => 'jobs:job-' + id !== errors[0].key)) {
-      expect(await store.getState(DISCOVERY_ERROR_SCOPE, 'jobs:job-' + id, null)).toBeNull();
+      expect(await store.getState(DISCOVERY_ERROR_SCOPE, 'jobs:job-' + id, null)).toMatchObject({ cleared: true, runId: 'capacity-deferred' });
     }
     const report = await ledger.report();
     expect(report.totals).toMatchObject({ raw: 3, eligible: 3, technicalFailure: 1, pending: 2, terminal: 0, waiting: 0 });
