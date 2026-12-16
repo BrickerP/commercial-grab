@@ -406,7 +406,7 @@ test('static cache: hashed assets immutable, other files and index revalidate', 
   try {
     expect((await request(srv()).get('/assets/favicon-abc.svg')).headers['cache-control']).toContain('immutable');
     expect((await request(srv()).get('/robots.txt')).headers['cache-control']).toBe('no-cache');
-    for (const path of ['/', '/profiles', '/operations','/intel?view=topics','/discovery','/standards','/access','/evidence','/?period=week']) {
+    for (const path of ['/', '/profiles', '/operations','/intel?view=topics','/discovery','/standards','/access','/evidence','/dossiers','/?period=week']) {
       const r = await request(srv()).get(path).expect(200);
       expect(r.headers['cache-control']).toBe('no-cache');
     }
