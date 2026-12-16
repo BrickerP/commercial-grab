@@ -27,7 +27,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 | `apps/api/src/tasks` | 调度器、定时入口（daily、community、digest 等）与单步任务分派（`pipeline.service.ts`）、任务记录、费用归集（`task-context.ts`） |
 | `apps/api/src/llm` | 模型调用：模型服务适配器与网关差异的改写（`providers.ts`）；重试、结构化输出、思考档位、计价（`llm.service.ts`） |
 | `apps/api/src/mentions` | 内容入库与读取（`store.service.ts`）、规范化 |
-| `apps/api/src/analytics` | 原文查询、信源效果、候选产品与社区、步骤报错和费用汇总 |
+| `apps/api/src/analytics` | 原文查询、信源效果、候选产品与社区、步骤报错、费用汇总；`raw-ledger.service.ts` 与 `raw-ledger.logic.ts` 提供原始提及全平台账本，口径见 `docs/design/features/raw-ledger.md` |
 | `apps/api/src/http` | 网页用的公开与管理员控制器、会话、周报接口、SPA 兜底（`/v1` 下未知路径返回 problem 404） |
 | `apps/api/src/open-api` | 对外 API：鉴权与限流（`auth.guard.ts`）、Key（`keys.service.ts`）、读接口（`v1.service.ts`）、只读 SQL（`sql.service.ts`）、OpenAPI 描述与文档页（`spec.ts`）、调用日志 |
 | `apps/api/src/ads` | 竞品在投广告（产品情报）：Monid 步骤与解析（`normalize.ts`）、表读写（`ads.store.ts`，`AdsStore.save` / `list`）、采集（`ads.service.ts`，`AdsService.collect(runId)`，daily 流水线调）、`GET /api/ads` 控制器（`ads.controller.ts`，要登录） |
@@ -48,6 +48,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 - 竞品广告：daily 流水线里 `AdsService.collect` 按 `ugc_ads` 源调 Monid，写 `ads` 表，花费按产品情报的闸门（`docs/design/features/collection.md`「信息源类型」）。
 - 产品情报以外的数据集每次花钱都先过 `PurseService`（`apps/api/src/sources/purse.service.ts`）；模型调用的占位用 `TaskContext.releaseAfterUsage` 等模型费记账后再放，模型费为 0 的批次马上放。
 - 网页 API 从 `AnalyticsService` 读，`/v1` 从 `V1Service` 读，两边读取时都合并 `label_overrides`（管理员改标签的写入在 `apps/api/src/http/admin.controller.ts`）。
+- 管理员用 `GET /api/admin/raw-ledger` 读取原始提及账本：`RawLedgerService` 读取 `mentions FINAL`、`leads`/`lead_evidence`、`buyer_decision_v2` 与 `discovery_incomplete`，交给纯函数 `buildRawLedger` 逐平台给出互斥分类；筛选与日期口径直接复用 `outreach.service.ts` 导出的候选纯函数和 `unavailableSql`。
 
 ## 上下游
 

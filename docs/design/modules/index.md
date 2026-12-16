@@ -12,7 +12,7 @@ status: active
 | --- | --- | --- |
 | `apps/api` | NestJS 后端：采集、打标、归并、简报、复盘、调度、网页 API、对外 API、命令行 | `docs/design/modules/apps-api.md` |
 | `apps/web` | 网页（React 19 + Vite + Tailwind v4） | 下面一段 |
-| `packages/shared` | 前后端共用的枚举、类型、zod schema 与纯规则函数，联系人和跟进契约在 `packages/shared/src/outreach.ts` | 下面一段 |
+| `packages/shared` | 前后端共用的枚举、类型、zod schema 与纯规则函数，联系人和跟进契约在 `packages/shared/src/outreach.ts`，原始账本的平台清单与类型在 `packages/shared/src/raw-ledger.ts` | 下面一段 |
 | `tools/radar-dist` | 开发机上的日报与周报分发脚本 | `tools/README.md` |
 | `deploy` | Kubernetes 清单、Secret 模板、部署脚本 | `docs/reference/operations.md`「发版」 |
 | `scripts` | 本地 ClickHouse 起停（`scripts/ch-local.sh`）与文档检查（`scripts/check-docs.mjs`） | 下面一段 |
@@ -29,7 +29,7 @@ status: active
 
 ## packages/shared
 
-- 常用入口包括 `packages/shared/src/datasets.ts`（数据集定义与各数据集的日预算项）、`packages/shared/src/index.ts`（枚举、API 类型、zod 入参 schema、`PROMPT_FILES`、`reachScore` / `valueScore` / `trackOf` 等纯函数）、`packages/shared/src/open-api.ts`（对外 API 的权限、数据集与限额默认值）、`packages/shared/src/weekly.ts`（周报版式与样式）。
+- 常用入口包括 `packages/shared/src/datasets.ts`（数据集定义与各数据集的日预算项）、`packages/shared/src/index.ts`（枚举、API 类型、zod 入参 schema、`PROMPT_FILES`、`reachScore` / `valueScore` / `trackOf` 等纯函数）、`packages/shared/src/open-api.ts`（对外 API 的权限、数据集与限额默认值）、`packages/shared/src/raw-ledger.ts`（原始提及账本的 18 平台清单、返回类型与标签）、`packages/shared/src/weekly.ts`（周报版式与样式）。
 - `packages/shared/src/wizstar.ts` 定义成员和领域对象，`packages/shared/src/outreach.ts` 定义日报和项目进度，`packages/shared/src/discovery.ts` 定义查询与授权，`packages/shared/src/run-status.ts` 区分任务执行状态和调查余量。远端流水线先构建共享包，再检查 API 和网页。
 - 规则函数是纯函数，测试写在 `apps/api/test/` 里（例如 `apps/api/test/sources.test.ts`）。改了阈值同时改引用它的设计文档。
 

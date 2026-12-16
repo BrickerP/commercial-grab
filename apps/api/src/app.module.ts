@@ -7,6 +7,7 @@ import { AdsController } from './ads/ads.controller';
 import { AdsService } from './ads/ads.service';
 import { AdsStore } from './ads/ads.store';
 import { AnalyticsService } from './analytics/analytics.service';
+import { RawLedgerService } from './analytics/raw-ledger.service';
 import { ClickHouseModule } from './clickhouse/clickhouse.module';
 import { GlasserService } from './collectors/glasser';
 import { BackfillService } from './collectors/backfill.service';
@@ -50,7 +51,7 @@ import { TasksService } from './tasks/tasks.service';
 import { TopicsService } from './topics/topics.service';
 import { WeeklyService } from './weekly/weekly.service';
 
-export const CORE_PROVIDERS = [TaskContext, StrategyService, StoreService, AnalyticsService, LlmService, LabelingService, TopicsService, DigestService, AnnotationReplayService, LessonsService, ReviewService,
+export const CORE_PROVIDERS = [TaskContext, StrategyService, StoreService, AnalyticsService, RawLedgerService, LlmService, LabelingService, TopicsService, DigestService, AnnotationReplayService, LessonsService, ReviewService,
   GlasserService, XService, FreeSourcesService, RedditService, RedditHistory, MonidCollectService, BackfillService, SourceStateService, TasksService, PipelineService, SessionService, FeedbackService, EvalService, WeeklyService,
   ApiKeysService, RequestLogService, V1Service, SqlService, PurseService, AdsStore, AdsService, MemberGuard, BackupService, ...LEADS_PROVIDERS, ...INTEL_PROVIDERS, ...AUTH_PROVIDERS];
 

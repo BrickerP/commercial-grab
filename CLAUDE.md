@@ -50,7 +50,7 @@ Wizstar 雷达从公开业务活动发现值得沟通的项目，并为产品评
 
 - **产品与架构**：产品口径、信号类型、赛道 `docs/design/core/product.md`；进程与数据流、定时、数据表、模型服务、部署拓扑与网络边界、成本 `docs/design/core/architecture.md`；Wizstar 雷达重构的落地规格（线索档案、卡片、能力基线、平台 AI 直播政策、人工标注与自进化、两档模型、停用的 MeDo 能力、开发分工）`docs/design/core/wizstar-radar-prd.md`。
 - **Wizstar 商机发现与验收**　`docs/design/core/wizstar-discovery.md` 说明搜索规划、商业调查、每日复盘、偏好排序与历史数据保护。
-- **各功能**：信息源、Monid 采集、信源状态与付费额度 `docs/design/features/collection.md`；打标、话题归并与去重、质检 `docs/design/features/labeling-and-topics.md`；策略、提案与自进化 `docs/design/features/strategy.md`；日报、简报、周报与 KU / 如流分发 `docs/design/features/reports.md`；网页导航、成员操作与管理权限 `docs/design/features/web-console.md`；对外数据 API 与 Key `docs/design/features/open-api.md`。
+- **各功能**：信息源、Monid 采集、信源状态与付费额度 `docs/design/features/collection.md`；打标、话题归并与去重、质检 `docs/design/features/labeling-and-topics.md`；策略、提案与自进化 `docs/design/features/strategy.md`；日报、简报、周报与 KU / 如流分发 `docs/design/features/reports.md`；网页导航、成员操作与管理权限 `docs/design/features/web-console.md`；对外数据 API 与 Key `docs/design/features/open-api.md`；全平台原始提及账本 `docs/design/features/raw-ledger.md`。
 - **代码**：各目录的档案与改它从哪下手 `docs/design/modules/index.md`。
 - **开发与协作**：运行环境、远端检查与代码规范 `docs/reference/development.md`；提示词版本与评测 `docs/reference/prompts-and-evals.md`；提交、CR、审查与交付 `docs/reference/collaboration.md`。
 - **运维**：发版与回滚、Secret、线上跑任务、查库、改线上数据、排障 `docs/reference/operations.md`。

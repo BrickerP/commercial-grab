@@ -22,7 +22,7 @@ import {
 import { appliesToProject, OutreachStore, opportunityId, type StoredOpportunity } from './outreach.store';
 import { historyCounts, intake, newestFirst, queueTotals, resumeReviews, rotateBy, supportingContext, type Intake, type WorkState } from './outreach.queue';
 
-const SCOPE = 'buyer_decision_v2';
+export const SCOPE = 'buyer_decision_v2';
 const BATCH = 10;
 type Activation = { at: string; ties: string[] };
 type Previous = { key: string; fingerprint: string; basis: string; due: string; status: string; mode: string; proof: string; kind: string };
@@ -41,7 +41,7 @@ type AdRow = Row & {
   network: string; ad_id: string; title: string; text: string; landing_url: string;
   domain: string; advertiser: string; fetched_at: string; started_at: string | null; source_id: string;
 };
-type SourceRow = Row & {
+export type SourceRow = Row & {
   unavailable?: number;
   platform: string; external_id: string; url: string; title: string; text: string;
   author: string; lang: string; community: string; kind: string; keyword: string; source_id: string;
@@ -61,7 +61,7 @@ const append = <T>(map: Map<string, T[]>, key: string, value: T) => {
   map.set(key, items);
 };
 
-function sourceMaterial(m: SourceRow): Material {
+export function sourceMaterial(m: SourceRow): Material {
   const published = parseDate(m.published_at);
   const fetched = parseDate(m.fetched_at);
   // 旧采集器在来源没给日期时填抓取时刻。相等就视作发布时间待核实。
@@ -79,7 +79,7 @@ function sourceMaterial(m: SourceRow): Material {
 export type SkipReason = NonNullable<ReturnType<typeof discoveryExclusion>> |
   'unavailable' | 'suppressed' | 'irrelevant' | 'expired' | 'missingSource' | 'missingRecord';
 
-function candidateEvidence(accounts: Lead[], evidence: LeadEvidence[]) {
+export function candidateEvidence(accounts: Lead[], evidence: LeadEvidence[]) {
   const evidenceByLead = new Map<string,LeadEvidence[]>();
   const bySource = new Map<string, Lead>();
   const byHash = new Map<string, Lead>();
@@ -106,9 +106,9 @@ function candidateEvidence(accounts: Lead[], evidence: LeadEvidence[]) {
   } };
 }
 
-function missingSource(m: Material): SkipReason | null {
+export function missingSource(m: Material, now = Date.now()): SkipReason | null {
   if (!m.sourceId || !m.run || !m.origin) return 'missingSource';
-  return m.publishedAt && Date.parse(m.publishedAt) < Date.now() - ACTIVE_DAYS * 86400_000 ? 'expired' : null;
+  return m.publishedAt && Date.parse(m.publishedAt) < now - ACTIVE_DAYS * 86400_000 ? 'expired' : null;
 }
 
 /** 最多保存四个独立内容的摘要。已读材料过期、被识别为噪声或改变次序，不能凭空生成新的复核依据。 */
