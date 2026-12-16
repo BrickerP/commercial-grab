@@ -1,6 +1,6 @@
 // 原始提及账本纯逻辑：平台完整性、零行平台、互斥优先顺序、守恒与 447 条式分桶。
 import { RAW_LEDGER_PLATFORMS } from '@medo-radar/shared';
-import { classifyRawMention, buildRawLedger, rawLedgerRowConserved, type RawLedgerMentionRow, type RawLedgerRecord } from '../src/analytics/raw-ledger.logic';
+import { classifyRawMention, buildRawLedger, rawLedgerOutcome, rawLedgerRowConserved, type RawLedgerMentionRow, type RawLedgerRecord } from '../src/analytics/raw-ledger.logic';
 
 const DAY = 86400_000;
 const NOW = Date.parse('2026-12-16T12:00:00.000Z');
@@ -142,4 +142,22 @@ test('447 条 raw 形成 444 条终态加 3 条静态排除，平台合计与总
   expect(report.checks).toMatchObject({ rawConserved: true, eligibleConserved: true, totalsConserved: true });
   expect(report.rows.reduce((sum, row) => sum + row.raw, 0)).toBe(447);
   expect(report.rows.reduce((sum, row) => sum + row.terminal, 0)).toBe(444);
+});
+
+test('未结 discovery_error 计入技术失败，终局/wait/evidence 优先于历史失败且恢复后守恒', () => {
+  expect(rawLedgerOutcome(null, false, true)).toBe('technicalFailure');
+  expect(rawLedgerOutcome('wait', false, true)).toBe('waiting');
+  expect(rawLedgerOutcome('evidence', false, true)).toBe('terminal');
+  expect(rawLedgerOutcome('qualified', true, true)).toBe('terminal');
+  const report = buildRawLedger([
+    record(rawRow('still-failed'), { discoveryError: true }),
+    record(rawRow('recovered-wait'), { discoveryError: true, decisionStatus: 'wait' }),
+    record(rawRow('recovered-qualified'), { discoveryError: true, decisionStatus: 'qualified' }),
+    record(rawRow('recovered-evidence'), { discoveryError: true, decisionStatus: 'evidence' }),
+    record(rawRow('recovered-stop'), { discoveryError: true, decisionStatus: 'stop' }),
+    record(rawRow('never-failed')),
+  ], NOW);
+  expect(report.totals).toMatchObject({ raw: 6, eligible: 6, technicalFailure: 1, waiting: 1, terminal: 3, pending: 1 });
+  expect(report.rows.find((row) => row.platform === 'reddit')).toMatchObject({ raw: 6, technicalFailure: 1, waiting: 1, terminal: 3, pending: 1 });
+  expect(report.checks).toMatchObject({ rawConserved: true, eligibleConserved: true, totalsConserved: true });
 });

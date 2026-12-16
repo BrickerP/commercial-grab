@@ -32,7 +32,7 @@ status: active
 | 6 | 优先级为零 | `discoveryPriority(material) === 0`（复用同一纯函数，含预筛、明确拒联、已结束/受限等） | `priorityZero` |
 | 7 | 已终态 | `buyer_decision_v2` 最新 `status` 为 `qualified`、`stop`、`stopped`、`exclude`、`excluded`、`unqualified` 或 `evidence` | `terminal` → `eligible` |
 | 8 | 等待复查 | 最新 `status` 为 `wait` 或 `waiting`；已有明确 `wait` 时优先于历史拒答标记 | `waiting` → `eligible` |
-| 9 | 技术失败 | 最新 `status` 为 `error`、`failed`、`failure`、`technical_failure`、`rejected`；或无明确决定但出现在 `discovery_incomplete`（`step=outreach`）的 `rejected` 列表 | `technicalFailure` → `eligible` |
+| 9 | 技术失败 | 最新 `status` 为 `error`、`failed`、`failure`、`technical_failure`、`rejected`；或无终局/等待决定时存在未结的 `discovery_error` 记录；历史回退还认 `discovery_incomplete`（`step=outreach`）的 `rejected` 列表 | `technicalFailure` → `eligible` |
 | 10 | 入库后排队过期 | 以上皆非，且 `fetchedAt < now - 30 天`（`sources()` 的取数窗口已过），或按当前时刻 `missingSource(material, now)` 已过期（发布时间随排队老化） | `expiredInQueue` |
 | 11 | 待处理 | 通过静态筛选，尚无终局/等待/技术失败决定，仍在 30 天有效窗口内 | `pending` → `eligible` |
 
@@ -44,6 +44,12 @@ status: active
 - `eligible = terminal + waiting + technicalFailure + pending`
 
 因此 `waiting`、`technicalFailure`、`pending` 不会算作终态；`priorityZero` 从未进入队列，不因后来老化改记 `expiredInQueue`；已有终局或明确等待复查的记录不会因超过 30 天被改写成过期；反过来，静态入口排除（不可用、链接无效、线索无效、缺来源、抓取时已过期、优先级为零）优先于历史决定，避免同一 raw 被重复解释。
+
+### 单条技术失败记录
+
+`apps/api/src/leads/outreach.service.ts` 只对真正发起后失败且当轮记为 `error` 的原文写 `state` 的 `scope='discovery_error'`，`key` 是原文 origin（`platform:external_id`）。`value` 只含四个安全字段：`runId`、`stage`（`extract` 抽取或 `investigate` 深查）、`errorKind`（`classifyErr` 的安全分类，或抽取未返回可用条目时的 `invalid_output`）、`at`（ISO 时间）；不保存上游消息、响应正文、提示词或凭据。
+
+只有实际尝试后报错的条目会写入；未选入、额度/容量暂停后留给后续的 deferred、等待时间窗的 `deadlineHeld` 与等待恢复的 `rejectionHeld` 都没有 `error` 结果，不写该记录。`OutreachService` 成功恢复到终局或明确 `wait`/`evidence` 后，最新决定优先于历史 `discovery_error`；账本不删除历史失败记录，只按决定状态把它们排除出 `technicalFailure`，因此恢复会使 `technicalFailure` 下降并把该 raw 归入 `terminal` 或 `waiting`，聚合恒等式保持不变。
 
 ## 时间规则
 
@@ -63,11 +69,12 @@ curl -sS -b /tmp/radar-session.cookies http://127.0.0.1:3000/api/admin/raw-ledge
 - 先看 `checks.missingPlatforms` 为 `[]`，`checks.rawConserved`、`checks.eligibleConserved`、`checks.totalsConserved` 全为 `true`。
 - 逐行用 `raw` 对照 ClickHouse 的 `SELECT platform, count() AS raw FROM medo_radar.mentions FINAL GROUP BY platform ORDER BY platform`；把查询结果补上零行平台后应与 `rows[].raw` 一致（库名按环境配置替换）。
 - 任何平台都可用恒等式核对：`invalidUnavailable + invalidLink + expiredAtFetch + expiredInQueue + priorityZero + eligible` 应等于该行 `raw`。`totals.raw` 必须等于所有平台 `raw` 之和。
-- 自动回归在 `apps/api/test/raw-ledger.test.ts`（空库、18 平台完整性、零行平台、清单外平台、重叠优先顺序、两类过期、未带日期、447 条中 444 条终态的守恒）与 `apps/api/test/raw-ledger-api.test.ts`（管理员鉴权、真实 ClickHouse 分组与状态合并、合计守恒）。
+- 自动回归在 `apps/api/test/raw-ledger.test.ts`（空库、18 平台完整性、零行平台、清单外平台、重叠优先顺序、两类过期、未带日期、447 条中 444 条终态的守恒、未结 `discovery_error` 与恢复优先级）、`apps/api/test/raw-ledger-api.test.ts`（管理员鉴权、真实 ClickHouse 分组与状态合并、合计守恒）与 `apps/api/test/outreach-error-ledger.test.ts`（extract/深查失败入库、恢复为终局/wait、deferred 不写失败记录）。
 
 ## 限制
 
 - 账本是查询时刻的账面快照。`asOf` 之后新增或老化的 raw 需要重新读取，不从旧响应推断。
-- `technicalFailure` 只记录可归因到原文的持久化证据：决定状态或 `discovery_incomplete.rejected`。扫描阶段临时超时等未按原文持久化的失败无法计入该桶，相关记录在恢复前表现为 `pending` 或 `waiting`；`discovery_declined` 以提取指纹为键，不能可靠回连原文，也不计入。
+- `technicalFailure` 只记录可归因到原文的持久化证据：决定状态、未结 `discovery_error` 或历史 `discovery_incomplete.rejected`。进入持久化的前提是流程已把该原文记成当轮 `error`；进程在写失败记录前崩溃、或没有形成 error 结果的暂停/排队项仍只表现为 `pending`/`waiting`。`discovery_declined` 以提取指纹为键，不能可靠回连原文，不单独计入。
+- 终局或 `wait`/`evidence` 决定始终优先于历史上的 `discovery_error`；如果一条已有终局/等待决定的原文日后因新证据重查再次技术失败，失败记录会保留在 `discovery_error` 供核对，但账本仍按决定状态计，不把该重查失败另计为 `technicalFailure`。
 - `invalidLead` 依赖读取当前的 `leads` 与 `lead_evidence`（沿用生产候选的 `candidateEvidence` 门槛与 100000 条证据读取上限），人工后续改标签或档案会改变该桶；历史决定本身不会回写。
 - 接口只提供数据源，不改写现有日报/联系页面里的标签统计；报表或看板读取本接口时应保留零值平台与上述聚合字段。

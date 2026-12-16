@@ -4,7 +4,7 @@ import { adLanding } from '../ads/normalize';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc, parseDate, sha1 } from '../common/util';
 import { DispatchDeadline, timeLeft } from '../common/dispatch-deadline';
-import { capacityDelay, classifyErr, LlmService, ModelRequestRejected } from '../llm/llm.service';
+import { capacityDelay, classifyErr, LlmService, ModelRequestRejected, type LlmErrKind } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { isSuppressed, normDomain, normName, suppressSetOf, urlHash } from './lead-rules';
 import { LeadStore } from './lead.store';
@@ -23,6 +23,18 @@ import { appliesToProject, OutreachStore, opportunityId, type StoredOpportunity 
 import { expiringFirst, historyCounts, intake, newestFirst, queueTotals, resumeReviews, rotateBy, supportingContext, type Intake, type WorkState } from './outreach.queue';
 
 export const SCOPE = 'buyer_decision_v2';
+export const DISCOVERY_ERROR_SCOPE = 'discovery_error';
+export type DiscoveryErrorStage = 'extract' | 'investigate';
+export type DiscoveryErrorKind = LlmErrKind | 'invalid_output';
+export type DiscoveryErrorRecord = { runId: string; stage: DiscoveryErrorStage; errorKind: DiscoveryErrorKind; at: string };
+/** 单条技术失败只落安全分类与时间，不保存上游消息、响应正文、提示词或凭据。 */
+export function discoveryErrorState(origin: string, record: DiscoveryErrorRecord): Row {
+  return {
+    scope: DISCOVERY_ERROR_SCOPE, key: origin,
+    value: JSON.stringify({ runId: record.runId, stage: record.stage, errorKind: record.errorKind, at: record.at }),
+    updated_at: new Date(record.at),
+  };
+}
 const BATCH = 10;
 type Activation = { at: string; ties: string[] };
 type Previous = { key: string; fingerprint: string; basis: string; due: string; status: string; mode: string; proof: string; kind: string };
@@ -709,6 +721,7 @@ export class OutreachService {
     }
     await this.db.insert('state', restore);
     let missing = batch.filter((w) => !w.facts && !w.outcome);
+    let failureKind: LlmErrKind | null = null;
     for (let attempt = 0; attempt < 2 && missing.length; attempt++) {
       const prompts = missing.map(({ candidate: { primary: m, followup } }, i) => ({
         id: 'm' + (i + 1), title: publicSnippet(m.title), text: publicSnippet(m.text, 2200), kind: m.kind,
@@ -721,8 +734,10 @@ export class OutreachService {
           task: 'buyer_scan', tier: 'fast', thinking: 'off', maxOutputTokens: 10000, deadlineMs: ctx.deadlineMs,
         });
       } catch (e) {
+        const kind = classifyErr(e);
+        failureKind = kind;
         if (e instanceof DispatchDeadline) for (const w of missing) w.deadlineHeld = true;
-        if (classifyErr(e) === 'rejected') for (const w of missing) w.rejected = true;
+        if (kind === 'rejected') for (const w of missing) w.rejected = true;
         interrupted(e);
         break;
       }
@@ -739,7 +754,16 @@ export class OutreachService {
       await this.db.insert('state', saved);
       missing = missing.filter((w) => !w.facts);
     }
-    for (const w of missing) if (!w.deadlineHeld) w.outcome = 'error';
+    const failureAt = new Date().toISOString();
+    const failures: Row[] = [];
+    for (const w of missing) {
+      if (w.deadlineHeld) continue;
+      w.outcome = 'error';
+      failures.push(discoveryErrorState(w.candidate.primary.origin, {
+        runId: ctx.runId, stage: 'extract', errorKind: failureKind ?? 'invalid_output', at: failureAt,
+      }));
+    }
+    if (failures.length) await this.db.insert('state', failures);
   }
 
   /** 每条决定连同最新游标一起落库。完成前不能单独推进游标。 */
@@ -927,9 +951,13 @@ export class OutreachService {
               }
               continue;
             }
+            const kind = classifyErr(error);
             w.outcome = 'error';
-            w.rejected = classifyErr(error) === 'rejected';
-            w.invalidOutput = classifyErr(error) === 'schema';
+            w.rejected = kind === 'rejected';
+            w.invalidOutput = kind === 'schema';
+            await this.db.insert('state', [discoveryErrorState(c.primary.origin, {
+              runId, stage: 'investigate', errorKind: kind, at: new Date().toISOString(),
+            })]);
             if (error instanceof ModelRequestRejected) {
               const first = w.first ?? error.fingerprint;
               const retry = w.declined?.first === first ? ctx.policy.retryDays : 1;
