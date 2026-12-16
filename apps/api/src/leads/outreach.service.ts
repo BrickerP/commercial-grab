@@ -621,6 +621,11 @@ export class OutreachService {
         origin: m.origin, stage: 'new', owner: '', revision: '', updatedAt: now.toISOString(), history: [] });
       acceptedIds.add(id);
     }
+    // 模型明确返回空 opportunities 是商业否决，必须结案；只有产物未通过本地校验时才留待复查。
+    if (!acceptedIds.size && !verdicts.length) {
+      disposition = 'unqualified';
+      retryAt = '';
+    }
     return result(acceptedIds.size ? '已核实' : [...reasons].join('、') || review.value.decision || '保留观察', true);
   }
 
@@ -821,7 +826,13 @@ export class OutreachService {
       for (const { w, r } of complete) {
         w.checked = r.checked;
         w.qualified = r.accepted.size;
-        w.outcome = r.disposition === 'evidence' ? 'evidence' : 'reviewed';
+        if (r.disposition === 'evidence') w.outcome = 'evidence';
+        else if (r.disposition === 'wait') w.outcome = 'waiting';
+        else {
+          w.outcome = 'reviewed';
+          w.terminal = r.accepted.size ? 'qualified' : r.outcome === 'exclude' ? 'excluded'
+            : r.disposition === 'unqualified' ? 'unqualified' : 'stopped';
+        }
         reasons[r.disposition] = (reasons[r.disposition] ?? 0) + 1;
       }
     };
@@ -858,7 +869,7 @@ export class OutreachService {
             const saved = await this.journal.getState<{ status: string } | null>('discovery_decision', c.attempt, null);
             if (saved) {
               w.reused = true;
-              w.outcome = saved.status === 'evidence' ? 'evidence' : 'reviewed';
+              w.outcome = saved.status === 'evidence' ? 'evidence' : saved.status === 'wait' ? 'waiting' : 'reviewed';
               continue;
             }
             resumed.push(c.primary.origin);
@@ -955,7 +966,7 @@ export class OutreachService {
         timeouts.clear();
         waitMs = 0;
         await investigate([next]);
-        const recovered = next.outcome === 'reviewed' && next.checked === true;
+        const recovered = (next.outcome === 'reviewed' || next.outcome === 'waiting') && next.checked === true;
         checks.push({waitMs:delay,recovered});
         if (!recovered) {
           paused ||= previous;
@@ -1000,7 +1011,7 @@ export class OutreachService {
             counts.unselected ? '本次指定条数已用完' : '有项目待恢复');
     const restored = resumed.filter((key) => {
       const outcome = work.get(key)?.outcome;
-      return outcome === 'reviewed' || outcome === 'evidence';
+      return outcome === 'reviewed' || outcome === 'evidence' || outcome === 'waiting';
     });
     if (resumed.length) await this.journal.setState('discovery_resumed', runId, { day: businessDay, ids: resumed, restored });
     if (ids.length) await this.journal.setState('discovery_incomplete', runId, {
@@ -1013,7 +1024,7 @@ export class OutreachService {
       ...counts, reasons, resumed: resumed.length, resolvedOnRetry: restored.length,
       capacityProbe, recoveryChecks: checks, recovered: !paused && (capacityProbe && restored.length > 0 || checks.some((c) => c.recovered)), pause,
       incomplete: ids.length, recovery: ids.length ? runId : '' };
-    if (ids.length && !counts.screened && (denied || paused || counts.errors)) {
+    if (ids.length && !counts.screened && !counts.waiting && (denied || counts.errors)) {
       throw new IncompleteTask(`本次需求核验未完成（${ids.length} 条），保留原有游标：${pause}`, output);
     }
     return output;

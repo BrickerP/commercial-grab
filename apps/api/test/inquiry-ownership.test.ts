@@ -53,7 +53,7 @@ test.each(['history','origin','backfill'])('%s 的新补证只归母案，独立
     const selection={days:3,limit:1,source_id:'board'};
     const result = scope === 'backfill' ? await svc.run('parent',selection,undefined,undefined,['board'])
       : await svc.run('parent',scope === 'origin' ? {origin:'jobs:vacancy'} : {...selection,scope});
-    expect(result).toMatchObject({scope,selected:1,screened:1,remaining:0,restrictedSupplemental:2});
+    expect(result).toMatchObject({scope,selected:1,screened:0,waiting:1,remaining:1,restrictedSupplemental:2});
     expect(await store.getState('discovery_fact','jobs:vacancy',null)).toBeNull();
     expect(scanned).toHaveLength(1);
     const requests=await db.query("SELECT JSONExtractString(value,'intakeScope') AS kind FROM " + store.d +
@@ -64,7 +64,8 @@ test.each(['history','origin','backfill'])('%s 的新补证只归母案，独立
     const row=await db.queryOne<{id:string}>("SELECT external_id AS id FROM "+store.d+".mentions FINAL WHERE url='https://example.org/first'");
     await store.recordHits([{post:mention({platform:'web',external_id:row.id,source_id:'independent',source_run:'new-page'}),
       rank:1,reason:'known'}],'independent-search');
-    expect(await svc.run('independent')).toMatchObject({pending:1,screened:1,queue:{primary:{pending:1},supplemental:{pending:0}}});
+    expect(await svc.run('independent')).toMatchObject({pending:1,screened:0,waiting:1,remaining:1,
+      queue:{primary:{pending:1,waiting:1},supplemental:{pending:0}}});
     expect(scanned).toHaveLength(2);
     expect(scanned[1]).toContain('operates a venue');
     expect(api.calls).toHaveLength(1);
@@ -77,10 +78,10 @@ test('单批上限只限制本次请求，不漏记增量调查新材料；下�
     await svc.start();
     await store.upsertMentions([vacancy()]);
     const result=await svc.run('limited',{limit:1,source_id:'board'});
-    expect(result).toMatchObject({pending:3,selected:1,screened:1,remaining:2,restrictedSupplemental:0,
-      queue:{supplemental:{pending:2,arrived:2,unselected:2}}});
+    expect(result).toMatchObject({pending:3,selected:1,screened:0,waiting:1,remaining:3,restrictedSupplemental:0,
+      queue:{primary:{pending:1,waiting:1},supplemental:{pending:2,arrived:2,unselected:2}}});
     expect(scanned).toHaveLength(1);
-    expect(await svc.run('next')).toMatchObject({pending:2,screened:2,remaining:0,queue:{supplemental:{pending:2}}});
+    expect(await svc.run('next')).toMatchObject({pending:2,screened:0,waiting:2,remaining:2,queue:{supplemental:{pending:2,waiting:2}}});
     expect(await svc.run('again')).toMatchObject({pending:0});
     expect(scanned).toHaveLength(3);
   } finally { await close(); }
@@ -101,7 +102,7 @@ test('原始回执已经接受但分页摘要尚未写完，恢复时仍按母�
     });
     expect(await svc.run('automatic')).toMatchObject({pending:0});
     expect(scanned).toEqual([]);
-    expect(await svc.run('requested',{origin:'web:result'})).toMatchObject({pending:1,screened:1});
+    expect(await svc.run('requested',{origin:'web:result'})).toMatchObject({pending:1,screened:0,waiting:1,remaining:1});
     expect(scanned).toEqual([item.text]);
   } finally { await close(); }
 });
@@ -115,7 +116,7 @@ test('缺来源、过期、重复、拒联及已排除的帖子不能唤醒同�
     const main=post('first','We have a weekly product update.',{source_id:'original'});
     await svc.start();
     await store.upsertMentions([main]);
-    expect(await svc.run('initial')).toMatchObject({screened:1});
+    expect(await svc.run('initial')).toMatchObject({screened:0,waiting:1,remaining:1});
     await store.upsertMentions([
       post('old','Our earlier launch was delayed.',{published_at:ago(40)}),
       post('duplicate',main.text),post('refused','Do not contact our team.'),
@@ -125,7 +126,7 @@ test('缺来源、过期、重复、拒联及已排除的帖子不能唤醒同�
     await store.setState('buyer_decision_v2','reddit:offtopic',{kind:'exclude',status:'stop'});
     expect(await svc.run('quiet',{source_id:'original'})).toMatchObject({pending:0});
     await store.upsertMentions([post('news','The customer added a new language for delivery.')]);
-    expect(await svc.run('fresh',{source_id:'original'})).toMatchObject({pending:1,screened:1,researched:1});
+    expect(await svc.run('fresh',{source_id:'original'})).toMatchObject({pending:1,screened:0,waiting:1,researched:0});
     await store.setState('buyer_decision_v2','reddit:news',{kind:'exclude',status:'stop'});
     expect(await svc.run('removed',{source_id:'original'})).toMatchObject({pending:0});
   } finally { await close(); }

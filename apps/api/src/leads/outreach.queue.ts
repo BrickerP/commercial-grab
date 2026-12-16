@@ -67,13 +67,16 @@ export function resumeReviews<T>(queue: T[], waiting: (row: T) => boolean) {
 /** 一轮内一个原文键只占一个位置。抽取、复用、调查都不是已判，只有写入决定才结算。 */
 export type WorkState = {
   followup: boolean; arrived: boolean; selected: boolean; extracted: boolean; reused: boolean;
-  outcome?: 'reviewed' | 'evidence' | 'error';
+  /** reviewed 只表示已有终局判断；等待复查不是完成。 */
+  outcome?: 'reviewed' | 'evidence' | 'waiting' | 'error';
+  terminal?: 'excluded' | 'stopped' | 'unqualified' | 'qualified';
   checked?: boolean; qualified?: number; atReview?:boolean; deadlineHeld?: boolean; rejected?: boolean; rejectionHeld?: boolean;
 };
 
 export function queueTotals(items: readonly WorkState[]) {
   const count = () => ({ pending: 0, arrived: 0, selected: 0, unselected: 0, extracted: 0, reused: 0, screened: 0,
-    researched: 0, qualified: 0, evidenceOnly: 0, errors: 0, rejected: 0, rejectionHeld: 0, deferred: 0, deadlineHeld: 0, awaitingReview: 0, remaining: 0 });
+    researched: 0, qualified: 0, excluded: 0, stopped: 0, unqualified: 0, waiting: 0, evidenceOnly: 0,
+    errors: 0, rejected: 0, rejectionHeld: 0, deferred: 0, deadlineHeld: 0, awaitingReview: 0, remaining: 0 });
   const primary = count(), supplemental = count();
   for (const item of items) {
     const n = item.followup ? supplemental : primary;
@@ -84,11 +87,15 @@ export function queueTotals(items: readonly WorkState[]) {
     if (item.reused) n.reused++;
     if (item.outcome === 'reviewed' || item.outcome === 'evidence') {
       n.screened++;
-      if (item.checked) n.researched++;
+      if (item.checked && item.outcome === 'reviewed') n.researched++;
       if (item.outcome === 'evidence') n.evidenceOnly++;
       n.qualified += item.qualified ?? 0;
+      if (item.terminal === 'excluded') n.excluded++;
+      else if (item.terminal === 'stopped') n.stopped++;
+      else if (item.terminal === 'unqualified') n.unqualified++;
     } else {
       n.remaining++;
+      if (item.outcome === 'waiting') n.waiting++;
       if (item.atReview) n.awaitingReview++;
       if (item.deadlineHeld) n.deadlineHeld++;
       if (item.rejectionHeld) n.rejectionHeld++;
@@ -97,7 +104,7 @@ export function queueTotals(items: readonly WorkState[]) {
         n.errors++;
         if (item.rejected) n.rejected++;
       }
-      else n.deferred++;
+      else if (!item.outcome) n.deferred++;
     }
   }
   const totals = count();
