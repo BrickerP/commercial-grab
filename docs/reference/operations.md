@@ -110,7 +110,7 @@ MeDo 的 master 合入后 iPipe 流水线 `aws-ecr`（空间 `baidu/miaoda/medo-
 - 会花钱的任务（采集、重打标、重新清洗）先估量；长任务避开发版。
 - 定向重抓用 `collect_daily` 或 `collect_community`，传各自轮次的 `{"source_ids":["<信源 ID>"]}`。任务略过这些源的健康降频，仍遵守额度，末尾跑 `source_state` 回读。
 - 修复存量线索时，`lead_enrich` 传 `{"repair_contacts":true}` 清理联系方式，传 `{"drafts_only":true,"limit":25}` 给缺草稿的活跃优先档案补写。分别核对两条任务的 `remaining`，并在「线索与建联」抽查草稿、证据和渠道。
-- 补齐历史 Web 提及时，在 API 包目录显式运行 `node dist/cli.js hydrate-web --limit <n>`（`n` 为 1～500，必须指定，不接定时任务）。它只读公开 HTML、不调用模型，成功会向 `mentions` 追加版本行，每次尝试都写 `state` 的 `raw_hydration` scope；重跑会跳过已尝试的记录。先小批量执行，回读 `mentions FINAL` 与 `state FINAL WHERE scope = 'raw_hydration'` 核对成功、失败分类和回收量，再按需分批扩大；输出里的 `candidates` 是当前未尝试的候选总数，`remaining` 是本批后剩余候选。
+- 补齐历史 Web 提及时，在 API 包目录显式运行 `node dist/cli.js hydrate-web --limit <n>`（`n` 为 1～500，必须指定，不接定时任务）。它只读公开 HTML、不调用模型，成功会向 `mentions` 追加版本行，每次尝试都写 `state` 的 `raw_hydration` scope（含累计 `attempts`、`first_at`、`last_at`）。默认只处理尚无 `raw_hydration` 状态的新候选并跳过所有已尝试记录；要恢复临时失败时显式加 `--retry-transient`：只重试 `timeout`、`fetch_failed` 与 HTTP 408/429/5xx，单条累计最多 3 次（旧状态缺 `attempts` 按已尝试 1 次），本轮重试到成功或耗尽，保留最后一次诊断；`hydrated`、确定性失败与 `too_large` 不重试。先小批量执行，回读 `mentions FINAL` 与 `state FINAL WHERE scope = 'raw_hydration'` 核对成功、失败分类、`attempts` 和回收量，再按需分批扩大；输出里的 `candidates` 是当前本轮可处理候选总数，`retried` 是本轮重试的旧记录数，`remaining` 是本批后剩余候选。
 
 ## 查库
 

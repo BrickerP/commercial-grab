@@ -69,16 +69,20 @@ export class BackfillCommand extends CommandRunner {
   }
 }
 
-@Command({ name: 'hydrate-web', description: `受控补全历史 Web 提及正文：只读公开 HTML，不调用模型、不自动调度。必须显式传 --limit（1～${WEB_HYDRATION_MAX_LIMIT}），每次只处理一批` })
+@Command({ name: 'hydrate-web', description: `受控补全历史 Web 提及正文：只读公开 HTML，不调用模型、不自动调度。必须显式传 --limit（1～${WEB_HYDRATION_MAX_LIMIT}），默认只处理新候选；传 --retry-transient 才重试临时失败` })
 export class HydrateWebCommand extends CommandRunner {
   constructor(private readonly hydration: WebHydrationService, private readonly tasks: TasksService) { super(); }
   @Option({ flags: '--limit <n>', description: `本次最多处理的记录数，必填，范围 1～${WEB_HYDRATION_MAX_LIMIT}` }) limit(v: string) { return Number(v); }
-  async run(_: string[], o: { limit?: number } = {}) {
+  @Option({ flags: '--retry-transient', description: '显式重试历史临时失败（timeout、HTTP 408/429/5xx、fetch_failed）；每条累计最多 3 次尝试，默认关闭' })
+  retryTransient(v: boolean) { return Boolean(v); }
+  async run(_: string[], o: { limit?: number; retryTransient?: boolean } = {}) {
     const limit = Number(o.limit);
     if (!Number.isInteger(limit) || limit < 1 || limit > WEB_HYDRATION_MAX_LIMIT) {
       throw new Error(`hydrate-web 必须用 --limit 明确指定本次处理条数（1～${WEB_HYDRATION_MAX_LIMIT}）`);
     }
-    const r = await this.tasks.run('raw_hydration', 'manual:cli', { limit }, (state) => this.hydration.hydrate(limit, state.runId));
+    const retryTransient = o.retryTransient === true;
+    const r = await this.tasks.run('raw_hydration', 'manual:cli', { limit, retry_transient: retryTransient },
+      (state) => this.hydration.hydrate(limit, state.runId, { retryTransient }));
     out({ run_id: r.run_id, ...r.output, ms: r.ms });
   }
 }
