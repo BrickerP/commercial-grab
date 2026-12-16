@@ -74,7 +74,7 @@ export class HydrateWebCommand extends CommandRunner {
   constructor(private readonly hydration: WebHydrationService, private readonly tasks: TasksService) { super(); }
   @Option({ flags: '--limit <n>', description: `本次最多处理的记录数，必填，范围 1～${WEB_HYDRATION_MAX_LIMIT}` }) limit(v: string) { return Number(v); }
   @Option({ flags: '--retry-transient', description: '显式重试历史临时失败（timeout、HTTP 408/429/5xx、fetch_failed）；每条累计最多 3 次尝试，默认关闭' })
-  retryTransient(v: boolean) { return Boolean(v); }
+  retryTransient() { return true; }
   async run(_: string[], o: { limit?: number; retryTransient?: boolean } = {}) {
     const limit = Number(o.limit);
     if (!Number.isInteger(limit) || limit < 1 || limit > WEB_HYDRATION_MAX_LIMIT) {

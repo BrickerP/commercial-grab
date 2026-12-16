@@ -6,6 +6,7 @@ import {
   type HydrationPage, type RawHydrationState,
 } from '../src/mentions/web-hydration';
 import { StoreService } from '../src/mentions/store.service';
+import { HydrateWebCommand } from '../src/commands/commands';
 import { coreModule } from './helpers';
 
 const OLD = new Date('2024-01-02T00:00:00Z');
@@ -394,5 +395,10 @@ describe('Web 原文补全服务', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
     await expect(svc.hydrate(0, 'run-bad')).rejects.toThrow('1～500');
     await expect(svc.hydrate(501, 'run-bad')).rejects.toThrow('1～500');
+  });
+
+  test('布尔 CLI 选项 --retry-transient 无参数时明确解析为 true，避免显式重试被静默忽略', () => {
+    const command = new HydrateWebCommand({} as never, {} as never);
+    expect(command.retryTransient()).toBe(true);
   });
 });
