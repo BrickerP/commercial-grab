@@ -18,6 +18,8 @@ status: active
 
 返回结构：`asOf` 是本次统计时刻，`activeDays` 为 30；`rows` 每个平台一行，含 `raw`、`invalidUnavailable`、`invalidLink`、`expiredAtFetch`、`expiredInQueue`、`priorityZero`、`eligible`、`terminal`、`waiting`、`technicalFailure`、`pending`、`breakdown` 与展示名 `label`；`totals` 是全部平台之和；`checks` 给出平台完整性、raw 守恒、eligible 守恒和合计守恒结果。
 
+管理员从「运行与费用」的任务页展开「按平台核对全库未结原文」时请求此报告。全库未结为待处理、等待复查与技术失败之和，与单轮增量快照、历史复核范围可能重叠。任务列表轮询不会触发全库扫描。可手动重新核对。筛选只改变平台明细，不改变全库合计或后台执行范围。
+
 ## 分类与优先顺序
 
 每个 raw 只归入一个分类。下表从上到下是优先顺序；命中前一行后，不再计入后行。

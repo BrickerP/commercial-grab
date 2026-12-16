@@ -1,4 +1,5 @@
-import { auditCounts, historyReviewBounds, historyReviewRequest, historySummary, isQueueRun, outreachScope, queueSummary, taskResult, taskState, taskSummary } from '@medo-radar/shared';
+import { buildRawLedger } from '../src/analytics/raw-ledger.logic';
+import { auditCounts, historyReviewBounds, historyReviewRequest, historySummary, isQueueRun, outreachScope, platformLedger, queueChange, queueSummary, taskResult, taskState, taskSummary } from '@medo-radar/shared';
 
 const ended = (kind: string, output: unknown) => ({ kind, output: JSON.stringify(output), status: 'done', error: '' });
 
@@ -6,7 +7,7 @@ test('商机调查正常退出仍展示完整积压，未派发项不被恢复�
   const row = ended('outreach', { pending: 24, screened: 6, remaining: 18, selected: 10, deferred: 3, errors: 1, incomplete: 4 });
   expect(taskState(row)).toBe('待续');
   expect(queueSummary([row])?.remaining).toBe(18);
-  expect(taskSummary(row.kind, taskResult(row.output))).toContain('待处理 18');
+  expect(taskSummary(row.kind, taskResult(row.output))).toContain('原记录剩余 18');
   expect(taskState(ended('outreach', { remaining: 0, screened: 24 }))).toBe('已完成');
   expect(taskSummary('outreach',{ screened:24, evidenceOnly:15 })).toContain('其中只作佐证 15');
   expect(taskState(ended('discovery_search', { incomplete: 3 }))).toBe('待续');
@@ -115,11 +116,43 @@ test('限量复核成功仅代表已选范围完成，区分 7 天与 30 天余�
 
 test('显式输入有效整数并确认才生成历史复核参数，无客户指定或回填开关', () => {
   expect(historyReviewBounds('7', '20')).toEqual({ days: 7, limit: 20 });
-  expect(historyReviewRequest('7', '20', false)).toBeNull();
-  expect(historyReviewRequest('1', '1', true)).toEqual({ scope: 'history', days: 1, limit: 1 });
-  expect(historyReviewRequest('30', '500', true)).toEqual({ scope: 'history', days: 30, limit: 500 });
+  expect(historyReviewRequest('7', '20', false,'expiry')).toBeNull();
+  expect(historyReviewRequest('1', '1', true,'priority')).toEqual({ scope: 'history', days: 1, limit: 1, order:'priority' });
+  expect(historyReviewRequest('30', '500', true,'expiry')).toEqual({ scope: 'history', days: 30, limit: 500, order:'expiry' });
+  expect(historyReviewRequest('7','20',true,'company')).toBeNull();
   for (const [days, limit] of [['', '1'], ['1', ''], ['0', '5'], ['31', '20'], ['1', '501'], ['1', '-1'],
     ['7', '0'], ['1.5', '20'], ['1', '2e2'], ['1', '20.5'], ['7', '20,foo']]) {
-    expect(historyReviewRequest(days, limit, true)).toBeNull();
+    expect(historyReviewRequest(days, limit, true,'expiry')).toBeNull();
   }
+});
+
+test('全库按原文去重显示未结，技术失败与等待分开筛选，额外平台和零值可见', () => {
+  const report=buildRawLedger([]);
+  const base=report.rows[0];
+  const original=report.rows.map(r=>r.platform);
+  const extra={ ...base,platform:'meta_ad',label:'Meta 广告', raw:17,eligible:14,
+    waiting:3,pending:2,technicalFailure:1,terminal:8,expiredInQueue:3 };
+  report.rows.push(extra);
+  report.totals={...extra};
+  report.checks={...report.checks,returnedPlatforms:report.rows.length,extraPlatforms:['meta_ad']};
+  expect(platformLedger(report,'open')).toMatchObject({outstanding:6,rows:[extra]});
+  for(const mode of ['failure','waiting','expired']) expect(platformLedger(report,mode)?.rows).toEqual([extra]);
+  expect(platformLedger(report,'all')?.rows).toHaveLength(original.length+1);
+  expect(report.rows.map(r=>r.platform)).toEqual([...original,'meta_ad']);
+  expect(platformLedger({...report,checks:{...report.checks,totalsConserved:false}},'all')).toBeNull();
+  expect(platformLedger({...report,checks:{...report.checks,missingPlatforms:['web']}},'all')).toBeNull();
+  expect(platformLedger({...report,totals:{...report.totals,waiting:2}},'all')).toBeNull();
+});
+
+test('新口径把等待复查计入未结，不拿旧的技术队列推算净变化',()=>{
+  const current={scope:'incremental',pending:18,screened:10,waiting:3,unselected:1,deferred:2,errors:2,remaining:8};
+  const row=ended('outreach',current);
+  const result=queueSummary([row]);
+  expect(result?.remaining).toBe(8);
+  expect(taskSummary('outreach',result)).toContain('等待复查 3');
+  expect(queueSummary([ended('outreach',{...current,remaining:5})])).toBeNull();
+  const old=queueSummary([ended('outreach',{scope:'incremental',remaining:4})]);
+  expect(queueChange(result,old)).toBeNull();
+  expect(queueChange(result,{...result,remaining:11})).toBe(-3);
+  expect(queueChange(result,{...result,scope:'history'})).toBeNull();
 });
