@@ -7,6 +7,7 @@ import { LoginForm } from './components/LoginForm';
 import { BRAND, LogoMark } from './components/Logo';
 import { ErrorBox, Loading, Modal } from './components/ui';
 import { useAuth } from './lib/auth';
+import { RadarShell } from './radar/RadarShell';
 
 type NavItem = { to: (typeof WORKSPACE_PATHS)[number]; label: string; icon: KubaiIconComponent; admin?: boolean };
 const WORK: NavItem[] = [
@@ -83,6 +84,7 @@ export default function App() {
   if (!user) return <LoginScreen />;
   const groups = [WORK, role === 'sales' ? [] : MANAGE.filter((n) => !n.admin || role === 'admin')];
   const current = pathname.replace(/\/+$/, '') || '/';
+  if (current === '/' || current === '/intel' || current === '/dossiers') return <RadarShell />;
   const permitted = groups.flat().some((n) => n.to === current);
   const brand = <Link to="/" className="brand-link"><LogoMark size={29} />{BRAND}</Link>;
   return (
