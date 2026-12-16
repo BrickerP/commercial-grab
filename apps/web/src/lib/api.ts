@@ -1,5 +1,5 @@
 // Wizstar 雷达 前端数据层：所有请求走同源 /api，带 cookie，全部要成员登录。类型与枚举来自 @medo-radar/shared。
-import type { ContactExplanation, DailyEdition, OutreachStage, BudgetStatus, Feedback, Strategy, StrategyEdit, DiscoveryPolicy, SearchChannel, ContractBlockSummary } from '@medo-radar/shared';
+import type { ContactExplanation, DailyEdition, OutreachStage, BudgetStatus, Feedback, Strategy, StrategyEdit, DiscoveryPolicy, SearchChannel, ContractBlockSummary, RawLedgerReport } from '@medo-radar/shared';
 export type { BudgetStatus, Feedback };
 import type { Annotation, ApiKeyView, ApiScope, AuditReport, Budget, Capability, ChangeProposal, Change, DatasetId, EvidenceItem, IntelCard, Profile as Lead, LeadDetailView, LeadEvidence, LeadListView, Member, MeView, Mention, PlatformPolicy, Product, ProductTier, Proposal, Role, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Suggestion, Task, Topic, Track, WeeklyDoc, WeeklyMeta, FreshnessView, WizBriefItem } from '@medo-radar/shared';
 export type { Annotation, AuditReport, Budget, Capability, ChangeProposal, Change, DatasetId, EvidenceItem, IntelCard, Lead, LeadDetailView, LeadEvidence, LeadListView, Member, MeView, Mention, PlatformPolicy, Product, ProductTier, Proposal, Role, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Suggestion, Task, Topic, Track, WeeklyDoc, WeeklyMeta, WizBriefItem };
@@ -116,6 +116,7 @@ export const api = {
   meta: () => call<MetaView>('/api/meta'),
   usage: () => call<UsageView>('/api/admin/usage'),
   budgetStatus: () => call<BudgetStatus>('/api/admin/budget-status'),
+  rawLedger: () => call<RawLedgerReport>('/api/admin/raw-ledger'),
   discoveryAudit: (day: string) => call<DiscoveryAudit>(`/api/admin/discovery?${qs({ day })}`),
   strategyVersion: (version: number) => call<Strategy>(`/api/strategy/versions/${version}`),
   listFeedback: (status = '') => call<{ items: Feedback[]; pending: number }>(`/api/admin/feedback?${qs({ status })}`),

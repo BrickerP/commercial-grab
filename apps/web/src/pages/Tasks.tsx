@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { SEARCH_CHANNEL_LABEL, auditCounts, countIssues, historyReviewBounds, historyReviewRequest, historySummary, isQueueRun, outreachScope, queueSummary, taskResult, taskState, taskSummary, type BudgetDatasetStatus, type TaskKind } from '@medo-radar/shared';
+import { SEARCH_CHANNEL_LABEL, auditCounts, countIssues, historyReviewBounds, historyReviewRequest, historySummary, isQueueRun, outreachScope, queueChange, queueSummary, taskResult, taskState, taskSummary, type BudgetDatasetStatus, type TaskKind } from '@medo-radar/shared';
 import { useState } from 'react';
 import { Empty, ErrorBox, Loading, Modal, Select } from '../components/ui';
+import { SourceBalance } from '../components/SourceBalance';
 import { api, ApiError, type StrategyView, TASK_LABEL, SOURCE_TYPE_LABEL, type Task, type UsageView } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDateTime, fmtDuration, fmtPrice } from '../lib/format';
@@ -90,7 +91,8 @@ function HistoryReview({ busy, onClose, onDone }: { busy: boolean; onClose: () =
   const [limit, setLimit] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const qc = useQueryClient();
-  const request = historyReviewRequest(days, limit, confirmed);
+  const [order, setOrder] = useState('priority');
+  const request = historyReviewRequest(days, limit, confirmed, order);
   const review = useMutation({
     retry: false,
     mutationFn: async () => {
@@ -113,11 +115,17 @@ function HistoryReview({ busy, onClose, onDone }: { busy: boolean; onClose: () =
           <label>最多复核多少项（1–500）
             <input className="input" inputMode="numeric" value={limit} onChange={(e) => { setLimit(e.target.value); setConfirmed(false); }} />
           </label>
+          <label className="sm:col-span-2">复核顺序
+            <select className="input" value={order} onChange={(e) => { setOrder(e.target.value); setConfirmed(false); }}>
+              <option value="priority">常规顺序</option>
+              <option value="expiry">临近到期优先</option>
+            </select>
+          </label>
         </fieldset>
         {busy ? <p className="text-warning text-sm">已有商机调查在运行，请等该轮结束。</p> : valid ?
           <label className="flex items-start gap-2 text-sm">
-            <input type="checkbox" className="mt-1" checked={confirmed} disabled={review.isPending} onChange={(e) => setConfirmed(e.target.checked)} />
-            我确认仅复核近 {valid.days} 天内最多 {valid.limit} 项历史材料，允许使用现有授权和预算。
+            <input type="checkbox" className="mt-1 size-4 shrink-0" checked={confirmed} disabled={review.isPending} onChange={(e) => setConfirmed(e.target.checked)} />
+            我确认复核近 {valid.days} 天内最多 {valid.limit} 项历史材料，{order === 'expiry' ? '先查临近到期的材料' : '使用常规顺序'}，允许使用现有授权和预算。
           </label> : <p className="manage-meta">请分别填写范围内的整数，最终处理量取决于现有材料和可用额度。</p>}
         {review.error && <p className="text-sm text-danger" role="alert">{review.error.message}</p>}
         <div className="manage-actions">
@@ -164,31 +172,30 @@ function Queue({ rows, onRun, onHistory, busy }: { rows: Task[]; onRun: () => vo
   const [audit, setAudit] = useState(false);
   const current = queueSummary(rows);
   const last = rows.find(isQueueRun);
-  const previous = last && queueSummary(rows.slice(rows.indexOf(last) + 1));
-  const delta = previous && current && previous.scope === current.scope && previous.history?.activatedAt === current.history?.activatedAt
-    ? current.remaining! - previous.remaining! : null;
-  const mode = current?.scope === 'incremental' ? '本轮增量调查' : '上一版调查';
+  const previous = last ? queueSummary(rows.slice(rows.indexOf(last) + 1)) : null;
+  const delta = queueChange(current,previous);
+  const separate = typeof current?.waiting === 'number';
   return (
     <section className="manage-focus">
       <div className="manage-row">
         <div className="manage-main">
-          <h2>{current ? current.remaining ? `${mode}还剩 ${current.remaining} 项` : `${mode}剩余 0 项`
-            : last ? '最近一次增量调查未能确认剩余量' : '近期尚无增量调查结果'}</h2>
+          <h2>{!current ? last ? '最近一次增量调查余额待核对' : '近期尚无增量调查结果'
+            : !separate ? `旧版调查记录剩余 ${current.remaining} 项` : current.remaining ? `最近一轮增量调查还有 ${current.remaining} 项未结` : '最近一轮增量调查已结清'}</h2>
           {current && <p>
             {last?.status === 'failed' && '本次调查失败。'}
-            {typeof current.screened === 'number' && `本轮已处理 ${current.screened} 项。`}
-            {Boolean(current.evidenceOnly) && `其中 ${current.evidenceOnly} 项只作背景佐证。`}
-            {delta !== null && (delta === 0 ? '剩余量与上轮持平。' : `待处理量比上轮${delta > 0 ? '增加' : '减少'} ${Math.abs(delta)} 项。`)}
+            {separate ? `等待复查 ${current.waiting} 项，技术失败 ${countIssues(current.errors)} 项，待处理 ${(current.unselected ?? 0)+(current.deferred ?? 0)} 项。`
+              : '这份记录未单列等待复查，不能据此判断全部未结数。'}
+            {delta !== null && (delta === 0 ? '与上轮持平。' : `比上轮${delta > 0 ? '增加' : '减少'} ${Math.abs(delta)} 项。`)}
             {current.pause && `${current.pause}。`}
           </p>}
-          {current?.queue && <p>
-            原始材料待处理 {current.queue.primary?.remaining ?? '未知'} 项，补证待处理 {current.queue.supplemental?.remaining ?? '未知'} 项。
-          </p>}
-          {last && <small>截至 {fmtDateTime(last.finished_at || last.started_at)}，按调查项统计。历史待复核量另列。</small>}
+          {current && Boolean(current.commercialQualified || current.qualified) &&
+            <p>本轮商业判断通过 {current.commercialQualified ?? '待核'} 项，形成 {current.qualified ?? '待核'} 项可联系建议。按项目计，不代表新增客户数。</p>}
+          {last && <small>截至 {fmtDateTime(last.finished_at || last.started_at)}，仅统计这一轮纳入的材料。</small>}
         </div>
         <button className="btn-filled" type="button" disabled={busy} onClick={onRun}>{busy ? '调查进行中' : '运行增量调查'}</button>
       </div>
-      <div className="mt-2"><HistoryQueue rows={rows} busy={busy} onOpen={onHistory} /></div>
+      <div className="mt-2"><SourceBalance /></div>
+      <div><HistoryQueue rows={rows} busy={busy} onOpen={onHistory} /></div>
       <details onToggle={(e) => setAudit(e.currentTarget.open)}>
         <summary>核对自主检索、跨来源互证与采集费用</summary>
         {audit && <ReviewAudit />}
@@ -267,7 +274,10 @@ function TaskLine({ t, busy, onRun }: { t: Task; busy: boolean; onRun: () => voi
             {typeof duration === 'number' && duration >= 0 && ' · 用时 ' + fmtDuration(duration)}
             {t.tokens_in + t.tokens_out > 0 && ` · 已报告 ${(t.tokens_in + t.tokens_out).toLocaleString()} 个模型词元`}</p>
           {t.kind === 'outreach' && output && <>
-            {typeof output.unselected === 'number' && <p>尚未选入 {output.unselected} 项，已选待续 {output.deferred ?? 0} 项，报错 {countIssues(output.errors)} 项。</p>}
+            {typeof output.unselected === 'number' && <p>尚未选入 {output.unselected} 项，已选待续 {output.deferred ?? 0} 项，技术失败 {countIssues(output.errors)} 项。
+              {typeof output.waiting === 'number' && `另有 ${output.waiting} 项已有判断、等待复查。`}</p>}
+            {output.queue && <p>{typeof output.waiting === 'number' ? '未结' : '原记录剩余'}中，首发 {output.queue.primary?.remaining ?? '待核'} 项，补证 {output.queue.supplemental?.remaining ?? '待核'} 项。</p>}
+            {typeof output.commercialQualified === 'number' && <p>商业判断通过 {output.commercialQualified} 项，形成 {output.qualified ?? '待核'} 项可联系建议。项目可能重复，不等于独立客户数。</p>}
             {Boolean(output.rejected) && <p>报错中有 {output.rejected} 项的请求被模型服务拒绝。本轮未原样重发，材料保留待查。</p>}
             {Array.isArray(output.recoveryChecks) && output.recoveryChecks.length > 0 &&
               <p>网关长时间繁忙后，用本轮尚未深查的材料核查 {output.recoveryChecks.length} 次，其中 {output.recoveryChecks.filter((c) => c.recovered).length} 次恢复处理。</p>}
@@ -275,7 +285,7 @@ function TaskLine({ t, busy, onRun }: { t: Task; busy: boolean; onRun: () => voi
             {Boolean(output.rejectionHeld) && <p>待续中有 {output.rejectionHeld} 项仍是上游拒绝过的相同请求。本轮未重新发送。</p>}
             {Boolean(output.restrictedSupplemental) && <p>另有 {output.restrictedSupplemental} 条补证只供本案核验。未授权自动开展独立调查。</p>}
             {typeof output.reused === 'number' && <p>复用已提取的材料 {output.reused} 项，本轮尝试恢复 {output.resumed ?? 0} 项。{typeof output.resolvedOnRetry === 'number' && `其中 ${output.resolvedOnRetry} 项已处理。`}</p>}
-            {typeof output.evidenceOnly === 'number' && <p>其中 {output.evidenceOnly} 项只作背景佐证。</p>}
+            {typeof output.excluded === 'number' && <p>结案中，初筛排除 {output.excluded} 项，只作佐证 {output.evidenceOnly ?? 0} 项，完成深查 {output.researched ?? 0} 项。</p>}
           </>}
           {unknown && <p className="text-warning">部分请求未报告模型用量，费用不完整。</p>}
           {t.error && <p className="mt-2 whitespace-pre-wrap text-danger">{t.error}</p>}
@@ -297,7 +307,7 @@ function Submitted({ id }: { id: string }) {
     queryFn: async () => {
       const task = await api.task(id);
       if (task.status !== 'running') {
-        for (const key of ['tasks', 'discovery-audit', 'usage', 'budget-status', 'strategy', 'proposals', 'annotation-stats', 'daily', 'brief']) {
+        for (const key of ['tasks', 'raw-ledger', 'discovery-audit', 'usage', 'budget-status', 'strategy', 'proposals', 'annotation-stats', 'daily', 'brief']) {
           void qc.invalidateQueries({ queryKey: [key] });
         }
       }

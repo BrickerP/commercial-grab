@@ -1,4 +1,5 @@
 import type { SearchChannel } from './discovery';
+import type { RawLedgerCounts, RawLedgerReport } from './raw-ledger';
 
 // 任务正常退出时也可能留下未处理材料。不能用进程状态替代业务结论。
 type Run = { input?: string; kind: string; status: string; output: string; error: string };
@@ -105,7 +106,10 @@ export function taskSummary(kind: string, output: Result | null) {
     facts.push([`近 ${h.days} 天可复核`, h.windowPending], ['选入', h.selected], ['已复核', h.screened],
       ['所选范围剩余', h.windowRemaining], ['近 30 天历史余额', h.remaining]);
   } else if (kind === 'outreach') {
-    facts.push(['待判', o.pending], ['已终结', o.screened], ['其中排除', o.excluded || undefined], ['等待复查', o.waiting || undefined], ['其中只作佐证', o.evidenceOnly || undefined], ['完成调查', o.researched], ['待处理', o.remaining]);
+    const resolved = o.waiting !== undefined;
+    facts.push(['纳入', o.pending], [resolved ? '已终结' : '原记录已处理', o.screened],
+      ['其中只作佐证', o.evidenceOnly || undefined], [resolved ? '未结' : '原记录剩余', o.remaining],
+      ['等待复查', o.waiting || undefined]);
   } else if (kind === 'discovery_search') {
     facts.push(['尝试路径', o.attempted], ['返回', o.received], ['新原文', o.added]);
   } else if (kind === 'discovery_review') {
@@ -169,10 +173,46 @@ export function historyReviewBounds(days: string, limit: string) {
   return { days: Number(days), limit: Number(limit) };
 }
 
-/** 历史复核专用入口只接受明确的天数和数量，不接受主体、原文键或采集参数。 */
-export function historyReviewRequest(days: string, limit: string, confirmed: boolean) {
+/** 只允许选择复核窗口、数量和先后顺序。不能指定对象或发起原文回采。 */
+export function historyReviewRequest(days: string, limit: string, confirmed: boolean, order: string) {
   const bounds = historyReviewBounds(days, limit);
-  return confirmed === true && bounds ? { scope: 'history' as const, ...bounds } : null;
+  if (confirmed !== true || !bounds || order !== 'priority' && order !== 'expiry') return null;
+  return { scope:'history' as const, ...bounds, order };
+}
+
+/** 旧任务没有拆出等待项，不能与新任务的未结量作差。 */
+export function queueChange(current: Result | null, previous: Result | null) {
+  if (!current || !previous || current.scope !== 'incremental' || previous.scope !== current.scope ||
+      previous.history?.activatedAt !== current.history?.activatedAt ||
+      typeof current.waiting !== 'number' || typeof previous.waiting !== 'number' ||
+      typeof current.remaining !== 'number' || typeof previous.remaining !== 'number') return null;
+  return current.remaining - previous.remaining;
+}
+
+export const unresolved = (r: RawLedgerCounts) => r.pending + r.waiting + r.technicalFailure;
+
+export function ledgerFocus(row: RawLedgerCounts, filter:string) {
+  if (filter === 'failure') return {label:'技术失败',count:row.technicalFailure};
+  if (filter === 'waiting') return {label:'等待复查',count:row.waiting};
+  if (filter === 'expired') return {label:'排队时过期',count:row.expiredInQueue};
+  return {label:'未结',count:unresolved(row)};
+}
+
+export function platformLedger(report: RawLedgerReport, filter: string) {
+  const { checks, rows, totals } = report;
+  if (!checks?.eligibleConserved || !checks.totalsConserved || !checks.rawConserved || !Array.isArray(checks.missingPlatforms) ||
+      checks.missingPlatforms.length || !Array.isArray(rows) || !totals || rows.length < checks.expectedPlatforms ||
+      !Number.isFinite(Date.parse(report.asOf)) || rows.length !== checks.returnedPlatforms ||
+      new Set(rows.map((r) => r.platform)).size !== rows.length ||
+      ![...rows,totals].every((r) => [r.raw,r.eligible,r.pending,r.waiting,r.technicalFailure,r.terminal,r.expiredInQueue,
+        r.expiredAtFetch,r.invalidUnavailable,r.invalidLink,r.priorityZero]
+        .every((n) => Number.isSafeInteger(n) && n >= 0) && r.terminal + unresolved(r) === r.eligible &&
+          r.raw === r.eligible+r.invalidUnavailable+r.invalidLink+r.expiredAtFetch+r.expiredInQueue+r.priorityZero) ||
+      rows.reduce((n,r) => n+unresolved(r),0) !== unresolved(totals)) return null;
+  const weight = (r: RawLedgerCounts) => filter === 'all' ? r.raw : ledgerFocus(r,filter).count;
+  const ordered = rows.filter((r) => filter === 'all' || weight(r)>0)
+    .sort((a,b) => weight(b)-weight(a) || unresolved(b)-unresolved(a) || a.label.localeCompare(b.label));
+  return { outstanding:unresolved(totals), rows:ordered };
 }
 
 export function queueSummary(items: Run[]) {
@@ -180,6 +220,12 @@ export function queueSummary(items: Run[]) {
   const current = last && taskResult(last.output);
   if (!last || !current || current.error || typeof current.remaining !== 'number'
     || !Number.isSafeInteger(current.remaining) || current.remaining < 0) return null;
+  if (current.waiting !== undefined) {
+    const counts=[current.pending,current.screened,current.unselected,current.deferred,current.waiting,current.errors];
+    if (!counts.every((n) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0) ||
+        current.pending !== current.screened!+current.remaining ||
+        current.unselected!+current.deferred!+current.waiting+countIssues(current.errors)!==current.remaining) return null;
+  }
   if (last.status === 'failed') {
     // 只有已落下分项且账目相符的失败快照可报告余额；空响应不能还原为零。
     const a = current.queue?.primary?.remaining, b = current.queue?.supplemental?.remaining;
