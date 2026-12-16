@@ -172,7 +172,7 @@ function Queue({ rows, onRun, onHistory, busy }: { rows: Task[]; onRun: () => vo
   const [audit, setAudit] = useState(false);
   const current = queueSummary(rows);
   const last = rows.find(isQueueRun);
-  const previous = last && queueSummary(rows.slice(rows.indexOf(last) + 1));
+  const previous = last ? queueSummary(rows.slice(rows.indexOf(last) + 1)) : null;
   const delta = queueChange(current,previous);
   const separate = typeof current?.waiting === 'number';
   return (
