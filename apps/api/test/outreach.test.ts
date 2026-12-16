@@ -63,7 +63,8 @@ test('起号和涨粉本身不足以推荐，保留明确的制作任务', () =>
 });
 
 test('直接渠道的原文按请求语气分层，不把抱怨和观望当作明确需求', () => {
-  expect(requestStrength(proposal)).toBe('explicit');
+  // proposal.kind 为 pain：即使模型把某句提问标成 request，也按硬闸保留为痛点反馈，不升级成直接需求。
+  expect(requestStrength(proposal)).toBe('pain');
   const q = (quote: string, kind: Proposal['kind'] = 'software'): Proposal => ({ ...proposal, kind, trigger: quote,
     facts: [{ ref: 'm1', role: 'request', quote, fact: quote }] });
   expect(requestStrength(q('Looking for an alternative to HeyGen for our weekly product videos.'))).toBe('explicit');
@@ -243,7 +244,7 @@ describe('联系人从原文到人工跟进', () => {
     const [card, second] = cards;
     expect(card.route?.url).toEqual(url);
     expect(card).not.toHaveProperty('trace');
-    expect(card).toMatchObject({ direct: true, requestStrength: 'explicit', hypothesis: '', stage: 'new' });
+    expect(card).toMatchObject({ direct: true, requestStrength: 'pain', hypothesis: '', stage: 'new' });
     const daily = (await http().get('/api/brief').set('Cookie',sales)).body;
     expect(daily.news).toEqual([]);
     expect(daily.items).toEqual(cards);
