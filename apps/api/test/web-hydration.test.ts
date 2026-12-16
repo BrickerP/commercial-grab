@@ -353,7 +353,7 @@ describe('Web 原文补全服务', () => {
 
   test('HTTP 5xx/408/429 临时失败可显式重试成功；404/403 不重试', async () => {
     const statuses: Record<string, number> = { s503: 503, s408: 408, s429: 429, s404: 404, s403: 403 };
-    for (const [id, status] of Object.entries(statuses)) await insertMention('status-' + id, { url: `https://example.org/retry/${id}` });
+    for (const id of Object.keys(statuses)) await insertMention('status-' + id, { url: `https://example.org/retry/${id}` });
     let phase = 'initial';
     const fetcher = jest.fn(async (url: string) => {
       if (phase === 'initial') return page(url, '<html><body>error</body></html>', 'text/html', statuses[url.split('/').pop()!]);
