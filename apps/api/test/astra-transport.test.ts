@@ -336,7 +336,7 @@ test.each([408,409,425,429])('可恢复 HTTP %i 不当作确定性拒绝，保�
     calls++;
     return calls === 1 ? Response.json({error:{message:'暂时繁忙',code:String(status)}},{status}) : jsonReply();
   });
-  const result = await run('buyer_scan');
+  const result = await run('digest');
   expect(result.value).toEqual(plan);
   expect(sent).toHaveLength(2);
   expect(state.calls.map((v) => v.outcome)).toEqual(['error','ok']);
