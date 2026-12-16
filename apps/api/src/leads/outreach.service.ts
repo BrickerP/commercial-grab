@@ -20,7 +20,7 @@ import {
   type ContactCandidate, type Material, type Scan,
 } from './outreach.rules';
 import { appliesToProject, OutreachStore, opportunityId, type StoredOpportunity } from './outreach.store';
-import { historyCounts, intake, newestFirst, queueTotals, resumeReviews, rotateBy, supportingContext, type Intake, type WorkState } from './outreach.queue';
+import { expiringFirst, historyCounts, intake, newestFirst, queueTotals, resumeReviews, rotateBy, supportingContext, type Intake, type WorkState } from './outreach.queue';
 
 export const SCOPE = 'buyer_decision_v2';
 const BATCH = 10;
@@ -446,7 +446,10 @@ export class OutreachService {
     const positions = new Map(randomRows.map((v,i) => [v, i]));
     const order = new Map(todo.map((v,i) => [v, Math.min(i + Math.floor(i / 4), positions.get(v)! * 5 + 4)]));
     todo.sort((a,b) => order.get(a)! - order.get(b)!);
-    const ordered = interleaveOrigins(todo);
+    const ordered = plan.scope === 'history' && plan.order === 'expiry'
+      ? expiringFirst(todo,(c) => Date.parse(c.primary.publishedAt ?? c.primary.fetchedAt) + ACTIVE_DAYS * 86400000,
+        (c) => c.score)
+      : interleaveOrigins(todo);
     const fresh = (c: Candidate) => !c.historical && !beforeStart(c.primary) && Date.parse(c.primary.fetchedAt) >= recent;
     const queue = newestFirst(ordered.filter(fresh),ordered.filter((c) => !fresh(c)));
     // 只改变本轮已合格候选的读取顺序。历史隔离、人工锁、时效与实际断点键仍要重新核对。

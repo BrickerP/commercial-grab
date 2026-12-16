@@ -4,6 +4,8 @@ import { ACTIVE_DAYS, type Scan } from './outreach.rules';
 export type IntakeScope = 'incremental' | 'history' | 'origin' | 'backfill';
 export type Intake = {
   scope: IntakeScope; days: number; limit?: number; origin?: string; sources?: Set<string>; dataset?: typeof COLLECT_DATASETS[number];
+  /** 仅历史人工复核可改为先处理最早到期的原文。 */
+  order?: 'priority' | 'expiry';
 };
 
 /** 只有显式历史复核或回采任务才能选择存量，普通手动核验传了天数、条数也仍是增量。 */
@@ -17,8 +19,10 @@ export function intake(params: Record<string, unknown>, backfill?: readonly stri
   const scope = backfill ? 'backfill' : origin ? 'origin' : params.scope === 'history' ? 'history' : 'incremental';
   const dataset = COLLECT_DATASETS.find((id) => id === params.dataset);
   if (params.dataset !== undefined && !dataset) throw new Error('请选择已有采集授权的数据集');
+  if (params.order !== undefined && params.order !== 'priority' && params.order !== 'expiry') throw new Error('未知排序方式');
+  if (params.order !== undefined && scope !== 'history') throw new Error('只有历史复核可以指定排序方式');
   if (params.source !== undefined || scope === 'history' && Object.keys(params).some((key) =>
-    !['scope','days','limit','origin','source_id','source_ids','dataset'].includes(key))) {
+    !['scope','days','limit','origin','source_id','source_ids','dataset','order'].includes(key))) {
     throw new Error('未知核查条件，指定来源请使用 source_id 或 source_ids');
   }
   if (scope === 'history' && (params.days === undefined || params.limit === undefined)) throw new Error('历史复核必须明确天数和条数');
@@ -35,7 +39,8 @@ export function intake(params: Record<string, unknown>, backfill?: readonly stri
   if (ids !== undefined && (!Array.isArray(ids) || !backfill && !ids.length || !ids.every((id) => typeof id === 'string' && id.trim()))) {
     throw new Error('请明确核查来源');
   }
-  return { scope, days, origin, dataset, limit: origin ? 1 : limit, sources: Array.isArray(ids) ? new Set<string>(ids) : undefined };
+  return { scope, days, origin, dataset, limit: origin ? 1 : limit, sources: Array.isArray(ids) ? new Set<string>(ids) : undefined,
+    order: params.order as Intake['order'] | undefined };
 }
 
 /** 历史与运行队列分别结算。过了时效的原文留在原库，不计为已经判过。 */
@@ -54,6 +59,11 @@ export function newestFirst<T>(incoming: T[], previous: T[]) {
     if (older < previous.length) result.push(previous[older++]);
   }
   return result;
+}
+
+/** 到期风险优先于历史分数；同到期时沿用高信号优先。 */
+export function expiringFirst<T>(rows: readonly T[], expires: (row:T) => number, score: (row:T) => number) {
+  return [...rows].sort((a,b) => expires(a) - expires(b) || score(b) - score(a));
 }
 
 /** 为已完成取证而被中断的项目保留一次首发，随后每五项轮到一次。其余名额沿用原来顺序。 */
