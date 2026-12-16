@@ -1,7 +1,8 @@
 // 只替换 HTTP 边界，真实走模型选择、SDK 请求序列化、事件解码、校验与计费。
 import { z } from 'zod';
+import { APICallError } from 'ai';
 import type { AppConfig } from '../src/config/config';
-import { LlmService, ModelRequestRejected, classifyErr } from '../src/llm/llm.service';
+import { LlmService, ModelRequestRejected, classifyErr, extractTransport } from '../src/llm/llm.service';
 import { TaskContext, newRunState } from '../src/tasks/task-context';
 
 const astra = 'gpt-6.3-astra';
@@ -230,6 +231,120 @@ test('未知上游代码与正文不进入拒绝异常或任务日志', async ()
   await expect(run('buyer_action')).rejects.toMatchObject({code:'unknown',statusCode:422});
   expect(state.calls).toHaveLength(1);
   expect(state.calls[0].error).not.toMatch(/private|untrusted/);
+});
+
+test('未知上游代码保留在清理后的结构化诊断里，不改变异常仍用安全枚举', async () => {
+  const { run, sent, state } = scenario(() => Response.json({ error:{
+    message:'private details', code:'gateway_quota_rule', type:'upstream_policy_error', param:'private parameter',
+  }, request_id:'req_body_unknown' },{status:400}));
+  const err = await run('buyer_action').then(() => null,(e:unknown) => e);
+  expect(err).toBeInstanceOf(ModelRequestRejected);
+  expect(err).toMatchObject({code:'unknown',statusCode:400});
+  const expected = { status:400, code:'gateway_quota_rule', type:'upstream_policy_error', requestId:'req_body_unknown' };
+  expect(JSON.parse(state.calls[0].transport)).toEqual(expected);
+  expect(JSON.parse((err as ModelRequestRejected).transport)).toEqual(expected);
+  expect(state.calls[0].error).not.toMatch(/private|gateway_quota_rule|upstream_policy_error/);
+  expect(sent).toHaveLength(1);
+  expect(state.calls).toHaveLength(1);
+});
+
+test.each(['x-request-id','request-id','openai-request-id'])('%s 响应头提取请求号，错误 data 提供安全 code/type', async (header) => {
+  const requestId = 'req_header_123';
+  const { run, sent, state } = scenario(() => Response.json({ error:{
+    message:'private upstream marker', code:'gateway_policy_denied', type:'upstream_policy_error', param:'private argument',
+  }, request_id:'req_body_ignored' },{status:400, headers:{[header]:requestId}}));
+  await expect(run('buyer_action')).rejects.toMatchObject({statusCode:400,code:'unknown'});
+  expect(sent).toHaveLength(1);
+  expect(state.calls).toHaveLength(1);
+  expect(state.calls[0]).toMatchObject({outcome:'error',attempt:1});
+  expect(JSON.parse(state.calls[0].transport)).toEqual({status:400,code:'gateway_policy_denied',type:'upstream_policy_error',requestId});
+  expect(state.calls[0].error).not.toMatch(/private|gateway_policy_denied|upstream_policy_error|req_body_ignored/);
+});
+
+test('SDK 无法解析错误 data 时仍从响应体提取 code/type/request-id', async () => {
+  const { run, sent, state } = scenario(() => Response.json({
+    error:{code:'request_rejected_by_gateway',type:'gateway_policy'}, request_id:'req_body_only_789',
+    prompt:'private customer prompt', authorization:'Bearer sk-live-body-secret',
+  },{status:400}));
+  await expect(run('buyer_action')).rejects.toMatchObject({statusCode:400});
+  expect(sent).toHaveLength(1);
+  expect(state.calls).toHaveLength(1);
+  expect(JSON.parse(state.calls[0].transport)).toEqual({status:400,code:'request_rejected_by_gateway',type:'gateway_policy',requestId:'req_body_only_789'});
+  expect(state.calls[0].transport + state.calls[0].error).not.toMatch(/private|Bearer|sk-live/);
+});
+
+test('APICallError 的 data 可独立提取诊断，响应头优先且不保存原始请求或响应正文', () => {
+  const base = {
+    message:'private upstream marker', url:'https://gateway.example.invalid/v1/chat/completions', statusCode:400,
+    requestBodyValues:{prompt:'private customer prompt', api_key:'sk-live-request-secret'},
+  };
+  const full = new APICallError({ ...base,
+    responseHeaders:{'X-Request-Id':'req_header_1', 'openai-request-id':'req_other'},
+    responseBody: JSON.stringify({error:{message:'private body',code:'body_code',type:'body_type'},request_id:'req_body'}),
+    data:{error:{code:'data_code',type:'data_type',param:'private parameter'},request_id:'req_data'},
+  });
+  expect(extractTransport(full)).toEqual({status:400,code:'data_code',type:'data_type',requestId:'req_header_1'});
+  const fromData = new APICallError({ ...base, data:{error:{code:'data_code',type:'data_type'},request_id:'req_data'} });
+  expect(extractTransport(fromData)).toEqual({status:400,code:'data_code',type:'data_type',requestId:'req_data'});
+  expect(JSON.stringify(extractTransport(full))).not.toMatch(/private|sk-live|req_other|req_body/);
+});
+
+test('敏感值剔除并截断过长的 code/request-id，不落整段响应或凭据', async () => {
+  const longCode = 'gateway_code_'.repeat(12);
+  const longId = 'req_'.repeat(60);
+  const privateMessage = 'private customer marker';
+  const { run, sent, state } = scenario(() => new Response(JSON.stringify({
+    error:{message:privateMessage,code:longCode,type:'invalid_request_error',param:'sk-live-param-secret'},
+    request_id:longId, prompt:privateMessage, messages:[{role:'user',content:privateMessage}],
+    authorization:'Bearer sk-live-auth-secret', api_key:'sk-live-api-secret',
+  }), {status:400, headers:{'content-type':'application/json', 'x-request-id':'sk-live-header-secret',
+    'set-cookie':'session=private-cookie'}}));
+  await expect(run('buyer_action')).rejects.toMatchObject({statusCode:400});
+  expect(sent).toHaveLength(1);
+  expect(state.calls).toHaveLength(1);
+  expect(JSON.parse(state.calls[0].transport)).toEqual({status:400,code:longCode.slice(0,80),type:'invalid_request_error',requestId:longId.slice(0,128)});
+  expect(state.calls[0].transport + state.calls[0].error).not.toMatch(/sk-live|Bearer|private|customer marker|set-cookie|authorization|api_key|messages/);
+  const secretFields = scenario(() => Response.json({error:{message:'private',code:'sk-live-code-secret',type:'Bearer secret type'},
+    request_id:'sk-live-request-secret'},{status:400,headers:{'x-request-id':'eyJhbGciOiJIUzI1NiJ9.private.signature'}}));
+  await expect(secretFields.run('buyer_action')).rejects.toMatchObject({statusCode:400});
+  expect(JSON.parse(secretFields.state.calls[0].transport)).toEqual({status:400});
+  expect(secretFields.state.calls[0].transport + secretFields.state.calls[0].error).not.toMatch(/sk-live|Bearer|secret|eyJ/);
+});
+
+test.each([
+  [404,'model_not_found'],[405,'method_not_allowed'],[406,'not_acceptable'],[410,'resource_gone'],
+  [413,'request_too_large'],[415,'unsupported_media_type'],[422,'unprocessable_entity'],[431,'headers_too_large'],
+  [451,'legal_unavailable'],
+] as Array<[number, string]>)('确定性 HTTP %i 不重试，只发一次并留下带诊断的拒绝记录', async (status, code) => {
+  const { run, sent, state } = scenario(() => Response.json({error:{message:'private upstream marker',code,type:'gateway_rejection'}},
+    {status, headers:{'request-id':'req_status_'+status}}));
+  const err = await run('buyer_action').then(() => null,(e:unknown) => e);
+  expect(err).toBeInstanceOf(ModelRequestRejected);
+  expect(classifyErr(err)).toBe('rejected');
+  expect(err).toMatchObject({statusCode:status});
+  expect(sent).toHaveLength(1);
+  expect(state.calls).toHaveLength(1);
+  expect(state.calls[0]).toMatchObject({outcome:'error',attempt:1});
+  expect(JSON.parse(state.calls[0].transport)).toEqual({status,code,type:'gateway_rejection',requestId:'req_status_'+status});
+  expect(state.calls[0].error).toMatch(new RegExp('^rejected: HTTP '+status+' '));
+  expect(state.calls[0].error).not.toContain('private upstream marker');
+});
+
+test.each([408,409,425,429])('可恢复 HTTP %i 不当作确定性拒绝，保留原状态并重试成功', async (status) => {
+  let calls = 0;
+  const { run, sent, state } = scenario(() => {
+    calls++;
+    return calls === 1 ? Response.json({error:{message:'暂时繁忙',code:String(status)}},{status}) : jsonReply();
+  });
+  const result = await run('digest');
+  expect(result.value).toEqual(plan);
+  expect(sent).toHaveLength(2);
+  expect(state.calls.map((v) => v.outcome)).toEqual(['error','ok']);
+  expect(state.calls[0].error).toContain('HTTP '+status);
+  expect(JSON.parse(state.calls[0].transport)).toMatchObject({status});
+  expect(JSON.parse(state.calls[1].transport)).toEqual({});
+  expect(result.usage.model).toBe(astra);
+  expect(result.usage.transport).toBe('{}');
 });
 
 test('首发前的同步拒绝原样冒泡，零排队、零网络、零费用', async () => {

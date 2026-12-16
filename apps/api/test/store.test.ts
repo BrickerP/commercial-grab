@@ -124,7 +124,7 @@ test('topics: a topic whose mentions are all gone is zeroed and hidden', async (
 
 test('usage 的模型费用按每次调用记的费用汇总：不收费的服务商记 0，不按 token 重算', async () => {
   const tasks = mod.get(TasksService), ctx = mod.get(TaskContext);
-  const call = (model: string, cost_usd: number) => ({ model, tokens_in: 100000, cached_in: 0, tokens_out: 50000, reasoning_out: 0, cost_usd, ms: 1, task: 't', effort: 'off', attempt: 1, outcome: 'ok' as const, prompt_sha: 'x', warnings: '', error: '' });
+  const call = (model: string, cost_usd: number) => ({ model, tokens_in: 100000, cached_in: 0, tokens_out: 50000, reasoning_out: 0, cost_usd, ms: 1, transport: '{}', task: 't', effort: 'off', attempt: 1, outcome: 'ok' as const, prompt_sha: 'x', warnings: '', error: '' });
   const failed = await tasks.run('discovery_search', 'test', {}, async () => {
     ctx.addCall({ ...call('schema-rejected', 0.007), outcome: 'error' });
     return {};
@@ -168,7 +168,7 @@ test('待处理超过 14 天的提案自动驳回，新提案与已裁决的不�
 
 test('商机长任务提前落调用流水，重启只补缺失的账单，不重复记费', async () => {
   const tasks = mod.get(TasksService), ctx = mod.get(TaskContext);
-  const call = { model:'agent', tokens_in:12, cached_in:0, tokens_out:3,reasoning_out:0,cost_usd:0.007,ms:2,
+  const call = { model:'agent', tokens_in:12, cached_in:0, tokens_out:3,reasoning_out:0,cost_usd:0.007,ms:2,transport:'{}',
     task:'buyer_action',effort:'max',attempt:1,outcome:'ok' as const,prompt_sha:'test',warnings:'',error:'' };
   const done = await tasks.run('outreach','observation',{},async (s) => {
     ctx.addCall(call);
@@ -190,4 +190,21 @@ test('商机长任务提前落调用流水，重启只补缺失的账单，不�
   expect(bill).toHaveLength(1);
   expect(Number(bill[0].cost_usd)).toBeCloseTo(0.007,6);
   expect(Number(bill[0].records)).toBe(1);
+});
+
+test('llm_calls 持久记录安全传输诊断，新增列 DDL 可重复执行', async () => {
+  await db.applyDdl();
+  const tasks = mod.get(TasksService), ctx = mod.get(TaskContext);
+  const transport = JSON.stringify({ status:400, code:'gateway_quota_rule', type:'upstream_policy_error', requestId:'req_store_1' });
+  const call = { model:'agent', tokens_in:12, cached_in:0, tokens_out:3, reasoning_out:0, cost_usd:0.007, ms:2, transport,
+    task:'buyer_action', effort:'max', attempt:1, outcome:'error' as const, prompt_sha:'test', warnings:'', error:'rejected: 脱敏摘要' };
+  const done = await tasks.run('outreach','observation',{},async (s) => {
+    ctx.addCall(call);
+    await s.checkpoint!();
+    return {};
+  });
+  const row = await db.queryOne<{ attempt:number; outcome:string; error:string; transport:string }>(
+    `SELECT attempt, outcome, error, transport FROM ${db.database}.llm_calls FINAL WHERE run_id='${done.run_id}'`);
+  expect(row).toMatchObject({ attempt:1, outcome:'error', error:'rejected: 脱敏摘要', transport });
+  expect(JSON.parse(row.transport)).toMatchObject({ status:400, code:'gateway_quota_rule', requestId:'req_store_1' });
 });

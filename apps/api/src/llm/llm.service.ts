@@ -4,7 +4,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { PROMPT_EFFORT, PROMPT_TIER, type Budget, type ModelTier } from '@medo-radar/shared';
-import { generateObject, NoObjectGeneratedError, Output, streamText, type LanguageModel } from 'ai';
+import { APICallError, generateObject, NoObjectGeneratedError, Output, streamText, type LanguageModel } from 'ai';
 import { z } from 'zod';
 import { APP_CONFIG, type AppConfig } from '../config/config';
 import { DispatchDeadline, timeLeft } from '../common/dispatch-deadline';
@@ -17,7 +17,7 @@ export type { LlmEffort } from './providers';
 
 export const EFFORT_MID: LlmEffort = 'max';
 export const LABEL_EFFORT: LlmEffort = 'high';
-export type LlmUsage = { model: string; tokens_in: number; cached_in: number; tokens_out: number; reasoning_out: number; cost_usd: number; ms: number };
+export type LlmUsage = { model: string; tokens_in: number; cached_in: number; tokens_out: number; reasoning_out: number; cost_usd: number; ms: number; transport: string };
 /** seq 与 llm_calls 的任务内序号一致，便于逐条核对证据使用的实际模型。 */
 export type LlmResult<T> = { value: T; usage: LlmUsage; seq?: number };
 export type LlmPrice = { in_per_1m: number; out_per_1m: number; cache_in_per_1m: number };
@@ -114,26 +114,195 @@ const SAFE_CODES = new Set([
   'content_policy_violation','content_filter','content_filter_error','moderation_blocked',
 ]);
 
-function rejectionCode(e: unknown) {
-  const error = e as { code?: unknown; data?: { error?: { code?: unknown; type?: unknown } } };
-  for (const code of [error?.data?.error?.code, error?.code, error?.data?.error?.type]) {
+/** 只保存白名单提取并清理过的传输诊断；不保存消息、请求、响应原文或凭据。 */
+export type TransportDiagnostic = { status?: number; code?: string; type?: string; requestId?: string };
+
+const REQUEST_ID_HEADERS = [
+  'x-request-id', 'request-id', 'openai-request-id', 'anthropic-request-id',
+  'x-oneapi-request-id', 'x-ms-request-id', 'apim-request-id', 'x-amzn-requestid',
+  'x-amz-request-id', 'x-goog-request-id', 'x-ds-trace-id', 'cf-ray',
+  'x-correlation-id', 'x-trace-id',
+] as const;
+const TRANSPORT_LIMITS = { code: 80, type: 80, requestId: 128 };
+const MAX_ERROR_BODY_CHARS = 256 * 1024;
+const TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
+const SECRET_TOKEN_RE = /^(?:sk|rk|pk|ak|gh[pousr]|github_pat|glpat|xox[baprs]|AIza|AKIA|ASIA)[-_]/i;
+const JWT_RE = /^eyJ[A-Za-z0-9_-]{8,}\./;
+const SENSITIVE_WORD_RE = /(?:^|[-_.])(?:secret|password|passwd|authorization|cookie|credential)(?:[-_.]|$)/i;
+const SENSITIVE_REQUEST_ID_RE = /(?:^|[-_.])(?:token|api[-_]?key)(?:[-_.]|$)/i;
+
+function asObject(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function decodeObject(value: unknown): Record<string, unknown> | undefined {
+  const object = asObject(value);
+  if (object) return object;
+  if (typeof value !== 'string') return undefined;
+  const text = value.trim();
+  if (!text || text.length > MAX_ERROR_BODY_CHARS) return undefined;
+  try { return asObject(JSON.parse(text)); } catch { return undefined; }
+}
+
+function headerPairs(headers: unknown): Array<[string, string]> {
+  const out: Array<[string, string]> = [];
+  if (typeof Headers !== 'undefined' && headers instanceof Headers) {
+    headers.forEach((value, key) => out.push([key.toLowerCase(), value]));
+    return out;
+  }
+  const object = asObject(headers);
+  if (!object) return out;
+  for (const [key, value] of Object.entries(object)) {
+    if (typeof value === 'string') out.push([key.toLowerCase(), value]);
+    else if (Array.isArray(value)) for (const item of value) if (typeof item === 'string') out.push([key.toLowerCase(), item]);
+  }
+  return out;
+}
+
+type ErrorLayer = { raw: Record<string, unknown>; data?: Record<string, unknown>; body?: Record<string, unknown>; response?: Record<string, unknown> };
+
+function errorLayers(error: unknown): ErrorLayer[] {
+  const layers: ErrorLayer[] = [];
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  for (let depth = 0; depth < 4; depth++) {
+    const raw = asObject(current);
+    if (!raw || seen.has(raw)) break;
+    seen.add(raw);
+    layers.push({ raw, data: decodeObject(raw.data), body: decodeObject(raw.responseBody), response: asObject(raw.response) });
+    current = raw.cause;
+  }
+  return layers;
+}
+
+function collectCodes(layers: ErrorLayer[]): unknown[] {
+  const out: unknown[] = [];
+  for (const layer of layers) {
+    const error = asObject(layer.data?.error);
+    if (error) out.push(error.code, error.error_code, error.errorCode);
+  }
+  for (const layer of layers) {
+    const error = asObject(layer.body?.error);
+    if (error) out.push(error.code, error.error_code, error.errorCode);
+  }
+  for (const layer of layers) if (layer.data) out.push(layer.data.code, layer.data.error_code, layer.data.errorCode);
+  for (const layer of layers) if (layer.body) out.push(layer.body.code, layer.body.error_code, layer.body.errorCode);
+  for (const layer of layers) out.push(layer.raw.error_code, layer.raw.errorCode, layer.raw.code);
+  return out;
+}
+
+function collectTypes(layers: ErrorLayer[]): unknown[] {
+  const out: unknown[] = [];
+  for (const layer of layers) {
+    const error = asObject(layer.data?.error);
+    if (error) out.push(error.type, error.error_type, error.errorType);
+  }
+  for (const layer of layers) {
+    const error = asObject(layer.body?.error);
+    if (error) out.push(error.type, error.error_type, error.errorType);
+  }
+  for (const layer of layers) if (layer.data) out.push(layer.data.type, layer.data.error_type, layer.data.errorType);
+  for (const layer of layers) if (layer.body) out.push(layer.body.type, layer.body.error_type, layer.body.errorType);
+  for (const layer of layers) out.push(layer.raw.type, layer.raw.error_type, layer.raw.errorType);
+  return out;
+}
+
+function collectRequestIds(layers: ErrorLayer[]): unknown[] {
+  const out: unknown[] = [];
+  for (const layer of layers) {
+    for (const headers of [layer.raw.responseHeaders, layer.response?.headers]) {
+      const pairs = headerPairs(headers);
+      if (!pairs.length) continue;
+      for (const name of REQUEST_ID_HEADERS) {
+        for (const [key, value] of pairs) if (key === name) out.push(value);
+      }
+    }
+  }
+  for (const layer of layers) out.push(layer.raw.requestId, layer.raw.request_id, layer.raw['request-id'], layer.raw.providerRequestId, layer.raw.provider_request_id);
+  for (const layer of layers) {
+    for (const object of [layer.data, layer.body]) {
+      if (!object) continue;
+      out.push(object.request_id, object.requestId, object['request-id'], object.provider_request_id, object.providerRequestId);
+      const error = asObject(object.error);
+      if (error) out.push(error.request_id, error.requestId, error['request-id'], error.provider_request_id, error.providerRequestId);
+    }
+  }
+  return out;
+}
+
+function cleanToken(value: unknown, limit: number, requestId = false): string | undefined {
+  const text = typeof value === 'number' ? (Number.isFinite(value) ? String(value) : '') : value;
+  if (typeof text !== 'string' || text.length > 64 * 1024) return undefined;
+  const token = text.trim();
+  if (!token || !TOKEN_RE.test(token)) return undefined;
+  if (SECRET_TOKEN_RE.test(token) || JWT_RE.test(token) || SENSITIVE_WORD_RE.test(token)) return undefined;
+  if (requestId && SENSITIVE_REQUEST_ID_RE.test(token)) return undefined;
+  return token.slice(0, limit);
+}
+
+function firstToken(values: unknown[], limit: number, requestId = false): string | undefined {
+  for (const value of values) {
+    const token = cleanToken(value, limit, requestId);
+    if (token) return token;
+  }
+  return undefined;
+}
+
+/** 从 AI SDK APICallError 的响应头、响应体和 data（以及流式 ProviderStreamError）提取安全诊断。 */
+export function extractTransport(error: unknown): TransportDiagnostic {
+  try {
+    const layers = errorLayers(error);
+    if (!layers.length) return {};
+    const diagnostic: TransportDiagnostic = {};
+    for (const layer of layers) {
+      let found: number | undefined;
+      for (const value of [layer.raw.statusCode, layer.raw.status, layer.response?.status, layer.data?.statusCode,
+        layer.data?.status_code, layer.data?.status, layer.body?.statusCode, layer.body?.status_code, layer.body?.status]) {
+        if (typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599) { found = value; break; }
+        if (typeof value === 'string' && /^[1-5]\d\d$/.test(value.trim())) { found = Number(value.trim()); break; }
+      }
+      if (found !== undefined) { diagnostic.status = found; break; }
+    }
+    const code = firstToken(collectCodes(layers), TRANSPORT_LIMITS.code);
+    const type = firstToken(collectTypes(layers), TRANSPORT_LIMITS.type);
+    const requestId = firstToken(collectRequestIds(layers), TRANSPORT_LIMITS.requestId, true);
+    if (code) diagnostic.code = code;
+    if (type) diagnostic.type = type;
+    if (requestId) diagnostic.requestId = requestId;
+    return diagnostic;
+  } catch {
+    return {};
+  }
+}
+
+function rejectionCode(e: unknown, diagnostic: TransportDiagnostic) {
+  const first = errorLayers(e)[0];
+  const dataError = asObject(first?.data?.error);
+  const primary = [dataError?.code, first?.raw.code, dataError?.type];
+  for (const code of primary) {
     if (typeof code === 'string' && SAFE_CODES.has(code)) return code;
+  }
+  for (const code of [diagnostic.code, diagnostic.type]) {
+    if (code && SAFE_CODES.has(code)) return code;
   }
   return 'unknown';
 }
 
-/** 仅安全枚举和摘要可以进入任务记录，不把上游响应、请求或凭据挂到异常上。 */
+/** 仅安全枚举、摘要和清理后的诊断可以进入任务记录，不把上游消息、请求或凭据挂到异常上。 */
 export class ModelRequestRejected extends Error {
   readonly fingerprint: string;
   readonly contract: string;
   readonly inputHash: string;
-  constructor(readonly statusCode: number | undefined, readonly code: string, id: ReturnType<typeof requestIdentity>) {
+  readonly transport: string;
+  constructor(readonly statusCode: number | undefined, readonly code: string, id: ReturnType<typeof requestIdentity>,
+    diagnostic?: TransportDiagnostic) {
     super((statusCode ? 'HTTP ' + statusCode + ' ' : '') + '请求被上游拒绝（' + id.size + ' KiB，' + id.fingerprint +
       '，合同 ' + id.contract + '，输入 ' + id.inputHash + '，代码 ' + code + '）');
     this.name = 'ModelRequestRejected';
     this.fingerprint = id.fingerprint;
     this.contract = id.contract;
     this.inputHash = id.inputHash;
+    this.transport = JSON.stringify(diagnostic ?? {});
   }
 }
 
@@ -151,10 +320,11 @@ export function classifyErr(e: unknown): LlmErrKind {
   const err = e as { name?: string; message?: string; statusCode?: number; status?: number };
   const status = err?.statusCode ?? err?.status;
   if (status === 401 || status === 402 || status === 403) return 'auth';
-  if (status === 400 || status === 413 || status === 422) return 'rejected';
   if (status === 408) return 'timeout';
   if (status === 429) return 'rate_limit';
   if (typeof status === 'number' && status >= 500) return 'server';
+  // 其余 4xx 是确定性客户端/网关拒绝；408/409/425/429 等可恢复技术状态仍走原分类重试。
+  if (typeof status === 'number' && status >= 400 && status < 500 && ![408, 409, 425, 429].includes(status)) return 'rejected';
   const msg = String(err?.message ?? '');
   if (err?.name === 'TimeoutError' || err?.name === 'AbortError' || /abort|timed? ?out/i.test(msg)) return 'timeout';
   if (/cannot connect|fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket hang up|other side closed/i.test(msg)) return 'network';
@@ -325,8 +495,8 @@ export class LlmService implements LlmApi {
           task:opts.task ?? '',model:id,effort:th.level,maxOutputTokens,temperature,stream:streamed,
         });
         if (ci === 0 && attempt === 1 && opts.beforeRequest) opts.beforeRequest(identify().fingerprint);
-        const rec = (outcome: LlmCall['outcome'], usage: TokenUsage | undefined, warnings?: unknown[], error = '') =>
-          this.record({ outcome, id, tier, effort: th.level, attempt, sha, usage, t0, at, task: opts.task, warnings, error, lessonIds: opts.lessonIds });
+        const rec = (outcome: LlmCall['outcome'], usage: TokenUsage | undefined, warnings?: unknown[], error = '', transport?: TransportDiagnostic) =>
+          this.record({ outcome, id, tier, effort: th.level, attempt, sha, usage, t0, at, task: opts.task, warnings, error, transport, lessonIds: opts.lessonIds });
         try {
           const r = await this.request(id, tier, attempt, deadline, (remaining) => {
             t0 = Date.now();
@@ -350,10 +520,12 @@ export class LlmService implements LlmApi {
           lastErr = e;
           const kind = classifyErr(e);
           const filtered = (NoObjectGeneratedError.isInstance(e) || e instanceof IncompleteReply) && e.finishReason === 'content-filter';
-          const status = (e as { statusCode?: number })?.statusCode ?? (e as { status?: number })?.status;
+          const diagnostic = extractTransport(e);
+          const status = diagnostic.status ?? (e as { statusCode?: number })?.statusCode ?? (e as { status?: number })?.status;
           if (kind === 'rejected' || (strictCompletion && filtered)) {
-            const refusal = new ModelRequestRejected(status,filtered ? 'content_filter' : rejectionCode(e),identify());
-            rec('error', (e as {usage?: TokenUsage}).usage, undefined, 'rejected: ' + refusal.message);
+            const refusalDiagnostic = filtered ? { ...diagnostic, code: 'content_filter' } : diagnostic;
+            const refusal = new ModelRequestRejected(status, filtered ? 'content_filter' : rejectionCode(e, diagnostic), identify(), refusalDiagnostic);
+            rec('error', (e as {usage?: TokenUsage}).usage, undefined, 'rejected: ' + refusal.message, refusalDiagnostic);
             throw refusal;
           }
           if (!agent && !filtered && kind === 'schema' && NoObjectGeneratedError.isInstance(e) && e.text &&
@@ -367,7 +539,14 @@ export class LlmService implements LlmApi {
           // 解析提示不能替换 SDK 的结构错误，否则上层会把已耗尽的校验误判为可重试的未知失败。
           if (strictCompletion && kind === 'schema') lastErr = e;
           const reason = Number.isInteger(status) ? 'HTTP ' + status + ' ' : '';
-          rec('error', (e as { usage?: TokenUsage }).usage, undefined, `${kind}: ${reason}${String((lastErr as Error)?.message ?? lastErr).slice(0, 280)}`);
+          // 上游 HTTP/流式错误只写安全摘要，避免把可能回显客户资料的响应 message 落进流水。
+          const upstream = APICallError.isInstance(e) || (!(e instanceof Error) && Boolean(asObject(e)));
+          const details = [diagnostic.code ? '代码 ' + diagnostic.code : '', diagnostic.type ? '类型 ' + diagnostic.type : '',
+            diagnostic.requestId ? '请求号 ' + diagnostic.requestId : ''].filter(Boolean);
+          const errorText = upstream
+            ? `${kind}: ${reason}${details.length ? '上游错误（' + details.join('，') + '）' : '上游错误'}`
+            : `${kind}: ${reason}${String((lastErr as Error)?.message ?? lastErr).slice(0, 280)}`;
+          rec('error', (e as { usage?: TokenUsage }).usage, undefined, errorText, diagnostic);
           if (kind === 'auth') throw (lastErr instanceof Error ? lastErr : new Error(String(lastErr)));
           if (filtered || e instanceof IncompleteReply || (labelChain && kind === 'other')) throw e;
           // 流式计划和终审若在网关被中断，保留断点，不能在客户端立即重发。
@@ -429,10 +608,11 @@ export class LlmService implements LlmApi {
     }
   }
 
-  private record(c: { outcome: LlmCall['outcome']; id: string; tier: ModelTier; effort: string; attempt: number; sha: string; usage: TokenUsage | undefined; t0: number; at: Date; task?: string; warnings?: unknown[]; error?: string; lessonIds?: string[] }): LlmUsage {
+  private record(c: { outcome: LlmCall['outcome']; id: string; tier: ModelTier; effort: string; attempt: number; sha: string; usage: TokenUsage | undefined; t0: number; at: Date; task?: string; warnings?: unknown[]; error?: string; transport?: TransportDiagnostic; lessonIds?: string[] }): LlmUsage {
     const usage = reportedUsage(c.usage);
     const tokens_in = usage?.inputTokens ?? 0, tokens_out = usage?.outputTokens ?? 0, cached_in = cachedIn(usage);
-    const u: LlmUsage = { model: c.id, tokens_in, cached_in, tokens_out, reasoning_out: reasoningOut(usage), cost_usd: this.cost(tokens_in, tokens_out, cached_in, c.at, c.tier, c.id), ms: Date.now() - c.t0 };
+    const u: LlmUsage = { model: c.id, tokens_in, cached_in, tokens_out, reasoning_out: reasoningOut(usage), cost_usd: this.cost(tokens_in, tokens_out, cached_in, c.at, c.tier, c.id), ms: Date.now() - c.t0,
+      transport: JSON.stringify(c.transport ?? {}) };
     const unknown = !Number.isFinite(usage?.inputTokens) || !Number.isFinite(usage?.outputTokens);
     const warnings = [unknown ? 'usage_not_reported' : '', warnLine(c.warnings)].filter(Boolean).join(' | ');
     this.ctx.addCall({ ...u, task: c.task ?? '', effort: c.effort, attempt: c.attempt, outcome: c.outcome,

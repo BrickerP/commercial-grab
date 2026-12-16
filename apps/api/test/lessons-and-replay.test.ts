@@ -156,7 +156,7 @@ describe('lessons (dream mechanism) & review replay', () => {
               },
             ],
           } as any,
-          usage: { model: 'Gemini 4 Neon', tokens_in: 100, cached_in: 0, tokens_out: 50, reasoning_out: 10, cost_usd: 0.001, ms: 500 },
+          usage: { model: 'Gemini 4 Neon', tokens_in: 100, cached_in: 0, tokens_out: 50, reasoning_out: 10, cost_usd: 0.001, ms: 500, transport: '{}' },
         };
       },
     };

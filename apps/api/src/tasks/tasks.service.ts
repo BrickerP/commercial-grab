@@ -118,7 +118,8 @@ export class TasksService {
     const dt = chDate(started);
     return this.db.insert('llm_calls', s.calls.slice(from,end).map((c, i) => ({ dt, run_id: s.runId, kind: s.kind, task: c.task, seq: from + i + 1, model: c.model, effort: c.effort,
       attempt: c.attempt, outcome: c.outcome, prompt_sha: c.prompt_sha, tokens_in: c.tokens_in, cached_in: c.cached_in, tokens_out: c.tokens_out,
-      reasoning_out: c.reasoning_out, cost_usd: Math.round(c.cost_usd * 1e5) / 1e5, ms: c.ms, warnings: c.warnings.slice(0, 500), error: c.error.slice(0, 300), lesson_ids: c.lesson_ids ?? [], ran_at: new Date() })));
+      reasoning_out: c.reasoning_out, cost_usd: Math.round(c.cost_usd * 1e5) / 1e5, ms: c.ms, warnings: c.warnings.slice(0, 500), error: c.error.slice(0, 300),
+      transport: c.transport || '{}', lesson_ids: c.lesson_ids ?? [], ran_at: new Date() })));
   }
 
   private write(s: RunState, status: string, trigger: string, input: unknown, output: unknown, error: string, started: Date, finished: Date | null) {
