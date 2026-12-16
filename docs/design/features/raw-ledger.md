@@ -49,7 +49,9 @@ status: active
 
 `apps/api/src/leads/outreach.service.ts` 只对真正发起后失败且当轮记为 `error` 的原文写 `state` 的 `scope='discovery_error'`，`key` 是原文 origin（`platform:external_id`）。`value` 只含四个安全字段：`runId`、`stage`（`extract` 抽取或 `investigate` 深查）、`errorKind`（`classifyErr` 的安全分类，或抽取未返回可用条目时的 `invalid_output`）、`at`（ISO 时间）；不保存上游消息、响应正文、提示词或凭据。
 
-只有实际尝试后报错的条目会写入；未选入、额度/容量暂停后留给后续的 deferred、等待时间窗的 `deadlineHeld` 与等待恢复的 `rejectionHeld` 都没有 `error` 结果，不写该记录。`OutreachService` 成功恢复到终局或明确 `wait`/`evidence` 后，最新决定优先于历史 `discovery_error`；账本不删除历史失败记录，只按决定状态把它们排除出 `technicalFailure`，因此恢复会使 `technicalFailure` 下降并把该 raw 归入 `terminal` 或 `waiting`，聚合恒等式保持不变。
+只有实际尝试后报错的条目会写入；未选入、额度/容量暂停后留给后续的 deferred、等待时间窗的 `deadlineHeld` 与等待恢复的 `rejectionHeld` 都没有 `error` 结果，不写该记录。
+
+成功抽取（新提取出事实，或恢复使用已有的提取事实/决定）以及在 `resolve` 得到任何终局或明确 `wait`/`evidence` 决定时，`OutreachService` 会向同一 `scope`/`key` 写入清除标记 `{cleared:true, runId, at}`，作为 `discovery_error` 的最新版本覆盖未结失败；历史行保留用于审计，不物理删除。`RawLedgerService` 读取 `state FINAL` 的这条最新记录：只有未清除且带安全 `errorKind` 的记录才把该原文标为失败；即使恢复后深查仍被时限或容量 deferred、尚无 `buyer_decision_v2` 决定，账本也按清除标记归回 `pending`，不会继续算 `technicalFailure`。同时，已有终局或 `wait`/`evidence` 决定在账本里仍优先于历史失败（兼容早期未写清除标记的记录），恢复后 `technicalFailure` 下降并归入 `terminal`/`waiting` 或 `pending`，聚合恒等式不变。
 
 ## 时间规则
 
@@ -75,6 +77,6 @@ curl -sS -b /tmp/radar-session.cookies http://127.0.0.1:3000/api/admin/raw-ledge
 
 - 账本是查询时刻的账面快照。`asOf` 之后新增或老化的 raw 需要重新读取，不从旧响应推断。
 - `technicalFailure` 只记录可归因到原文的持久化证据：决定状态、未结 `discovery_error` 或历史 `discovery_incomplete.rejected`。进入持久化的前提是流程已把该原文记成当轮 `error`；进程在写失败记录前崩溃、或没有形成 error 结果的暂停/排队项仍只表现为 `pending`/`waiting`。`discovery_declined` 以提取指纹为键，不能可靠回连原文，不单独计入。
-- 终局或 `wait`/`evidence` 决定始终优先于历史上的 `discovery_error`；如果一条已有终局/等待决定的原文日后因新证据重查再次技术失败，失败记录会保留在 `discovery_error` 供核对，但账本仍按决定状态计，不把该重查失败另计为 `technicalFailure`。
+- 终局或 `wait`/`evidence` 决定在账本里始终优先于历史上的 `discovery_error`；如果一条已有终局/等待决定的原文日后因新证据重查再次技术失败，新的未结失败记录会覆盖为 `discovery_error` 最新版本供核对，但账本仍按既有决定状态计，不把该重查失败另计为 `technicalFailure`。
 - `invalidLead` 依赖读取当前的 `leads` 与 `lead_evidence`（沿用生产候选的 `candidateEvidence` 门槛与 100000 条证据读取上限），人工后续改标签或档案会改变该桶；历史决定本身不会回写。
 - 接口只提供数据源，不改写现有日报/联系页面里的标签统计；报表或看板读取本接口时应保留零值平台与上述聚合字段。

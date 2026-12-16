@@ -1,6 +1,7 @@
 // 技术失败挂回原文：真实抽取/调查失败才持久化 discovery_error，恢复后的终局或 wait 优先，deferred 不混入。
 import { RawLedgerService } from '../src/analytics/raw-ledger.service';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
+import { DispatchDeadline } from '../src/common/dispatch-deadline';
 import { IntelJobsService } from '../src/intel/intel-jobs.service';
 import { StoreService } from '../src/mentions/store.service';
 import { mention } from '../src/mentions/types';
@@ -52,6 +53,7 @@ test('extract 失败落安全分类并计入 technicalFailure，后续成功结�
     const recovered = await svc.run('extract-recover', {});
     expect(recovered).toMatchObject({ pending: 1, screened: 1, errors: 0, excluded: 1, waiting: 0 });
     expect(await store.getState<{ status?: string } | null>('buyer_decision_v2', origin, null)).toMatchObject({ status: 'exclude' });
+    expect(await store.getState(DISCOVERY_ERROR_SCOPE, origin, null)).toMatchObject({ cleared: true, runId: 'extract-recover' });
     const closed = await ledger.report();
     expect(closed.totals).toMatchObject({ raw: 1, eligible: 1, terminal: 1, technicalFailure: 0, waiting: 0, pending: 0 });
     expect(closed.checks).toMatchObject({ rawConserved: true, eligibleConserved: true, totalsConserved: true });
@@ -89,9 +91,44 @@ test('深查失败落安全分类并计入 technicalFailure，恢复为明确 wa
     const recovered = await svc.run('deep-recover', {});
     expect(recovered).toMatchObject({ pending: 1, screened: 0, errors: 0, waiting: 1, reused: 1, remaining: 1 });
     expect(await store.getState<{ status?: string } | null>('buyer_decision_v2', origin, null)).toMatchObject({ status: 'wait' });
+    expect(await store.getState(DISCOVERY_ERROR_SCOPE, origin, null)).toMatchObject({ cleared: true, runId: 'deep-recover' });
     const waiting = await ledger.report();
     expect(waiting.totals).toMatchObject({ raw: 1, eligible: 1, terminal: 0, waiting: 1, technicalFailure: 0, pending: 0 });
     expect(waiting.checks).toMatchObject({ rawConserved: true, eligibleConserved: true, totalsConserved: true });
+  } finally { await db.command('DROP DATABASE IF EXISTS ' + name); await mod.close(); }
+});
+
+test('抽取成功后即持久化清除，深查尚未出决定时 technicalFailure 归零并恢复 pending', async () => {
+  let phase: 'extract-fail' | 'deep-deferred' = 'extract-fail';
+  const model = new FakeLlm((_system, raw) => {
+    const data = JSON.parse(raw);
+    if (Array.isArray(data)) {
+      if (phase === 'extract-fail') throw Object.assign(new Error('HTTP 500 upstream-private-message'), { statusCode: 500 });
+      return { items: data.map((v) => ({ id: v.id, kind: 'watch', request: v.text, reason: '核实工作' })) };
+    }
+    throw new DispatchDeadline();
+  });
+  const name = 'radar_test_error_pending_recovery';
+  const mod = await coreModule(name, model);
+  const db = mod.get(ClickHouseService);
+  try {
+    await mod.get(IntelJobsService).seedBaseline();
+    const svc = mod.get(OutreachService), store = mod.get(StoreService), ledger = mod.get(RawLedgerService);
+    await svc.start();
+    const origin = 'jobs:job-303';
+    await store.upsertMentions([job(303, 'We need a localization partner for product videos.')]);
+    await expect(svc.run('extract-fail-before-defer', {})).rejects.toThrow('未完成');
+    expect(await store.getState(DISCOVERY_ERROR_SCOPE, origin, null)).toMatchObject({ stage: 'extract', errorKind: 'server' });
+    expect((await ledger.report()).totals).toMatchObject({ raw: 1, eligible: 1, technicalFailure: 1, pending: 0 });
+    phase = 'deep-deferred';
+    const deferred = await svc.run('extract-ok-deep-deferred', {});
+    expect(deferred).toMatchObject({ pending: 1, errors: 0, deferred: 1, deadlineHeld: 1, waiting: 0 });
+    expect(await store.getState<{ cleared?: boolean } | null>(DISCOVERY_ERROR_SCOPE, origin, null)).toMatchObject({ cleared: true, runId: 'extract-ok-deep-deferred' });
+    expect(await store.getState('buyer_decision_v2', origin, null)).toBeNull();
+    const report = await ledger.report();
+    expect(report.totals).toMatchObject({ raw: 1, eligible: 1, terminal: 0, waiting: 0, technicalFailure: 0, pending: 1 });
+    expect(report.rows.find((row) => row.platform === 'jobs')).toMatchObject({ raw: 1, eligible: 1, technicalFailure: 0, pending: 1 });
+    expect(report.checks).toMatchObject({ rawConserved: true, eligibleConserved: true, totalsConserved: true });
   } finally { await db.command('DROP DATABASE IF EXISTS ' + name); await mod.close(); }
 });
 

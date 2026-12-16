@@ -35,6 +35,14 @@ export function discoveryErrorState(origin: string, record: DiscoveryErrorRecord
     updated_at: new Date(record.at),
   };
 }
+/** 成功抽取或得到终局/wait/evidence 决定时覆盖本原文的未结失败；历史记录不物理删除。 */
+export function discoveryErrorCleared(origin: string, runId: string, at: Date = new Date()): Row {
+  return {
+    scope: DISCOVERY_ERROR_SCOPE, key: origin,
+    value: JSON.stringify({ cleared: true, runId, at: at.toISOString() }),
+    updated_at: at,
+  };
+}
 const BATCH = 10;
 type Activation = { at: string; ties: string[] };
 type Previous = { key: string; fingerprint: string; basis: string; due: string; status: string; mode: string; proof: string; kind: string };
@@ -697,6 +705,8 @@ export class OutreachService {
        OR (scope='discovery_decision' AND key IN (${batch.map((w) => "'" + w.candidate.attempt + "'").join(',')}))`);
     const cache = new Map(states.map((s) => [s.scope + ':' + s.key, s.value]));
     const restore: Row[] = [];
+    const recovered: Row[] = [];
+    const recoveredAt = new Date();
     for (const w of batch) {
       w.selected = true;
       const c = w.candidate;
@@ -707,6 +717,7 @@ export class OutreachService {
         w.outcome = status === 'evidence' ? 'evidence' : 'reviewed';
         w.reused = true;
         restore.push({ scope: SCOPE, key: c.primary.origin, value: decision, updated_at: new Date() });
+        recovered.push(discoveryErrorCleared(c.primary.origin, ctx.runId, recoveredAt));
       } else if (facts) {
         w.facts = JSON.parse(facts) as Extracted;
         if (w.facts.resume?.expected === c.attempt) c.attempt = w.facts.resume.attempt;
@@ -717,9 +728,10 @@ export class OutreachService {
         }
         w.reused = true;
         w.extracted = true;
+        recovered.push(discoveryErrorCleared(c.primary.origin, ctx.runId, recoveredAt));
       }
     }
-    await this.db.insert('state', restore);
+    if (restore.length || recovered.length) await this.db.insert('state', [...restore, ...recovered]);
     let missing = batch.filter((w) => !w.facts && !w.outcome);
     let failureKind: LlmErrKind | null = null;
     for (let attempt = 0; attempt < 2 && missing.length; attempt++) {
@@ -742,6 +754,8 @@ export class OutreachService {
         break;
       }
       const saved: Row[] = [];
+      const cleared: Row[] = [];
+      const clearedAt = new Date();
       for (const [index, w] of missing.entries()) {
         const matches = response.value.items.filter((v) => v.id === prompts[index].id);
         if (matches.length !== 1) continue;
@@ -750,8 +764,9 @@ export class OutreachService {
         w.facts = { scan, model: response.usage.model, seq: response.seq, task: ctx.runId };
         w.extracted = true;
         saved.push({ scope: 'discovery_extract', key: w.candidate.fact, value: JSON.stringify(w.facts), updated_at: new Date() });
+        cleared.push(discoveryErrorCleared(w.candidate.primary.origin, ctx.runId, clearedAt));
       }
-      await this.db.insert('state', saved);
+      if (saved.length) await this.db.insert('state', [...saved, ...cleared]);
       missing = missing.filter((w) => !w.facts);
     }
     const failureAt = new Date().toISOString();
@@ -800,6 +815,7 @@ export class OutreachService {
     const updates = [
       { scope: 'discovery_decision', key: c.attempt, value, updated_at: now },
       { scope: SCOPE, key: r.id, value, updated_at: now },
+      discoveryErrorCleared(r.id, ctx.runId, now),
       ...(r.checked ? [{ scope: 'discovery_progress', key: c.attempt, value: 'null', updated_at: now }] : []),
     ];
     return { updates, w, r };
