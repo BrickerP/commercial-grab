@@ -10,6 +10,8 @@ export class RequestLogService implements OnModuleDestroy {
   private readonly log = new Logger('api-log');
   private buf: ApiRequestRow[] = [];
   private timer?: NodeJS.Timeout;
+  /** 串行写队列：timer、批量阈值和显式 flush 只能排队，不能并发 splice/insert。 */
+  private writes: Promise<void> = Promise.resolve();
   constructor(private readonly db: ClickHouseService) {}
 
   add(row: ApiRequestRow): void {
@@ -20,7 +22,11 @@ export class RequestLogService implements OnModuleDestroy {
   async flush(): Promise<void> {
     if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
     const rows = this.buf.splice(0);
-    if (!rows.length) return;
+    if (rows.length) this.writes = this.writes.then(() => this.write(rows));
+    // 即使本轮没有新行，也要等待先前 timer/阈值触发的在途写入，调用方回读才有线性一致性。
+    await this.writes;
+  }
+  private async write(rows: ApiRequestRow[]) {
     try { await this.db.insert('api_requests', rows); } catch (e) { this.log.warn(`写调用日志失败（${rows.length} 条）：${(e as Error).message}`); }
   }
   async onModuleDestroy() { await this.flush(); }
