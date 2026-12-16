@@ -5,6 +5,7 @@ type Run = { input?: string; kind: string; status: string; output: string; error
 type Counts = {
   pending?: number; selected?: number; screened?: number; unselected?: number; deferred?: number; remaining?: number;
   researched?: number; awaitingReview?:number; rejected?: number; rejectionHeld?:number; restrictedSupplemental?: number; qualified?: number; evidenceOnly?: number; errors?: number; reused?: number; resumed?: number;
+  excluded?: number; stopped?: number; unqualified?: number; waiting?: number;
 };
 
 type Scope = 'incremental' | 'history' | 'backfill' | 'origin';
@@ -104,7 +105,7 @@ export function taskSummary(kind: string, output: Result | null) {
     facts.push([`近 ${h.days} 天可复核`, h.windowPending], ['选入', h.selected], ['已复核', h.screened],
       ['所选范围剩余', h.windowRemaining], ['近 30 天历史余额', h.remaining]);
   } else if (kind === 'outreach') {
-    facts.push(['待判', o.pending], ['已处理', o.screened], ['其中只作佐证', o.evidenceOnly || undefined], ['深入调查', o.researched], ['待处理', o.remaining]);
+    facts.push(['待判', o.pending], ['已终结', o.screened], ['其中排除', o.excluded || undefined], ['等待复查', o.waiting || undefined], ['其中只作佐证', o.evidenceOnly || undefined], ['完成调查', o.researched], ['待处理', o.remaining]);
   } else if (kind === 'discovery_search') {
     facts.push(['尝试路径', o.attempted], ['返回', o.received], ['新原文', o.added]);
   } else if (kind === 'discovery_review') {

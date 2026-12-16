@@ -468,7 +468,10 @@ export class OutreachService {
       unverifiedOriginal: unverifiedOriginal && !acceptedIds.size && disposition === 'wait',
       missingContactRoute: missingContactRoute && !acceptedIds.size && disposition === 'wait',
       entity: verifiedDomain ? 'web:' + verifiedDomain : name ? 'org:' + sha1(name) : c.subject });
-    if (scan.kind === 'exclude') return result(scan.kind);
+    if (scan.kind === 'exclude') {
+      disposition = 'exclude';
+      return result(scan.kind);
+    }
     if (supportingContext(c.followup, scan)) {
       disposition = 'evidence';
       return result('补证背景，无独立业务活动');
@@ -620,6 +623,11 @@ export class OutreachService {
       else ctx.existing.push({ id, subject: c.subject, data, leadId: c.lead?.lead_id ?? '', sourceId: m.sourceId,
         origin: m.origin, stage: 'new', owner: '', revision: '', updatedAt: now.toISOString(), history: [] });
       acceptedIds.add(id);
+    }
+    // 模型明确返回空 opportunities 是商业否决，必须结案；只有产物未通过本地校验时才留待复查。
+    if (!acceptedIds.size && !verdicts.length) {
+      disposition = 'unqualified';
+      retryAt = '';
     }
     return result(acceptedIds.size ? '已核实' : [...reasons].join('、') || review.value.decision || '保留观察', true);
   }
@@ -821,7 +829,13 @@ export class OutreachService {
       for (const { w, r } of complete) {
         w.checked = r.checked;
         w.qualified = r.accepted.size;
-        w.outcome = r.disposition === 'evidence' ? 'evidence' : 'reviewed';
+        if (r.disposition === 'evidence') w.outcome = 'evidence';
+        else if (r.disposition === 'wait') w.outcome = 'waiting';
+        else {
+          w.outcome = 'reviewed';
+          w.terminal = r.accepted.size ? 'qualified' : r.disposition === 'exclude' ? 'excluded'
+            : r.disposition === 'unqualified' ? 'unqualified' : 'stopped';
+        }
         reasons[r.disposition] = (reasons[r.disposition] ?? 0) + 1;
       }
     };
@@ -858,7 +872,7 @@ export class OutreachService {
             const saved = await this.journal.getState<{ status: string } | null>('discovery_decision', c.attempt, null);
             if (saved) {
               w.reused = true;
-              w.outcome = saved.status === 'evidence' ? 'evidence' : 'reviewed';
+              w.outcome = saved.status === 'evidence' ? 'evidence' : saved.status === 'wait' ? 'waiting' : 'reviewed';
               continue;
             }
             resumed.push(c.primary.origin);
