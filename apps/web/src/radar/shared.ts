@@ -23,15 +23,15 @@ export function queryString(params: Record<string, string | null | undefined>): 
     return text ? '?' + text : '';
 }
 
-/** 同一个地址出现多次时编号，「x.com」「x.com 2」。 */
-export function sourceLinks(urls: string[]): { url: string; label: string }[] {
-    const seen = new Map<string, number>();
-    return urls.filter((url) => safeHttpUrl(url) !== '#').map((url) => {
+/** 原文链接按域名归组：同一来源的几条只写一次域名，后面按 1、2、3 编号。 */
+export function sourceGroups(urls: string[]): { host: string; urls: string[] }[] {
+    const groups = new Map<string, string[]>();
+    for (const url of new Set(urls)) {
+        if (safeHttpUrl(url) === '#') continue;
         const host = hostOf(url) || '原文';
-        const n = (seen.get(host) ?? 0) + 1;
-        seen.set(host, n);
-        return { url, label: n > 1 ? host + ' ' + n : host };
-    });
+        groups.set(host, [...(groups.get(host) ?? []), url]);
+    }
+    return [...groups].map(([host, list]) => ({ host, urls: list }));
 }
 
 /** 公开原文所在的平台名；认不出的显示域名。 */

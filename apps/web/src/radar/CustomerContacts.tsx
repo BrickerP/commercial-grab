@@ -201,9 +201,6 @@ function ContactBrief({ edition, now, groupKey, byGroup, kind, sections, visible
                 </div>
                 {items.length > 0 && <div className="flex flex-wrap items-center gap-x-5 gap-y-3 border-t border-border-l1 bg-surface-inset/50 px-5 py-3.5 sm:px-7">
                     <p className="text-sm text-fg-secondary tabular-nums">今天共 <b className="font-semibold text-fg-primary">{items.length}</b> 条推荐{items.some(isToday) && <>，<b className="font-semibold text-fg-primary">{items.filter(isToday).length}</b> 条为今天新收录</>}</p>
-                    <ul className="flex flex-wrap gap-1.5" aria-label="按性质筛选">
-                        {kinds.map(({ k, n }) => <li key={k}><button type="button" className="chip chip-sm hover:border-border-l3" onClick={() => onKind(k)}><KindDot kind={k} />{KIND_LABEL[k]}<span className="tabular-nums text-fg-tertiary">{n}</span></button></li>)}
-                    </ul>
                     <RouteSummary items={items} />
                 </div>}
             </section>}
@@ -261,7 +258,7 @@ function EntryRow({ item, n, href, fresh, state, active }: { item: ContactOpport
                         <span className="tabular-nums text-fg-quaternary">{active ? dayOf(item.updatedAt) + ' 更新' : dayOf(item.postedAt ?? item.collectedAt) + (item.postedAt ? ' 发布' : ' 收录')}</span>
                         {fresh && !active && <NewBadge />}
                     </span>
-                    <span className="mt-1 block text-sm text-fg-tertiary line-clamp-2">{item.context}</span>
+                    <span className="mt-1 text-sm text-fg-tertiary line-clamp-2">{item.context}</span>
                 </span>
             </Link>
         </li>
@@ -351,7 +348,7 @@ function WhyCard({ item, kind, closed }: { item: ContactOpportunity; kind: Kind;
             </div>
             <p className="flex flex-wrap gap-x-4 gap-y-1 border-t border-border-l1 bg-surface-inset/50 px-5 py-3 text-xs text-fg-tertiary tabular-nums sm:px-7">
                 {item.postedAt && <span>原帖发布于 {stamp(item.postedAt)}</span>}
-                <span>Radar 收录于 {stamp(item.collectedAt)}</span>
+                <span>雷达收录于 {stamp(item.collectedAt)}</span>
                 {item.stage !== 'new' && <span>{STAGE_LABEL[item.stage]} · {stamp(item.updatedAt)} 更新</span>}
             </p>
         </section>

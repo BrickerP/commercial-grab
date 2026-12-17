@@ -6,7 +6,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import { Empty, ErrorBox, Loading, NewBadge, Page, Pager, Section } from '../components/ui';
 import { api, type IntelEvidence } from '../lib/api';
 import { platformName, trackName } from '../lib/format';
-import { bjDay, hostOf, LEGACY_INTEL_VIEWS, monthDay, pad2, parseTime, platformOf, queryString, safeHttpUrl, sourceLinks, stamp, weekday } from './shared';
+import { bjDay, hostOf, LEGACY_INTEL_VIEWS, monthDay, pad2, parseTime, platformOf, queryString, safeHttpUrl, sourceGroups, stamp, weekday } from './shared';
 
 // 旧版情报工作区只在显式选择 signals/topics/market/ads 时加载，简报页不携带它的代码。
 const IntelLibrary = lazy(() => import('../pages/Intel').then((m) => ({ default: m.Intel })));
@@ -197,7 +197,7 @@ function SuggestionGroup({ title, items, empty, showTrack, showType, href, isNew
                             <span className="w-5 shrink-0 pt-0.5 text-sm tabular-nums text-fg-quaternary">{i + 1}</span>
                             <span className="min-w-0 flex-1">
                                 <span className="block font-medium leading-snug">{s.title}{showType && <Tag>{s.change_type}</Tag>}{showTrack && <Tag>{trackName(s.track)}</Tag>}</span>
-                                <span className="mt-0.5 block text-sm text-fg-tertiary line-clamp-1">{s.q_user_problem}</span>
+                                <span className="mt-0.5 text-sm text-fg-tertiary line-clamp-1">{s.q_user_problem}</span>
                             </span>
                             <span className="flex shrink-0 flex-col items-end gap-1 pt-0.5">
                                 <span className="text-sm font-semibold tabular-nums">{s.feedback_accounts}</span>
@@ -212,16 +212,22 @@ function SuggestionGroup({ title, items, empty, showTrack, showType, href, isNew
 }
 
 function NewsRow({ item }: { item: WizBriefItem }) {
-    const links = sourceLinks(item.urls);
+    const groups = sourceGroups(item.urls);
+    const first = groups[0]?.urls[0];
+    const link = 'inline-flex items-center gap-0.5 hover:text-fg-primary';
     return (
         <li className="min-w-0">
             <p className="flex items-start gap-2 font-medium leading-snug">
                 <Dot className="mt-1.5 bg-signal-move" />
-                {links[0] ? <a href={links[0].url} target="_blank" rel="noopener noreferrer" className="hover:underline">{item.title}</a> : <span>{item.title}</span>}
+                {first ? <a href={first} target="_blank" rel="noopener noreferrer" className="hover:underline">{item.title}</a> : <span>{item.title}</span>}
             </p>
             {item.body && <p className="mt-1 pl-4 text-sm leading-relaxed text-fg-secondary">{item.body}</p>}
-            {links.length > 0 && <p className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 pl-4 text-xs text-fg-tertiary">
-                {links.map((l) => <a key={l.url} href={l.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 hover:text-fg-primary">{l.label}<ArrowUpRight size={12} aria-hidden="true" /></a>)}
+            {groups.length > 0 && <p className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 pl-4 text-xs text-fg-tertiary">
+                {groups.map((g) => g.urls.length === 1
+                    ? <a key={g.host} href={g.urls[0]} target="_blank" rel="noopener noreferrer" className={link}>{g.host}<ArrowUpRight size={12} aria-hidden="true" /></a>
+                    : <span key={g.host} className="inline-flex flex-wrap items-center gap-x-2">{g.host}
+                        {g.urls.map((url, i) => <a key={url} href={url} target="_blank" rel="noopener noreferrer" aria-label={g.host + ' 第 ' + (i + 1) + ' 条原文'} className={link + ' tabular-nums'}>{i + 1}<ArrowUpRight size={12} aria-hidden="true" /></a>)}
+                    </span>)}
             </p>}
         </li>
     );
@@ -251,7 +257,7 @@ function SuggestionDetail({ id, track }: { id: string; track: Track | null }) {
     const sep = <span aria-hidden="true" className="text-fg-quaternary">·</span>;
     return (
         <Page
-            eyebrow={<span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1"><Dot className={CHANGE_DOT[s.change_type]} />{s.change_type}{sep}{trackName(s.track)}{sep}能力对照：{s.verdict}{sep}{s.status}</span>}
+            eyebrow={<span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1"><Dot className={CHANGE_DOT[s.change_type]} />{s.change_type}{sep}{trackName(s.track)}{sep}能力对照：{s.verdict}</span>}
             title={s.title}
             intro={s.q_user_problem}
             actions={<>{backButton}{index >= 0 && order.length > 1 && <Pager prev={step(index - 1)} next={step(index + 1)} index={index} total={order.length} label="切换建议" state={fromList ? FROM_LIST : null} />}</>}>
@@ -268,9 +274,9 @@ function SuggestionDetail({ id, track }: { id: string; track: Track | null }) {
                     </div>
                 </section>
                 <aside className="min-w-0 self-start lg:col-start-2 lg:row-span-3 lg:row-start-1" aria-label="评审参考">
-                    <ReviewFacts s={s} card={detail.data?.card ?? null} />
+                    <ReviewFacts s={s} card={detail.data?.card ?? null} loading={detail.isLoading} />
                 </aside>
-                <Section className="min-w-0 lg:col-start-1" title="依据与核查" kicker="Radar 对照用户反馈与现有能力的过程">
+                <Section className="min-w-0 lg:col-start-1" title="依据与核查" kicker="雷达对照用户反馈与现有能力的过程">
                     <dl className="grid gap-x-10 gap-y-5 md:grid-cols-2">
                         {FACTS.map(([label, key]) => <div key={key} className="min-w-0"><dt className="kicker">{label}</dt><dd className="mt-1.5 text-[15px] leading-relaxed">{s[key]}</dd></div>)}
                     </dl>
@@ -305,9 +311,16 @@ function EvidenceRow({ e, n }: { e: IntelEvidence; n: number }) {
     );
 }
 
-function ReviewFacts({ s, card }: { s: Suggestion; card: IntelCard | null }) {
+function ReviewFacts({ s, card, loading }: { s: Suggestion; card: IntelCard | null; loading: boolean }) {
     const hid = useId();
+    const caps = useQuery({ queryKey: ['capabilities'], queryFn: api.capabilities, enabled: s.capability_ids.length > 0, staleTime: 5 * 60_000 });
     const row = 'text-fg-tertiary';
+    const wait = <span className="text-fg-quaternary">读取中…</span>;
+    // 关联能力按能力基线显示名称和核验状态；基线读不到时退回显示编号
+    const capabilities = s.capability_ids.map((id) => {
+        const rows = caps.data?.items.filter((c) => c.capability_id === id) ?? [];
+        return { id, name: rows[0]?.name ?? id, status: [...new Set(rows.map((c) => c.status))].join(' / ') };
+    });
     return (
         <section aria-labelledby={hid} className="card rise p-5 sm:p-6">
             <h2 id={hid} className="text-lg font-semibold tracking-tight">评审参考</h2>
@@ -321,8 +334,11 @@ function ReviewFacts({ s, card }: { s: Suggestion; card: IntelCard | null }) {
                 <dt className={row}>赛道</dt><dd>{trackName(s.track)}</dd>
                 <dt className={row}>建议性质</dt><dd>{s.change_type}</dd>
                 <dt className={row}>能力对照</dt><dd>{s.verdict}</dd>
-                <dt className={row}>关联能力</dt><dd className="break-words">{s.capability_ids.length ? s.capability_ids.join('、') : '无'}</dd>
-                <dt className={row}>来源卡</dt><dd className="min-w-0">{card ? <>{CARD_KIND_LABEL[card.kind]} · {card.title}</> : '—'}<span className="mt-0.5 block break-all text-xs text-fg-quaternary">{s.card_id}</span></dd>
+                <dt className={row}>关联能力</dt>
+                <dd className="min-w-0">{!capabilities.length ? '无' : caps.isLoading ? wait
+                    : <ul className="space-y-1">{capabilities.map((c) => <li key={c.id} className="break-words">{c.name}{c.status && <span className="ml-1.5 text-xs text-fg-tertiary">{c.status}</span>}</li>)}</ul>}</dd>
+                <dt className={row}>来源卡</dt>
+                <dd className="min-w-0">{card ? <>{CARD_KIND_LABEL[card.kind]} · {card.title}</> : !s.card_id ? '无' : loading ? wait : <span className="break-all text-fg-tertiary">{s.card_id}</span>}</dd>
                 <dt className={row}>证据引用</dt><dd className="tabular-nums">{s.evidence_ids.length} 条</dd>
                 <dt className={row}>生成于</dt><dd className="tabular-nums">{stamp(s.created_at)}</dd>
                 <dt className={row}>状态</dt><dd>{s.status}</dd>

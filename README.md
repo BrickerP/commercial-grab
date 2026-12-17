@@ -41,7 +41,7 @@ Every output is designed to show its work: the subject, the original words, the 
 | --- | --- | --- |
 | 🤝 **Customer outreach** | Who is worth talking to now, and why? | Evidence-backed opportunity briefs with verified public channels, original-source receipts, and copy-ready reply drafts. Members record progress only after they decide to act. |
 | 🧭 **Product intelligence** | What are real users struggling with, and what should we build next? | Product suggestions connected to user evidence, current-state checks, acceptance criteria, unknowns, source cards, and evidence references. |
-| 🗂️ **Dossiers & evidence** | What do we actually know about a subject? | Public profiles and original evidence side by side, filterable by subject type and material scope. |
+| 🗂️ **Dossiers & evidence** | What do we actually know about a subject? | Public profiles and original evidence in one library, filterable by subject type and material scope. |
 | 🛡️ **Governance** | What is running, at what cost, and under whose authority? | Role-based controls for collection, labeling, capabilities and policies, budgets, sources, and access — with results read back to the operator. |
 
 The web console is available in Chinese today. The product, API, and data model are language-neutral; English UI localization is on the roadmap.
