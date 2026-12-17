@@ -253,16 +253,14 @@ details[open] > summary .rw-evidence-caret { transform: rotate(90deg) translateX
 .rw-deck-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--rw-accent); }
 .rw-deck-muted { color: #858177; font-weight: 560; }
 .rw-deck-source { margin: 0; color: #878278; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.rw-deck-viewport { height: clamp(430px, calc(100dvh - 164px), 760px); overflow: hidden; padding: 12px 10px 28px; border-radius: 30px; clip-path: inset(12px 10px 28px round 24px); cursor: grab; touch-action: pan-y; user-select: none; -webkit-user-select: none; filter: drop-shadow(0 15px 18px rgba(55, 40, 25, .12)); }
+.rw-deck-viewport { height: auto; min-height: 320px; overflow: hidden; padding: 12px 10px 28px; border-radius: 30px; clip-path: inset(12px 10px 28px round 24px); cursor: grab; touch-action: pan-y; user-select: none; -webkit-user-select: none; filter: drop-shadow(0 15px 18px rgba(55, 40, 25, .12)); transition: height .28s cubic-bezier(.22, .8, .26, 1); }
 .rw-deck-viewport:has(.rw-deck-track.is-dragging) { cursor: grabbing; }
-.rw-deck-track { display: flex; align-items: stretch; height: 100%; transition: transform .54s cubic-bezier(.22, .8, .26, 1); will-change: transform; }
+.rw-deck-track { display: flex; align-items: flex-start; height: auto; transition: transform .42s cubic-bezier(.22, .8, .26, 1); will-change: transform; }
 .rw-deck-track.is-dragging { transition: none; }
-.rw-intel-slide { flex: 0 0 100%; width: 100%; height: 100%; min-width: 0; }
+.rw-intel-slide { flex: 0 0 100%; width: 100%; height: auto; min-width: 0; }
 .rw-intel-slide[aria-hidden="true"] { pointer-events: none; }
-.rw-intel-card-wrap { height: 100%; transform-origin: center center; will-change: transform; }
-.rw-intel-card { display: flex; flex-direction: column; justify-content: safe center; height: 100%; min-width: 0; padding: clamp(26px, 3.5vw, 42px) clamp(26px, 3.8vw, 46px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #d8cdbf transparent; color: var(--rw-ink); border: 1px solid #e7ded3; border-radius: 24px; background: linear-gradient(150deg, #fffefa 0%, #fffaf5 100%); box-shadow: 0 20px 36px -20px rgba(58, 41, 27, .23), 0 4px 12px rgba(58, 41, 27, .05); }
-.rw-intel-card::-webkit-scrollbar { width: 6px; }
-.rw-intel-card::-webkit-scrollbar-thumb { border-radius: 999px; background: #d8cdbf; }
+.rw-intel-card-wrap { height: auto; transform-origin: center center; will-change: transform; }
+.rw-intel-card { display: flex; flex-direction: column; justify-content: flex-start; height: auto; min-width: 0; padding: clamp(26px, 3.5vw, 42px) clamp(26px, 3.8vw, 46px); overflow: visible; color: var(--rw-ink); border: 1px solid #e7ded3; border-radius: 24px; background: linear-gradient(150deg, #fffefa 0%, #fffaf5 100%); box-shadow: 0 20px 36px -20px rgba(58, 41, 27, .23), 0 4px 12px rgba(58, 41, 27, .05); }
 .rw-intel-topline { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 15px; }
 .rw-intel-eyebrow { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 7px; margin: 0; color: var(--rw-accent-deep); font-size: 12px; font-weight: 720; letter-spacing: .06em; line-height: 1.6; }
 .rw-intel-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--rw-accent); }
@@ -444,8 +442,8 @@ details[open] > summary .rw-evidence-caret { transform: rotate(90deg) translateX
     .rw-deck-meta { margin-bottom: 7px; padding: 0 3px; }
     .rw-deck-label { font-size: 12px; }
     .rw-deck-source { font-size: 10.5px; }
-    .rw-deck-viewport { height: clamp(470px, calc(100dvh - 176px), 660px); padding: 10px 8px 24px; border-radius: 24px; clip-path: inset(10px 8px 24px round 21px); }
-    .rw-intel-card { padding: 24px 19px 22px; border-radius: 21px; justify-content: safe center; }
+    .rw-deck-viewport { height: auto; min-height: 320px; padding: 10px 8px 24px; border-radius: 24px; clip-path: inset(10px 8px 24px round 21px); }
+    .rw-intel-card { padding: 24px 19px 22px; border-radius: 21px; justify-content: flex-start; }
     .rw-intel-topline { gap: 6px 10px; margin-bottom: 12px; }
     .rw-intel-eyebrow { gap: 6px; font-size: 11px; letter-spacing: .045em; }
     .rw-intel-meta { padding: 2px 8px; font-size: 10.5px; }

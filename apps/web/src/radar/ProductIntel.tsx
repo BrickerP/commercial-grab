@@ -1,7 +1,7 @@
 import type { Suggestion } from '@medo-radar/shared';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowUpRight, ChevronLeft, ChevronRight } from 'kubai-icons-react/line';
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Intel as IntelLibrary } from '../pages/Intel';
 import { api } from '../lib/api';
@@ -63,7 +63,7 @@ function SuggestionCard({ item, index }: { item: Suggestion; index: number }) {
     );
 }
 
-type DragState = { pointerId: number; index: number; startX: number; startY: number; lastX: number; lastTime: number; vx: number; locked: boolean; rawDx: number };
+type DragState = { pointerId: number; pointerType: string; index: number; startX: number; startY: number; lastX: number; lastTime: number; vx: number; locked: boolean; rawDx: number };
 
 /** 真实待评审建议的整页卡组。拖动只切换建议，不改评审状态。 */
 export function ProductIntel() {
@@ -79,7 +79,54 @@ export function ProductIntel() {
     const activeIndex = Math.max(0, Math.min(count - 1, index));
     const drag = useRef<DragState | null>(null);
     const trackRef = useRef<HTMLDivElement>(null);
+    const viewportRef = useRef<HTMLDivElement>(null);
+    const [deckHeight, setDeckHeight] = useState<number | null>(null);
+    const wheel = useRef({ acc: 0, locked: false, timer: 0 });
     useEffect(() => { if (count > 0 && index > count - 1) setIndex(count - 1); }, [count, index]);
+    // 卡片按内容自然撑开，页面负责纵向滚动；视口高度跟随当前卡与依据展开状态，不再做卡内滚动截断。
+    useLayoutEffect(() => {
+        if (isLegacy || count === 0) { setDeckHeight(null); return; }
+        const viewport = viewportRef.current;
+        const wrap = viewport?.querySelector<HTMLElement>('.rw-intel-slide.is-current .rw-intel-card-wrap');
+        if (!viewport || !wrap) return;
+        const measure = () => {
+            const styles = window.getComputedStyle(viewport);
+            const chrome = parseFloat(styles.paddingTop) + parseFloat(styles.paddingBottom);
+            const next = Math.ceil(wrap.getBoundingClientRect().height + chrome);
+            if (next > 0) setDeckHeight(next);
+        };
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(wrap);
+        window.addEventListener('resize', measure);
+        return () => { observer.disconnect(); window.removeEventListener('resize', measure); };
+    }, [activeIndex, count, isLegacy, query.data]);
+    // 触控板双指左右滑动产生横向 wheel；锁定到惯性结束，只翻一张，不抢纵向滚动。
+    useEffect(() => {
+        if (isLegacy || count < 2) return;
+        const viewport = viewportRef.current;
+        if (!viewport) return;
+        const state = wheel.current;
+        const release = () => { state.locked = false; state.acc = 0; };
+        const onWheel = (event: WheelEvent) => {
+            const absX = Math.abs(event.deltaX); const absY = Math.abs(event.deltaY);
+            if (absX < 1 || absX < absY * 1.15) return;
+            event.preventDefault();
+            window.clearTimeout(state.timer);
+            if (state.locked) { state.timer = window.setTimeout(release, 180); return; }
+            const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientWidth : 1;
+            state.acc += event.deltaX * unit;
+            if (Math.abs(state.acc) >= 40) {
+                const direction = state.acc > 0 ? 1 : -1;
+                drag.current = null; setGesture(null);
+                setIndex((i) => Math.max(0, Math.min(count - 1, i + direction)));
+                state.acc = 0; state.locked = true;
+            }
+            state.timer = window.setTimeout(release, 180);
+        };
+        viewport.addEventListener('wheel', onWheel, { passive: false });
+        return () => { viewport.removeEventListener('wheel', onWheel); window.clearTimeout(state.timer); release(); };
+    }, [count, isLegacy]);
     useEffect(() => {
         if (isLegacy) { drag.current = null; setGesture(null); }
     }, [isLegacy]);
@@ -111,8 +158,7 @@ export function ProductIntel() {
         if (count < 2 || (e.pointerType === 'mouse' && e.button !== 0)) return;
         const target = e.target as HTMLElement;
         if (target.closest('summary, button, a, input, textarea, select')) return;
-        drag.current = { pointerId: e.pointerId, index: activeIndex, startX: e.clientX, startY: e.clientY, lastX: e.clientX, lastTime: performance.now(), vx: 0, locked: false, rawDx: 0 };
-        try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* 指针已释放时忽略 */ }
+        drag.current = { pointerId: e.pointerId, pointerType: e.pointerType, index: activeIndex, startX: e.clientX, startY: e.clientY, lastX: e.clientX, lastTime: performance.now(), vx: 0, locked: false, rawDx: 0 };
     }
     function onPointerMove(e: ReactPointerEvent<HTMLDivElement>) {
         const d = drag.current;
@@ -122,6 +168,7 @@ export function ProductIntel() {
             if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
             if (Math.abs(dx) <= Math.abs(dy) * 1.05) { drag.current = null; return; }
             d.locked = true;
+            try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* 捕获失败时仍可点击箭头或键盘切换 */ }
         }
         if (e.cancelable) e.preventDefault();
         const now = performance.now(); const dt = now - d.lastTime;
@@ -138,11 +185,13 @@ export function ProductIntel() {
         if (!d.locked) return;
         const velocity = performance.now() - d.lastTime < 110 ? d.vx : 0;
         const width = e.currentTarget.clientWidth || 600;
-        const threshold = Math.min(118, Math.max(58, width * 0.16));
+        const touch = d.pointerType !== 'mouse';
+        const threshold = touch ? Math.min(84, Math.max(44, width * 0.13)) : Math.min(118, Math.max(58, width * 0.16));
+        const flick = touch ? 0.28 : 0.45;
         let target = d.index;
         if (!cancelled) {
-            const next = d.rawDx <= -threshold || (velocity <= -0.45 && d.rawDx <= -24);
-            const prev = d.rawDx >= threshold || (velocity >= 0.45 && d.rawDx >= 24);
+            const next = d.rawDx <= -threshold || (velocity <= -flick && d.rawDx <= -24);
+            const prev = d.rawDx >= threshold || (velocity >= flick && d.rawDx >= 24);
             if (next && d.index < count - 1) target = d.index + 1;
             else if (prev && d.index > 0) target = d.index - 1;
         }
@@ -159,7 +208,7 @@ export function ProductIntel() {
                 <p className="rw-deck-label"><span className="rw-deck-dot" aria-hidden="true" />产品情报<span className="rw-deck-muted"><span aria-hidden="true">·</span> 真实建议</span></p>
                 <p className="rw-deck-source">{count} 条待评审建议 · 按独立用户证据优先</p>
             </div>
-            <div className="rw-deck-viewport">
+            <div className="rw-deck-viewport" ref={viewportRef} style={deckHeight === null ? undefined : { height: deckHeight + 'px' }}>
                 <div ref={trackRef} className={'rw-deck-track' + (dragging ? ' is-dragging' : '')} style={trackStyle}
                     onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={(e) => finishDrag(e, false)} onPointerCancel={(e) => finishDrag(e, true)} onLostPointerCapture={(e) => { if (drag.current?.pointerId === e.pointerId) finishDrag(e, true); }}>
                     {items.map((item, i) => {
@@ -168,7 +217,8 @@ export function ProductIntel() {
                         if (gesture && gesture.index === i) {
                             const viewport = trackRef.current?.parentElement?.clientWidth || 1;
                             const progress = Math.min(1, Math.abs(gesture.rawDx) / viewport);
-                            cardStyle = { transform: 'rotate(' + (gesture.rawDx / viewport * 2.6).toFixed(3) + 'deg) scale(' + (1 - progress * 0.022).toFixed(4) + ')' };
+                            const tilt = drag.current?.pointerType === 'mouse' ? 2.6 : 1.4;
+                            cardStyle = { transform: 'rotate(' + (gesture.rawDx / viewport * tilt).toFixed(3) + 'deg) scale(' + (1 - progress * 0.018).toFixed(4) + ')' };
                         }
                         return <div key={item.suggestion_id} className={'rw-intel-slide' + (active ? ' is-current' : '')} role="group" aria-roledescription="幻灯片" aria-label={'第 ' + (i + 1) + ' 张，共 ' + count + ' 张：' + item.title} aria-hidden={active ? undefined : true} inert={!active}>
                             <div className="rw-intel-card-wrap" style={cardStyle}><SuggestionCard item={item} index={i} /></div>
@@ -180,7 +230,7 @@ export function ProductIntel() {
                 {useRail ? <div className="rw-deck-rail" aria-hidden="true"><span style={{ width: ((activeIndex + 1) / count * 100) + '%' }} /></div>
                     : <div className="rw-deck-pips" role="group" aria-label="切换产品建议">{items.map((item, i) => <button key={item.suggestion_id} type="button" className="rw-deck-pip" aria-label={'查看第 ' + (i + 1) + ' 条：' + item.title} title={item.title} aria-current={i === activeIndex ? 'true' : undefined} onClick={() => go(i)} />)}</div>}
                 <p className="rw-deck-count" aria-hidden="true"><strong>{String(activeIndex + 1).padStart(2, '0')}</strong><span>/</span><span>{String(count).padStart(2, '0')}</span></p>
-                <p className="rw-deck-hint"><span className="rw-hint-pointer">拖动卡片或按 ← → 切换</span><span className="rw-hint-touch">左右滑动切换</span></p>
+                <p className="rw-deck-hint"><span className="rw-hint-pointer">拖动卡片、触控板双指滑动或按 ← → 切换</span><span className="rw-hint-touch">左右滑动切换</span></p>
                 <div className="rw-deck-arrows">
                     <button type="button" className="rw-deck-arrow" aria-label="上一条产品建议" disabled={activeIndex === 0} onClick={() => go(activeIndex - 1)}><ChevronLeft size={18} strokeWidth={1.9} aria-hidden="true" /></button>
                     <button type="button" className="rw-deck-arrow" aria-label="下一条产品建议" disabled={activeIndex === count - 1} onClick={() => go(activeIndex + 1)}><ChevronRight size={18} strokeWidth={1.9} aria-hidden="true" /></button>
