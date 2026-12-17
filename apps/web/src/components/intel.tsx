@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { CARD_KIND_LABEL, SOURCE_ROLE_LABEL, type IntelCard, type Mention, type SourceRole, type Suggestion } from '@medo-radar/shared';
+import { CARD_KIND_LABEL, FEEDBACK_ACCOUNTS_LABEL, FEEDBACK_ACCOUNTS_SCOPE_NOTE, SOURCE_ROLE_LABEL, type IntelCard, type Mention, type SourceRole, type Suggestion } from '@medo-radar/shared';
 import { api, type IntelEvidence } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDate, fmtDateTime, platformName, trackName } from '../lib/format';
@@ -62,7 +62,8 @@ export function SuggestionItem({ item, onOpen }: { item: Suggestion; onOpen: () 
         <div className="intel-meta">
           <span>{item.change_type}</span>
           {item.track && <span>{trackName(item.track)}</span>}
-          {item.single_case ? <strong className="text-warning">单案例</strong> : <span>{item.independent_users} 名独立用户</span>}
+          <span title={FEEDBACK_ACCOUNTS_SCOPE_NOTE}>{FEEDBACK_ACCOUNTS_LABEL} {item.feedback_accounts}</span>
+          {item.single_case && <strong className="text-warning">单案例</strong>}
         </div>
         <h3>{item.title}</h3>
         {item.q_user_problem !== item.title && <p className="line-clamp-2">{item.q_user_problem}</p>}

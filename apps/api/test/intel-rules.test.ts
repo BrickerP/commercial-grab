@@ -2,7 +2,7 @@
 import { CAPABILITY_DOMAINS, CAPABILITY_SOURCE_TYPES, CAPABILITY_STATUSES, POLICY_RISKS, type Capability, type PlatformPolicy } from '@medo-radar/shared';
 import { BASELINE_VERIFIED_AT, seedCapabilities, seedPolicies } from '../src/intel/baseline-seed';
 import {
-  NO_USER_PRAISE, cardDecisionAnnotated, cardStatusError, checkCard, checkProposal, checkSuggestion, findDuplicateCard, independentUsers, titleSimilar,
+  NO_USER_PRAISE, cardDecisionAnnotated, cardStatusError, checkCard, checkProposal, checkSuggestion, feedbackAccounts, feedbackAccountKeys, feedbackAccountStats, findDuplicateCard, titleSimilar,
   type CardDraft, type EvidenceRef, type SuggestionDraft,
 } from '../src/intel/rules';
 
@@ -83,7 +83,7 @@ describe('卡片规则', () => {
     expect(one.ok && one.value.fields).toMatchObject({ 去重独立用户数: 1, 单案例标记: true });
     expect(checkCard(gap({ evidence_ids: ['changelog:o1', 'feed:m1', 'x:p1'] }), cardCtx)).toEqual({ ok: false, reason: 'no_user_evidence' });
     // 不同平台的同名账号是两个人
-    expect(independentUsers([EVIDENCE.get('reddit:u1')!, EVIDENCE.get('x:u3')!])).toBe(2);
+    expect(feedbackAccounts([EVIDENCE.get('reddit:u1')!, EVIDENCE.get('x:u3')!])).toBe(2);
   });
   test('可借鉴功能必须有官方证据；没有用户好评写「暂无独立用户正反馈」', () => {
     const fields = { 竞品功能: '多店铺', 官方证据: '官方更新日志', 目标用户: '代运营', 'Wizstar 当前进度': '公开资料未观察到', 具体差距: '无多店铺', 可学点: '店铺分组', 改法: '加店铺分组', 验收标准: '可分组' };
@@ -143,12 +143,18 @@ describe('产品建议规则', () => {
     expect(checkSuggestion(s({ verdict: '已有', change_type: '认知问题' }), ctx).ok).toBe(true);
     expect(checkSuggestion(s({ verdict: '都有' }), ctx)).toEqual({ ok: false, reason: 'bad_verdict' });
   });
-  test('独立用户不足 2 人标单案例，一人都没有的不收', () => {
+  test('反馈账号数不足 2 个标单案例，一个用户自述都没有的不收', () => {
     const one = checkSuggestion(s({ evidence_ids: ['reddit:u1', 'reddit:u1dup'] }), ctx);
-    expect(one.ok && [one.value.single_case, one.value.independent_users]).toEqual([true, 1]);
+    expect(one.ok && [one.value.single_case, one.value.feedback_accounts]).toEqual([true, 1]);
     const two = checkSuggestion(s(), ctx);
-    expect(two.ok && [two.value.single_case, two.value.independent_users]).toEqual([false, 2]);
+    expect(two.ok && [two.value.single_case, two.value.feedback_accounts]).toEqual([false, 2]);
     expect(checkSuggestion(s({ evidence_ids: ['changelog:o1', 'x:p1'] }), ctx)).toEqual({ ok: false, reason: 'no_user_evidence' });
+  });
+  test('模型自带的 users / independent_users / single_case 不决定结果，反馈账号数由引用证据重算', () => {
+    const one = checkSuggestion({ ...s({ evidence_ids: ['reddit:u1', 'reddit:u1dup'] }), users: 99, independent_users: 99, single_case: false } as unknown as SuggestionDraft, ctx);
+    expect(one.ok && [one.value.feedback_accounts, one.value.single_case]).toEqual([1, true]);
+    const two = checkSuggestion({ ...s(), users: 1, independent_users: 1, single_case: true } as unknown as SuggestionDraft, ctx);
+    expect(two.ok && [two.value.feedback_accounts, two.value.single_case]).toEqual([2, false]);
   });
   test('能力必须在基线里；引用官方宣传时第七问写明口径', () => {
     expect(checkSuggestion(s({ capability_ids: ['ghost'] }), ctx)).toEqual({ ok: false, reason: 'no_capability' });
@@ -159,6 +165,58 @@ describe('产品建议规则', () => {
     // 来源卡片不存在的置空（来源卡片可空）
     const orphan = checkSuggestion(s({ card_id: 'nope' }), ctx);
     expect(orphan.ok && orphan.value.card_id).toBe('');
+  });
+});
+
+describe('反馈账号数口径', () => {
+  const ref = (over: Partial<EvidenceRef>): EvidenceRef => ({ id: 'reddit:r1', url: 'https://example.com/r1', author: 'alice', source_role: 'user', ...over });
+  test('平台 + 稳定账号 ID：同一 author_id 改显示名只算一个账号', () => {
+    const evs = [
+      ref({ id: 'x:1', platform: 'x', author: 'AliceOld', author_id: '42' }),
+      ref({ id: 'x:2', platform: 'x', author: 'AliceNew', author_id: '42' }),
+      ref({ id: 'x:3', platform: 'x', author: 'aliceold', author_id: '42' }),
+    ];
+    expect(feedbackAccountKeys(evs)).toEqual(['x:42']);
+    expect(feedbackAccounts(evs)).toBe(1);
+  });
+  test('不同平台同名账号分开计；同一平台没有 author_id 时退回公开 handle，Reddit 帖子和评论共用账号', () => {
+    const evs = [
+      ref({ id: 'reddit:t3_a', platform: 'reddit', author: 'Seller_A' }),
+      ref({ id: 'reddit:t3_b', platform: 'reddit', author: ' seller_a ' }),
+      ref({ id: 'reddit_comment:c1', platform: 'reddit_comment', author: 'seller_a' }),
+      ref({ id: 'x:1', platform: 'x', author: 'seller_a', author_id: '99' }),
+    ];
+    expect(feedbackAccountKeys(evs)).toEqual(['reddit:seller_a', 'x:99']);
+    expect(feedbackAccounts(evs)).toBe(2);
+  });
+  test('只计 user / 用户自述；官方、媒体、推广帖和认不出账号的不计', () => {
+    const evs = [
+      ref({ id: 'reddit:u1', author: 'a', source_role: 'user' }),
+      ref({ id: 'reddit:u2', author: 'b', source_role: '用户自述' }),
+      ref({ id: 'reddit:o1', author: 'c', source_role: 'official' }),
+      ref({ id: 'reddit:m1', author: 'd', source_role: 'media' }),
+      ref({ id: 'reddit:p1', author: 'e', source_role: 'promo' }),
+      ref({ id: 'reddit:anon', author: '[deleted]', source_role: 'user' }),
+      ref({ id: 'reddit:anon2', author: '   ', author_id: 'unknown', source_role: 'user' }),
+    ];
+    expect(feedbackAccounts(evs)).toBe(2);
+  });
+  test('同一账号一条证据带 author_id、另一条只有同名 handle 时只计一次', () => {
+    const evs = [
+      ref({ id: 'reddit:a', platform: 'reddit', author: 'Seller_A', author_id: 'reddit-uid-7' }),
+      ref({ id: 'reddit:b', platform: 'reddit', author: 'seller_a', author_id: '' }),
+    ];
+    expect(feedbackAccountKeys(evs)).toEqual(['reddit:reddit-uid-7']);
+  });
+  test('只统计本条引用证据，缺失证据不计', () => {
+    const refs = new Map([
+      ['reddit:u1', ref({ id: 'reddit:u1', author: 'alice' })],
+      ['reddit:u2', ref({ id: 'reddit:u2', author: 'alice' })],
+      ['reddit:u3', ref({ id: 'reddit:u3', author: 'bob' })],
+    ]);
+    expect(feedbackAccountStats(['reddit:u1', 'reddit:u2', 'missing'], refs)).toEqual({ feedback_accounts: 1, single_case: true });
+    expect(feedbackAccountStats(['reddit:u1', 'reddit:u3'], refs)).toEqual({ feedback_accounts: 2, single_case: false });
+    expect(feedbackAccountStats(['missing'], refs)).toEqual({ feedback_accounts: 0, single_case: true });
   });
 });
 

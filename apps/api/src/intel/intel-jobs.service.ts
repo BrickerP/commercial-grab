@@ -16,7 +16,7 @@ import { normTitle, TopicsService } from '../topics/topics.service';
 import { seedCapabilities, seedPolicies } from './baseline-seed';
 import { IntelStore } from './intel.store';
 import {
-  bjDate, CARD_INITIAL_STATUS, checkCard, checkProposal, checkSuggestion, findDuplicateCard, independentUsers, NEWCOMER_PER_DAY, policyKey, titleSimilar,
+  bjDate, CARD_INITIAL_STATUS, checkCard, checkProposal, checkSuggestion, feedbackAccounts, findDuplicateCard, NEWCOMER_PER_DAY, policyKey, titleSimilar,
   type CardDraft, type CheckedProposal, type EvidenceRef,
 } from './rules';
 
@@ -170,7 +170,7 @@ export class IntelJobsService {
     const fields = { ...card.fields };
     if (card.kind === 'gap') {
       const refs = await this.intel.evidenceRefs(evidence_ids, this.analytics.labeledViewSql());
-      const users = independentUsers([...refs.values()]);
+      const users = feedbackAccounts([...refs.values()]);
       fields['去重独立用户数'] = users;
       fields['单案例标记'] = users < 2;
     }
@@ -183,7 +183,7 @@ export class IntelJobsService {
   }
 
   // ---------- 产品建议 ----------
-  /** 待评估与已采纳的差异点、可借鉴功能（上次跑之后新出或有更新的）对照能力基线出建议，与已有建议相近的只更新待评审的那条 */
+  /** 待评估与已采纳的差异点、可借鉴功能（上次跑之后新出或有更新的）对照能力基线出建议；已有建议不自动重写，保留原证据与人工评审结果 */
   async suggest(_opts: { runId: string }): Promise<{ suggestions: number; cost: number }> {
     const started = new Date();
     const cursor = await this.store.getState<string>(STATE_SCOPE, 'suggest_cursor', '');
@@ -222,13 +222,14 @@ export class IntelJobsService {
           if (!checked.ok) { dropped[checked.reason] = (dropped[checked.reason] ?? 0) + 1; continue; }
           const v = checked.value;
           const dup = existing.find((x) => x.track === track && titleSimilar(x.title, v.title));
-          if (dup && dup.status !== '待评审') continue;
+          // 待评审与已评审的建议都不静默改写：否则新证据/模型重跑会改掉人工正在看的支持数与证据范围。
+          if (dup) continue;
           const row: Suggestion = {
-            ...v, suggestion_id: dup?.suggestion_id ?? sha1(`${v.card_id}|${track}|${normTitle(v.title)}`).slice(0, 16),
+            ...v, suggestion_id: sha1(`${v.card_id}|${track}|${normTitle(v.title)}`).slice(0, 16),
             status: '待评审', status_reason: '', reviewed_by: '', reviewed_at: null, judged_by: `heavy:${r.usage.model}`, prompt_version: PROMPT_FILES.suggest,
-            created_at: dup?.created_at ?? now.toISOString(), updated_at: now.toISOString(),
+            created_at: now.toISOString(), updated_at: now.toISOString(),
           };
-          if (dup) Object.assign(dup, row); else existing.push(row);
+          existing.push(row);
           out.push(row);
         }
         if (out.length) written += await this.intel.writeSuggestions(out.map((x) => ({ ...x, created_at: chTime(x.created_at), updated_at: now }) as unknown as Suggestion));

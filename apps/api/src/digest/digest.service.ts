@@ -6,6 +6,7 @@ import { BRIEF_SECTIONS, BRIEF_SECTION_LABEL, type Report, type WizBrief, type W
 import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import { IntelStore } from '../intel/intel.store';
+import { feedbackAccountStats } from '../intel/rules';
 import { AnalyticsService, type Range } from '../analytics/analytics.service';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { chDate, chDateTime, esc } from '../common/util';
@@ -190,17 +191,21 @@ export class DigestService {
       return fresh(c) ? [c] : [];
     });
 
-    const sugg = await this.db.query<Row>(`SELECT suggestion_id, track, title, q_user_problem, q_gap, q_change, q_unknown, verdict, single_case, independent_users, evidence_ids
-      FROM ${this.d}.product_suggestions FINAL WHERE created_at >= '${start}' AND created_at < '${end}' AND status != '不采纳' ORDER BY independent_users DESC, created_at DESC LIMIT ${SECTION_CAP * 2}`);
+    const sugg = await this.db.query<Row>(`SELECT suggestion_id, track, title, q_user_problem, q_gap, q_change, q_unknown, verdict, evidence_ids
+      FROM ${this.d}.product_suggestions FINAL WHERE created_at >= '${start}' AND created_at < '${end}' AND status != '不采纳' ORDER BY created_at DESC LIMIT 500`);
     const cards = await this.db.query<Row>(`SELECT card_id, kind, track, product, title, fields, evidence_ids
       FROM ${this.d}.intel_cards FINAL WHERE kind IN ('narrative', 'newcomer') AND created_at >= '${start}' AND created_at < '${end}' AND status NOT IN ('忽略', '停止关注') ORDER BY created_at DESC LIMIT ${SECTION_CAP * 4}`);
-    const refs = await this.intel.citations([...sugg, ...cards].flatMap((r) => arr(r.evidence_ids)), this.analytics.labeledViewSql());
+    const labeled = this.analytics.labeledViewSql();
+    const refs = await this.intel.citations([...sugg, ...cards].flatMap((r) => arr(r.evidence_ids)), labeled);
+    const suggestionRefs = await this.intel.evidenceRefs(sugg.flatMap((r) => arr(r.evidence_ids)), labeled);
     const evUrls = new Map(refs.evidence.map((r) => [r.id,r.url]));
     const urlsOf = (ids: unknown) => uniqUrls(arr(ids).map((id) => evUrls.get(id) ?? '').filter(Boolean));
-    const suggestions = sugg.map((r): BriefCandidate => ({
-      ref_type: 'suggestion', ref_id: String(r.suggestion_id), title: String(r.title), summary: String(r.q_user_problem).slice(0, 200), urls: urlsOf(r.evidence_ids),
-      facts: { track: r.track, user_problem: r.q_user_problem, gap: r.q_gap, change: r.q_change, unknown: r.q_unknown, verdict: r.verdict, single_case: Number(r.single_case) === 1, independent_users: Number(r.independent_users) },
-    })).filter(fresh).slice(0, SECTION_CAP);
+    const suggestions = sugg.map((r) => ({ r, ...feedbackAccountStats(arr(r.evidence_ids), suggestionRefs) }))
+      .sort((a, b) => b.feedback_accounts - a.feedback_accounts)
+      .map(({ r, feedback_accounts, single_case }): BriefCandidate => ({
+        ref_type: 'suggestion', ref_id: String(r.suggestion_id), title: String(r.title), summary: String(r.q_user_problem).slice(0, 200), urls: urlsOf(r.evidence_ids),
+        facts: { track: r.track, user_problem: r.q_user_problem, gap: r.q_gap, change: r.q_change, unknown: r.q_unknown, verdict: r.verdict, single_case, feedback_accounts },
+      })).filter(fresh).slice(0, SECTION_CAP);
     const cardCand = (r: Row): BriefCandidate => {
       const f = json(r.fields);
       const why = String(f['为什么值得看'] ?? f['推广重点'] ?? '');

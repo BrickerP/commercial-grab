@@ -4,7 +4,7 @@ import { useLocation } from 'react-router-dom';
 import { api, type AnnotationStatsView, type AuditReport, type Feedback, type Proposal, type StrategyView } from '../lib/api';
 import { fmtDateTime, pct, trackName } from '../lib/format';
 import { Markdown } from './Markdown';
-import { promptName, strategyName } from '../lib/format';
+import { strategyName } from '../lib/format';
 import { StrategyDiff } from './StrategyDiff';
 import { Empty, ErrorBox, Loading, Select } from './ui';
 import { ExtLink } from './wiz';
@@ -66,7 +66,7 @@ function ProposalBody({ item, version }: { item: Proposal; version: number }) {
 function ProposalRow({ item, version, focus }: { item: Proposal; version: number; focus: boolean }) {
   const [open, setOpen] = useState(focus);
   const scopes = [...new Set(item.changes.map((x) => strategyName[x.key] ?? x.key))];
-  const by: Record<string, string> = { 'agent:review': '策略复盘', 'agent:lessons': '判断经验', 'system:source-quality': '信源质量检查' };
+  const by: Record<string, string> = { 'agent:review': '策略复盘', 'agent:lessons': '标注整理（历史）', 'system:source-quality': '信源质量检查' };
   return (
     <li className="manage-main scroll-mt-24" id={`proposal-${item.proposal_id}`}>
       <div className="manage-line">
@@ -167,26 +167,24 @@ function Annotations({ s, data }: { s: StrategyView; data: AnnotationStatsView }
   const [term, setTerm] = useState('');
   const select = (v: string) => v.toLowerCase().includes(term.trim().toLowerCase());
   const rows = data.slices.filter((r) => (!field || field === r.field) && select([trackName(r.track), r.user_type, r.model_tier].join(' ')));
-  const lessons = data.lessons.filter((l) => select([l.body, l.triggers.join(' '), promptName[l.prompt]].join(' ')));
   const missing = [...data.prefilter_miss_rates].sort((a, b) => b.relevant - a.relevant);
   return (
     <div className="manage-stack mt-3">
-      <p className="manage-meta">共 {data.total} 条人工标注，{data.by_annotator.length} 名成员参与。
-        {data.eligible_fields.length ? `达到 ${data.min_field_samples} 条样本的字段包括 ${data.eligible_fields.map((k) => fieldName[k] || k).join('、')}。` : '尚无字段达到改动判断规则的样本量。'}</p>
+      <p className="manage-meta">共 {data.total} 条人工标注，{data.by_annotator.length} 名成员参与。以下仅展示已保存的人工标注统计，仅供人工核对，不修改模型规则或提示词。</p>
       <div className="manage-tools">
         <input className="input" type="search" value={term} onChange={(e) => setTerm(e.target.value)}
-          aria-label="按赛道、模型或经验内容筛选" placeholder="按赛道、模型或经验内容搜索" />
+          aria-label="按赛道或模型筛选" placeholder="按赛道或模型筛选" />
         <Select label="标注字段" value={field} onChange={setField} options={[
           { value: '', label: '所有标注字段' }, ...Object.keys(data.by_field_total).map((v) => ({ value: v, label: fieldName[v] ?? v })),
         ]} />
       </div>
       <section>
-        <h3 className="mb-2 font-medium">改判较多的字段</h3>
-        {!rows.length ? <p className="manage-meta">暂无匹配的改判记录。</p> : <ul className="manage-list">
+        <h3 className="mb-2 font-medium">人工标注与模型原值不同的字段</h3>
+        {!rows.length ? <p className="manage-meta">暂无匹配的标注记录。</p> : <ul className="manage-list">
           {rows.map((r, i) => <li key={i} className="manage-main">
             <div className="manage-line">
               <b>{fieldName[r.field] ?? r.field}</b>
-              <span className="text-sm">改判 {r.changed} / {r.total} · {pct(r.changed, r.total)}</span>
+              <span className="text-sm">人工标注 {r.total} 条 · 与模型原值不同 {r.changed} 条 · {pct(r.changed, r.total)}</span>
             </div>
             <small>{r.track === 'unknown' ? '赛道未定' : trackName(r.track)} · {r.user_type === 'b2b' ? '企业' : r.user_type === 'individual' ? '个人' : '身份未定'}
               {r.model_tier && r.model_tier !== 'unknown' && ` · ${r.model_tier}`}</small>
@@ -199,15 +197,6 @@ function Annotations({ s, data }: { s: StrategyView; data: AnnotationStatsView }
           </li>)}
         </ul>}
       </section>
-      {data.lessons_total > 0 && <section>
-        <h3 className="mb-2 font-medium">判断经验 · {data.lessons_active} 条生效中</h3>
-        <ul className="manage-list">
-          {lessons.map((l) => <li key={l.lesson_id} className="manage-main">
-            <h3>{l.body}</h3><small>{promptName[l.prompt] ?? l.prompt} · {l.status === 'active' ? '已生效' : '未使用'} · {l.annotator_count} 人佐证</small>
-            {l.triggers.length > 0 && <p>{l.triggers.join('、')}</p>}
-          </li>)}
-        </ul>
-      </section>}
       {missing.length > 0 && <details>
         <summary>预筛漏判抽检</summary>
         {missing.map((r, i) => <p className="py-1 text-sm" key={i}>{s.sources.find((x) => x.id === r.source_id)?.name ?? '历史信源'} · {r.language} · {r.sampled} 条中有 {r.relevant} 条相关</p>)}
@@ -226,7 +215,7 @@ function AnnotationReview({ s }: { s: StrategyView }) {
   const q = useQuery({ queryKey: ['annotation-stats', days], queryFn: () => api.annotationStats(Number(days)), enabled: open });
   return (
     <details onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>改判记录与判断经验</summary>
+      <summary>人工标注统计</summary>
       <Select label="标注时间范围" value={days} onChange={setDays}
         options={['7', '30', '90'].map((value) => ({ value, label: `近 ${value} 天` }))} />
       {q.error ? <ErrorBox error={q.error} /> : !q.data ? <Loading /> : <Annotations s={s} data={q.data} />}

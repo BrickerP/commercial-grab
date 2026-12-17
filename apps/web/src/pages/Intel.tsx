@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { CARD_KIND_LABEL, CARD_STATUSES, SUGGESTION_STATUSES, TRACKS, type CardKind } from '@medo-radar/shared';
+import { CARD_KIND_LABEL, CARD_STATUSES, FEEDBACK_ACCOUNTS_SCOPE_NOTE, SUGGESTION_STATUSES, TRACKS, type CardKind } from '@medo-radar/shared';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { EntityDrawer } from '../components/Drawer';
@@ -55,14 +55,14 @@ function Review() {
   const rows = q.data?.pages.flatMap((p) => p.items) ?? [];
   const items = [...new Map(rows.map((s) => [s.suggestion_id, s])).values()];
   items.sort((a, b) => Number(b.status === '待评审') - Number(a.status === '待评审')
-    || Number(a.single_case) - Number(b.single_case) || b.independent_users - a.independent_users || b.updated_at.localeCompare(a.updated_at));
+    || Number(a.single_case) - Number(b.single_case) || b.feedback_accounts - a.feedback_accounts || b.updated_at.localeCompare(a.updated_at));
   return (
     <section className="intel-stack">
       <div className="intel-controls">
         <Select label="建议状态" value={status} onChange={(v) => set('status', v)}
           options={[...SUGGESTION_STATUSES.map((v) => ({ value: v, label: v })), { value: 'all', label: '全部状态' }]} />
         <Select label="建议赛道" value={track} onChange={(v) => set('track', v)} options={tracks} />
-        {items.length > 0 && <span className="intel-note">当前结果按独立用户证据优先排列</span>}
+        {items.length > 0 && <span className="intel-note" title={FEEDBACK_ACCOUNTS_SCOPE_NOTE}>当前结果按反馈账号数优先排列；各条只按自身引用证据去重，请勿相加</span>}
       </div>
       {q.error && <ErrorBox error={q.error} />}
       {q.isLoading ? <Loading /> : items.length ? <ul className="intel-list">

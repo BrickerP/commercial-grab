@@ -57,7 +57,13 @@ export class IntelStore {
     const rows = await this.db.query(`SELECT * FROM ${this.d}.product_suggestions FINAL WHERE suggestion_id = '${esc(id)}'`);
     return rows.length ? parseSuggestion(rows[0]) : undefined;
   }
-  async writeSuggestions(rows: Suggestion[]): Promise<number> { return this.db.insert('product_suggestions', rows); }
+  /** 落库时保留历史列名 independent_users 作为生成时的快照；对外返回的数字始终由服务按原始证据重算。 */
+  async writeSuggestions(rows: Suggestion[]): Promise<number> {
+    return this.db.insert('product_suggestions', rows.map((r) => {
+      const { feedback_accounts, ...rest } = r;
+      return { ...rest, single_case: r.single_case ? 1 : 0, independent_users: feedback_accounts };
+    }));
+  }
 
   // ---------- 能力基线与平台政策 ----------
   async capabilities(): Promise<Capability[]> {
@@ -183,10 +189,13 @@ export class IntelStore {
     for (let i = 0; i < pairs.length; i += 300) {
       const chunk = pairs.slice(i, i + 300).map(([p, e]) => `('${esc(p)}', '${esc(e)}')`).join(',');
       const rows = await this.db.query<Row>(`
-        SELECT m.platform AS platform, m.external_id AS external_id, any(m.url) AS url, any(m.author) AS author, any(v.source_role) AS source_role
-        FROM ${this.d}.mentions AS m LEFT JOIN ${labeledViewSql} AS v ON v.platform = m.platform AND v.external_id = m.external_id
+        SELECT m.platform AS platform, m.external_id AS external_id, any(m.url) AS url, any(m.author) AS author, any(m.author_id) AS author_id, any(v.source_role) AS source_role
+        FROM ${this.d}.mentions AS m FINAL LEFT JOIN ${labeledViewSql} AS v ON v.platform = m.platform AND v.external_id = m.external_id
         WHERE (m.platform, m.external_id) IN (${chunk}) GROUP BY m.platform, m.external_id`);
-      for (const r of rows) { const id = `${r.platform}:${r.external_id}`; out.set(id, { id, url: String(r.url ?? ''), author: String(r.author ?? ''), source_role: String(r.source_role ?? '') }); }
+      for (const r of rows) {
+        const id = `${r.platform}:${r.external_id}`;
+        out.set(id, { id, platform: String(r.platform ?? ''), url: String(r.url ?? ''), author: String(r.author ?? ''), author_id: String(r.author_id ?? ''), source_role: String(r.source_role ?? '') });
+      }
     }
     return out;
   }
@@ -196,7 +205,9 @@ function parseCard(r: Row): IntelCard {
   return { ...r, fields: json<Record<string, unknown>>(r.fields, {}), decided_at: r.decided_at ? String(r.decided_at) : null } as unknown as IntelCard;
 }
 function parseSuggestion(r: Row): Suggestion {
-  return { ...r, single_case: bool(r.single_case), independent_users: Number(r.independent_users ?? 0), reviewed_at: r.reviewed_at ? String(r.reviewed_at) : null } as unknown as Suggestion;
+  // 历史表里的 independent_users / single_case 是生成时快照，可能来自旧口径或模型；不在读取时直接采信。
+  const { independent_users: _storedCount, single_case: _storedSingleCase, ...rest } = r;
+  return { ...rest, feedback_accounts: 0, single_case: false, reviewed_at: r.reviewed_at ? String(r.reviewed_at) : null } as unknown as Suggestion;
 }
 function parseProposal(r: Row): ChangeProposal {
   const { updated_at: _u, ...rest } = r;
