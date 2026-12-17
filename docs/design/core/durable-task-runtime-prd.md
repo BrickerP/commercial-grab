@@ -29,7 +29,7 @@ Wizstar 雷达运行在办公网 Mac 上，当前是一个 NestJS 进程同时�
 
 `docs/design/core/architecture.md`「运行拓扑」说明 Wizstar 在办公网 Mac 上以单个 API 进程提供网页、NestJS API 与定时任务并使用本机 ClickHouse；`docs/design/core/wizstar-radar-prd.md`「部署」进一步说明服务与本机 ClickHouse 由 launchd 托管。`apps/api/src/main.ts` 的 `createApp` 创建单一 `AppModule`、启用 shutdown hooks，`bootstrap` 在启动时执行 DDL、清理上次中断任务后开始监听。`apps/api/src/app.module.ts` 把 `SchedulerService` 只装配进 HTTP 的 `AppModule`，`CoreModule` 给命令行与测试使用，没有独立 worker 进程或 worker 入口。
 
-证据边界：仓库里没有 launchd 的 plist 或安装脚本，`launchd` 只出现在设计文档中；本稿核对的是仓库代码与文档，没有登录运行主机核对 launchd 作业、实际运行版本或线上状态。后续部署评审必须单独核对。
+证据边界：launchd 作业与启动脚本的模板、发版脚本在 `deploy/wizstar/`，本机布局见 `docs/reference/operations.md`「本机部署」。发版用 `launchctl kickstart -k` 直接重启进程，没有停止派发和排空，`deploy/wizstar/deploy.sh` 只在正式实例没有在跑的任务时重启。实际运行版本与线上状态仍要在部署评审时单独核对。
 
 ### 现有实现能复用什么、缺什么
 
@@ -286,7 +286,7 @@ launchd 的 KeepAlive 解决进程被拉起，不解决在途任务的收尾与�
 ## 风险与待决问题
 
 1. **事务底座的部署与恢复**：本机新增何种关系库、由谁托管（也可纳入 launchd 或独立实例）、如何备份/PITR、控制库与 ClickHouse 恢复点如何配对，需要实施评审决定。控制库丢失或回退可能导致重复派发，必须把恢复后外部调用核对列为硬流程。
-2. **launchd 实际配置不在仓库**：当前只有文档说明，缺少 plist/升级脚本证据。落地前需核对实际服务标签、运行用户、日志位置、KeepAlive 策略和升级 drain 编排；本稿不假定已有配置。
+2. **升级没有排空编排**：launchd 作业 `com.wizstar.radar.api` 以当前用户运行，`KeepAlive` 拉起，日志在 `~/.local/share/wizstar-radar/logs/api.log`（模板见 `deploy/wizstar/`）。现在发版只能等没有在跑的任务再重启；新运行时落地时要补上停止派发、排空在途任务再切换的步骤。
 3. **供应商能力差异**：Monid 的 `Idempotency-Key` 行为未被文档确认；模型网关是否提供请求/用量回执需逐项核对。不能提供回执查询的调用，只能保守保持未知并人工处理，这可能降低自动恢复率，需产品与负责人确认可接受范围。
 4. **业务输出的幂等边界**：`mentions` 可按原文键去重，但 `lead_events`/`outreach_events` 等追加表需要额外逻辑产物 ID 或写入确认；逐步骤盘点前不能宣称通用 exactly-once。运行时最多保证控制状态一致和付费副作用不重复派发，业务表去重需按表验证。
 5. **检查点迁移**：现有 `state` 中的 `discovery_*`、`buyer_decision_v2` 等键已被业务代码读取，迁移要明确哪些转为事务检查点、哪些仍属于业务状态，避免两边各存一份导致分叉；迁移后的旧机制应删除而不是长期兼容。

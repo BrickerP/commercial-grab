@@ -10,7 +10,7 @@ status: active
 
 ## 运行拓扑
 
-本页以 GitHub Wizstar 分支为准。服务在办公网 Mac 上以单进程提供 React 网页、NestJS API 和定时任务，使用本机 ClickHouse。网页 `/api` 的成员身份与对外只读数据 API `/v1` 的密钥授权分开。程序只在允许的范围内通过 Monid 和公开页面查证材料。云端编译与本机部署是独立操作，核对实际运行版本见 [本机运行与隔离观察](../../reference/operations.md)。
+本页以 GitHub Wizstar 分支为准。服务在办公网 Mac 上以单进程提供 React 网页、NestJS API 和定时任务，使用本机 ClickHouse。网页 `/api` 的成员身份与对外只读数据 API `/v1` 的密钥授权分开。程序只在允许的范围内通过 Monid 和公开页面查证材料。云端编译与本机部署是独立操作，本机的进程、目录与发版回滚见 `docs/reference/operations.md`「本机部署」「本机发版与回滚」。
 
 原 MeDo 云端实例使用 EKS 与 ClickHouse Cloud。集群入口、原有公共报告分发和云端变更规程仅对对应服务有效。两个实例不共用业务数据或部署权限。
 

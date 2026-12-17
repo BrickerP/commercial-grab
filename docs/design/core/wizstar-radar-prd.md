@@ -604,7 +604,7 @@ Wizstar 雷达是面向 B 端增长和产品迭代的线索与决策系统：从
 ## 部署
 
 - 部署在办公网内的一台 Mac 上（2026-12-10 用户决定），API 监听 `127.0.0.1`，经本机 `cloudflared` 隧道对外暴露 HTTPS 访问地址；启用 `MEDO_RADAR_COOKIE_SECURE=1` 与 `MEDO_RADAR_CLIENT_IP_HEADER=cf-connecting-ip`（仅在连接来自本机回环时采信该头做登录限流；简报只读接口见到 `cf-connecting-ip` 或代理头时仍要求令牌）。历史回采须另行授权并核对实际原文覆盖。
-- 常驻：服务和本机 ClickHouse 都用 launchd 托管（开机自启、崩溃拉起）；关掉自动休眠（`pmset` 设置 `sleep 0`，接电源）；关机或断电期间错过的任务按「运行机制与定时」「失败与补跑」的规则补跑。
+- 常驻：服务和本机 ClickHouse 都用 launchd 托管（开机自启、崩溃拉起）；关掉自动休眠（`pmset` 设置 `sleep 0`，接电源）；关机或断电期间错过的任务按「运行机制与定时」「失败与补跑」的规则补跑。实际布局和尚未做到的部分见 `docs/reference/operations.md`「本机部署」。
 - 数据库是本机 ClickHouse，单机，`MEDO_CH_SECURE` 关 TLS、只监听本机。建表沿用启动时自动执行 `apps/api/ddl` 的做法。
 - 环境变量只放本机，不进仓库：数据库连接（`MEDO_CH_HOST` 等）、Monid（`MEDO_MONID_API_KEY`）、快速模型（`MEDO_RADAR_LLM_API_KEY`、`MEDO_RADAR_LLM_ENDPOINT`、`MEDO_RADAR_LLM_MODEL`）、重活模型（`MEDO_RADAR_LLM_HEAVY_*` 三个）、会话签名（`MEDO_RADAR_SESSION_SECRET`）、首个管理员（`MEDO_RADAR_ADMIN_USER`、`MEDO_RADAR_ADMIN_PASSWORD`）、`MEDO_RADAR_OFFICE_HOSTS` 置空、`MEDO_RADAR_TRUST_PROXY` 关、可选的 `MEDO_RADAR_DIGEST_TOKEN`。
 - **备份**：每天北京时间 03:00 用 ClickHouse 自带的 `BACKUP DATABASE` 备份到本机备份目录，再同步一份到第二个位置（外接盘或公司网盘的同步目录）；保留 14 天。恢复用 `RESTORE DATABASE`，验收时演练一次。
