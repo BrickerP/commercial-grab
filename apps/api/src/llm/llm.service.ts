@@ -16,7 +16,8 @@ import { buildProviderChains, type LlmEffort, type LlmProvider } from './provide
 export type { LlmEffort } from './providers';
 
 export const EFFORT_MID: LlmEffort = 'max';
-export const LABEL_EFFORT: LlmEffort = 'max';
+/** 打标是机械结构化任务；实测 DeepSeek-1214 在 8 并发下开思考会在 100 秒超时，关闭思考全部返回。 */
+export const LABEL_EFFORT: LlmEffort = 'off';
 export type LlmUsage = { model: string; tokens_in: number; cached_in: number; tokens_out: number; reasoning_out: number; cost_usd: number; ms: number; transport: string };
 /** seq 与 llm_calls 的任务内序号一致，便于逐条核对证据使用的实际模型。 */
 export type LlmResult<T> = { value: T; usage: LlmUsage; seq?: number };
