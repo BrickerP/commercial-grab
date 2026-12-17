@@ -8,6 +8,7 @@
   <img src="https://img.shields.io/badge/NestJS-11-E0234E?style=flat-square&logo=nestjs&logoColor=white" alt="NestJS 11">
   <img src="https://img.shields.io/badge/React-19-149ECA?style=flat-square&logo=react&logoColor=white" alt="React 19">
   <img src="https://img.shields.io/badge/ClickHouse-evidence%20ledger-FFCC01?style=flat-square&logo=clickhouse&logoColor=black" alt="ClickHouse">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-D22128?style=flat-square&logo=apache&logoColor=white" alt="Apache License 2.0"></a>
 
   <br><br>
 
@@ -182,7 +183,7 @@ commercial-grab/
 
 ## Project status
 
-Wizstar Radar is in **active early-stage development**. The core evidence pipeline, bounded investigation agent, web console, governance surfaces, and CI-tested runtime exist in this repository. We are now preparing the project for public open-source release: sanitized demo data, English documentation, contributor onboarding, and a clear license.
+Wizstar Radar is in **active early-stage development**. The core evidence pipeline, bounded investigation agent, web console, governance surfaces, and CI-tested runtime exist in this repository. Wizstar Radar is open source under the Apache License 2.0. Next, we are preparing sanitized demo data, English contributor documentation, and good-first issues for a wider community.
 
 ## Open-source grants & partnerships
 
@@ -206,11 +207,13 @@ Contributions, critiques, and evidence-quality ideas are welcome. Before opening
 3. Run `pnpm lint`, `pnpm typecheck`, and the ClickHouse-backed tests (`pnpm ch:up && pnpm test`).
 4. Never include credentials, private customer data, or real member records in code, tests, screenshots, or prompts.
 
-Repository conventions and deeper design documents are currently written in Chinese. English contributor guides are part of the public-release roadmap.
+Repository conventions and deeper design documents are currently written in Chinese. English contributor guides are on the roadmap.
 
 ## License
 
-**A license has not been selected yet.** An OSI-approved license will be chosen before public release; until then, no license is granted for redistribution or commercial use.
+Wizstar Radar is released under the [Apache License, Version 2.0](LICENSE). You may use, modify, and distribute the software, including for commercial purposes, subject to the terms of the license. See [LICENSE](LICENSE) for the full text.
+
+Copyright © 2026 BrickerP.
 
 ---
 
