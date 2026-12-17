@@ -33,7 +33,7 @@ function ProposalBody({ item, version }: { item: Proposal; version: number }) {
   const decide = useMutation({
     mutationFn: (decision: 'approve' | 'reject') => api.decide(item.proposal_id, decision, note.trim()),
     onSuccess: () => {
-      for (const key of ['proposals', 'strategy', 'usage', 'budget-status', 'meta', 'competitors', 'annotation-stats']) {
+      for (const key of ['proposals', 'strategy', 'budget-status', 'meta', 'competitors', 'annotation-stats']) {
         void qc.invalidateQueries({ queryKey: [key] });
       }
     },

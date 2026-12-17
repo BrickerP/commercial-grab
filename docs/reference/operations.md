@@ -14,9 +14,9 @@ status: active
 
 本节适用于 GitHub `BrickerP/commercial-grab` 的 Wizstar 实例。运行包由 GitHub Actions 生成，使用本机 ClickHouse。下方 EKS 运维命令属于 MeDo，勿用于 Wizstar。
 
-- 在「运行与费用」展开任务，核对状态、调查量、错误、回执和缺少用量的调用。管理员经 `POST /api/admin/tasks/run` 提交 `outreach` 时，`days` 最长 30 天，显式 `limit` 限制该次选入的候选，最多 500。自动调度没有默认取前 100 条的限制。单条 `origin` 使用 `platform:external_id`，只适合单项核查，不算无人试验。
+- 在「运行与预算」展开任务，核对状态、调查量、错误和回执。管理员经 `POST /api/admin/tasks/run` 提交 `outreach` 时，`days` 最长 30 天，显式 `limit` 限制该次选入的候选，最多 500。自动调度没有默认取前 100 条的限制。单条 `origin` 使用 `platform:external_id`，只适合单项核查，不算无人试验。
 - 新调查首次启用时，在实际收集前用 `state.outreach_activation` 记录起点。同秒已在库的原文另存键摘要。常规轮按收录时间区分存量和增量，早前发布但新采到的原文仍可进入。正在调查的断点及已交付项目保留，未过期项目仍按规则核验原帖。不要把启用前的整库材料默认为已处理。
-- 「运行与费用」分开显示当前增量队列与近 30 天历史待复核。要重新调查存量，管理员须单独确认本次 `outreach` 的 `scope: "history"`、天数和条数。普通调查即使带天数或条数也不会取得批量历史复核权限。限量复核使用现有额度，可能发生模型和查证费用；它不能证明已经抓齐历史发布的原文。手动复核不计入自动获客验收。
+- 「运行与预算」分开显示当前增量队列与近 30 天历史待复核。要重新调查存量，管理员须单独确认本次 `outreach` 的 `scope: "history"`、天数和条数。普通调查即使带天数或条数也不会取得批量历史复核权限。限量复核使用现有额度，可能发生模型和查证费用；它不能证明已经抓齐历史发布的原文。手动复核不计入自动获客验收。
 - `outreach` 从已入库的材料中核对事实，可能产生外部检索与模型费用。该任务不会发送消息。历史采集须另看真实的请求时间窗、最早发布日期和游标。只检查已入库候选无法证明历史覆盖。
 - 增量调查按 `queue.primary`、`queue.supplemental` 核对期初、期间新入、已判、仅作佐证、未选入、报错及期末余量。口径见 [调查吞吐、断点和复用](../design/core/wizstar-discovery.md#调查吞吐断点和复用)。窗口回查或单条任务不能覆盖增量余量。出现异常先核对子任务及原始费用，不能以外层任务完成充当结案。
 - 登录后从 `GET /api/brief` 取当前项目与修订号。成员查 `GET /api/brief/contacts/:id/proof`，管理员按 `GET /api/brief/contacts/:id/trace` 中的模型、调用编号和证据核对 `llm_calls`。完整材料不写入日志或外部消息。
@@ -89,7 +89,7 @@ MeDo 的 master 合入后 iPipe 流水线 `aws-ecr`（空间 `baidu/miaoda/medo-
 
 - **线上版本以注解为准**（只有流水线第四步会写注解；用 `deploy/apply.sh` 部署或回滚后注解不会更新，这时以镜像 tag 为准：`kubectl -n metabase get deployment/medo-radar -o jsonpath='{.spec.template.spec.containers[0].image}'`）：`kubectl -n metabase get deployment/medo-radar -o jsonpath='{.metadata.annotations}'` 里的 `medo.dev/revision` 是提交，`medo.dev/image-tag` 是镜像，`medo.dev/ipipe-build` 是构建号。`deploy/kubernetes.yaml` 里的镜像是占位符 `__IMAGE__`，仓库不记录具体 tag。
 - 第四步的脚本副本在 `deploy/ipipe-deploy-task.sh`。改它必须同步粘进 iPipe「部署到 EKS」任务的 shell 脚本框并回读核对：流水线跑的是任务配置里那一份，不是仓库里的。
-- **发版会打断正在跑的任务**（Deployment 是 `Recreate`）。合入前先看「任务与费用」页或 `GET /api/admin/tasks` 有没有在跑的长任务（Reddit 一轮、重新清洗）；连着合多个 CR 时每次都看。
+- **发版会打断正在跑的任务**（Deployment 是 `Recreate`）。合入前先看「运行与预算」页或 `GET /api/admin/tasks` 有没有在跑的长任务（Reddit 一轮、重新清洗）；连着合多个 CR 时每次都看。
 - 不改业务代码的 CR（只改文档）同样会触发发版。
 
 ## 回滚
@@ -105,7 +105,7 @@ MeDo 的 master 合入后 iPipe 流水线 `aws-ecr`（空间 `baidu/miaoda/medo-
 
 ## 线上跑任务
 
-- 优先在网页「任务与费用」手动运行，结果在同一页看。
+- 优先在网页「运行与预算」的任务视图手动运行，结果在同一页看。
 - 没有浏览器时从 Pod 里调管理接口：`kubectl -n metabase exec -i deploy/medo-radar -- node -`，脚本从 Pod 的环境变量取管理员账号，`POST http://127.0.0.1:8080/api/admin/login` 拿会话 cookie，再 `POST /api/admin/tasks/run`（`{"kind": "…", "params": {…}}`，后台运行、立即返回 `run_id`），用 `GET /api/admin/tasks/<run_id>` 看结果。脚本里不打印账号口令。
 - 会花钱的任务（采集、重打标、重新清洗）先估量；长任务避开发版。
 - 定向重抓用 `collect_daily` 或 `collect_community`，传各自轮次的 `{"source_ids":["<信源 ID>"]}`。任务略过这些源的健康降频，仍遵守额度，末尾跑 `source_state` 回读。
@@ -130,11 +130,11 @@ MeDo 的 master 合入后 iPipe 流水线 `aws-ecr`（空间 `baidu/miaoda/medo-
 
 | 现象 | 先看哪里 |
 | --- | --- |
-| 某轮任务失败或很慢 | 「任务与费用」页该轮的输出；`tasks` 表 |
+| 某轮任务失败或很慢 | 「运行与预算」页该轮的输出；`tasks` 表 |
 | 模型输出为空、截断、超时 | `llm_calls`（档位、尝试次数、结果、思考 token） |
 | 某个源没数据 | 策略中心信息源表的健康与报错；`source_stats`；手动跑采集并指定这个源（不受健康状态跳过） |
 | 策略中心顶部标红 | 步骤级报错（`pipelineErrors`） |
-| 采集资金偏低 | 「运行与费用」内的 Monid 余额；`/v1/status` 的 `collection_funds_low` |
+| 采集资金偏低 | `/v1/status` 的 `collection_funds_low`；提醒线为预算里的 `glasser_low_balance_usd` |
 | 话题越并越宽 | 去重任务输出的 `checked`（`docs/design/features/labeling-and-topics.md`「话题去重」） |
 | 费用对不上 | 被打断的任务不入账；以服务商后台为准 |
 | 进程日志 | `kubectl -n metabase logs deploy/medo-radar` |

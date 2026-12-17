@@ -250,17 +250,11 @@ export type Feedback = {
   feedback_id: string; kind: FeedbackKind; text: string; url: string; contact: string; status: (typeof FEEDBACK_STATUS)[number];
   note: string; handled_by: string; created_at: string; updated_at: string;
 };
-export type Usage = {
-  month: string; total_cost: number; llm_cost: number;
-  by_source: { provider: string; source: string; source_id: string; records: number; new_records: number; cost: number }[];
-  daily: { dt: string; provider: string; cost: number; records: number }[];
-  budget: Budget;
-};
 export type SourceStat = {
   source_id: string; records: number; new_records: number; labeled: number; relevant: number; useful: number; cost: number; last_run: string;
   /** 新增占比 = 新入库 / 抓回条数（0～1）。付费源按抓回条数计费，占比低说明在为重复数据付钱；没抓回过东西时不给 */
   new_ratio?: number;
-  /** 每条有用内容的成本（美元）。免费源是 0；花了钱却一条有用都没有时不给，界面显示「无产出」 */
+  /** 每条有用内容的成本（美元）。免费源是 0；花了钱却一条有用都没有时不给 */
   cost_per_useful?: number;
   /** 窗口内失败的轮数、最近一次报错与时间；last_error_at 晚于 last_run 表示现在还在失败 */
   failed_runs?: number; last_error?: string; last_error_at?: string;

@@ -19,7 +19,7 @@ const WORK: NavItem[] = [
 const MANAGE: NavItem[] = [
   { to: '/discovery', label: '采集与判断', icon: Sliders },
   { to: '/standards', label: '能力与政策', icon: Shield },
-  { to: '/operations', label: '运行与费用', icon: Activity, admin: true },
+  { to: '/operations', label: '运行与预算', icon: Activity, admin: true },
   { to: '/access', label: '访问管理', icon: KeyRound, admin: true },
 ];
 

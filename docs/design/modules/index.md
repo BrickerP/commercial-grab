@@ -21,7 +21,7 @@ status: active
 
 - `apps/web/src/main.tsx` 注册路由，`apps/web/src/App.tsx` 让三个工作台主视图走 `apps/web/src/radar/RadarShell.tsx` 的顶部标签栏，其余管理页沿用角色导航。`apps/web/src/radar/CustomerContacts.tsx` 是三栏客户联系工作台（独立联系方式卡、按需判断依据、整卡复制草稿及人工确认的进度）；`apps/web/src/radar/ProductIntel.tsx` 是真实待评审建议的整页滑动卡组；`apps/web/src/radar/Dossiers.tsx` 合并公开档案与原文证据，只读筛选与按需展开。样式在 `apps/web/src/radar/radar.css`。
 - 原 `apps/web/src/pages/Intel.tsx` 继续承载产品信号、用户话题、竞品与广告工作区（`/intel?view=signals` 等）；原 `apps/web/src/pages/DailyBrief.tsx`、`Leads.tsx`、`Evidence.tsx` 及 `ContactAction.tsx` 属于旧版工作页与内部管理组件，工作台主路由不再渲染它们。管理员仍可通过原有管理接口做纠错和取证。
-- `apps/web/src/pages/Config.tsx` 分别导出采集与判断、能力与政策、运行与费用、访问管理。页面与接口映射见 `docs/design/features/web-console.md`。
+- `apps/web/src/pages/Config.tsx` 分别导出采集与判断、能力与政策、运行与预算、访问管理。页面与接口映射见 `docs/design/features/web-console.md`。
 - 后端调用集中在 `apps/web/src/lib/api.ts`（类型来自 `packages/shared`），登录状态在 `apps/web/src/lib/auth.ts`，周报导出在 `apps/web/src/lib/weekly-export.ts`。
 - 开发服务器与代理配置在 `apps/web/vite.config.ts`；构建产物由 API 进程托管。
 - 图标统一用 Kubai Icons 的线条风格：从 `kubai-icons-react/line` 导入，`apps/web/package.json` 里写 `latest`、不锁版本（`pnpm-lock.yaml` 照常记实际版本，升级跑 `pnpm -C apps/web up kubai-icons-react`）。按名称和标签找语义相同的图标：名单以装好的包为准，看 `kubai-icons/dist/line/icons.json`（在 `node_modules` 里），官网 https://icons.kubai.design/data/index.json 备用。线条图标认 `strokeWidth`：导航与图标按钮用 1.8。不从包根 `kubai-icons-react` 导入分层风格（2026-12-08 定全站只用线条风格），不引入 Lucide 等其他图标库；没有完全对应的用最接近的，并在 CR 里标出。

@@ -32,7 +32,7 @@ status: active
 
 `GET /api/digest/latest` 只取当天快照的 Markdown 和重点，`GET /api/digest/weekly` 只读最近应出的周报。两者要求不带代理痕迹的本机回环连接，或有效的 `x-digest-token`。令牌未配置时只允许前者。它们不读取日报实时联系人列表和私人跟进信息。缺少当期内容时返回空字段。
 
-如流与 KU 的分发由独立调用方控制。Wizstar 的生成、阅读和内部状态操作都不向潜在客户发消息。原 MeDo 的 `tools/radar-dist` 通过外部数据接口工作，使用范围见 `tools/README.md`。阅读链接使用 `/?period=week&doc=…`，预算提醒使用 `/operations?view=costs`。
+如流与 KU 的分发由独立调用方控制。Wizstar 的生成、阅读和内部状态操作都不向潜在客户发消息。原 MeDo 的 `tools/radar-dist` 通过外部数据接口工作，使用范围见 `tools/README.md`。阅读链接使用 `/?period=week&doc=…`，预算提醒使用 `/operations?view=budget`。
 
 ## 决策记录
 

@@ -1,7 +1,6 @@
-// /api/admin/* 管理接口（策略、提案、任务、费用、标签与话题），只给管理员；登录与成员在 auth/auth.controller.ts。
+// /api/admin/* 管理接口（策略、提案、任务、预算、标签与话题），只给管理员；登录与成员在 auth/auth.controller.ts。
 import { BadRequestException, Body, Controller, ConflictException, Get, HttpCode, NotFoundException, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { FeedbackDecisionSchema, OverrideSchema, ProposalDecisionSchema, RunTaskSchema, TASK_KINDS, SourceTestSchema, StrategyPutSchema, StrategyRollbackSchema, TopicUpdateSchema, type Change, type Source, type TaskKind, type StrategyEdit } from '@medo-radar/shared';
-import { AnalyticsService } from '../analytics/analytics.service';
 import { RawLedgerService } from '../analytics/raw-ledger.service';
 import { ClickHouseService } from '../clickhouse/clickhouse.service';
 import { FeedbackService } from '../feedback/feedback.service';
@@ -19,7 +18,7 @@ import { PurseService } from '../sources/purse.service';
 @UseGuards(MemberGuard) @RequirePermission('admin')
 export class AdminController {
   constructor(private readonly db: ClickHouseService, private readonly strategy: StrategyService, private readonly topics: TopicsService, private readonly pipeline: PipelineService,
-    private readonly analytics: AnalyticsService, private readonly rawLedger: RawLedgerService, private readonly tasks: TasksService, private readonly review: ReviewService, private readonly feedback: FeedbackService,
+    private readonly rawLedger: RawLedgerService, private readonly tasks: TasksService, private readonly review: ReviewService, private readonly feedback: FeedbackService,
     private readonly purse: PurseService, private readonly discovery: DiscoveryService) {}
 
   /** 限管理员，展示偏好和实际跟进单独查询。 */
@@ -62,8 +61,8 @@ export class AdminController {
     } catch (e) { throw new BadRequestException((e as Error).message); }
   }
 
-  // ---------- 任务与费用（只给管理员） ----------
-  /** 各数据集的预算状态：页面顶部的预算横幅读它（快到月上限黄色、闸门已停红色）。 */
+  // ---------- 任务与预算（只给管理员） ----------
+  /** 各数据集的预算状态：预算视图和自主检索授权读它（快到月上限黄色、闸门已停红色）。 */
   @Get('budget-status')
   budgetStatus() { return this.purse.status(); }
   @Get('annotation-stats')
@@ -73,10 +72,6 @@ export class AdminController {
   @Get('raw-ledger')
   rawLedgerReport() { return this.rawLedger.report(); }
 
-  @Get('usage')
-  async usage(@Query('month') month?: string) {
-    return { ...(await this.analytics.usageSummary(month || undefined)), budget: await this.strategy.budget() };
-  }
   @Get('tasks')
   async tasksList(@Query() q: Record<string, string>) {
     const limit = Math.min(500, Math.max(1, Number(q.limit) || 60));

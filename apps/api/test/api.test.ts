@@ -88,7 +88,7 @@ test('member session and override merge', async () => {
   expect((await app.get(AnalyticsService).overview(rangeOf(7))).useful).toBe(2);
 });
 
-test('only admins see money: strategy, brief, tasks and usage are gated', async () => {
+test('only admins see money: strategy, brief, tasks and budget are gated', async () => {
   const pub = (await request(srv()).get('/api/strategy').set('Cookie', viewer)).body;
   expect(pub.budget).toEqual({}); expect(pub.month_spend).toBe(0); expect(pub.source_stats['reddit_subreddit-023'].cost).toBe(0);
   expect(pub.source_stats['reddit_subreddit-023'].records).toBe(100); // 抓取量照常公开
@@ -105,7 +105,7 @@ test('only admins see money: strategy, brief, tasks and usage are gated', async 
   expect(adm.day_spend).toEqual({ glasser: expect.any(Number) });
   expect(adm.budget.monthly_cap_usd).toBe(45); expect(adm.source_stats['reddit_subreddit-023'].cost).toBeCloseTo(0.15, 3);
   expect((await request(srv()).get('/api/brief')).status).toBe(401);
-  for (const path of ['/api/admin/usage', '/api/admin/tasks', '/api/admin/tasks/x', '/api/admin/proposals', '/api/admin/feedback', '/api/admin/budget-status', '/api/admin/members', '/api/admin/api-keys']) {
+  for (const path of ['/api/admin/tasks', '/api/admin/tasks/x', '/api/admin/proposals', '/api/admin/feedback', '/api/admin/budget-status', '/api/admin/members', '/api/admin/api-keys']) {
     expect((await request(srv()).get(path)).status).toBe(401);
     expect((await request(srv()).get(path).set('Cookie', viewer)).status).toBe(403);
   }
@@ -125,16 +125,11 @@ test('strategy read, put, rollback, source stats', async () => {
   expect((await request(srv()).put('/api/admin/strategy').set('Cookie', cookie).send({ key: 'sources', expectedVersion: s.version, value: [{ id: 'bad', type: 'feed', name: 'x', params: {} }] })).status).toBe(400);
   const put = await request(srv()).put('/api/admin/strategy').set('Cookie', cookie).send({ key: 'budget', value: { ...s.budget, monthly_cap_usd: 99 }, reason: '试', expectedVersion:s.version });
   expect(put.body).toEqual({ ok: true, version: 3 });
-  expect((await request(srv()).get('/api/admin/usage').set('Cookie', cookie)).body.budget.monthly_cap_usd).toBe(99);
+  expect((await request(srv()).get('/api/strategy').set('Cookie', cookie)).body.budget.monthly_cap_usd).toBe(99);
   expect((await request(srv()).get('/api/strategy/versions/2').set('Cookie', cookie)).body.budget.monthly_cap_usd).toBe(45);
   expect((await request(srv()).get('/api/strategy/versions/2').set('Cookie', viewer)).body.budget).toBeUndefined();
   expect((await request(srv()).post('/api/admin/strategy/rollback').set('Cookie', cookie).send({ version: 2 })).body.version).toBe(4);
-  expect((await request(srv()).get('/api/admin/usage').set('Cookie', cookie)).body.budget.monthly_cap_usd).toBe(45);
-  const usage = (await request(srv()).get('/api/admin/usage').set('Cookie', cookie)).body;
-  expect(usage.total_cost).toBeCloseTo(0.15, 3); expect(usage.by_source[0].source_id).toBe('reddit_subreddit-023');
-  // month 直接拼进 SQL，不合法的形状回落到当月
-  const bad = await request(srv()).get('/api/admin/usage?month=202609%20OR%201=1').set('Cookie', cookie);
-  expect(bad.status).toBe(200); expect(bad.body.month).toBe(new Date().toISOString().slice(0, 7));
+  expect((await request(srv()).get('/api/strategy').set('Cookie', cookie)).body.budget.monthly_cap_usd).toBe(45);
 });
 
 test('proposals: create, preview, decide', async () => {
@@ -235,10 +230,9 @@ test('话题筛选与隐藏数量使用同一个赛道条件，并支持稳定�
   expect((await page('limit=1&offset=1')).body.items).toEqual(entries.slice(1));
 });
 
-test('费用按可核用量返回，未报告调用另计，成员只能读取公开的内容流', async () => {
-  await request(srv()).get('/api/admin/usage').set('Cookie',viewer).expect(403);
-  const usage = await request(srv()).get('/api/admin/usage').set('Cookie',cookie).expect(200);
-  expect(usage.body.missing_calls).toEqual(expect.any(Number));
+test('费用汇总接口已移除而预算状态保留，成员只能读取公开的内容流', async () => {
+  await request(srv()).get('/api/admin/usage').set('Cookie',cookie).expect(404);
+  await request(srv()).get('/api/admin/budget-status').set('Cookie',cookie).expect(200);
   // 内容流的数据集选项来自 meta；没有内容流的数据集直接 400
   expect((await request(srv()).get('/api/meta').set('Cookie', viewer)).body.datasets).toEqual([{ id: 'product_intel', name: 'Wizstar 竞品情报', stream: true }]);
   expect((await request(srv()).get('/api/mentions?dataset=leads').set('Cookie', viewer)).status).toBe(400);

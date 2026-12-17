@@ -37,7 +37,7 @@ function Workspace({ title, views, adminOnly, children }: {
 
 export function Operations() {
   return (
-    <Workspace adminOnly title="运行与费用" views={[{ value: 'tasks', label: '任务运行' }, { value: 'costs', label: '费用与预算' }]}>
+    <Workspace adminOnly title="运行与预算" views={[{ value: 'tasks', label: '任务运行' }, { value: 'budget', label: '预算与处理能力' }]}>
       {(view) => <TasksPanel view={view} />}
     </Workspace>
   );

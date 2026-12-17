@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { COLLECT_DATASETS, DATASETS, SOURCE_HEALTH_LABEL, SOURCE_PROVIDER, SOURCE_TYPES, SOURCE_TYPE_LABEL, TRACKS, type Source, type SourceHealth } from '@medo-radar/shared';
 import { useState } from 'react';
 import { api, type Mention, type StrategyView } from '../lib/api';
-import { fmtDateTime, fmtPrice, pct, platformName, trackName } from '../lib/format';
+import { fmtDateTime, pct, platformName, trackName } from '../lib/format';
 import { Empty, ErrorBox, Loading, Modal, Select } from './ui';
 import { ExtLink } from './wiz';
 import { useStrategyEdit } from './useStrategyEdit';
@@ -83,7 +83,6 @@ function SourceEditor({ original, strategy, onClose, onDone }: {
       type: draft.type, dataset: draft.dataset, params: draft.params, cap: draft.cap, product: draft.product, language: draft.language,
     }),
     onSettled: () => {
-      void qc.invalidateQueries({ queryKey: ['usage'] });
       void qc.invalidateQueries({ queryKey: ['budget-status'] });
     },
   });
@@ -162,7 +161,7 @@ function SourceEditor({ original, strategy, onClose, onDone }: {
           <p className="manage-meta mt-1">只预览一页，最多展示 {Math.min(10, r.cap || 10)} 条，不保存原文。
             {paid && '付费渠道按实际请求收费，查不到费用上限时不发起试抓。'}</p>
           {test.error && <p className="text-sm text-danger" role="alert">{test.error.message}</p>}
-          {test.data && <>{paid && <p className="manage-meta mt-1">本次实收 ${test.data.costUsd}</p>}<Preview items={test.data.items} /></>}
+          {test.data && <Preview items={test.data.items} />}
         </div>}
         <input className="input" aria-label="变更原因" placeholder="变更原因（选填）" maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />
         {mut.error && <p role="alert" className="text-sm text-danger">{mut.error.message}</p>}
@@ -197,7 +196,6 @@ function SourceLine({ row, s, edit, admin }: { row: Source; s: StrategyView; edi
           <small>
             {issue && <span className="text-warning">{why} · </span>}
             {stats ? `近 7 天新增 ${stats.new_records} 条${stats.labeled ? '，判为有用 ' + stats.useful + ' 条' : ''}` : '近 7 天无采集统计'}
-            {admin && stats?.cost > 0 && ` · 花费 ${fmtPrice(stats.cost)}`}
           </small>
         </div>
         {admin && <button type="button" className="btn-secondary" aria-label={`编辑 ${row.name}`} onClick={edit}>编辑</button>}
@@ -212,8 +210,7 @@ function SourceLine({ row, s, edit, admin }: { row: Source; s: StrategyView; edi
             {admin && row.cap > 0 && ` · 上限 ${row.cap} 条`}
             {admin && SOURCE_PROVIDER[row.type] !== 'free' && state && state.quota >= 0 && ` · 今日额度 ${state.quota} 条`}</p>}
           {stats && <p>近 7 天采集 {stats.records} 条，新增 {stats.new_records} 条。
-            {stats.labeled > 0 && `标注了 ${stats.labeled} 条，相关率 ${pct(stats.relevant, stats.labeled)}，有用率 ${pct(stats.useful, stats.labeled)}。`}
-            {admin && stats.cost_per_useful != null && stats.cost > 0 && `每条有用内容 ${fmtPrice(stats.cost_per_useful)}。`}</p>}
+            {stats.labeled > 0 && `标注了 ${stats.labeled} 条，相关率 ${pct(stats.relevant, stats.labeled)}，有用率 ${pct(stats.useful, stats.labeled)}。`}</p>}
           {admin && state?.note && <p>{state.note}</p>}
           {admin && issue && (stats?.last_error || state?.last_error) &&
             <p className="text-danger">最近异常　{stats?.last_error || state?.last_error}</p>}

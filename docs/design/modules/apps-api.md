@@ -27,7 +27,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 | `apps/api/src/tasks` | 调度器、定时入口（daily、community、digest 等）与单步任务分派（`pipeline.service.ts`）、任务记录、费用归集（`task-context.ts`） |
 | `apps/api/src/llm` | 模型调用：模型服务适配器与网关差异的改写（`providers.ts`）；重试、结构化输出、思考档位、计价（`llm.service.ts`） |
 | `apps/api/src/mentions` | 内容入库与读取（`store.service.ts`）、规范化、历史 Web 提及原文补全（`web-hydration.ts` 纯解析/提取/分类，`web-hydration.service.ts` 受控服务） |
-| `apps/api/src/analytics` | 原文查询、信源效果、候选产品与社区、步骤报错、费用汇总；`raw-ledger.service.ts` 与 `raw-ledger.logic.ts` 提供原始提及全平台账本，口径见 `docs/design/features/raw-ledger.md` |
+| `apps/api/src/analytics` | 原文查询、信源效果、候选产品与社区、步骤报错；`raw-ledger.service.ts` 与 `raw-ledger.logic.ts` 提供原始提及全平台账本，口径见 `docs/design/features/raw-ledger.md` |
 | `apps/api/src/http` | 网页用的公开与管理员控制器、会话、周报接口、SPA 兜底（`/v1` 下未知路径返回 problem 404） |
 | `apps/api/src/open-api` | 对外 API：鉴权与限流（`auth.guard.ts`）、Key（`keys.service.ts`）、读接口（`v1.service.ts`）、只读 SQL（`sql.service.ts`）、OpenAPI 描述与文档页（`spec.ts`）、调用日志 |
 | `apps/api/src/ads` | 竞品在投广告（产品情报）：Monid 步骤与解析（`normalize.ts`）、表读写（`ads.store.ts`，`AdsStore.save` / `list`）、采集（`ads.service.ts`，`AdsService.collect(runId)`，daily 流水线调）、`GET /api/ads` 控制器（`ads.controller.ts`，要登录） |
@@ -42,7 +42,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 
 ## 怎么工作
 
-- 调度器（`apps/api/src/tasks/scheduler.service.ts`）按时间调 `PipelineService` 的 `run`，其中 `daily` 和 `community` 在采集后调用 `PipelineService.discover`。网页「运行与费用」和命令行 `cli run <kind>` 使用 `RunTaskSchema` 校验输入，走 `runOne(kind, by, params)`。停用的任务种类仍可按原名查询历史，不接受重新执行。每个任务在 `TaskContext` 里跑，模型与采集费用记到这一轮。
+- 调度器（`apps/api/src/tasks/scheduler.service.ts`）按时间调 `PipelineService` 的 `run`，其中 `daily` 和 `community` 在采集后调用 `PipelineService.discover`。网页「运行与预算」和命令行 `cli run <kind>` 使用 `RunTaskSchema` 校验输入，走 `runOne(kind, by, params)`。停用的任务种类仍可按原名查询历史，不接受重新执行。每个任务在 `TaskContext` 里跑，模型与采集费用记到这一轮。
 - `mentions` 只存一份原文。商机主链在 `state` 记录检索、补证与决定，按项目追加 `outreach_events`。日报的 `GET /api/brief` 读取实时项目，独立补充今天 `briefs` 的产品要点。
 - 历史 Web 提及补全：`WebHydrationService.hydrate(limit, runId, { retryTransient })` 只挑 `platform='web'` 且标题与正文均为空、或 URL 是 Google `/goto|/url` 跳转壳的行。默认只处理 `state` 的 `raw_hydration` scope 里还没有记录的新候选；显式传 `retryTransient: true`（CLI `--retry-transient`）才追加选择可恢复的临时失败：`timeout`、网络/技术失败 `fetch_failed`、`http_failed` 且状态码为 408/429/5xx（旧状态把 429 记在 `access_denied` 时同样按限流重试）。累计尝试最多 3 次（含首次），旧状态没有 `attempts` 按已尝试 1 次计；命中后在本次运行内逐次重试到成功或耗尽。`hydrated`、登录/付费/JS、访问拒绝、搜索页、目标校验失败、非 HTML、正文过短、`too_large` 与重定向无法解析都不重试。`web-hydration.ts` 只解析一次跳转参数并校验公开 http(s) 目标，复用 `safeFetch`（逐跳公网检查、9 秒超时、1.5MB 上限）、`readCapped`、cheerio 与现有日期/正文提取函数，只读 HTML；不调用模型、不外联、不改商机判定。目标缺失/不安全（含凭据、凭据参数、私网）、AI 搜索或搜索结果页直接拒绝；登录、付费、纯 JS、访问拒绝、HTTP/网络/超时/非 HTML/超限与正文过短分别记状态。成功才向 `mentions` 追加一条新的版本行：写入提取的标题、正文与 `raw.raw_hydration` 元数据，Google 跳转壳的 `url` 改为实际落地地址，旧标题/正文/URL 保留在 `raw.raw_hydration.original`，`state` 记录原始来源地址与目标/最终地址；页面没有明确发布日期时 `published_at` 设为新的 `fetched_at`，保持「两者相等即日期未知」的占位约定，有明确日期才写入提取日期；失败只写 `state`，不伪造正文。每次尝试都在 `raw_hydration` scope 留下来源、目标/最终地址、结果、原因与累计 `attempts`、`first_at`、`last_at`（`at` 为最近一次尝试时间），重试耗尽保留最后一次诊断；默认重跑跳过已有状态的行。
 - 产品打标写 `labels`，话题归并写 `topics` 和 `topic_assignments`，产品信号与建议写 `intel_cards` 与 `product_suggestions`，周报写 `weekly_reports`。原有 `reports` 供公开报告接口读取。
@@ -67,7 +67,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 | 加 `/v1` 接口 | `apps/api/src/open-api/v1.service.ts` 写查询，`apps/api/src/open-api/v1.controller.ts` 加路由，`apps/api/src/open-api/spec.ts` 补描述 | `apps/api/test/open-api.test.ts`、`docs/design/features/open-api.md`「改接口时」 |
 | 开放一个新数据集 | `packages/shared/src/datasets.ts` 的定义与日预算项；自己的原始内容表与标签表（`apps/api/ddl/`）、采集任务种类、`/v1` 控制器（标 `@Dataset`） | `docs/design/core/architecture.md`「数据集」、`docs/design/features/open-api.md`、出厂预算加日预算项、有真实调用方的网页功能与接口权限 |
 | 加表或列 | `apps/api/ddl/` 新增一个编号文件，幂等 | `docs/design/core/architecture.md`「数据表」；只读账号要不要授权 |
-| 改预算默认值 | `apps/api/src/strategy/defaults.ts` 的 `DEFAULT_BUDGET` | 已有环境不自动跟随，管理员在「运行与费用」核对后修改 |
+| 改预算默认值 | `apps/api/src/strategy/defaults.ts` 的 `DEFAULT_BUDGET` | 已有环境不自动跟随，管理员在「运行与预算」核对后修改 |
 | 改产品情报价值分等阈值 | `packages/shared/src/index.ts` 里的常量 | 随发版生效，策略中心改不了；同时改引用它的设计文档 |
 | 往出厂名单加源或产品 | `apps/api/src/strategy/defaults.ts`：`DEFAULT_SOURCES` 前段的 id 按位置计数，只能往末尾加；新源写进按批次的列表并登记进 `SEED_BATCHES`（新批次 id） | 新批次 id 在已有环境启动时补一次；标了 `products: true` 的批次会把人删掉的产品也补回来，规则见 `docs/design/features/collection.md`「出厂名单」 |
 

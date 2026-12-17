@@ -52,5 +52,5 @@ export const promptName: Record<string, string> = {
   buyer_scan: '商业事实提取', buyer_review: '商机最终核验', search_plan: '自主检索规划', buyer_action: '商业调查', discovery_review: '每日检索复盘',
 };
 export const strategyName: Record<string, string> = {
-  products: '跟踪产品', sources: '信息源', prompts: '判断规则', budget: '费用与处理能力', lessons: '经验条目', discovery: '自主检索',
+  products: '跟踪产品', sources: '信息源', prompts: '判断规则', budget: '预算与处理能力', lessons: '经验条目', discovery: '自主检索',
 };
