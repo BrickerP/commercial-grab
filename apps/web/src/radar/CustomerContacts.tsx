@@ -163,8 +163,8 @@ function ContactBrief({ edition, now, groupKey, byGroup, kind, sections, visible
     const latest = edition.items.reduce<string>((max, p) => p.collectedAt > max ? p.collectedAt : max, '');
     const kinds = KINDS.map((k) => ({ k, n: items.filter((p) => kindOf(p) === k).length })).filter((x) => x.n > 0);
     const listSection = (groupKey !== 'new' || items.length > HERO_SIZE) && (
-        <Section className={groupKey === 'new' ? 'mt-5' : ''} title={groupKey === 'new' ? '全部推荐' : GROUP_LABEL[groupKey]}
-            kicker={groupKey === 'new' ? '按建议顺序 · 直接需求在前' : '最近更新在前'}
+        <Section className={groupKey === 'new' ? 'mt-5' : ''} title={groupKey !== 'new' ? GROUP_LABEL[groupKey] : kind ? KIND_LABEL[kind] : '全部推荐'}
+            kicker={groupKey !== 'new' ? '最近更新在前' : kind ? '按建议顺序' : '按建议顺序 · 直接需求在前'}
             aside={items.length > 1 && <label className="relative flex items-center">
                 <Search size={15} strokeWidth={1.8} aria-hidden="true" className="pointer-events-none absolute left-2.5 text-fg-quaternary" />
                 <input type="search" className="input h-9 w-56 pl-8" value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="搜索联系人和业务" aria-label="搜索联系人和业务" />
