@@ -1,7 +1,7 @@
 // 线索的底线规则与归一化：纯函数，判定、合并、接口都从这里取，测试直接测这里（docs/design/core/wizstar-radar-prd.md「底线规则」「线索档案」）。
 import {
   INTENT_SIGNALS, LEVELS, PRIORITY_MARKETS, queueOf,
-  type BusinessContact, type Capability, type Lead, type LeadEvidence, type LeadPolicyRisk, type LeadSupport, type Level, type PlatformPolicy, type SupportStatus,
+  type BusinessContact, type Capability, type Lead, type LeadEvidence, type LeadPolicyRisk, type LeadSupport, type LegacyDraftProjection, type Level, type PlatformPolicy, type SupportStatus,
 } from '@medo-radar/shared';
 import { sha1 } from '../common/util';
 
@@ -173,6 +173,42 @@ export function planMerges(leads: Pick<Lead, 'lead_id' | 'kind' | 'domain' | 'pr
 // ---------- 联系方式与草稿 ----------
 const FREE_MAIL = /@(gmail|googlemail|yahoo|ymail|hotmail|outlook|live|msn|icloud|me|mac|aol|proton|protonmail|gmx|yandex|mail|qq|163|126|sina|sohu|foxmail|naver|hanmail|zoho)\.[a-z.]+$/i;
 const PHONE = /(\+?\d[\d\s().-]{6,}\d)/;
+const EMAIL_VALUE = /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i;
+const LINKEDIN_COMPANY_PATH = /^\/company\/[a-z0-9][a-z0-9-]{0,99}(?:\/|$)/i;
+/** 公开页面观察到的商务邮箱只做形态校验，不代表已核验可投递。 */
+export function isObservedBusinessEmail(value: string): boolean {
+  const s = String(value ?? '').trim();
+  if (!EMAIL_VALUE.test(s) || FREE_MAIL.test(s)) return false;
+  return !DIRECTORY_HOST.test(s.slice(s.lastIndexOf('@') + 1));
+}
+/** 企业公开账号只认平台上的企业主页链接，官网、合作表单和个人主页不算。 */
+export function isEnterpriseAccountUrl(value: string): boolean {
+  const url = parseBusinessUrl(String(value ?? '').trim());
+  if (!url) return false;
+  const host = url.hostname.toLowerCase();
+  if (!(host === 'linkedin.com' || host.endsWith('.linkedin.com'))) return false;
+  let path = url.pathname;
+  try { path = decodeURIComponent(path); } catch { return false; }
+  return LINKEDIN_COMPANY_PATH.test(path);
+}
+/** 从企业主页链接取稳定的 slug，用于和公开材料里的同一链接核对。 */
+export function enterpriseAccountSlug(value: string): string {
+  if (!isEnterpriseAccountUrl(value)) return '';
+  try {
+    const url = new URL(normalizeUrl(value));
+    const m = LINKEDIN_COMPANY_PATH.exec(decodeURIComponent(url.pathname));
+    return m?.[1]?.toLowerCase() ?? '';
+  } catch { return ''; }
+}
+/** 只有 kind 和值形态都成立的联系方式才算真实入口；模型或历史行里错配的 kind 不参与渠道判断。 */
+export function isRealBusinessContact(contact: BusinessContact): boolean {
+  const kind = String(contact?.kind ?? '').trim(), value = String(contact?.value ?? '').trim(), url = String(contact?.url ?? '').trim();
+  if (!value || !/^https?:\/\//i.test(url) || !parseBusinessUrl(url)) return false;
+  if (kind === '商务邮箱') return isObservedBusinessEmail(value);
+  if (kind === '企业公开账号') return isEnterpriseAccountUrl(value);
+  if (kind === '合作入口' || kind === '合作表单') return /^https?:\/\//i.test(value) && Boolean(parseBusinessUrl(value));
+  return false;
+}
 /** 只收公开商务联系方式：要有出处链接；个人邮箱（免费邮箱）和任何电话号码一律不收 */
 export function sanitizeContacts(list: BusinessContact[], limit = 10): BusinessContact[] {
   const seen = new Set<string>();
@@ -181,11 +217,16 @@ export function sanitizeContacts(list: BusinessContact[], limit = 10): BusinessC
     const value = String(c?.value ?? '').trim(), url = String(c?.url ?? '').trim(), kind = String(c?.kind ?? '').trim();
     if (!value || !/^https?:\/\//i.test(url) || !parseBusinessUrl(url)) continue;
     if (/电话|手机|phone|whatsapp|line|微信|wechat/i.test(kind)) continue;
-    if (/^https?:\/\//i.test(value)) {
+    if (kind === '商务邮箱') {
+      if (!isObservedBusinessEmail(value)) continue;
+    } else if (kind === '企业公开账号') {
+      if (!isEnterpriseAccountUrl(value)) continue;
+    } else if (kind === '合作入口' || kind === '合作表单') {
+      if (!/^https?:\/\//i.test(value) || !parseBusinessUrl(value)) continue;
+    } else if (/^https?:\/\//i.test(value)) {
       if (!parseBusinessUrl(value)) continue;
     } else if (value.includes('@')) {
-      if (FREE_MAIL.test(value) || !/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(value)
-        || DIRECTORY_HOST.test(value.slice(value.lastIndexOf('@') + 1))) continue;
+      if (!isObservedBusinessEmail(value)) continue;
     } else if (PHONE.test(value)) continue;
     const key = value.toLowerCase();
     if (seen.has(key)) continue;
@@ -195,19 +236,66 @@ export function sanitizeContacts(list: BusinessContact[], limit = 10): BusinessC
   return out.slice(0, limit);
 }
 
-/**
- * 草稿渠道必须和 contact_permission 以及真实可用的联系入口一致。
- * 公开回复只能走公开回复；商务联系只有在档案确实记录了「商务邮箱」入口时才写商务邮件草稿，
- * 否则仅允许有真实企业公开账号的线索走企业公开账号；官网、合作入口、招聘页或空入口不能兜底成商务邮件。
- * 这里判断的是已观察到的入口字符串，不代表邮箱已经核验可投递；发送能力仍由独立投递链决定。
- */
-export function draftChannelFor(permission: string, channel: string, hasBusinessEmail = false): string {
-  if (permission === '公开回复') return '公开回复';
-  if (permission === '商务联系') {
-    if (channel === '企业公开账号') return channel;
-    return hasBusinessEmail ? '商务邮件' : '';
+export type BusinessDraftChannel = '商务邮件' | '企业公开账号';
+/** 只从真实 business_contacts 的 kind 与值形态推导可用商务渠道，不读取模型给出的 draft_channel。 */
+export function observedBusinessChannels(contacts: readonly BusinessContact[] | null | undefined): BusinessDraftChannel[] {
+  let email = false, account = false;
+  for (const c of contacts ?? []) {
+    if (!isRealBusinessContact(c)) continue;
+    const kind = String(c.kind ?? '').trim();
+    if (kind === '商务邮箱') email = true;
+    else if (kind === '企业公开账号') account = true;
   }
+  const out: BusinessDraftChannel[] = [];
+  if (email) out.push('商务邮件');
+  if (account) out.push('企业公开账号');
+  return out;
+}
+
+/**
+ * 草稿渠道必须同时满足 contact_permission 和真实 business_contacts。
+ * 公开回复只走公开回复；商务联系只从真实入口里选：模型指定企业公开账号且确有该 kind 时保留，
+ * 否则优先商务邮件，再退到真实企业公开账号；只有官网、合作入口、招聘页、空入口或错配 kind 时返回空。
+ * 商务邮箱只表示公开页面观察到地址，不代表已核验可投递；实际发送仍由独立投递链核验。
+ */
+export function draftChannelFor(permission: string, channel: string, contacts: readonly BusinessContact[] = []): string {
+  if (permission === '公开回复') return '公开回复';
+  if (permission !== '商务联系') return '';
+  const observed = observedBusinessChannels(contacts);
+  if (channel === '企业公开账号' && observed.includes('企业公开账号')) return '企业公开账号';
+  if (observed.includes('商务邮件')) return '商务邮件';
+  if (observed.includes('企业公开账号')) return '企业公开账号';
   return '';
+}
+
+/** 历史草稿的只读投影：只给状态与渠道标签，不返回草稿正文、证据编号或联系方式原值。 */
+export function legacyDraftProjection(lead: Pick<Lead, 'contact_permission' | 'business_contacts' | 'draft' | 'draft_zh' | 'draft_channel' | 'draft_evidence_ids'>): LegacyDraftProjection {
+  const contacts = Array.isArray(lead.business_contacts) ? lead.business_contacts : [];
+  const observed = observedBusinessChannels(contacts);
+  const rawChannel = String(lead.draft_channel ?? '').trim();
+  const stored = (DRAFT_CHANNELS as readonly string[]).includes(rawChannel) ? rawChannel : rawChannel ? '未知渠道' : '';
+  const allowed = draftChannelFor(lead.contact_permission, rawChannel, contacts);
+  const base = { stored_channel: stored, allowed_channel: allowed, observed_channels: [...observed], deliverable: false as const };
+  const hasDraft = Boolean(String(lead.draft ?? '').trim() || String(lead.draft_zh ?? '').trim() || rawChannel || (Array.isArray(lead.draft_evidence_ids) && lead.draft_evidence_ids.length));
+  if (!hasDraft) return { ...base, state: 'none', reason: 'no_draft' };
+  if (rawChannel === '公开回复') {
+    return lead.contact_permission === '公开回复'
+      ? { ...base, state: 'supported', reason: 'public_reply' }
+      : { ...base, state: 'isolated', reason: 'permission_mismatch' };
+  }
+  if (rawChannel === '商务邮件') {
+    if (lead.contact_permission !== '商务联系') return { ...base, state: 'isolated', reason: 'permission_mismatch' };
+    return observed.includes('商务邮件')
+      ? { ...base, state: 'unverified_email', reason: 'observed_email_unverified' }
+      : { ...base, state: 'isolated', reason: 'missing_business_email' };
+  }
+  if (rawChannel === '企业公开账号') {
+    if (lead.contact_permission !== '商务联系') return { ...base, state: 'isolated', reason: 'permission_mismatch' };
+    return observed.includes('企业公开账号')
+      ? { ...base, state: 'supported', reason: 'enterprise_account_observed' }
+      : { ...base, state: 'isolated', reason: 'missing_enterprise_account' };
+  }
+  return { ...base, state: 'isolated', reason: rawChannel ? 'unsupported_channel' : 'missing_channel' };
 }
 
 // ---------- 支持状态与政策风险 ----------

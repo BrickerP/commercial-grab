@@ -50,6 +50,7 @@ export function queueOf(l: { user_type: string; fit: string; intent: string; rea
 export type SupportStatus = '官方确认支持' | '公开资料未观察到' | '内部确认';
 export type LeadSupport = { platform: string; market: string; status: SupportStatus; capability_id: string }[];
 export type LeadPolicyRisk = { platform: string; market: string; risk: string; policy_id: string; statement: string }[];
+/** 公开观察到的商务入口。商务邮箱只代表公开页面可见，不代表已核验可投递。 */
 export type BusinessContact = { kind: string; value: string; url: string };
 
 export type Lead = {
@@ -246,8 +247,32 @@ export const MemberUpsertBody = z.object({ email: z.string().email(), role: z.en
 export const PasswordChangeBody = z.object({ old_password: z.string().min(1), new_password: z.string().min(8).max(200) });
 
 // ---------- 接口出参 ----------
+/** 历史线索草稿的只读投影状态：只标渠道是否受真实入口支持，不返回草稿正文或联系方式原值。 */
+export const LEGACY_DRAFT_STATES = ['none', 'supported', 'unverified_email', 'isolated'] as const;
+export type LegacyDraftState = (typeof LEGACY_DRAFT_STATES)[number];
+export type LegacyDraftProjection = {
+  state: LegacyDraftState;
+  /** 历史落库的渠道标签，仅用于审计，不代表当前可用。 */
+  stored_channel: string;
+  /** 按当前 contact_permission 与真实 business_contacts 解析出的草稿渠道；无可用渠道为空。 */
+  allowed_channel: string;
+  /** 从真实入口识别出的商务渠道（只含类别，不含邮箱、链接等原值）。 */
+  observed_channels: string[];
+  /** 草稿渠道和公开观察邮箱都不构成可投递；实际发送只认独立核验的 outreach 入口。 */
+  deliverable: false;
+  /** 机器可读的投影原因。 */
+  reason: string;
+};
+export type LegacyDraftAuditItem = LegacyDraftProjection & { lead_id: string; contact_permission: ContactPermission };
+export type LegacyDraftAuditView = {
+  scanned: number;
+  total: number;
+  counts: Record<LegacyDraftState, number>;
+  items: LegacyDraftAuditItem[];
+};
 /** 核查页不能提供绕开项目核验的历史商务入口和草稿。历史资料仍保留在原表中。 */
 export type Profile = Omit<Lead, 'business_contacts' | 'draft' | 'draft_zh' | 'draft_channel' | 'draft_at' | 'draft_evidence_ids'> & {
+  legacy_draft: LegacyDraftProjection;
   citations?: ProjectCitation[];
 };
 export type LeadListView = { items: Profile[]; total: number; facets: Record<string, { value: string; count: number }[]> };
