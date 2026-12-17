@@ -50,6 +50,7 @@ status: active
 
 - `product` 参数的口径是「提到这个产品」（主产品或提到的产品之一），只要主产品用 `brand`。
 - 读取时管理员改过的标签（`label_overrides`）优先于模型标签。
+- 内容项的 `summary` 只放模型生成的中文摘要；内部规则标签、模型空摘要等没有模型摘要时为空字符串，不返回规则理由。只读字段 `summary_status` 标明口径：`model`、`model_empty`、`rule_internal`；证据库投影另有 `unlabeled`、`source_only`。这是新增字段，已有字段不删不改义。
 - 周报接口对外把改稿人遮掉。
 
 ## 增量拉取
@@ -65,7 +66,7 @@ status: active
 - 授权：`mentions`、`labels`、`topic_assignments`、`reports_public` 的 SELECT；`label_overrides`、`topics`、`weekly_reports` 只授不含改动人（`updated_by` / `built_by`）和周报生成数据（`data`）的列。先补授权再把账号写进 Secret：`{items}` 要读 `label_overrides`，没授权时用到它的 SQL 一律 ACCESS_DENIED。
 - 只读 SQL 目前只开放产品情报的表；竞品广告表 `ads` 不在白名单里、也没授权给只读账号，要开放时先补授权再改白名单，并在 `/v1/schema` 里体现。
 - 服务端再按白名单拒绝未开放的表和列（`apps/api/src/open-api/sql.service.ts` 的 `SQL_TABLES`、`SQL_HIDDEN_COLUMNS`），只接受单条只读查询，外层包 `LIMIT n+1` 判断是否截断。
-- 占位符 `{items}` 是「原文 + 最新标签 + 话题归属」的宽表，`{topics}` 是每个话题的最新版本。
+- 占位符 `{items}` 是「原文 + 最新标签 + 话题归属」的宽表（含与 `/v1/items` 同口径的 `summary`、`summary_status`），`{topics}` 是每个话题的最新版本。原始 `labels` 表保留历史规则行审计：历史行的 `summary_zh` 可能仍是规则理由，`rule_reason` 只作内部审计；读者摘要以 `{items}` 与 `/v1/items` 的投影为准。
 - ClickHouse 的 JSON 输出把 64 位整数写成字符串，调用方按 `columns[].type` 还原。
 
 ## Key

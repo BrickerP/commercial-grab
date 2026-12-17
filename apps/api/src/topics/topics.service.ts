@@ -352,7 +352,7 @@ export class TopicsService {
   /** 复核两个已成形的跨产品话题是不是同一件事：给模型两边的标题、描述和几条原文摘要。出错按「不合」处理。 */
   async mergeCheck(a: Topic, b: Topic, proposedTitle: string): Promise<z.infer<typeof MergeCheckSchema>> {
     const keys = [...a.sample_ids.slice(0, 4), ...b.sample_ids.slice(0, 4)].map((k) => { const i = k.indexOf(':'); return [k.slice(0, i), k.slice(i + 1)]; }).filter(([p, e]) => p && e);
-    const rows = keys.length ? await this.db.query<Row>(`SELECT concat(platform, ':', external_id) AS k, if(quote_zh != '', quote_zh, summary_zh) AS s
+    const rows = keys.length ? await this.db.query<Row>(`SELECT concat(platform, ':', external_id) AS k, multiIf(startsWith(model, 'rule/'), '', quote_zh != '', quote_zh, summary_zh) AS s
       FROM ${this.d}.labels FINAL WHERE (platform, external_id) IN (${keys.map(([p, e]) => `('${esc(p)}', '${esc(e)}')`).join(',')})`) : [];
     const text = new Map(rows.map((r) => [String(r.k), String(r.s).slice(0, 200)]));
     const view = (t: Topic) => ({ title: t.title_override || t.title, description: t.description.slice(0, 200), count: t.mention_count, products: t.products.slice(0, 8),

@@ -1,3 +1,4 @@
+import { isInternalRuleModel } from '@medo-radar/shared';
 import { repairLoneSurrogates } from './raw';
 
 // 与 ddl/*.sql 一一对应，字段名相同。
@@ -9,6 +10,8 @@ export type Mention = {
 export type Label = {
   platform: string; external_id: string; relevant: boolean; useful: boolean; why_useful: string; brand: string; products: string[];
   sentiment: string; signal_type: string; impact: number; module: string; summary_zh: string; topic: string;
+  /** 只给内部规则标签记录为什么被规则处理，供 DB 审计，不返回给读者作为摘要或重点依据。 */
+  rule_reason: string;
   quote: string; quote_zh: string; has_comparison: boolean; source_role: string; model: string; prompt_version: string;
   /** 赛道；空 = 无关内容或改版前的旧标签 */
   track: string;
@@ -25,7 +28,7 @@ export function mention(p: Partial<Mention> & { platform: string; external_id: s
 export function label(p: Partial<Label> & { platform: string; external_id: string }): Label {
   return {
     relevant: false, useful: false, why_useful: '', brand: '', products: [], sentiment: 'neutral', signal_type: '', impact: 2, module: '',
-    summary_zh: '', topic: '', quote: '', quote_zh: '', has_comparison: false, source_role: '', model: '', prompt_version: '', track: '', sampled_audit: false, ...p,
+    summary_zh: '', rule_reason: '', topic: '', quote: '', quote_zh: '', has_comparison: false, source_role: '', model: '', prompt_version: '', track: '', sampled_audit: false, ...p,
   };
 }
 export const mentionKey = (m: { platform: string; external_id: string }) => `${m.platform}:${m.external_id}`;
@@ -42,5 +45,7 @@ export function mentionRow(m: Mention): Record<string, unknown> {
   return row;
 }
 export function labelRow(l: Label): Record<string, unknown> {
-  return { ...l, relevant: l.relevant ? 1 : 0, useful: l.useful ? 1 : 0, has_comparison: l.has_comparison ? 1 : 0, sampled_audit: l.sampled_audit ? 1 : 0, impact: Math.max(1, Math.min(10, Math.trunc(l.impact) || 2)) };
+  const rule = isInternalRuleModel(l.model);
+  const internalReason = rule ? (l.rule_reason || l.summary_zh) : '';
+  return { ...l, summary_zh: rule ? '' : l.summary_zh, rule_reason: internalReason, relevant: l.relevant ? 1 : 0, useful: l.useful ? 1 : 0, has_comparison: l.has_comparison ? 1 : 0, sampled_audit: l.sampled_audit ? 1 : 0, impact: Math.max(1, Math.min(10, Math.trunc(l.impact) || 2)) };
 }

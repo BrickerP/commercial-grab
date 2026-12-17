@@ -84,11 +84,19 @@ export type LeadEvidence = {
  * origin=lead_evidence 是挂在档案上的证据（id = lead_id:url_hash，标注 target_type=evidence 时用它）。
  */
 export type ProjectCitation = { who: string; headline: string; facts: ContactProof[] };
+/** 内部规则标签的模型前缀；规则理由属于内部审计，不是模型生成的读者摘要。 */
+export const INTERNAL_RULE_MODEL_PREFIX = 'rule/';
+export const isInternalRuleModel = (model: unknown): boolean => String(model ?? '').startsWith(INTERNAL_RULE_MODEL_PREFIX);
+/** 证据摘要口径：只有模型标签的摘要可以作为 reader summary；规则行、模型空结果、未打标和仅原文的档案证据分别标明。 */
+export const EVIDENCE_SUMMARY_STATUSES = ['model', 'model_empty', 'rule_internal', 'unlabeled', 'source_only'] as const;
+export type EvidenceSummaryStatus = (typeof EVIDENCE_SUMMARY_STATUSES)[number];
 export type EvidenceItem = {
   kind: string; citations: ProjectCitation[];
   id: string; origin: 'mention' | 'lead_evidence'; url: string; title: string; excerpt: string; platform: string; source_label: string;
   language: string; observed_at: string | null; lead_id: string; mention_id: string; irrelevant: boolean;
-  captured_at: string; summary: string; signal: string; role: string;
+  captured_at: string;
+  /** 只有模型标签生成的摘要才会出现在这里；内部规则理由、空结果与无摘要来源一律为空，不伪造摘要。 */
+  summary: string; summary_status: EvidenceSummaryStatus; signal: string; role: string;
   judged: boolean; corrected: boolean; relevant: boolean; useful: boolean;
   /** 同一原文只展示一次，每个关联档案都能分别改判。 */
   profiles: { id: string; name: string; evidence_id: string; irrelevant: boolean; manual: boolean }[];

@@ -4,7 +4,8 @@ import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { DigestService } from '../src/digest/digest.service';
 import { EFFORT_MID } from '../src/llm/llm.service';
 import { StoreService } from '../src/mentions/store.service';
-import { label, mention } from '../src/mentions/types';
+import { RULE_RELEASE_NOISE_MODEL } from '../src/labeling/labeling.service';
+import { label, labelRow, mention } from '../src/mentions/types';
 import { FakeLlm, coreModule } from './helpers';
 
 let mod: TestingModule;
@@ -114,4 +115,24 @@ test('外部提及服从人工改判，不收入官方、无关、已删除及�
   const b = await digest.input('2026-11-22');
   expect(b.sections.wizstar_mentions.map((m) => m.ref_id).sort()).toEqual(['x:quoted','x:restored','x:sponsor']);
   expect(b.sections.wizstar_mentions.find((m) => m.ref_id === 'x:sponsor')?.facts.source_role).toBe('推广帖');
+});
+
+test('外部提及排除规则行；合法含“规则”的模型摘要不被当作内部规则误伤', async () => {
+  const store = mod.get(StoreService);
+  const day = at('2026-11-20T03:00:00Z');
+  const ruleReason = '规则：预发布或子包版本，不进情报';
+  await store.upsertMentions([
+    mention({ platform: 'x', external_id: 'rule-noise', published_at: day, text: 'nightly internal build', url: 'https://x.com/source/status/rule-noise' }),
+    mention({ platform: 'x', external_id: 'rules-post', published_at: day, text: '平台规则变化后怎么用 Wizstar', url: 'https://x.com/source/status/rules-post' }),
+  ]);
+  await store.upsertLabels([label({ platform: 'x', external_id: 'rules-post', signal_type: '提及 Wizstar', source_role: 'user',
+    summary_zh: '规则：一位用户讨论平台规则变化对 Wizstar 使用的影响', relevant: true, useful: true, model: 'm', prompt_version: 'test' })]);
+  // 历史规则行可能把理由留在 summary_zh，读取时既不能进入外部提及，也不能把这段理由当摘要。
+  const historical = { ...labelRow(label({ platform: 'x', external_id: 'rule-noise', signal_type: '提及 Wizstar', source_role: 'user',
+    relevant: true, useful: false, model: RULE_RELEASE_NOISE_MODEL, prompt_version: 'test' })), summary_zh: ruleReason, judged_at: new Date() };
+  await db.insert('labels', [historical]);
+  const b = await digest.input('2026-11-21');
+  expect(b.sections.wizstar_mentions.map((m) => m.ref_id)).toEqual(['x:rules-post']);
+  expect(b.sections.wizstar_mentions[0].summary).toBe('规则：一位用户讨论平台规则变化对 Wizstar 使用的影响');
+  expect(JSON.stringify(b.sections.wizstar_mentions)).not.toContain(ruleReason);
 });

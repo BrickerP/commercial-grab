@@ -43,7 +43,7 @@ export function rulePrefilter(rows: Row[], terms: readonly string[] = DOMAIN_TER
   const keep: Row[] = [], rules: Label[] = [];
   for (const r of rows) {
     if (RELEASE_PLATFORMS.has(String(r.platform)) && isReleaseNoise(String(r.title ?? ''))) {
-      rules.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: true, useful: false, brand: String(r.brand_hint ?? '') || 'other', summary_zh: '规则：预发布或子包版本，不进情报', model: RULE_RELEASE_NOISE_MODEL, prompt_version: version }));
+      rules.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: true, useful: false, brand: String(r.brand_hint ?? '') || 'other', rule_reason: '规则：预发布或子包版本，不进情报', model: RULE_RELEASE_NOISE_MODEL, prompt_version: version }));
       continue;
     }
     // 源本身挂了产品的（某产品的社区、Google News 关键词订阅）不预筛：它就是冲着这个产品抓的，产品名是日常词时正文里未必有别的命中词
@@ -51,7 +51,7 @@ export function rulePrefilter(rows: Row[], terms: readonly string[] = DOMAIN_TER
       if (sampleRate > 0 && shouldSampleDropped(`${String(r.platform)}:${String(r.external_id)}`, sampleRate)) {
         keep.push({ ...r, _sampled_audit: 1 });
       } else {
-        rules.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, brand: 'other', summary_zh: '规则：正文不含任何产品或领域词', model: RULE_MODEL, prompt_version: version }));
+        rules.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, brand: 'other', rule_reason: '规则：正文不含任何产品或领域词', model: RULE_MODEL, prompt_version: version }));
       }
     } else keep.push(r);
   }
@@ -86,7 +86,7 @@ export function foldDuplicates(rows: Row[], seen: Set<string>, version = PROMPT_
   const keep: Row[] = [], rules: Label[] = [];
   for (const r of rows) {
     const keys = dupKeys(r);
-    if (keys.some((k) => seen.has(k))) rules.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, brand: 'other', summary_zh: '规则：与另一条订阅源内容重复（同链接或同标题）', model: RULE_DUP_MODEL, prompt_version: version }));
+    if (keys.some((k) => seen.has(k))) rules.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, brand: 'other', rule_reason: '规则：与另一条订阅源内容重复（同链接或同标题）', model: RULE_DUP_MODEL, prompt_version: version }));
     else { keep.push(r); for (const k of keys) seen.add(k); }
   }
   return [keep, rules];
@@ -232,7 +232,7 @@ export class LabelingService {
     const dup = new Set(bare.filter((r) => have.has(`t3_${r.external_id}`)).map((r) => String(r.external_id)));
     if (!dup.size) return [rows, []];
     return [rows.filter((r) => !(r.platform === 'reddit' && dup.has(String(r.external_id)))),
-      [...dup].map((id) => label({ platform: 'reddit', external_id: id, relevant: false, brand: 'other', summary_zh: '规则：与另一条 Reddit 帖子重复（同一帖两种 id 写法）', model: RULE_DUP_MODEL, prompt_version: PROMPT_VERSION }))];
+      [...dup].map((id) => label({ platform: 'reddit', external_id: id, relevant: false, brand: 'other', rule_reason: '规则：与另一条 Reddit 帖子重复（同一帖两种 id 写法）', model: RULE_DUP_MODEL, prompt_version: PROMPT_VERSION }))];
   }
 
   async labelBatch(rows: Row[]): Promise<[Label[], Record<string, unknown>]> {
@@ -284,7 +284,7 @@ export class LabelingService {
     for (const r of rows) {
       if (got.has(keyOf(r))) continue;
       usage.missed++;
-      labels.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, brand: 'other', summary_zh: '模型未返回该条', model: RULE_MISSING_MODEL, prompt_version: PROMPT_VERSION }));
+      labels.push(label({ platform: String(r.platform), external_id: String(r.external_id), relevant: false, brand: 'other', rule_reason: '模型未返回该条', model: RULE_MISSING_MODEL, prompt_version: PROMPT_VERSION }));
     }
     return [labels, usage];
   }

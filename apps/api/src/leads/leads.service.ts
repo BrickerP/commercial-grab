@@ -314,8 +314,9 @@ export class LeadsService {
     const recommended = cited(new Set(byOrigin.keys()));
     const bound = "arrayExists(x -> x[4] = '0',bindings)";
     if (q.mode === 'featured') {
+      // 内部规则行（历史 rule/* 标签也一样）不是模型判断或读者摘要，即使仍挂在有效档案上或被人工改过有用标记，也不能进入重点依据。
       // 未经回读的搜索摘要只是检索线索。只有仍可查看、能核对原话的项目才可以把它带进重点依据。
-      where.push(`(${recommended} OR (kind!='搜索摘要' AND (${bound} OR (relevant=1 AND useful=1))))`);
+      where.push(`internal_rule = 0 AND (${recommended} OR (kind!='搜索摘要' AND (${bound} OR (relevant=1 AND useful=1))))`);
     }
     if (q.mode === 'projects') where.push(recommended);
     const priority = q.mode === 'featured' ? `multiIf(${recommended},0,${bound},1,2),` : '';
@@ -363,7 +364,7 @@ export class LeadsService {
           WHERE merged_into='' ${excluded ? `AND lead_id NOT IN (${excluded})` : ''}
             ${q.lead_id ? `AND lead_id='${esc(q.lead_id)}'` : ''}) AS l ON e.lead_id=l.lead_id
       )
-      SELECT * EXCEPT (brand,products,source_id,sort_at)
+      SELECT * EXCEPT (brand,products,source_id,sort_at,internal_rule)
       FROM (
         SELECT concat(m.platform,':',m.external_id) AS id, 'mention' AS origin, m.url AS url, m.title AS title,
           m.text AS excerpt, m.platform AS platform, m.lang AS language, m.source_id AS source_id,
@@ -375,7 +376,8 @@ export class LeadsService {
           if(empty(h.mark_signal),v.signal_type,h.mark_signal) AS signal,
           if(empty(h.mark_relevant),v.relevant,toUInt8(h.mark_relevant='1')) AS relevant,
           if(empty(h.mark_useful),v.useful,toUInt8(h.mark_useful='1')) AS useful,
-          notEmpty(h.external_id) AS corrected, notEmpty(v.external_id) OR notEmpty(h.mark_relevant) AS judged, m.kind AS kind
+          notEmpty(h.external_id) AS corrected, notEmpty(v.external_id) OR notEmpty(h.mark_relevant) AS judged, m.kind AS kind,
+          v.summary_status AS label_summary_status, notEmpty(v.external_id) AS has_label, v.internal_rule AS internal_rule
         FROM (SELECT * FROM ${d}.mentions FINAL) AS m
         LEFT JOIN ${this.analytics.labeledViewSql()} AS v ON v.platform=m.platform AND v.external_id=m.external_id
         LEFT JOIN (SELECT mid,arraySort(groupArray(binding)) AS bindings FROM attached WHERE mid!='' GROUP BY mid) AS a
@@ -391,7 +393,8 @@ export class LeadsService {
         SELECT concat(links[1][1],':',links[1][2]), 'lead_evidence', latest.1, latest.2, latest.3, domainWithoutWWW(latest.1), latest.4, '',
           ifNull(toString(latest.5),''), toString(latest.6), coalesce(latest.5,latest.6),
           '', CAST([], 'Array(String)'), '', links, links[1][5], latest.7,
-          toUInt8(0),toUInt8(0),toUInt8(0),toUInt8(0), latest.8
+          toUInt8(0),toUInt8(0),toUInt8(0),toUInt8(0), latest.8,
+          '', toUInt8(0), toUInt8(0)
         FROM (SELECT argMax((link,heading,body,lang,observed,recorded,signal_name,material_kind),(recorded,binding[1])) AS latest,
           arraySort(groupArray(binding)) AS links FROM attached WHERE mid='' GROUP BY binding[2])
       )
@@ -403,6 +406,10 @@ export class LeadsService {
       }));
       const origin = r.origin === 'mention' ? 'mention' : 'lead_evidence';
       const role = String(r.role ?? '');
+      // 只有 mention 的模型摘要可以作为 reader summary。lead_evidence 的 SQL 摘要本就是占位空值，模型空摘要、未打标和内部规则行都不能用规则理由或原文回填 summary。
+      const summaryStatus: EvidenceItem['summary_status'] = origin === 'lead_evidence' ? 'source_only'
+        : Number(r.has_label) !== 1 ? 'unlabeled' : (String(r.label_summary_status || 'model_empty') as EvidenceItem['summary_status']);
+      const summary = summaryStatus === 'model' ? redactText(String(r.summary ?? '')) : '';
       return {
         id: String(r.id), origin, url: String(r.url), title: redactText(String(r.title ?? '')),
         kind: String(r.kind), citations: origin === 'mention' ? byOrigin.get(String(r.id)) ?? [] : [],
@@ -410,7 +417,7 @@ export class LeadsService {
         language: String(r.language ?? ''), observed_at: r.observed_at ? String(r.observed_at) : null,
         lead_id: profiles[0]?.id ?? '', mention_id: origin === 'mention' ? String(r.id) : '',
         irrelevant: profiles.length > 0 && profiles.every((a) => a.irrelevant),
-        captured_at: String(r.captured_at), summary: redactText(String(r.summary ?? '')), signal: String(r.signal ?? ''), role,
+        captured_at: String(r.captured_at), summary, summary_status: summaryStatus, signal: String(r.signal ?? ''), role,
         judged: Number(r.judged) === 1, corrected: Number(r.corrected) === 1,
         relevant: Number(r.relevant) === 1, useful: Number(r.useful) === 1, profiles,
       };
