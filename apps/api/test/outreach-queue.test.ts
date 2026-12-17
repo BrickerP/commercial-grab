@@ -8,7 +8,7 @@ import { IntelJobsService } from '../src/intel/intel-jobs.service';
 import { BuyerInquiry } from '../src/leads/buyer-inquiry.service';
 import { expiringFirst, intake, queueTotals, resumeReviews, supportingContext, type WorkState } from '../src/leads/outreach.queue';
 import { ScanBatch } from '../src/leads/outreach.rules';
-import { interleaveOrigins, OutreachService, screenAhead } from '../src/leads/outreach.service';
+import { BATCH, INVESTIGATE_PARALLEL, interleaveOrigins, OutreachService, READ_PARALLEL, screenAhead } from '../src/leads/outreach.service';
 import { LlmService, ModelRequestRejected, type GenArgs, type GenResult } from '../src/llm/llm.service';
 import { StoreService } from '../src/mentions/store.service';
 import { mention } from '../src/mentions/types';
@@ -89,7 +89,8 @@ test('同轮跨过旧的百条截断，深查额度不足保留恢复键，下�
     expect(saved?.ids).toHaveLength(1);
     const second = await pipe.discover('schedule',new Date(),true);
     expect(second.outreach).toMatchObject({ pending: 1, screened: 0, waiting: 1, reused: 1, remaining: 1, researched: 0 });
-    expect(model.calls.filter((r) => r.opts.task === 'buyer_scan')).toHaveLength(13);
+    // 123 条按批 20、读并行 4 分两组：前 80 条 4 批 + 后 43 条 3 批 = 7 次。
+    expect(model.calls.filter((r) => r.opts.task === 'buyer_scan')).toHaveLength(7);
     expect(model.calls.filter((r) => r.opts.task === 'buyer_action')).toHaveLength(3);
     await source.upsertMentions([job(200,'Editor to update product pages'),job(201,'Editor to manage dubbing')]);
     const manual = await mod.get(OutreachService).run('manual-limit',{limit:1});
@@ -246,17 +247,20 @@ test('重模型停在第一项时，快速提取仍能读过第 120 项，且深
 });
 
 test('快筛故障要等在途调查收尾，不得继续派发失败组',async () => {
-  const read = Array.from({length:100},(_,i) => i);
+  const width = BATCH * READ_PARALLEL;
+  const read = Array.from({length:width * 2 + BATCH},(_,i) => i);
   let finished=false;
+  const investigated:number[] = [];
   const job = screenAhead(read,async (batch) => {
-    if (batch[0] >= 60) throw new Error('保存失败');
+    if (batch[0] >= width * 2) throw new Error('保存失败');
   },async (batch) => {
-    expect(batch[0]).toBe(0);
+    investigated.push(batch[0]);
     await new Promise<void>((resolve) => setImmediate(resolve));
     finished = true;
   },() => false);
   await expect(job).rejects.toThrow('保存失败');
   expect(finished).toBe(true);
+  expect(investigated).toEqual([0]);
 });
 
 test('拒绝的单步请求同轮不整案重发，失败余额可核对，下轮沿用抽取', async () => {
@@ -335,6 +339,7 @@ test('跨任务遇到相同的上游拒绝暂停派发，次日可试一次，�
 });
 
 test.each(['recover','deadline','policy'] as const)('短探测未恢复时只在有足够时间和原授权的时段使用新项探测，%s', async (mode) => {
+  expect(INVESTIGATE_PARALLEL).toBe(4);
   const waits:number[] = [], requests:string[] = [];
   const model=new FakeLlm((_s,raw) => {
     const data=JSON.parse(raw);
@@ -363,20 +368,23 @@ test.each(['recover','deadline','policy'] as const)('短探测未恢复时只在
     if (mode==='recover') {
       const result=await run;
       expect(waits).toEqual([60_000,900_000,1800_000]);
-      expect(result).toMatchObject({pending:32,selected:32,recovered:true,capacityProbe:true,waiting:29,errors:3,
+      // 4 路在途调查各失败一次，短探测再补发一次失败；其余 27 项在恢复后完成。
+      const failed = INVESTIGATE_PARALLEL + 1;
+      expect(result).toMatchObject({pending:32,selected:32,recovered:true,capacityProbe:true,waiting:32 - failed,errors:failed,
         recoveryChecks:[{waitMs:900_000,recovered:false},{waitMs:1800_000,recovered:true}]});
       expect(result.waiting).toBeGreaterThan(25);
       expect(result.remaining+result.screened).toBe(32);
       expect(result.remaining).toBe(32);
-      expect(result.errors).toBe(3);
+      expect(result.errors).toBe(failed);
       expect(new Set(requests).size).toBe(32);
       expect(requests.length).toBeLessThanOrEqual(34);
     } else {
       await expect(run).rejects.toThrow(mode==='deadline'?'模型容量不足':'策略有变');
       expect(waits).toEqual(mode==='deadline'?[60000]:[60000,900000]);
-      expect(requests.length).toBeLessThanOrEqual(3);
+      expect(requests.length).toBeLessThanOrEqual(INVESTIGATE_PARALLEL + 1);
     }
-    expect(model.calls.filter((v)=>v.opts.task==='buyer_scan')).toHaveLength(4);
+    // 32 条按批 20 分两批抽取。
+    expect(model.calls.filter((v)=>v.opts.task==='buyer_scan')).toHaveLength(2);
   } finally { await db.command('DROP DATABASE IF EXISTS '+name);await mod.close(); }
 });
 

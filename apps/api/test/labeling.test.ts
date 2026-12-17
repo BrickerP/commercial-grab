@@ -552,13 +552,13 @@ describe('db-backed', () => {
     const before = llm.calls.length;
     await tasks.run('label', 'test', {}, () => mod.get(LabelingService).labelPending());
     await tasks.run('cluster', 'test', {}, () => mod.get(TopicsService).clusterPending());
-    // 打标用 high，归并沿用 max
+    // 打标、归并统一用 max
     const efforts = llm.calls.slice(before).map((c) => [c.opts.task, c.opts.thinking]);
-    expect(efforts).toEqual(expect.arrayContaining([['label', 'high'], ['cluster', 'max']]));
+    expect(efforts).toEqual(expect.arrayContaining([['label', 'max'], ['cluster', 'max']]));
     const rows = await db.query<{ kind: string; task: string; effort: string; outcome: string; seq: string; prompt_sha: string; ms: string }>(
       `SELECT kind, task, effort, outcome, seq, prompt_sha, ms FROM ${db.database}.llm_calls ORDER BY kind, seq`);
     // 前面用例留下的内容会让打标 / 归并多跑几批，这里只看每类调用的档位与结果
-    expect([...new Set(rows.map((r) => [r.kind, r.task, r.effort, r.outcome].join('|')))]).toEqual(['cluster|cluster|max|ok', 'label|label|high|ok']);
+    expect([...new Set(rows.map((r) => [r.kind, r.task, r.effort, r.outcome].join('|')))]).toEqual(['cluster|cluster|max|ok', 'label|label|max|ok']);
     expect(rows[0].prompt_sha).toBe('faketest');
     expect(Number(rows[0].seq)).toBe(1);
     // 模型费用按任务种类记到它的数据集：打标、归并都是产品情报

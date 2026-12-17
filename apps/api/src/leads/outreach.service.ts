@@ -4,7 +4,7 @@ import { adLanding } from '../ads/normalize';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc, parseDate, sha1 } from '../common/util';
 import { DispatchDeadline, timeLeft } from '../common/dispatch-deadline';
-import { capacityDelay, classifyErr, LlmService, ModelRequestRejected, type LlmErrKind } from '../llm/llm.service';
+import { capacityDelay, classifyErr, EFFORT_MID, LlmService, ModelRequestRejected, type LlmErrKind } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
 import { isSuppressed, normDomain, normName, suppressSetOf, urlHash } from './lead-rules';
 import { LeadStore } from './lead.store';
@@ -43,7 +43,10 @@ export function discoveryErrorCleared(origin: string, runId: string, at: Date = 
     updated_at: at,
   };
 }
-const BATCH = 10;
+/** 每批抽取条数、读取批并发数、同时调查主体数；测试与运行时共用这些契约常量。 */
+export const BATCH = 20;
+export const READ_PARALLEL = 4;
+export const INVESTIGATE_PARALLEL = 4;
 type Activation = { at: string; ties: string[] };
 type Previous = { key: string; fingerprint: string; basis: string; due: string; status: string; mode: string; proof: string; kind: string };
 type SearchOrigin = { run: string; task: string; parent: string; secondary: number; day: string; purpose: string;
@@ -172,7 +175,7 @@ export function interleaveOrigins<T extends { followup: boolean; freshTrial?: bo
   return newestFirst(first, rotate(true));
 }
 
-/** 保留最多三批在途。先完成的读取任务可以继续，不等待其他主体缓慢的最终复核。 */
+/** 保留固定数量的读取批次在途。先完成的读取任务可以继续，不等待其他主体缓慢的最终复核。 */
 export async function readBatches<T>(rows: T[], run: (batch: T[]) => Promise<void>, stopped: () => boolean) {
   let next = 0;
   const take = async () => {
@@ -182,17 +185,17 @@ export async function readBatches<T>(rows: T[], run: (batch: T[]) => Promise<voi
       await run(rows.slice(start, next));
     }
   };
-  const jobs = await Promise.allSettled([take(),take(),take()]);
+  const jobs = await Promise.allSettled(Array.from({ length: READ_PARALLEL }, () => take()));
   for (const task of jobs) if (task.status === 'rejected') throw task.reason;
   return rows.slice(next);
 }
 
 /** 快速提取使用自己的并发位。前一批仍在等待深入调查时，后续原文可以先读完并独立保存。
- * 深查沿原有排序串接各组，同一时刻仍只有 investigate 管理的两个在途项目。 */
+ * 深查沿原有排序串接各组，同时调查的主体数由 INVESTIGATE_PARALLEL 限制。 */
 export async function screenAhead<T>(rows: T[], prepare: (items: T[]) => Promise<void>,
   investigate: (items: T[]) => Promise<void>, stop: () => boolean) {
   const failures: unknown[] = [];
-  const width = BATCH * 3;
+  const width = BATCH * READ_PARALLEL;
   let pending = Promise.resolve();
   for (let start = 0; start < rows.length && !stop() && !failures.length; start += width) {
     const group = rows.slice(start, start + width);
@@ -745,7 +748,7 @@ export class OutreachService {
       let response;
       try {
         response = await this.llm.object(ScanBatch, ctx.scan, JSON.stringify(prompts), {
-          task: 'buyer_scan', tier: 'fast', thinking: 'off', maxOutputTokens: 10000, deadlineMs: ctx.deadlineMs,
+          task: 'buyer_scan', tier: 'fast', thinking: EFFORT_MID, maxOutputTokens: 10000, deadlineMs: ctx.deadlineMs,
         });
       } catch (e) {
         const kind = classifyErr(e);
@@ -988,8 +991,8 @@ export class OutreachService {
           }
         }
       };
-      // 模型队列只保留有机会运行的两个主体，避免批量预占槽位；恢复先派一个案子。
-      const jobs = await Promise.allSettled(retry && capacityProbe ? [next()] : [next(), next()]);
+      // 模型队列限制同时调查的主体数；恢复先派一个案子。
+      const jobs = await Promise.allSettled(retry && capacityProbe ? [next()] : Array.from({ length: INVESTIGATE_PARALLEL }, () => next()));
       for (const job of jobs) if (job.status === 'rejected') throw job.reason;
     };
 

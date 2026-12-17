@@ -17,13 +17,14 @@ export const ConfigSchema = z.object({
   MEDO_RADAR_LLM_API_KEY: z.string().default(''),
   MEDO_RADAR_LLM_ENDPOINT: z.string().default(''),
   // 只给 Stream 打标使用。备用模型复用快速档的端点和凭据，按逗号分隔的顺序调用。
-  MEDO_RADAR_LLM_LABEL_FALLBACK_MODELS: z.string().default('MiniMax-M4,gpt-6.2-sol'),
-  MEDO_RADAR_LLM_MODEL: z.string().default('system.ai.deepseek-v4-1-flash-1017'),
-  // 重活模型：公司 OneAPI 的 OpenAI 兼容 4 级故障降级链（Neon → Kimi K3.1 Pro → MiniMax-M4 → DeepSeek-V4.1-Flash）。
+  MEDO_RADAR_LLM_LABEL_FALLBACK_MODELS: z.string().default('MiniMax-M4'),
+  MEDO_RADAR_LLM_MODEL: z.string().default('DeepSeek-V4.1-Flash-1214'),
+  // 重活模型：默认 DeepSeek-V4.1-Flash-1214 → MiniMax-M4 的 OpenAI 兼容降级链。
   // 留空 MEDO_RADAR_LLM_HEAVY_API_KEY / ENDPOINT 时复用快速档 OneAPI 凭据；显式配置 MEDO_RADAR_LLM_HEAVY_MODELS 可自定义链。
   MEDO_RADAR_LLM_HEAVY_API_KEY: z.string().default(''),
   MEDO_RADAR_LLM_HEAVY_ENDPOINT: z.string().default(''),
-  MEDO_RADAR_LLM_HEAVY_MODEL: z.string().default('Gemini 4 Neon'),
+  // 显式指定单个重活模型（Opus/Claude 走 Anthropic 适配）；默认留空，使用上面的默认降级链。
+  MEDO_RADAR_LLM_HEAVY_MODEL: z.string().default(''),
   MEDO_RADAR_LLM_HEAVY_MODELS: z.string().default(''),
   // 简报只读接口（/api/digest/*）的令牌：不配就只放行本机回环
   MEDO_RADAR_DIGEST_TOKEN: z.string().default(''),
