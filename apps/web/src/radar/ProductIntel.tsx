@@ -4,7 +4,7 @@ import { ArrowUpRight } from 'kubai-icons-react/line';
 import { lazy, Suspense, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../lib/api';
-import { trackName } from '../lib/format';
+import { fmtDateTime, trackName } from '../lib/format';
 import { hostOf } from './shared';
 
 // 旧版情报工作区只在显式选择 signals/topics/market/ads 时加载，默认情报页不携带其代码。
@@ -42,7 +42,7 @@ function SuggestionEvidence({ item }: { item: Suggestion }) {
                     : <p className="rb-muted-line">当前没有可展示的公开原文链接。</p>)}
             </div>
             {item.q_unknown && <div className="rb-unknown"><strong>尚待核实</strong><p>{item.q_unknown}</p></div>}
-            <p className="rb-detail-foot">创建 {item.created_at || '时间未记录'} · 最近更新 {item.updated_at || '时间未记录'}</p>
+            <p className="rb-detail-foot">创建 {item.created_at ? fmtDateTime(item.created_at) : '时间未记录'} · 最近更新 {item.updated_at ? fmtDateTime(item.updated_at) : '时间未记录'}</p>
         </div>
     );
 }
@@ -84,7 +84,7 @@ export function ProductIntel() {
     return (
         <div className="rb-page">
             <header className="rb-page-head">
-                <div><p className="rb-page-kicker">产品情报 · 待评审建议</p><h1>产品建议</h1><p className="rb-page-sub">Agent 产品能力与体验的真实反馈 · 共 {items.length} 条待评审 · 最近更新 {latest || '时间未记录'}</p></div>
+                <div><p className="rb-page-kicker">产品情报 · 待评审建议</p><h1>产品建议</h1><p className="rb-page-sub">Agent 产品能力与体验的真实反馈 · 共 {items.length} 条待评审 · 最近更新 {latest ? fmtDateTime(latest) : '时间未记录'}</p></div>
                 <div className="rb-head-stat"><strong>{items.length}</strong><span>条待评审</span></div>
             </header>
             <article id="rb-intel-feature" className="rb-card rb-feature rb-intel-feature" aria-labelledby="rb-intel-title">
