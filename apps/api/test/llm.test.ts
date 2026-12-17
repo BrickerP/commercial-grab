@@ -66,7 +66,7 @@ describe('Stream 打标按顺序切换模型', () => {
     const result = await inRun(ctx, () => run(llm));
     expect(result.value.usage.model).toBe('DeepSeek-V4.1-Flash-1214');
     expect(result.state.calls.map((c) => [c.model, c.effort, c.outcome])).toEqual([
-      ['main-model', 'max', 'error'], ['MiniMax-M4', 'max', 'error'], ['DeepSeek-V4.1-Flash-1214', 'max', 'ok'],
+      ['main-model', 'off', 'error'], ['MiniMax-M4', 'low', 'error'], ['DeepSeek-V4.1-Flash-1214', 'off', 'ok'],
     ]);
     expect(llm.limiter.stats().fast).toMatchObject({ inFlight: 0, waiting: 0 });
     const peak = new Date('2026-12-14T02:00:00Z');
@@ -346,9 +346,10 @@ describe('两档模型', () => {
 
   test('PROMPT_EFFORT 列了的提示词按表里的强度，其余按调用方传的，不传就是 off', () => {
     expect(effortOf({ task: 'review', thinking: EFFORT_MID })).toBe('max');
-    for (const task of ['capability_diff', 'search_plan', 'discovery_review', 'buyer_action', 'buyer_review', 'buyer_scan', 'label']) {
+    for (const task of ['capability_diff', 'search_plan', 'discovery_review', 'buyer_action', 'buyer_review', 'buyer_scan']) {
       expect(effortOf({ task, thinking: EFFORT_MID })).toBe('max');
     }
+    expect(effortOf({ task: 'label', thinking: EFFORT_MID })).toBe('off');
     expect(effortOf({ task: 'buyer_action', thinking: 'low' })).toBe('max');
     expect(effortOf({ task: 'digest', thinking: EFFORT_MID })).toBe('max');
     expect(effortOf({ task: 'digest' })).toBe('off');

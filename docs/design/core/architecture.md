@@ -102,11 +102,11 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 系统按真实任务和实际命中的模型记账。配置 Astra 6.3 时，商机的搜索规划、调查动作、复核和每日复盘固定使用该模型。其余重活任务遵守独立配置的模型链。重活与快速档各有并发上限，等待模型冷却时释放调用名额。同一模型的恢复探测先串行，网关容量与使用同一服务的其他进程仍需单独衡量。
 
 - `apps/api/src/llm/llm.service.ts` 统一通过 Vercel AI SDK 生成结构化输出。`apps/api/src/llm/providers.ts` 按档位构造模型链。
-- 快速档主模型由 `MEDO_RADAR_LLM_MODEL` 指定。仅 Stream 打标使用 `MEDO_RADAR_LLM_LABEL_FALLBACK_MODELS`，默认依次选择 MiniMax-M4、gpt-6.2-sol。它们复用快速档端点、密钥及同一并发位。网关整体不可用时保留失败批次。
+- 快速档主模型由 `MEDO_RADAR_LLM_MODEL` 指定，默认 `DeepSeek-V4.1-Flash-1214`。打标的备用模型由 `MEDO_RADAR_LLM_LABEL_FALLBACK_MODELS` 指定，默认只选 `MiniMax-M4`；它们复用快速档端点、密钥及同一并发位。网关整体不可用时保留失败批次。
 - 网关和 DeepSeek 官方接口有两处不一样，适配器在请求与返回上改过来（`gatewayFetch`，2026-12-09 实测）：网关不认 `thinking` 开关，关思考要发 `reasoning_effort: "none"`；缓存命中数放在 `prompt_tokens_details.cached_tokens`，SDK 只读官方的 `prompt_cache_hit_tokens`，不补上缓存就永远记 0、费用高估。
 - 网关不认严格 `json_schema`：实际发 `json_object`，schema 注入 system，截断 JSON 有宽松解析兜底。
 - 打标启用了备用链时，每个模型只请求一次。遇到网络错误、超时、429、5xx、无法解析输出或整批无匹配编号时才切换。鉴权错误、其他无效请求和明确的内容过滤都会停止切换。指定模型的评测只用指定模型，其他快速任务沿用原模型重试策略。
-- 打标主模型的思考档位由 `LABEL_EFFORT` 指定为 high，备用模型请求关闭思考，适配器对 MiniMax 改用 low。其他任务的配置见 `PROMPT_EFFORT` 及各调用点。
+- 打标的思考档位由 `LABEL_EFFORT` 指定为 off；DeepSeek 请求 `reasoning_effort: "none"`，适配器对 MiniMax 改用 low。其他任务的配置见 `PROMPT_EFFORT` 及各调用点。
 - 打标的批量、超时和输出额度见 `docs/design/features/labeling-and-topics.md`「打标」。`llm_calls` 按实际模型记账，备用模型采用 `defaultPriceForModel` 的参考价。
 - `llm_calls` 每次调用一行（模型、档位、提示词 sha1、第几次尝试、结果、缓存命中与思考 token、耗时、SDK warning），排查模型问题先查它。
   `transport` 列保存从上游错误安全提取并截断的 `status` / `code` / `type` / `requestId` JSON，
@@ -143,3 +143,4 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 - 2026-12-10：停用营销爆款与社区机会帖两个数据集，代码、表与接口直接删除；竞品在投广告（`ugc_ads`）保留，归到产品情报，写 `ads` 表。复盘的自动采纳与免费源按有用率自动停抓取消，一律出提案等管理员批准（`docs/design/core/wizstar-radar-prd.md`「停用的 MeDo 能力」）。
 
 - 2026-12-15　Wizstar 采用单一项目判断，由授权的商机主链生成可行动结果。产品打标与档案历史单独处理。
+- 2026-12-17：打标关闭思考。同一批40条真实待打标内容、同一模型与提示词，单并发时 off/low/high/max 均返回40条；8并发时 off 8批全部返回（319/320条），low 5批返回、3批100秒超时，high与max各只1批返回、7批超时。先恢复标签有效产出，其他角色不据此统一降档。
