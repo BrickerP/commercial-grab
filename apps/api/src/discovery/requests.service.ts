@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { type DiscoveryPolicy, type SearchSpec } from '@medo-radar/shared';
-import { GlasserError, runOk, type CatalogEntry, type GlasserRun, GlasserService } from '../collectors/glasser';
+import { MonidError, runOk, type CatalogEntry, type MonidRun, MonidService } from '../collectors/monid-client';
 import { esc, sha1 } from '../common/util';
 import { DispatchDeadline, timeLeft } from '../common/dispatch-deadline';
 import type { IntakeScope } from '../leads/outreach.queue';
@@ -33,7 +33,7 @@ type RequestInfo = {
 export class DiscoveryRequests {
   private pending: Promise<unknown> = Promise.resolve();
   constructor(private readonly store: StoreService, private readonly strategy: StrategyService,
-    private readonly glasser: GlasserService, private readonly purse: PurseService) {}
+    private readonly monid: MonidService, private readonly purse: PurseService) {}
 
   async read<T>(scope: string, prefix: string): Promise<T[]> {
     const rows = await this.store.db.query<{ value: string }>(`SELECT value FROM ${this.store.d}.state FINAL
@@ -43,7 +43,7 @@ export class DiscoveryRequests {
   }
 
   async catalog(query: string) {
-    const api = this.glasser.client();
+    const api = this.monid.client();
     const endpoints = api.discover ? await api.discover(query) : [];
     return endpoints.filter((v) => v && typeof v.provider === 'string' && typeof v.endpoint === 'string' && !v.outage)
       .map(({ provider, endpoint }) => `${provider}${endpoint}`).filter((key) => /^[a-z0-9/._-]{3,150}$/i.test(key));
@@ -51,7 +51,7 @@ export class DiscoveryRequests {
 
   /** 只检查目录元数据。没有匹配执行合同的新端点不能作为 run 的输入。 */
   async inspectCandidates(day: string, entries: string[]) {
-    const api = this.glasser.client();
+    const api = this.monid.client();
     if (!api.inspect) return [];
     const mapped = new Set(Object.values(CONTRACTS).map((c) => c.provider + c.endpoint));
     const candidates = entries.filter((id) => !mapped.has(id) &&
@@ -126,7 +126,7 @@ export class DiscoveryRequests {
         version, task: req.task, parentAttempt: req.parentAttempt, parentFollowup: req.parentFollowup, intakeScope: req.intakeScope });
       return { ...finished, issued: false };
     }
-    const api = this.glasser.client();
+    const api = this.monid.client();
     const saved = await this.store.getState<Intent | null>('discovery_intent', id, null);
     const opened = saved?.notSent ? null : saved;
     const receipt = await this.store.getState<string>('discovery_run', id, '');
@@ -146,7 +146,7 @@ export class DiscoveryRequests {
       const failure = catalogBlock(contract, c, input);
       if (failure) {
         await this.store.setState('discovery_contract_block', id, { request: id, day, at, path, channel: spec.channel, ...failure });
-        if (failure.code === 'inspect_failed') throw new GlasserError(failure.reason);
+        if (failure.code === 'inspect_failed') throw new MonidError(failure.reason);
         throw new SearchBlocked(failure.reason);
       }
       if (c.provider === 'sft') {
@@ -159,9 +159,9 @@ export class DiscoveryRequests {
     }
     const release = receipt ? () => {} : await this.purse.reserve('leads', c.maxUsd);
     try {
-      let run: GlasserRun;
+      let run: MonidRun;
       if (receipt) {
-        if (!api.receipt) throw new GlasserError('端点不支持回读', true);
+        if (!api.receipt) throw new MonidError('端点不支持回读', true);
         run = await api.receipt(receipt);
       } else {
         const current = (await this.strategy.pinned()).strategy.discovery!;
@@ -189,7 +189,7 @@ export class DiscoveryRequests {
       }
       if (run.provider !== c.provider || run.endpoint !== c.endpoint || (receipt && receipt !== run.id) ||
         !run.id || run.billing === 'pending' || !Number.isFinite(run.charge) || ['QUEUED','RUNNING'].includes(run.status)) {
-        throw new GlasserError('运行或费用尚待核对', true);
+        throw new MonidError('运行或费用尚待核对', true);
       }
       // 规划和队列可能需要数分钟。窗口保持可比，同时留住供应商在此期间实际取回的新帖。
       const receivedAt = new Date();

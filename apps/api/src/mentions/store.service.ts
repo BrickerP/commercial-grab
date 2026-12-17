@@ -63,8 +63,9 @@ export class StoreService {
   }
 
   /**
-   * 采集与模型记账：provider 是计费方（glasser / free / llm），source 是动作名，sourceId 指向策略里的信息源，dataset 是花在哪个数据集上
+   * 采集与模型记账：provider 是计费方（Monid 采集沿用历史存储值 'glasser'，另有 free / llm），source 是动作名，sourceId 指向策略里的信息源，dataset 是花在哪个数据集上
    * （各数据集的日预算各算各的；'' = 不属于某个数据集的平台级任务）。
+   * 'glasser' 是线上已有 usage 行的存储值，预算与费用查询也按它读取；不要改成品牌名，否则历史费用会失配。
    * usage 表排序键是 (dt, provider, source, brand, run_id)，同一轮里多个源要各自带唯一 runId（`${run}:${source_id}`），否则 ReplacingMergeTree 合并后只剩一行、费用静默偏小。
    * dataset 不在排序键里，所以 runId 还必须跨数据集唯一（源 id 全局唯一，采集用 `${run}:${source_id}` 即满足）。
    */

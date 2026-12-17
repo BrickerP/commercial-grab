@@ -42,7 +42,7 @@ Wizstar 雷达运行在办公网 Mac 上，当前是一个 NestJS 进程同时�
 | 恢复只收尾不续跑 | `apps/api/src/main.ts` 启动时调用 `TasksService.sweepInterrupted`；`apps/api/src/tasks/tasks.service.ts` 把早于本进程的 `running` 行改写成 `failed`，错误固定为 `apps/api/src/tasks/schedule.ts` 的 `INTERRUPTED_ERROR`，只对 `outreach`、`discovery_search`、`discovery_review` 从 `llm_calls` 补记缺失的模型总账。 | 原任务不会从断点自动续跑，只等调度器按「被重启打断」立刻重跑整类任务；其他类型没有逐次调用落盘。 |
 | 检查点覆盖不均 | `apps/api/src/tasks/tasks.service.ts` 只给 `outreach`、`discovery_search`、`discovery_review` 注入 `state.checkpoint`，把模型调用明细按批追加到 `llm_calls`；其他任务只在最终写 `tasks`。`apps/api/src/tasks/task-context.ts` 的 `addCall` 和 `releaseAfterUsage` 说明了这个机制。 | 需要统一的步骤/批次检查点，不依赖某个业务类型是否记得调用 checkpoint；同时保留各业务已有的细粒度进度键。 |
 | 外层成功不等于子步骤成功 | `apps/api/src/tasks/pipeline.service.ts` 的 `pipe` 只在 `digest` 失败时抛错，其余步骤错误由 `step` 捕获并放进输出；`discover` 用 `incomplete` 统计检索、调查、复盘未完成项，`runOne` 把多个步骤串在同一个外层任务里。 | 聚合状态必须由子步骤/轨道的明确状态汇总，不能把外层 `done` 当作全部成功；也不能因一个源或一个步骤失败就把其他已完成工作重跑。 |
-| 外部调用已有局部保护，但未统一 | `apps/api/src/collectors/glasser.ts` 的 `GlasserError` 区分 `uncertain`（超时可能已扣费），`runChain` 遇到 uncertain 停止换供应商；`GlasserClient.request` 每次带 `Idempotency-Key`，但注释明确「Monid 文档没写它认不认」。`apps/api/src/collectors/source-payment.ts` 的 `paidPreview` 用 `sample_pending` 保存试抓意图与回执；`apps/api/src/discovery/requests.service.ts` 的 `execute` 在发请求前写 `discovery_intent`，用 `onAccepted` 保存 `discovery_run`，已有回执复用且 `issued:false`，有意图无回执则报「等待核账」。 | 这些是目标账本的业务原型；但 `state` 写入不是事务，`DiscoveryRequests.pending` 只是进程内串行链，且并非所有采集入口都共用同一账本。目标必须统一「先记录意图、再发请求、保存回执、未知只对账不盲重发」。 |
+| 外部调用已有局部保护，但未统一 | `apps/api/src/collectors/monid-client.ts` 的 `MonidError` 区分 `uncertain`（超时可能已扣费），`runChain` 遇到 uncertain 停止换供应商；`MonidClient.request` 每次带 `Idempotency-Key`，但注释明确「Monid 文档没写它认不认」。`apps/api/src/collectors/source-payment.ts` 的 `paidPreview` 用 `sample_pending` 保存试抓意图与回执；`apps/api/src/discovery/requests.service.ts` 的 `execute` 在发请求前写 `discovery_intent`，用 `onAccepted` 保存 `discovery_run`，已有回执复用且 `issued:false`，有意图无回执则报「等待核账」。 | 这些是目标账本的业务原型；但 `state` 写入不是事务，`DiscoveryRequests.pending` 只是进程内串行链，且并非所有采集入口都共用同一账本。目标必须统一「先记录意图、再发请求、保存回执、未知只对账不盲重发」。 |
 | 并发与预算占位只在单进程有效 | `apps/api/src/llm/concurrency.ts` 的 `TierSemaphore` 默认快档 4、重活档 2，注释明确是进程内信号量；`apps/api/src/llm/llm.service.ts` 的 `cooling` 冷却表和每模型 gate 在实例字段里；`apps/api/src/sources/purse.service.ts` 开头的注释与 `reserved`/`dailyHolds` 明确只统计本进程在途占位，命令行另一进程看不到。 | 直接多起几个 worker 会放大并发、突破模型/供应商冷却与预算闸门；扩缩容前必须把这些协调迁到共享事务底座或等价的全局额度机制。 |
 | 已有历史与临期优先的业务雏形 | `apps/api/src/leads/outreach.queue.ts` 的 `intake` 区分 `incremental`、`history`、`origin`、`backfill`，历史复核必须显式给天数和条数；`expiringFirst` 按到期时间升序、同到期按信号分降序；`apps/api/src/leads/outreach.service.ts` 只在 `scope === 'history' && order === 'expiry'` 时使用它，常规增量用 `newestFirst` 和轮转。 | 目标运行时保留并泛化这些边界：历史积压是显式授权、有界、独立结算的批次，不能因换版本、重启或扩容偷偷扫全库。 |
 | 细粒度业务断点已经存在 | `apps/api/src/leads/buyer-inquiry.service.ts` 的 `investigate` 在 `discovery_progress`、`discovery_action_plan`、`discovery_action` 等 scope 保存档案、动作计划和每步结果；`apps/api/src/leads/outreach.service.ts` 的 `resolve` 把决定、最新状态和清错写在一起，`investigate` 重试前先回读 `discovery_decision`，已有完整决定则不重新提交。 | 迁移不应重写业务判断；应把这些断点的「何时算完成、哪些输入变化才失效」提炼为运行时检查点契约，由事务底座保护提交。 |
@@ -101,7 +101,7 @@ flowchart LR
 | `Checkpoint`（检查点） | 一个步骤/轨道已经持久确认的进度：输入/策略指纹、游标/页码、已完成条目键、部分结果引用、外部调用编号和下一步。 | 有 schema 版本、内容摘要与提交 epoch；只在对应业务产物已落库并回读确认后提交；同一检查点重放必须安全；大对象不塞进检查点，只存引用和摘要。 |
 | `Command`（命令） | 控制面意图：创建、暂停、恢复、取消、停止轨道、重试失败项、调整优先级、提交历史复核范围、请求 drain 等。 | 有命令 ID、幂等键、发起人、目标、期望版本、接受时间、处理结果；同一幂等键重复提交返回同一命令；按任务顺序生效；业务停止/取消是明确命令或业务结论，不是技术错误。 |
 | `Event`（事件） | 追加式领域事实：任务创建、租约获得/过期/被 fencing、步骤状态变化、检查点提交、命令接受/应用、外部调用意图/回执/对账、drain 开始/结束。 | 每条事件有唯一 ID、流内单调序号、时间、任务/轨道/步骤关联和操作者；与状态变更同事务追加；事件只追加不修改，不携带凭据、原始响应正文或不必要的个人信息。 |
-| `ExternalCall`（外部调用） | 一次有费用的外部动作（Monid/Glasser 付费调用、模型调用等）的意图、稳定幂等键、请求指纹、预算预留、供应商编号、回执、金额/用量和状态。 | 发请求前必须先持久化意图；供应商回执与调用状态同事务确认；未知状态不得被普通重试改成再次派发；详见下节。 |
+| `ExternalCall`（外部调用） | 一次有费用的外部动作（Monid 付费调用、模型调用等）的意图、稳定幂等键、请求指纹、预算预留、供应商编号、回执、金额/用量和状态。 | 发请求前必须先持久化意图；供应商回执与调用状态同事务确认；未知状态不得被普通重试改成再次派发；详见下节。 |
 | `BudgetHold`（预算预留） | 事务底座中按数据集、账期、供应商/端点等维度的在途预留和未知费用上界。 | 与实际回执对账后释放或转已用；未知费用保持预留或按审批上界占用，不得按零释放；账期口径沿用现有策略（UTC 日/月等，见 `apps/api/src/sources/purse.service.ts`）。 |
 | `WorkerRegistration`（worker 登记） | worker 身份、版本、能力、心跳、drain 状态和当前租约摘要。 | 心跳不是租约本身；心跳过期只是触发租约到期检查，不能据此断定外部调用未发生。 |
 
@@ -181,15 +181,15 @@ launchd 的 KeepAlive 解决进程被拉起，不解决在途任务的收尾与�
 
 ## 外部付费调用：幂等、回执与未知对账
 
-适用对象包括所有可能计费或已计费的外部动作：Monid/Glasser 采集与补证、模型网关调用，以及未来任何付费 API。只读公开页面抓取若确认无副作用可按瞬时错误重试，但不能与付费动作混在一个自动重试块里。
+适用对象包括所有可能计费或已计费的外部动作：Monid 采集与补证、模型网关调用，以及未来任何付费 API。只读公开页面抓取若确认无副作用可按瞬时错误重试，但不能与付费动作混在一个自动重试块里。
 
 ### 规则
 
 1. **先记录再派发**：在事务底座中以稳定逻辑调用 ID（由任务/轨道/步骤/条目业务键与请求输入指纹确定）创建 `ExternalCall`，同事务预留预算；状态至少经历 `PREPARED → DISPATCHING → ACCEPTED（有供应商编号）→ RECEIPT_CONFIRMED / NOT_CHARGED_CONFIRMED`。在真正发送前用条件更新把 `PREPARED` 改为 `DISPATCHING` 并提交；崩溃在 `DISPATCHING` 或发送后即视为可能已发生，不能当作没发过。
-2. **幂等键不是假设**：请求携带稳定幂等键；但只有供应商合同或可重复验证证明其认这个键时，才允许把「同键重发」当作恢复手段。当前 `apps/api/src/collectors/glasser.ts` 的注释明确 Monid 文档未确认 `Idempotency-Key` 行为，因此恢复默认按「可能已扣费」处理，依靠已保存的供应商编号回读回执。
+2. **幂等键不是假设**：请求携带稳定幂等键；但只有供应商合同或可重复验证证明其认这个键时，才允许把「同键重发」当作恢复手段。当前 `apps/api/src/collectors/monid-client.ts` 的注释明确 Monid 文档未确认 `Idempotency-Key` 行为，因此恢复默认按「可能已扣费」处理，依靠已保存的供应商编号回读回执。
 3. **回执为准**：`COMPLETED` 不等于成功，`FAILED` 也可能有费用；费用确认以供应商回执的金额/用量为准，未知或 `billing: pending` 不算零、不算完成。保存回执编号、金额、币种、状态、结果引用和确认时间；金额超出核准上限时记录异常并停止后续付费，不静默接受。
 4. **未知只对账不盲重发**：超时、断连、5xx 响应丢失、worker 在 `DISPATCHING` 崩溃、供应商返回 pending 等，转为 `UNKNOWN`/`WAIT_RECEIPT_RECONCILIATION`。对账只能按原供应商编号/回执查询（或已证实可用的幂等键查询），不得换端点、换供应商、重新 POST 同一次付费动作。若连供应商编号都没拿到且供应商不支持按幂等键查回执，则该笔只能保留未知费用上界并转人工核对/决定，不能自动重试。模型已返回可用结果但用量缺失时，结果可以交付，但费用单独保留 `usage_not_reported` 与未知预留，不因缺用量重新调用。
-5. **可重试的边界**：只有在确认请求未被供应商接受/未产生费用（例如明确的拒绝、余额不足无 Run、或在供应商合同允许的明确未扣费故障）时，才可按策略重试；当前 `GlasserError.uncertain`、`runChain` 遇到 uncertain 停止换供应商、AnyAPI 明确 0 费用的 502 例外，是这种区分。模型调用只有明确未派发的排队/限流失败才可自动重试；已派发后的超时、断连、服务端错误不默认重发，按供应商是否提供可对账凭据决定。
+5. **可重试的边界**：只有在确认请求未被供应商接受/未产生费用（例如明确的拒绝、余额不足无 Run、或在供应商合同允许的明确未扣费故障）时，才可按策略重试；当前 `MonidError.uncertain`、`runChain` 遇到 uncertain 停止换供应商、AnyAPI 明确 0 费用的 502 例外，是这种区分。模型调用只有明确未派发的排队/限流失败才可自动重试；已派发后的超时、断连、服务端错误不默认重发，按供应商是否提供可对账凭据决定。
 6. **费用记账闭环**：回执确认后记录实际金额/用量并释放或调整预算预留；失败但有费用同样记账；缺失用量保留 `usage_not_reported`，按已核准的上界保留未知预留，不能拿已知估算冒充最终实付。对账结果作为新事件追加，保留原始意图与每次查询记录。
 7. **业务输出与费用解耦**：外部调用已成功但本地写业务产物失败时，保留回执，恢复时从回执重新解析并幂等写入，不再调用供应商；本地产物已写入但回执未确认的情况按外部调用状态阻止重复派发。
 

@@ -1,6 +1,6 @@
 import type { TestingModule } from '@nestjs/testing';
 import type { Row } from '../src/clickhouse/clickhouse.service';
-import { ChainError, FILE_MAX_BYTES, GlasserClient, GlasserError, GlasserService, runChain, unwrap } from '../src/collectors/glasser';
+import { ChainError, FILE_MAX_BYTES, MonidClient, MonidError, MonidService, runChain, unwrap } from '../src/collectors/monid-client';
 import { readCapped } from '../src/common/safe-fetch';
 import { RedditService, postSteps } from '../src/collectors/reddit.service';
 import { XService, keepAccountPost, newer, searchSteps } from '../src/collectors/x.service';
@@ -11,23 +11,23 @@ import { label, mention } from '../src/mentions/types';
 import { DEFAULT_BUDGET } from '../src/strategy/defaults';
 import { StrategyService, knownBudget } from '../src/strategy/strategy.service';
 import { PipelineService } from '../src/tasks/pipeline.service';
-import { FakeGlasser, LIMITED_BUDGET, anyapi, coreModule, seedFixtures } from './helpers';
+import { FakeMonid, LIMITED_BUDGET, anyapi, coreModule, seedFixtures } from './helpers';
 
 const snow = (ms: number, n = 1) => String((BigInt(ms - 1288834974657) << 22n) + BigInt(n));
 
-describe('Glasser 客户端与服务商链', () => {
+describe('Monid 客户端与服务商链', () => {
   test('前一家失败换下一家，失败那次的费用也算进来；全部失败时错误里带总费用', async () => {
-    const api = new FakeGlasser((p) => (p === 'anyapi' ? { http: 500, charge: 0.0001 } : { posts: [] }), 0.002);
+    const api = new FakeMonid((p) => (p === 'anyapi' ? { http: 500, charge: 0.0001 } : { posts: [] }), 0.002);
     const r = await runChain(api, [{ provider: 'anyapi', endpoint: '/a', input: {} }, { provider: 'scrapecreators', endpoint: '/b', input: {} }]);
     expect(r.step.provider).toBe('scrapecreators');
     expect(r.charge).toBeCloseTo(0.0021, 6);
     expect(r.tried[0]).toContain('anyapi/a');
-    const bad = new FakeGlasser(() => ({ http: 404, charge: 0.001 }));
+    const bad = new FakeMonid(() => ({ http: 404, charge: 0.001 }));
     const err = await runChain(bad, [{ provider: 'a', endpoint: '/x', input: {} }, { provider: 'b', endpoint: '/y', input: {} }]).catch((e) => e);
     expect(err).toBeInstanceOf(ChainError);
     expect((err as ChainError).charge).toBeCloseTo(0.002, 6);
     // 超时（可能已经扣了钱）不换下一家，免得同一件事付两次
-    const slow = new FakeGlasser((p) => { if (p === 'a') throw new GlasserError('Glasser 150 秒没返回结果', true); return { posts: [] }; });
+    const slow = new FakeMonid((p) => { if (p === 'a') throw new MonidError('Monid 150 秒没返回结果', true); return { posts: [] }; });
     await expect(runChain(slow, [{ provider: 'a', endpoint: '/x', input: {} }, { provider: 'b', endpoint: '/y', input: {} }])).rejects.toBeInstanceOf(ChainError);
     expect(slow.calls.map((c) => c.provider)).toEqual(['a']);
   });
@@ -51,7 +51,7 @@ describe('Glasser 客户端与服务商链', () => {
     const realTimeout = global.setTimeout;
     (global as any).setTimeout = (fn: () => void) => realTimeout(fn, 0);
     try {
-      const run = await new GlasserClient('k', fetcher).run('p', '/e', { a: 1 });
+      const run = await new MonidClient('k', fetcher).run('p', '/e', { a: 1 });
       expect(run).toMatchObject({ id: 'r1', status: 'COMPLETED', http: 200, charge: 0.0012, output: { ok: 1 } });
     } finally { (global as any).setTimeout = realTimeout; }
     expect(seen[1].url).toBe('https://api.monid.ai/v1/runs/r1');
@@ -60,8 +60,8 @@ describe('Glasser 客户端与服务商链', () => {
     expect(h['Idempotency-Key']).toMatch(/^[0-9a-f-]{36}$/);
     expect(JSON.parse(String(seen[0].init.body))).toEqual({ provider: 'p', endpoint: '/e', input: { a: 1 } });
     const refuse = (async () => new Response(JSON.stringify({ message: 'insufficient balance' }), { status: 402 })) as unknown as typeof fetch;
-    await expect(new GlasserClient('k', refuse).run('p', '/e', {})).rejects.toThrow('402');
-    expect(() => new GlasserClient('')).toThrow('MEDO_MONID_API_KEY');
+    await expect(new MonidClient('k', refuse).run('p', '/e', {})).rejects.toThrow('402');
+    expect(() => new MonidClient('')).toThrow('MEDO_MONID_API_KEY');
   });
 
   test('ScrapeCreators 的参数走 queryParams（值转成字符串），AnyAPI 的参数直接当 body', async () => {
@@ -70,7 +70,7 @@ describe('Glasser 客户端与服务商链', () => {
       bodies.push(JSON.parse(String(init.body)));
       return new Response(JSON.stringify({ runId: 'r', status: 'COMPLETED', output: {}, providerResponse: { httpStatus: 200 }, cost: { value: 0 } }), { status: 200 });
     }) as unknown as typeof fetch;
-    const c = new GlasserClient('k', fetcher);
+    const c = new MonidClient('k', fetcher);
     await c.run('scrapecreators', '/reddit/search', { query: 'medo', trim: true, limit: 5, cursor: undefined });
     await c.run('anyapi', '/reddit.search', { query: 'medo', limit: 5 });
     expect(bodies).toEqual([
@@ -81,7 +81,7 @@ describe('Glasser 客户端与服务商链', () => {
 
   test('大输出取回：自家域名带 Key、不跟重定向；外部链接只收 https、不带 Key、拒内网；响应体有上限', async () => {
     const seen: { url: string; init: RequestInit }[] = [];
-    const client = (file: string, body: () => Response, resolve: (h: string) => Promise<string[]>) => new GlasserClient('k', (async (url: string, init: RequestInit = {}) => {
+    const client = (file: string, body: () => Response, resolve: (h: string) => Promise<string[]>) => new MonidClient('k', (async (url: string, init: RequestInit = {}) => {
       seen.push({ url, init });
       if (url.endsWith('/v1/run')) return new Response(JSON.stringify({ runId: 'r', status: 'COMPLETED', output: null, providerResponse: { httpStatus: 200 }, cost: { value: 0.001 }, responseFile: { url: file } }), { status: 200 });
       return body();
@@ -117,7 +117,7 @@ describe('Glasser 客户端与服务商链', () => {
         downloads.push(init);
         return body();
       }) as unknown as typeof fetch;
-      return new GlasserClient('k', fetcher, async () => ['93.184.216.34']).run('mrscraper', endpoint, {});
+      return new MonidClient('k', fetcher, async () => ['93.184.216.34']).run('mrscraper', endpoint, {});
     };
     const link = 'https://files.example.com/page?signature=example';
     expect((await read(link, () => Response.json({ html }))).output).toEqual({ html });
@@ -177,7 +177,7 @@ describe('规范化', () => {
 describe('采集（库）', () => {
   let mod: TestingModule;
   let store: StoreService, strategy: StrategyService;
-  beforeAll(async () => { mod = await coreModule('radar_test_glasser'); store = mod.get(StoreService); strategy = mod.get(StrategyService); await seedFixtures(strategy); });
+  beforeAll(async () => { mod = await coreModule('radar_test_monid_client'); store = mod.get(StoreService); strategy = mod.get(StrategyService); await seedFixtures(strategy); });
   afterAll(async () => { await mod.close(); });
   const byName = async (name: string) => (await strategy.sources('product_intel', false)).find((s) => s.name === name)!;
 
@@ -191,7 +191,7 @@ describe('采集（库）', () => {
       anyapi({ items: [item(3), item(4)], nextCursor: 'c3' }),
       anyapi({ items: [item(5)], nextCursor: null }),
     ];
-    const api = new FakeGlasser((_p, _e, input) => pages[input.cursor === 'c2' ? 1 : input.cursor === 'c3' ? 2 : 0]);
+    const api = new FakeMonid((_p, _e, input) => pages[input.cursor === 'c2' ? 1 : input.cursor === 'c3' ? 2 : 0]);
     const r1 = await x.runSources([src], api, { [src.id]: 60 }) as any;
     expect(r1.sources[src.id]).toMatchObject({ got: 5, new: 4, via: 'anyapi' });   // 3 页（额度 60 条），回复不入库
     expect(api.calls[0].input).toMatchObject({ queryType: 'Latest', query: expect.stringContaining('-is:reply') });
@@ -207,7 +207,7 @@ describe('采集（库）', () => {
     const before = await store.getState<{ newest_id?: string }>('x_cursor', src.id, {});
     pages[0] = anyapi({ items: [item(-2), item(-1)], nextCursor: 'c2' });
     pages[1] = { http: 500 } as any;
-    const r3 = await x.runSources([src], new FakeGlasser((_p, _e, input) => (input.cursor === 'c2' ? { http: 500 } : pages[0])), { [src.id]: 60 }) as any;
+    const r3 = await x.runSources([src], new FakeMonid((_p, _e, input) => (input.cursor === 'c2' ? { http: 500 } : pages[0])), { [src.id]: 60 }) as any;
     expect(r3.sources[src.id]).toMatchObject({ got: 2, new: 2, partial: expect.any(String) });
     expect(await store.getState('x_cursor', src.id, {})).toEqual(before);
   });
@@ -217,7 +217,7 @@ describe('采集（库）', () => {
     const acct = await byName('X 官号 @v0');
     const now = Date.now();
     const sc = { tweets: [{ rest_id: snow(now - 3600_000), url: '', legacy: { full_text: 'ship it', created_at: new Date(now - 3600_000).toUTCString(), user_id_str: 'V' } }] };
-    const api = new FakeGlasser((p) => (p === 'anyapi' ? { http: 502 } : sc));
+    const api = new FakeMonid((p) => (p === 'anyapi' ? { http: 502 } : sc));
     const r = await x.runSources([acct], api) as any;
     expect(r.sources[acct.id]).toMatchObject({ got: 1, new: 1, via: 'scrapecreators' });
     const kind = await store.db.query<Row>(`SELECT kind FROM ${store.d}.mentions WHERE source_id = '${acct.id}'`);
@@ -225,7 +225,7 @@ describe('采集（库）', () => {
     // 置顶帖很老，但它后面的帖子是新的：继续往下翻
     const pinned = { id: snow(now - 90 * 86400_000), text: 'pinned', isPinned: true, createdUtc: Math.floor((now - 90 * 86400_000) / 1000) };
     const fresh = { id: snow(now - 60_000, 7), text: 'new', createdUtc: Math.floor((now - 60_000) / 1000) };
-    const api2 = new FakeGlasser(() => anyapi({ tweets: [pinned, fresh], nextCursor: null }));
+    const api2 = new FakeMonid(() => anyapi({ tweets: [pinned, fresh], nextCursor: null }));
     const r2 = await x.runSources([acct], api2) as any;
     expect(r2.sources[acct.id]).toMatchObject({ new: 1 });
   });
@@ -237,7 +237,7 @@ describe('采集（库）', () => {
     const now = Date.now();
     const post = (id: string, hoursAgo: number) => ({ id, title: id, selftext: 'body', author: 'a', subreddit: 'lovable', permalink: `/r/lovable/comments/${id}/x/`, url: `https://www.reddit.com/r/lovable/comments/${id}/x/`, createdUtc: Math.floor((now - hoursAgo * 3600_000) / 1000), score: 3, numComments: 5 });
     await store.upsertMentions([mention({ platform: 'reddit', external_id: 't3_old1', title: 'old', published_at: new Date() })]);
-    const api = new FakeGlasser((p, e) => (e === '/reddit.search' ? { http: 500 } : p === 'scrapecreators' ? { posts: [{ ...post('kw1', 2), num_comments: 1 }] } : anyapi({ posts: [post('new1', 1), post('old1', 2), post('stale', 24 * 5)] })));
+    const api = new FakeMonid((p, e) => (e === '/reddit.search' ? { http: 500 } : p === 'scrapecreators' ? { posts: [{ ...post('kw1', 2), num_comments: 1 }] } : anyapi({ posts: [post('new1', 1), post('old1', 2), post('stale', 24 * 5)] })));
     const res = await reddit.runPosts([sub, kw], api) as any;
     expect(res.sources[sub.id]).toMatchObject({ got: 3, new: 1, via: 'anyapi' });
     expect(res.sources[kw.id]).toMatchObject({ new: 1, via: 'scrapecreators' });
@@ -252,7 +252,7 @@ describe('采集（库）', () => {
     await store.upsertMentions([mk('rel', 'SaaS', 10), mk('noise', 'cats', 50), mk('brand', 'lovable', 4), mk('few', 'lovable', 1)]);
     await store.upsertLabels([label({ platform: 'reddit', external_id: 't3_rel', relevant: true, useful: true, brand: 'industry', model: 't', prompt_version: 'v' }),
       label({ platform: 'reddit', external_id: 't3_noise', relevant: false, brand: 'other', model: 't', prompt_version: 'v' })]);
-    const api = new FakeGlasser((_p, _e, input) => anyapi({ comments: [{ id: `c${String(input.url).split('/')[6]}`, body: 'me too', score: 1 }] }));
+    const api = new FakeMonid((_p, _e, input) => anyapi({ comments: [{ id: `c${String(input.url).split('/')[6]}`, body: 'me too', score: 1 }] }));
     const out = await reddit.runComments(10, api) as any;
     expect(out).toMatchObject({ posts: 2, got: 2, new: 2 });
     expect(api.calls.map((c) => c.input.url)).toEqual(['https://www.reddit.com/r/SaaS/comments/rel/t/', 'https://www.reddit.com/r/lovable/comments/brand/t/']);   // 评论多的在前
@@ -261,10 +261,10 @@ describe('采集（库）', () => {
     expect(await reddit.runComments(10, api)).toEqual({ posts: 0 });
   });
 
-  test('试抓经 Glasser，花费记到 usage 的 sample', async () => {
+  test('试抓经 Monid，花费记到 usage 的 sample', async () => {
     const pipeline = mod.get(PipelineService);
-    const fake = new FakeGlasser(() => anyapi({ posts: [{ id: 's1', title: 's', subreddit: 'x', createdUtc: Math.floor(Date.now() / 1000) }] }), 0.0004);
-    mod.get(GlasserService).override = {
+    const fake = new FakeMonid(() => anyapi({ posts: [{ id: 's1', title: 's', subreddit: 'x', createdUtc: Math.floor(Date.now() / 1000) }] }), 0.0004);
+    mod.get(MonidService).override = {
       inspect:async (provider,endpoint) => ({ provider,endpoint,
         price:{type:'PER_CALL',amount:{value:0.0004,currency:'USD'}},
         input:{body:{properties:{subreddit:{},sort:{},limit:{}}}} }),
@@ -274,7 +274,7 @@ describe('采集（库）', () => {
       const { items, costUsd } = await pipeline.sampleSource({ ...(await byName('r/lovable')) }, 5);
       expect(items.map((m) => m.external_id)).toEqual(['t3_s1']);
       expect(costUsd).toBeCloseTo(0.0004,6);
-    } finally { mod.get(GlasserService).override = undefined; }
+    } finally { mod.get(MonidService).override = undefined; }
     const rows = await store.db.query<Row>(`SELECT cost_usd FROM ${store.d}.usage FINAL WHERE provider = 'glasser' AND source = 'sample'`);
     expect(Number(rows[0].cost_usd)).toBeCloseTo(0.0004, 6);
   });
@@ -283,26 +283,26 @@ describe('采集（库）', () => {
     const x = mod.get(XService);
     const src = await byName('X · Lovable 提及');
     await store.recordUsage({ provider: 'glasser', source: 'x_search', brand: '', records: 0, newRecords: 0, runId: 'leads-fill-day', costUsd: LIMITED_BUDGET.glasser_daily_usd + 5, dataset: 'leads' });
-    const r = await x.runSources([src], new FakeGlasser(() => anyapi({ items: [] }))) as any;
+    const r = await x.runSources([src], new FakeMonid(() => anyapi({ items: [] }))) as any;
     expect(r.sources[src.id]).toMatchObject({ got: 0 });
   });
 
-  test('今天竞品的 Glasser 花费到了当日预算：只跑自家产品的源（放在最后，后面的用例不受影响）', async () => {
+  test('今天竞品的 Monid 花费到了当日预算：只跑自家产品的源（放在最后，后面的用例不受影响）', async () => {
     const x = mod.get(XService);
     const src = await byName('X · Lovable 提及');
     await store.recordUsage({ provider: 'glasser', source: 'x_search', brand: 'lovable', records: 0, newRecords: 0, runId: 'fill-day', costUsd: LIMITED_BUDGET.glasser_daily_usd + 0.1, sourceId: src.id, dataset: 'product_intel' });
     const own = { ...(await strategy.sources('product_intel')).find((s) => s.type === 'x_search' && s.id !== src.id)!, product: (await strategy.ownProduct())!.name };
-    const r3 = await x.runSources([src, own], new FakeGlasser(() => anyapi({ items: [] }))) as any;
+    const r3 = await x.runSources([src, own], new FakeMonid(() => anyapi({ items: [] }))) as any;
     expect(r3.sources[src.id]).toBe('skipped: daily budget');
     expect(r3.sources[own.id]).toMatchObject({ got: 0 });
-    const r4 = await mod.get(RedditService).runPosts([await byName('r/lovable')], new FakeGlasser(() => anyapi({ posts: [] }))) as any;
+    const r4 = await mod.get(RedditService).runPosts([await byName('r/lovable')], new FakeMonid(() => anyapi({ posts: [] }))) as any;
     expect(Object.values(r4.sources)[0]).toBe('skipped: daily budget');
   });
 
   test('月度闸门按数据集各算各的：别的数据集花再多也不停产品情报；产品情报到 monthly_cap_usd 才停（放在最后：会把本月花费推过上限）', async () => {
     const x = mod.get(XService), labeling = mod.get(LabelingService);
     const src = await byName('X · Lovable 提及');
-    const fake = () => new FakeGlasser(() => anyapi({ items: [] }));
+    const fake = () => new FakeMonid(() => anyapi({ items: [] }));
     // 前面的用例已经记过花费，闸门按当前花费现设：产品情报离月上限差 1（停抓线放远，只看月上限）
     const piSpent = await store.monthSpend({ dataset: 'product_intel' });
     await strategy.set('budget', { ...(await strategy.budget()), competitor_stop_usd: piSpent + 100, monthly_cap_usd: piSpent + 1 }, 'test');

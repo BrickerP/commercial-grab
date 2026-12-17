@@ -386,6 +386,7 @@ function Runs() {
   );
 }
 
+// 下面的 glasser_* 是已上线预算快照里的历史键名，预算视图仍展示为 Monid 的采集费用口径。
 const daily: Record<string, string> = {
   glasser_daily_usd: '产品情报每日预算', monthly_cap_usd: '产品情报月上限', competitor_stop_usd: '竞品付费采集停止线',
   leads_daily_usd: '线索每日预算', leads_monthly_usd: '线索月上限',

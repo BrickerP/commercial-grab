@@ -23,7 +23,7 @@ metadata:
   namespace: metabase
   labels: { app.kubernetes.io/name: medo-radar }
   annotations:
-    # 「试抓」要同步等采集服务商返回（Glasser 慢的时候一两分钟），放到 600s；手动任务是后台跑的，不受此限
+    # 「试抓」要同步等采集服务商返回（Monid 慢的时候一两分钟），放到 600s；手动任务是后台跑的，不受此限
     nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "600"
     nginx.ingress.kubernetes.io/proxy-body-size: "8m"

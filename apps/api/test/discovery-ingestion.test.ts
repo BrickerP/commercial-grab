@@ -1,12 +1,12 @@
 import { SearchSpec, type SearchChannel } from '@medo-radar/shared';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
-import { GlasserService, type CatalogEntry } from '../src/collectors/glasser';
+import { MonidService, type CatalogEntry } from '../src/collectors/monid-client';
 import { publicationDate } from '../src/collectors/monid';
 import { sha1 } from '../src/common/util';
 import { catalogBlock, CONTRACTS, parsePage, searchInput } from '../src/discovery/paths';
 import { DiscoveryRequests, SearchBlocked } from '../src/discovery/requests.service';
 import { StrategyService } from '../src/strategy/strategy.service';
-import { coreModule, FakeGlasser, FakeLlm } from './helpers';
+import { coreModule, FakeMonid, FakeLlm } from './helpers';
 
 const end = new Date('2026-12-15T08:00:00Z');
 const spec = (channel: SearchChannel, target = '') => SearchSpec.parse({ channel, target,
@@ -150,11 +150,11 @@ test('合同拒绝不收费不派发，重查同一请求可核对恢复，重�
     const rows = Array.from({length:51},(_,i) => ({
       title:'Editor', company:'Example', url:post.url+i,job_id:String(i),posted_on:new Date(now.getTime()-10_000).toISOString(),
     }));
-    const client = new FakeGlasser((_provider,endpoint) => endpoint === '/linkedin/jobs'
+    const client = new FakeMonid((_provider,endpoint) => endpoint === '/linkedin/jobs'
       ? {rows:[rows[0],...rows]}
       : {data:{comments:[{id:'single',body:'An independent response.'}]}}, 0.00013);
     let blocked = true;
-    mod.get(GlasserService).override = Object.assign(client,{inspect: async (provider:string,endpoint:string) => {
+    mod.get(MonidService).override = Object.assign(client,{inspect: async (provider:string,endpoint:string) => {
       if (endpoint !== '/linkedin/jobs') return {
         provider,endpoint,price:{type:'PER_UNIT_MATRIX',amount:{currency:'USD',value:0.00053}},
         input:{body:{properties:{id:{},max_cost_usd:{}}}},

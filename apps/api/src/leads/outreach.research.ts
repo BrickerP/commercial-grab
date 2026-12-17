@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { LeadEvidence } from '@medo-radar/shared';
 import { load } from 'cheerio';
-import { GlasserService, runOk, unwrap, type GlasserRun } from '../collectors/glasser';
+import { MonidService, runOk, unwrap, type MonidRun } from '../collectors/monid-client';
 import { parseWhen, redactText } from '../collectors/monid';
 import { StoreService } from '../mentions/store.service';
 import { PurseService } from '../sources/purse.service';
@@ -227,7 +227,7 @@ function projectFailure(error: unknown) {
 
 @Injectable()
 export class BuyerResearch {
-  constructor(private readonly glasser: GlasserService, private readonly purse: PurseService, private readonly store: StoreService) {}
+  constructor(private readonly monid: MonidService, private readonly purse: PurseService, private readonly store: StoreService) {}
   fetchPage = readPage;
 
   /** 无企业档案时先核实原文。仅取公开正文、发布时间和页面明确标记的组织，不读取个人简介。 */
@@ -301,8 +301,8 @@ export class BuyerResearch {
     const release = receipt ? () => {} : await this.purse.reserve('leads', ceiling);
     const at = opened?.at ?? new Date().toISOString();
     try {
-      const client = this.glasser.client();
-      let r: GlasserRun;
+      const client = this.monid.client();
+      let r: MonidRun;
       if (receipt) {
         if (!client.receipt) throw new Error('无法回读原帖凭据');
         r = await client.receipt(receipt);

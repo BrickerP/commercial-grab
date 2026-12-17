@@ -1,4 +1,4 @@
-// Reddit：经 Glasser 抓社区最新帖、关键词搜索与已判有用帖子的评论。AnyAPI 为主，ScrapeCreators 备用（同名端点）。
+// Reddit：经 Monid 抓社区最新帖、关键词搜索与已判有用帖子的评论。AnyAPI 为主，ScrapeCreators 备用（同名端点）。
 // 2026-11-17 起 Reddit 的公开 RSS 全部 404，帖子与评论都只能走数据服务商。按次计费（一次约 25 条，约 $0.0004；ScrapeCreators 约 $0.0019），
 // 带赞数与评论数，所以评论可以按互动挑帖子。
 import { Injectable } from '@nestjs/common';
@@ -13,7 +13,7 @@ import { isUnlimited } from '../sources/source-rules';
 import { BudgetStop, CALL_RESERVE_USD, PurseService } from '../sources/purse.service';
 import { sharedPages } from './source-payment';
 import { StrategyService } from '../strategy/strategy.service';
-import { ChainError, GlasserService, runChain, unwrap, type GlasserApi, type Step } from './glasser';
+import { ChainError, MonidService, runChain, unwrap, type MonidApi, type Step } from './monid-client';
 
 /** 只收最近几天发的帖子：冷清的社区「最新」能翻回去十几天，不设这条第一次跑会把一批旧帖当新内容灌进来 */
 export const POST_MAX_AGE_DAYS = 3;
@@ -51,7 +51,7 @@ export function commentSteps(url: string): Step[] {
 
 @Injectable()
 export class RedditService {
-  constructor(private readonly store: StoreService, private readonly strategy: StrategyService, private readonly analytics: AnalyticsService, private readonly glasser: GlasserService, private readonly history: RedditHistory, private readonly purse: PurseService) {}
+  constructor(private readonly store: StoreService, private readonly strategy: StrategyService, private readonly analytics: AnalyticsService, private readonly monid: MonidService, private readonly history: RedditHistory, private readonly purse: PurseService) {}
 
   private async budgetStop(): Promise<{ stop: boolean; dayCap: number; daySpent: number; own: string }> {
     const b = await this.strategy.budget();
@@ -68,7 +68,7 @@ export class RedditService {
    * 社区最新帖与关键词搜索：每个源一次请求，只收近 POST_MAX_AGE_DAYS 天、库里还没有的，最多 cap 条。
    * 历史采集走独立游标。普通轮只读取增量，不推进或重置历史断点。
    */
-  async runPosts(sources: Source[], api: GlasserApi = this.glasser.client(), now = new Date(), backfillDays?: number): Promise<Record<string, unknown>> {
+  async runPosts(sources: Source[], api: MonidApi = this.monid.client(), now = new Date(), backfillDays?: number): Promise<Record<string, unknown>> {
     const run = newRunId('rdr');
     const res: Record<string, any> = { run, sources: {} };
     const g = await this.budgetStop();
@@ -129,7 +129,7 @@ export class RedditService {
    * 评论：近 3 天已判有用、发布满 6 小时（评论攒起来了）、评论数不少于 COMMENTS_MIN、还没抓过评论的帖子，按评论数从多到少取前 N 个，每帖一次请求。
    * 未打标的产品社区帖子也算（产品社区里的帖子大概率相关，等打标完再抓会错过时机）。
    */
-  async runComments(maxPosts?: number, api: GlasserApi = this.glasser.client()): Promise<Record<string, unknown>> {
+  async runComments(maxPosts?: number, api: MonidApi = this.monid.client()): Promise<Record<string, unknown>> {
     const b = await this.strategy.budget();
     const max = Math.trunc(maxPosts ?? Number(b.reddit_comment_posts_per_day));
     if (max <= 0) return { posts: 0 };
@@ -188,7 +188,7 @@ export class RedditService {
   }
 
   /** 只读首屏，不写入帖子和游标。 */
-  async sample(s: Source, cap: number, api: GlasserApi): Promise<Mention[]> {
+  async sample(s: Source, cap: number, api: MonidApi): Promise<Mention[]> {
     const r = await runChain(api, postSteps(s));
     const posts = redditPostsFrom(r.step.provider === 'anyapi' ? unwrap(r.run.output) : ((r.run.output ?? {}) as Record<string, any>));
     const now = Date.now();

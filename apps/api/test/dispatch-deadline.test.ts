@@ -1,7 +1,7 @@
 import { SearchSpec } from '@medo-radar/shared';
 import { z } from 'zod';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
-import { GlasserService } from '../src/collectors/glasser';
+import { MonidService } from '../src/collectors/monid-client';
 import { DispatchDeadline } from '../src/common/dispatch-deadline';
 import type { AppConfig } from '../src/config/config';
 import { DiscoveryRequests } from '../src/discovery/requests.service';
@@ -14,7 +14,7 @@ import { mention } from '../src/mentions/types';
 import { PurseService } from '../src/sources/purse.service';
 import { StrategyService } from '../src/strategy/strategy.service';
 import { TaskContext, newRunState } from '../src/tasks/task-context';
-import { coreModule, FakeGlasser, FakeLlm } from './helpers';
+import { coreModule, FakeMonid, FakeLlm } from './helpers';
 
 const shape = z.object({ok:z.boolean()});
 const cfg = { MEDO_RADAR_LLM_API_KEY:'k', MEDO_RADAR_LLM_ENDPOINT:'https://gateway.example/v1',
@@ -151,8 +151,8 @@ test('写入意图时跨过截止，明确保留未发标记。稍后可按原�
   try {
     const store=mod.get(StoreService), api=mod.get(DiscoveryRequests);
     const version=await mod.get(StrategyService).set('discovery',{channels:['semantic'],dailyCalls:1,dailyUsd:0.004,perCompany:1},'admin');
-    const client = new FakeGlasser(() => ({results:[]}),0.003);
-    mod.get(GlasserService).override=Object.assign(client,{inspect:async (provider:string, endpoint:string) => ({
+    const client = new FakeMonid(() => ({results:[]}),0.003);
+    mod.get(MonidService).override=Object.assign(client,{inspect:async (provider:string, endpoint:string) => ({
       provider,endpoint,price:{type:'PER_CALL',amount:{value:0.004,currency:'USD'}},
       input:{body:{properties:{query:{},published_after:{},published_before:{},max_results:{}}}},
     })});

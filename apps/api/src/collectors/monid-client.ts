@@ -27,7 +27,7 @@ export type CatalogEntry = {
 };
 export type RunOptions = { idempotencyKey: string; onAccepted: (id: string) => Promise<void> };
 
-export type GlasserRun = {
+export type MonidRun = {
   id: string; provider: string; endpoint: string; status: string;
   /** 服务商的 2xx 响应体，形状随端点而定；失败时为 null */
   output: unknown;
@@ -43,15 +43,15 @@ export type GlasserRun = {
   responseFile?: string;
 };
 
-export interface GlasserApi {
-  run(provider: string, endpoint: string, input: Record<string, unknown>, opts?: RunOptions): Promise<GlasserRun>;
-  receipt?(id: string): Promise<GlasserRun>;
+export interface MonidApi {
+  run(provider: string, endpoint: string, input: Record<string, unknown>, opts?: RunOptions): Promise<MonidRun>;
+  receipt?(id: string): Promise<MonidRun>;
   discover?(query: string): Promise<CatalogEntry[]>;
   inspect?(provider: string, endpoint: string): Promise<CatalogEntry>;
 }
 
 /** uncertain：请求发出去了但没等到结果（超时），这次可能已经扣了钱，不能换下一家再付一次。 */
-export class GlasserError extends Error {
+export class MonidError extends Error {
   constructor(message: string, readonly uncertain = false) { super(message); }
 }
 
@@ -60,7 +60,7 @@ function stringly(input: Record<string, unknown>): Record<string, string> {
   return Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, String(v)]));
 }
 
-function toRun(d: Record<string, any>): GlasserRun {
+function toRun(d: Record<string, any>): MonidRun {
   const pr = d.providerResponse ?? {};
   const http = Number(pr.httpStatus ?? 0) || 0;
   const failure = d.failure ? JSON.stringify(d.failure).slice(0, 200) : '';
@@ -76,10 +76,10 @@ function toRun(d: Record<string, any>): GlasserRun {
   };
 }
 
-export class GlasserClient implements GlasserApi {
+export class MonidClient implements MonidApi {
   /** resolve：取回大输出前解析外部链接的域名用（测试里替换成固定结果）；不给就走系统 DNS。 */
   constructor(private readonly key: string, private readonly fetcher: typeof fetch = fetch, private readonly resolve?: Resolver) {
-    if (!key) throw new GlasserError('缺 MEDO_MONID_API_KEY');
+    if (!key) throw new MonidError('缺 MEDO_MONID_API_KEY');
   }
   private headers(extra: Record<string, string> = {}) {
     return { Authorization: `Bearer ${this.key}`, 'Content-Type': 'application/json', 'User-Agent': UA, Accept: 'application/json', ...extra };
@@ -88,33 +88,33 @@ export class GlasserClient implements GlasserApi {
     const res = await this.fetcher(`${BASE}/v1/${method}`, {
       method: 'POST', headers: this.headers(), body: JSON.stringify(params), redirect: 'error', signal: AbortSignal.timeout(25_000),
     });
-    if (!res.ok) throw new GlasserError(`Monid ${method} ${res.status}`);
+    if (!res.ok) throw new MonidError(`Monid ${method} ${res.status}`);
     return JSON.parse(await readCapped(res, 2_000_000)) as T;
   }
   async discover(query: string): Promise<CatalogEntry[]> {
     const result = await this.catalog<{ results: CatalogEntry[] }>('discover', { query, limit: 20 });
-    if (!Array.isArray(result.results)) throw new GlasserError('Monid discover 缺少结果列表');
+    if (!Array.isArray(result.results)) throw new MonidError('Monid discover 缺少结果列表');
     return result.results;
   }
   inspect(provider: string, endpoint: string): Promise<CatalogEntry> {
     return this.catalog('inspect', { provider, endpoint });
   }
   /** 恢复、补计费都只能重读原 Run，不能为查价格再次 POST。 */
-  async receipt(id: string): Promise<GlasserRun> {
-    if (!/^[a-zA-Z0-9_-]{1,120}$/.test(id)) throw new GlasserError('无效的 Monid 回执编号', true);
+  async receipt(id: string): Promise<MonidRun> {
+    if (!/^[a-zA-Z0-9_-]{1,120}$/.test(id)) throw new MonidError('无效的 Monid 回执编号', true);
     const r = await this.fetcher(`${BASE}/v1/runs/${encodeURIComponent(id)}`, {
       headers: this.headers(), redirect: 'error', signal: AbortSignal.timeout(30_000),
     });
-    if (!r.ok) throw new GlasserError(`Monid 查询 Run ${r.status}`, true);
+    if (!r.ok) throw new MonidError(`Monid 查询 Run ${r.status}`, true);
     const run = toRun(JSON.parse(await readCapped(r, FILE_MAX_BYTES)));
-    if (run.id !== id) throw new GlasserError('Monid 回执编号不一致', true);
+    if (run.id !== id) throw new MonidError('Monid 回执编号不一致', true);
     return this.withFile(run);
   }
-  async run(provider: string, endpoint: string, input: Record<string, unknown>, opts?: RunOptions): Promise<GlasserRun> {
+  async run(provider: string, endpoint: string, input: Record<string, unknown>, opts?: RunOptions): Promise<MonidRun> {
     return this.request(provider, endpoint, input, !opts, opts);
   }
 
-  private async request(provider: string, endpoint: string, input: Record<string, unknown>, canRetry: boolean, opts?: RunOptions): Promise<GlasserRun> {
+  private async request(provider: string, endpoint: string, input: Record<string, unknown>, canRetry: boolean, opts?: RunOptions): Promise<MonidRun> {
     // Monid 的 input 分 body / queryParams / pathParams（官方 CLI @monid-ai/cli 0.2.0 的 run() 就这样组装）。
     // ScrapeCreators 在 Monid 上的端点都是 GET、参数只有 Query Params；AnyAPI 是 JSON body，直接给一个普通对象也会被当成 body。
     const body = JSON.stringify({ provider, endpoint, input: provider === 'scrapecreators' ? { queryParams: stringly(input) } : input });
@@ -125,13 +125,13 @@ export class GlasserClient implements GlasserApi {
       text = await readCapped(r, FILE_MAX_BYTES);
     } catch (e) {
       const name = (e as Error).name;
-      if (name === 'TimeoutError' || name === 'AbortError') throw new GlasserError('Monid 150 秒没返回结果', true);
-      throw new GlasserError(`连不上 Monid：${(e as Error).name}`, true);
+      if (name === 'TimeoutError' || name === 'AbortError') throw new MonidError('Monid 150 秒没返回结果', true);
+      throw new MonidError(`连不上 Monid：${(e as Error).name}`, true);
     }
     let d: Record<string, any> = {};
     try { d = JSON.parse(text); } catch { /* 下面按状态码报错 */ }
     const parsed = toRun({ provider, endpoint, ...d });
-    if (parsed.provider !== provider || parsed.endpoint !== endpoint) throw new GlasserError('Monid 运行合同不一致', true);
+    if (parsed.provider !== provider || parsed.endpoint !== endpoint) throw new MonidError('Monid 运行合同不一致', true);
     if (parsed.id && opts) await opts.onAccepted(parsed.id);
     if (parsed.id && parsed.billing === 'pending' && r.status !== 202) {
       try {
@@ -139,7 +139,7 @@ export class GlasserClient implements GlasserApi {
         if (checked.provider !== provider || checked.endpoint !== endpoint) throw new Error('回执端点不一致');
         if (checked.billing !== 'pending') return checked;
       } catch { /* 留下原回执，禁止切换端点或再次付费 */ }
-      throw new GlasserError(`Monid 费用待核对 ${parsed.id}`, true);
+      throw new MonidError(`Monid 费用待核对 ${parsed.id}`, true);
     }
     // 只重试已完成、明确未扣费的 AnyAPI 检索故障。超时和费用不明的请求绝不重复提交。
     if (canRetry && provider === 'anyapi' && ['/twitter.search', '/google.search'].includes(endpoint)
@@ -152,21 +152,21 @@ export class GlasserClient implements GlasserApi {
     if (r.status === 200) return this.withFile(parsed);
     if (r.status === 202) {
       const done = await this.poll(String(d.runId ?? ''));
-      if (done.id !== parsed.id || done.provider !== provider || done.endpoint !== endpoint) throw new GlasserError('Monid 异步回执不一致', true);
-      if (done.billing === 'pending') throw new GlasserError(`Monid 费用待核对 ${done.id}`, true);
+      if (done.id !== parsed.id || done.provider !== provider || done.endpoint !== endpoint) throw new MonidError('Monid 异步回执不一致', true);
+      if (done.billing === 'pending') throw new MonidError(`Monid 费用待核对 ${done.id}`, true);
       return this.withFile(done);
     }
     // 拒绝（余额不足、Key 没有这个端点的权限、参数不合法）不产生 Run、不扣钱
     const detail = d.providerResponse?.error;
     const message = detail?.error_code ?? detail?.code ?? detail?.message ?? d.message ?? d.error;
     // 不将包含租户、请求参数和账号标识的整个响应体写入任务。
-    throw new GlasserError(`Monid ${r.status}: ${typeof message === 'string' ? message.slice(0, 150) : r.statusText}`);
+    throw new MonidError(`Monid ${r.status}: ${typeof message === 'string' ? message.slice(0, 150) : r.statusText}`);
   }
   /**
    * Monid 大响应走 responseFile，MrScraper 渲染页也会直接返回短期下载链接。
    * 只有 Monid 自己的 responseFile 可带 Key。外部地址仅收公网 HTTPS，不跟跳转，限制响应大小。
    */
-  private async withFile(run: GlasserRun): Promise<GlasserRun> {
+  private async withFile(run: MonidRun): Promise<MonidRun> {
     if (run.status !== 'COMPLETED') return run;
     const file = run.output === null ? run.responseFile : undefined;
     const link = run.provider === 'mrscraper' && run.endpoint === '/scrape/html' && runOk(run)
@@ -191,57 +191,57 @@ export class GlasserClient implements GlasserApi {
       return { ...run, output: null, error };
     }
   }
-  private async poll(id: string): Promise<GlasserRun> {
-    if (!id) throw new GlasserError('Monid 202 没有返回 Run id');
+  private async poll(id: string): Promise<MonidRun> {
+    if (!id) throw new MonidError('Monid 202 没有返回 Run id');
     const t0 = Date.now();
     for (;;) {
       await sleep(5_000);
       // Run 已经建好、可能已扣费：查询出错一律算「不确定」，不换下一家
-      let run: GlasserRun;
+      let run: MonidRun;
       try {
         const r = await this.fetcher(`${BASE}/v1/runs/${encodeURIComponent(id)}`, { headers: this.headers(), redirect: 'error', signal: AbortSignal.timeout(30_000) });
-        if (!r.ok) throw new GlasserError(`Monid 查询 Run ${r.status}`, true);
+        if (!r.ok) throw new MonidError(`Monid 查询 Run ${r.status}`, true);
         run = toRun(JSON.parse(await readCapped(r, FILE_MAX_BYTES)));
       } catch (e) {
-        throw e instanceof GlasserError ? e : new GlasserError(`Monid 查询 Run ${id} 失败：${(e as Error).message}`.slice(0, 200), true);
+        throw e instanceof MonidError ? e : new MonidError(`Monid 查询 Run ${id} 失败：${(e as Error).message}`.slice(0, 200), true);
       }
       if (!['QUEUED', 'RUNNING'].includes(run.status)) return run;
-      if (Date.now() - t0 > 300_000) throw new GlasserError(`Monid Run ${id} 5 分钟未完成`, true);
+      if (Date.now() - t0 > 300_000) throw new MonidError(`Monid Run ${id} 5 分钟未完成`, true);
     }
   }
 }
 
-export const runOk = (r: GlasserRun) => r.status === 'COMPLETED' && (r.empty === true || (r.http >= 200 && r.http < 300)) && r.output !== null;
+export const runOk = (r: MonidRun) => r.status === 'COMPLETED' && (r.empty === true || (r.http >= 200 && r.http < 300)) && r.output !== null;
 
 /** 一次调用的候选：同一件事按顺序换服务商。 */
 export type Step = { provider: string; endpoint: string; input: Record<string, unknown> };
-export type ChainResult = { run: GlasserRun; step: Step; charge: number; tried: string[] };
+export type ChainResult = { run: MonidRun; step: Step; charge: number; tried: string[] };
 
 /**
  * 按顺序试，前一家失败（抛错、非 2xx、没有输出、或 accept 判为不可用）就换下一家。
  * charge 是这一串尝试的总费用：失败的那几次也可能扣了钱，必须一起记账。全部失败时抛错，错误里带总费用。
  */
-export async function runChain(api: GlasserApi, steps: Step[], accept: (output: unknown) => boolean = () => true): Promise<ChainResult> {
+export async function runChain(api: MonidApi, steps: Step[], accept: (output: unknown) => boolean = () => true): Promise<ChainResult> {
   const tried: string[] = [];
   let charge = 0;
   for (const step of steps) {
     try {
       const run = await api.run(step.provider, step.endpoint, step.input);
-      if (run.billing === 'pending' && !run.empty) throw new GlasserError(`Monid 费用待核对 ${run.id}`, true);
+      if (run.billing === 'pending' && !run.empty) throw new MonidError(`Monid 费用待核对 ${run.id}`, true);
       charge += run.charge;
       if (runOk(run) && accept(run.output)) return { run, step, charge, tried };
       tried.push(`${step.provider}${step.endpoint}: ${run.status} ${run.http} ${run.error}`.trim());
     } catch (e) {
       tried.push(`${step.provider}${step.endpoint}: ${(e as Error).message}`);
       // 超时的那次可能已经扣了钱，换下一家等于再付一次：这一轮到此为止
-      if (e instanceof GlasserError && e.uncertain) break;
+      if (e instanceof MonidError && e.uncertain) break;
     }
   }
   const err = new ChainError(`Monid 全部失败：${tried.join(' | ')}`.slice(0, 400), charge);
   throw err;
 }
 
-export class ChainError extends GlasserError {
+export class ChainError extends MonidError {
   constructor(message: string, readonly charge: number) { super(message); }
 }
 
@@ -256,11 +256,11 @@ export function unwrap(output: unknown): Record<string, any> {
 // ---------- Nest 注入 ----------
 
 @Injectable()
-export class GlasserService {
+export class MonidService {
   /** 测试里替换成假实现 */
-  override?: GlasserApi;
+  override?: MonidApi;
   constructor(@Inject(APP_CONFIG) private readonly cfg: AppConfig) {}
-  client(): GlasserApi { return this.override ?? new GlasserClient(this.cfg.MEDO_MONID_API_KEY); }
+  client(): MonidApi { return this.override ?? new MonidClient(this.cfg.MEDO_MONID_API_KEY); }
   /** 账户可用余额（美元）；没配 Key 或查询失败返回 null。 */
   private balanceCache?: { at: number; v: number | null };
   /** 可用余额（美元），缓存 5 分钟：/v1/status 会频繁调用。查不到返回 null。 */

@@ -1,6 +1,6 @@
 import { DiscoveryPolicy, SearchSpec, type SearchPath } from '@medo-radar/shared';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
-import { GlasserService } from '../src/collectors/glasser';
+import { MonidService } from '../src/collectors/monid-client';
 import { advance, firstRequestKey, parsePage, pathKey } from '../src/discovery/paths';
 import { planningEvidence, planningScope, proposedPaths } from '../src/discovery/planning';
 import { DiscoveryRequests, type PageReceipt } from '../src/discovery/requests.service';
@@ -9,7 +9,7 @@ import { BuyerResearch } from '../src/leads/outreach.research';
 import type { Material, Scan } from '../src/leads/outreach.rules';
 import { StoreService } from '../src/mentions/store.service';
 import { StrategyService } from '../src/strategy/strategy.service';
-import { coreModule, FakeGlasser, FakeLlm } from './helpers';
+import { coreModule, FakeMonid, FakeLlm } from './helpers';
 
 const now = new Date('2026-12-14T08:00:00Z');
 const spec = SearchSpec.parse({ channel:'semantic', term:'We update a sequence of workshop guides every month',
@@ -80,8 +80,8 @@ test('语义补证按同一天第一次的真实窗口复用，跨日刷新，�
     const api = mod.get(DiscoveryRequests), store = mod.get(StoreService);
     const cfg = mod.get(StrategyService);
     const version = await cfg.set('discovery',{channels:['semantic'],dailyCalls:4,exploratoryCalls:2,dailyUsd:0.0075,perCompany:3},'admin');
-    const client = new FakeGlasser(() => ({results:[]}),0.003);
-    mod.get(GlasserService).override = Object.assign(client,{inspect:async (provider:string,endpoint:string) => ({
+    const client = new FakeMonid(() => ({results:[]}),0.003);
+    mod.get(MonidService).override = Object.assign(client,{inspect:async (provider:string,endpoint:string) => ({
       provider,endpoint,price:{type:'PER_CALL',amount:{value:0.004,currency:'USD'}},
       input:{body:{properties:{query:{},published_after:{},published_before:{},max_results:{}}}},
     })});

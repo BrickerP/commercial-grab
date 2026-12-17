@@ -1,6 +1,6 @@
 // 竞品广告的端点写法与返回归一：Meta 广告库按主页 id、Google 广告透明度中心按域名。端点与字段是 2026-12-07 实跑确认过的。
-import type { Step } from '../collectors/glasser';
-import { unwrap } from '../collectors/glasser';
+import type { Step } from '../collectors/monid-client';
+import { unwrap } from '../collectors/monid-client';
 
 export const AD_NETWORKS = ['meta', 'google'] as const;
 export type AdNetwork = (typeof AD_NETWORKS)[number];

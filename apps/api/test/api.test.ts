@@ -94,14 +94,14 @@ test('only admins see money: strategy, brief, tasks and budget are gated', async
   expect(pub.source_stats['reddit_subreddit-023'].records).toBe(100); // 抓取量照常公开
   // 信源状态：非管理员只看健康与质量，报错原文、花费、额度及其说明（带预算信息）都不给
   const db0 = app.get(ClickHouseService);
-  await db0.insert('source_stats', [{ source_id: 'x_search-003', health: 'degraded', consecutive_failures: 3, failing_since: '', last_error: 'Glasser 401: token', last_ok_at: '', last_item_at: '', items_per_day: 2, labeled: 30, useful: 3, cost_usd: 1.5, quality: 0.4, quota: 12, cadence_days: 3, slow_since: '2026-10-01', note: '当日预算不够，按比例缩到 12 条', updated_at: new Date() }]);
+  await db0.insert('source_stats', [{ source_id: 'x_search-003', health: 'degraded', consecutive_failures: 3, failing_since: '', last_error: 'Monid 401: token', last_ok_at: '', last_item_at: '', items_per_day: 2, labeled: 30, useful: 3, cost_usd: 1.5, quality: 0.4, quota: 12, cadence_days: 3, slow_since: '2026-10-01', note: '当日预算不够，按比例缩到 12 条', updated_at: new Date() }]);
   await new Promise((r) => setTimeout(r, 0));
   (app.get(SourceStateService) as any).cache = undefined;
   const pub2 = (await request(srv()).get('/api/strategy').set('Cookie', viewer)).body;
   expect(pub2.day_spend).toBe(null);
   expect(pub2.source_states['x_search-003']).toMatchObject({ health: 'degraded', quality: 0.4, cost_usd: 0, last_error: '', quota: -1, cadence_days: 1, slow_since: '', note: '' });
   const adm = (await request(srv()).get('/api/strategy').set('Cookie', cookie)).body;
-  expect(adm.source_states['x_search-003']).toMatchObject({ cost_usd: 1.5, last_error: 'Glasser 401: token', quota: 12, note: '当日预算不够，按比例缩到 12 条' });
+  expect(adm.source_states['x_search-003']).toMatchObject({ cost_usd: 1.5, last_error: 'Monid 401: token', quota: 12, note: '当日预算不够，按比例缩到 12 条' });
   expect(adm.day_spend).toEqual({ glasser: expect.any(Number) });
   expect(adm.budget.monthly_cap_usd).toBe(45); expect(adm.source_stats['reddit_subreddit-023'].cost).toBeCloseTo(0.15, 3);
   expect((await request(srv()).get('/api/brief')).status).toBe(401);
@@ -366,10 +366,10 @@ test('login: wrong passwords lock the IP for 15 minutes, even the right password
 
 test('source stats surface sources that are failing right now', async () => {
   const db = app.get(ClickHouseService);
-  await db.insert('tasks', [{ run_id: 'collecthourly-err', kind: 'collect_community', status: 'done', trigger: 'schedule', input: '{}', output: JSON.stringify({ x: { sources: { 'x_search-001': { error: 'Glasser 400: bad query' } } } }),
+  await db.insert('tasks', [{ run_id: 'collecthourly-err', kind: 'collect_community', status: 'done', trigger: 'schedule', input: '{}', output: JSON.stringify({ x: { sources: { 'x_search-001': { error: 'Monid 400: bad query' } } } }),
     error: '', cost_usd: 0, tokens_in: 0, tokens_out: 0, started_at: new Date(), finished_at: new Date(), updated_at: new Date() }]);
   const st = (await app.get(AnalyticsService).sourceStats(7))['x_search-001'];
-  expect(st).toMatchObject({ failed_runs: 1, last_error: 'Glasser 400: bad query' });
+  expect(st).toMatchObject({ failed_runs: 1, last_error: 'Monid 400: bad query' });
   expect(st.last_error_at! > st.last_run).toBe(true);
 });
 

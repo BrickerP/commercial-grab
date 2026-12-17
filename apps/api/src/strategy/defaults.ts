@@ -470,6 +470,7 @@ export const SEED_BATCHES: { id: string; sources: Source[]; products: boolean }[
  * 预算。2026-12-10 用户决定采集不设花费上限：预算值 -1 表示「不限」，0 表示这个数据集分不到付费额度（见 sources/source-rules.ts 的 isUnlimited）。
  * 月度按数据集各算各的，当日按 DATASET_DAILY_BUDGET_KEY：产品情报、线索、产品建议；competitor_stop_usd 到了先停竞品与领域的付费采集。
  * 预算不限时，预算分配器按每个源的需要量给足，只受源上的 cap 约束；按条计费的 Monid 源必须设 cap。
+ * glasser_daily_usd / glasser_price_per_item / glasser_low_balance_usd 是已上线策略快照里的历史键名，均对应 Monid 采集，保留不改名。
  * 模型单价（美元 / 百万 token）：llm_fast_* 是快速模型，llm_heavy_* 是重活模型（Opus 级）；旧的 llm_in_per_1m 等保留，作快速模型单价缺省时的兜底。
  */
 export const DEFAULT_BUDGET: Budget = {

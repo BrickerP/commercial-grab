@@ -8,7 +8,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { AdsService } from '../ads/ads.service';
 import { BackfillService } from '../collectors/backfill.service';
 import { FreeSourcesService, isWizstarOfficialPage } from '../collectors/free-sources.service';
-import { GlasserService } from '../collectors/glasser';
+import { MonidService } from '../collectors/monid-client';
 import { paidPreview } from '../collectors/source-payment';
 import { PurseService } from '../sources/purse.service';
 import { MonidCollectService } from '../collectors/monid.service';
@@ -53,8 +53,8 @@ export class PipelineService {
   constructor(private readonly tasks: TasksService, private readonly strategy: StrategyService, private readonly x: XService, private readonly free: FreeSourcesService, private readonly reddit: RedditService,
     private readonly labeling: LabelingService, private readonly topics: TopicsService, private readonly digest: DigestService, private readonly review: ReviewService, private readonly llm: LlmService, private readonly store: StoreService, private readonly sourceState: SourceStateService, private readonly weekly: WeeklyService,
     private readonly leadJudge: LeadJudgeService, private readonly intel: IntelJobsService, private readonly backup: BackupService,
-    private readonly ads: AdsService, private readonly monid: MonidCollectService, private readonly backfillSvc: BackfillService, private readonly outreach: OutreachService, private readonly discovery: DiscoveryService,
-    private readonly glasser: GlasserService, private readonly purse: PurseService, @Optional() private readonly lessonsSvc?: LessonsService, @Optional() private readonly leadStore?: LeadStore) {}
+    private readonly ads: AdsService, private readonly monidCollect: MonidCollectService, private readonly backfillSvc: BackfillService, private readonly outreach: OutreachService, private readonly discovery: DiscoveryService,
+    private readonly monid: MonidService, private readonly purse: PurseService, @Optional() private readonly lessonsSvc?: LessonsService, @Optional() private readonly leadStore?: LeadStore) {}
 
   /** 等待间隔，测试里替换成不等。 */
   sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -252,7 +252,7 @@ export class PipelineService {
     if (has('changelog') || has('feed')) res.pages = await safe(() => this.free.runPages(sources));
     if (sources.some(isReddit)) res.reddit = await safe(() => this.reddit.runPosts(sources.filter(isReddit)));
     if (has('ugc_ads')) res.ads = await safe(() => this.ads.collect(newRunId('ads'), { sources }));
-    if (has('monid')) res.monid = await safe(() => this.monid.runSources(sources, undefined, { quota: plan.quota }));
+    if (has('monid')) res.monid = await safe(() => this.monidCollect.runSources(sources, undefined, { quota: plan.quota }));
     if (opts.comments) res.reddit_comments = await safe(() => this.reddit.runComments());
     return res;
   }
@@ -398,8 +398,8 @@ export class PipelineService {
     if (SOURCE_PROVIDER[s.type] === 'free' && !isWizstarOfficialPage(s)) {
       return { items: await this.free.sample(s,limit), costUsd: 0 };
     }
-    return paidPreview(this.store,this.purse,this.glasser.client(),this.previews,s,limit, (api) => {
-      if (s.type === 'monid') return this.monid.sample(s,limit,api);
+    return paidPreview(this.store,this.purse,this.monid.client(),this.previews,s,limit, (api) => {
+      if (s.type === 'monid') return this.monidCollect.sample(s,limit,api);
       if (s.type === 'x_search' || s.type === 'x_account') return this.x.sample(s,limit,api);
       if (isReddit(s)) return this.reddit.sample(s,limit,api);
       return this.free.sample(s,limit,undefined,api);

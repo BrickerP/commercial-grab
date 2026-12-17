@@ -2,7 +2,7 @@
 // 花费闸门和产品情报的 X 采集同一口径：当月花费到了竞品停采线或月上限就停；当天 Monid 花费（不含自家产品）到了日预算就停。
 import { Injectable } from '@nestjs/common';
 import { DATASET_DAILY_BUDGET_KEY, DATASET_MONTHLY_BUDGET_KEY, type Source } from '@medo-radar/shared';
-import { ChainError, GlasserService, runChain, type GlasserApi } from '../collectors/glasser';
+import { ChainError, MonidService, runChain, type MonidApi } from '../collectors/monid-client';
 import { StoreService } from '../mentions/store.service';
 import { isUnlimited } from '../sources/source-rules';
 import { SourceStateService } from '../sources/source-state.service';
@@ -12,14 +12,14 @@ import { adSteps, isAdNetwork, parseAds } from './normalize';
 
 @Injectable()
 export class AdsService {
-  constructor(private readonly store: StoreService, private readonly ads: AdsStore, private readonly strategy: StrategyService, private readonly glasser: GlasserService,
+  constructor(private readonly store: StoreService, private readonly ads: AdsStore, private readonly strategy: StrategyService, private readonly monid: MonidService,
     private readonly sourceState: SourceStateService) {}
 
   /**
    * 一轮采集。runId 是这一轮 usage 记录的前缀。
    * sources：调用方已按信源状态筛过的一批源（每日采集里传，只取其中的 ugc_ads）；不传就取产品情报全部启用的 ugc_ads 源，按信源状态筛（失效的等每周一试抓）。
    */
-  async collect(runId: string, opts: { sources?: Source[]; api?: GlasserApi; now?: Date } = {}): Promise<Record<string, unknown>> {
+  async collect(runId: string, opts: { sources?: Source[]; api?: MonidApi; now?: Date } = {}): Promise<Record<string, unknown>> {
     const now = opts.now ?? new Date();
     const out: Record<string, unknown> = { run: runId };
     let sources = (opts.sources ?? (await this.strategy.sources('product_intel'))).filter((s) => s.type === 'ugc_ads');
@@ -36,7 +36,7 @@ export class AdsService {
     const stop = (!isUnlimited(compStop) && compStop > 0 && spent >= compStop) || (!isUnlimited(cap) && cap > 0 && spent >= cap);
     const dayCap = Number(b[DATASET_DAILY_BUDGET_KEY.product_intel] || 0);
     let daySpent = !isUnlimited(dayCap) && dayCap > 0 ? await this.store.daySpend('glasser', 'product_intel', own) : 0;
-    const api = opts.api ?? this.glasser.client();
+    const api = opts.api ?? this.monid.client();
     const res: Record<string, unknown> = {};
     for (const s of sources) {
       const network = s.params.network;

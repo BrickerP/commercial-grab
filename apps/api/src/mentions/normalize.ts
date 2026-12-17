@@ -4,6 +4,8 @@ import { mention, type Mention } from './types';
 
 type Raw = Record<string, any>;
 const js = (v: unknown, n = 0) => { const s = JSON.stringify(v ?? {}); return n ? s.slice(0, n) : s; };
+/** raw.via 是已入库提及里的历史来源标记，继续写 'glasser'，避免同源新旧记录的原始值不一致。 */
+const LEGACY_RAW_VIA = 'glasser';
 
 /** 只使用平台给出的公开账号。显示名、空对象和缺失字段不能成为合并身份。 */
 export function publicHandle(source: unknown): string {
@@ -15,7 +17,7 @@ export function publicHandle(source: unknown): string {
   return /^[\p{L}\p{M}\p{N}_.-]{1,80}$/u.test(raw) ? raw : '';
 }
 
-// ---------- Glasser：X ----------
+// ---------- Monid：X ----------
 /**
  * X 帖子的统一形状。AnyAPI（twitter.user_posts / twitter.search）与 ScrapeCreators（twitter/user-tweets）字段各不相同，先收成这一种再入库。
  * 同一条帖子不管哪家抓回来，external_id 都是帖子 id，所以换服务商不会重复入库。
@@ -67,11 +69,11 @@ export function fromXPost(p: XPost, brand: string, keyword: string, kind = 'ment
     platform: 'x', external_id: p.id, kind, brand_hint: brand, keyword, author: clip(p.handle, 200), author_id: p.authorId,
     text: clip(p.text), url: p.url, lang: p.lang,
     metrics: { likes: p.likes, replies: p.replies, reposts: p.retweets + p.quotes, views: p.views, followers: p.followers },
-    parent_id: p.inReplyToId, published_at: p.createdAt ?? new Date(), raw: js({ via: 'glasser', ...p }, 8000), source_run: run,
+    parent_id: p.inReplyToId, published_at: p.createdAt ?? new Date(), raw: js({ via: LEGACY_RAW_VIA, ...p }, 8000), source_run: run,
   });
 }
 
-// ---------- Glasser：Reddit ----------
+// ---------- Monid：Reddit ----------
 export const REDDIT_CLOSED = 'reddit_closed';
 export type RedditPost = { locked?: boolean; archived?: boolean; removed?: boolean; id: string; title: string; text: string; author: string; subreddit: string; url: string; link: string; createdAt: Date | null; score: number; comments: number };
 export type RedditComment = { locked?: boolean; archived?: boolean; id: string; postId: string; text: string; author: string; url: string; createdAt: Date | null; score: number };
@@ -145,14 +147,14 @@ export function fromRedditPost(p: RedditPost, brand: string, keyword: string, ru
   return mention({
     platform: 'reddit', external_id: `t3_${p.id}`, kind: 'longform', brand_hint: brand, keyword, source_id: sourceId, author: clip(p.author, 200), title: clip(p.title, 500),
     text: clip(p.text, 20000), url: p.url, community: clip(p.subreddit, 200), metrics: { upvotes: p.score, comments: p.comments },
-    published_at: p.createdAt ?? new Date(), raw: js({ via: 'glasser', id: p.id, link: p.link, locked: p.locked, archived: p.archived, is_removed: p.removed }), source_run: run,
+    published_at: p.createdAt ?? new Date(), raw: js({ via: LEGACY_RAW_VIA, id: p.id, link: p.link, locked: p.locked, archived: p.archived, is_removed: p.removed }), source_run: run,
   });
 }
 export function fromRedditComment(c: RedditComment, community: string, brand: string, run = '', sourceId = ''): Mention {
   return mention({
     platform: 'reddit_comment', external_id: c.id, kind: 'longform', brand_hint: brand, source_id: sourceId, author: clip(c.author, 200), text: clip(c.text, 20000),
     url: c.url || `https://www.reddit.com/r/${community}/comments/${c.postId}/comment/${c.id}/`, community: clip(community, 200), metrics: { upvotes: c.score },
-    parent_id: c.postId, published_at: c.createdAt ?? new Date(), raw: js({ via: 'glasser', id: c.id, locked: c.locked, archived: c.archived }), source_run: run,
+    parent_id: c.postId, published_at: c.createdAt ?? new Date(), raw: js({ via: LEGACY_RAW_VIA, id: c.id, locked: c.locked, archived: c.archived }), source_run: run,
   });
 }
 

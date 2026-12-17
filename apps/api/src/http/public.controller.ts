@@ -2,7 +2,7 @@
 import { BadRequestException, Controller, Get, NotFoundException, Param, Query, UseGuards } from '@nestjs/common';
 import { DATASETS, STREAM_DATASETS, PROMPT_VERSION, SIGNAL_TYPES, TOPIC_KINDS, can } from '@medo-radar/shared';
 import { allowed, CONTRACTS } from '../discovery/paths';
-import { GlasserService } from '../collectors/glasser';
+import { MonidService } from '../collectors/monid-client';
 import { AnalyticsService, type Range } from '../analytics/analytics.service';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
@@ -25,7 +25,7 @@ const bool = (v: unknown, d: boolean) => (v === undefined || v === '' ? d : !['0
 @Controller('api')
 export class PublicController {
   constructor(private readonly analytics: AnalyticsService, private readonly strategy: StrategyService, private readonly store: StoreService, private readonly topics: TopicsService,
-    private readonly sourceState: SourceStateService, private readonly glasser: GlasserService) {}
+    private readonly sourceState: SourceStateService, private readonly monid: MonidService) {}
 
   /** 唯一不要登录的 /api 接口（简报只读接口另算）。 */
   @Get('health')
@@ -84,8 +84,9 @@ export class PublicController {
     return { version, ...(admin ? { discovery:s.discovery, discoverySummary:summary,
       discoveryMaxUsd:Object.fromEntries(Object.entries(CONTRACTS).map(([k,c]) => [k,c.maxUsd])) } : {}),
       source_states: admin ? states : Object.fromEntries(Object.entries(states).map(([k, v]) => [k, { ...v, cost_usd: 0, last_error: '', quota: -1, cadence_days: 1, slow_since: '', note: '' }])),
+      // day_spend.glasser 与 glasser_balance 是管理员接口沿用的历史字段名，值来自 Monid；保留原名以免已有调用方失配。
       day_spend: admin ? { glasser: Math.round((await this.store.daySpend('glasser', 'product_intel', own)) * 1000) / 1000 } : null,   // 页面上对照的是产品情报的日预算
-      glasser_balance: admin ? await this.glasser.balance() : null,
+      glasser_balance: admin ? await this.monid.balance() : null,
       products: s.products, sources: s.sources, budget: admin ? s.budget : {}, prompts: await this.strategy.promptsView(s), signal_types: SIGNAL_TYPES, prompt_version: PROMPT_VERSION,
       versions: await this.strategy.versions(30), source_stats: admin ? stats : Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, { ...v, cost: 0, cost_per_useful: undefined, last_error: v.last_error ? '（报错原文只对管理员显示）' : '' }])),
       month_spend: admin ? Math.round((await this.store.monthSpend({ dataset: 'product_intel' })) * 100) / 100 : 0,   // 页面上对照的是产品情报的月上限与停止线

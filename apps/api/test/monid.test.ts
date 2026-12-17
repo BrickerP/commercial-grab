@@ -6,7 +6,7 @@ import { MONID_ENDPOINTS, monidEndpoint, monidInput, monidMention, monidNext, mo
 import { MonidCollectService } from '../src/collectors/monid.service';
 import { StoreService } from '../src/mentions/store.service';
 import { sourceKey } from '../src/strategy/strategy.service';
-import { FakeGlasser, coreModule } from './helpers';
+import { FakeMonid, coreModule } from './helpers';
 
 const NOW = new Date('2026-12-10T08:00:00Z');
 const src = (id: string, provider: string, endpoint: string, input: Record<string, unknown>, o: Partial<Source> = {}, extra: Record<string, string> = {}): Source => ({
@@ -142,7 +142,7 @@ describe('Monid 采集（库）', () => {
   afterAll(async () => { await mod.close(); });
 
   test('按 cap 截断、按 id 去重入库，费用按每次 Run 实收记到 usage；不合规的源直接报错不调用', async () => {
-    const api = new FakeGlasser((_p, _e, input) => (input.cursor === 'c2' ? { ...linkedinPosts(5, 5), cursor: null } : { ...linkedinPosts(5), cursor: 'c2' }), 0.00188);
+    const api = new FakeMonid((_p, _e, input) => (input.cursor === 'c2' ? { ...linkedinPosts(5, 5), cursor: null } : { ...linkedinPosts(5), cursor: 'c2' }), 0.00188);
     const s = src('mon-li', 'scrapecreators', '/linkedin/search-posts', { query: 'livestream host', date_posted: 'last-day' }, { cap: 7 });
     const bad = src('mon-bad', 'apollo', '/people/search', {}, { cap: 5 });
     const r = await monid.runSources([s, bad], api) as any;
@@ -156,21 +156,21 @@ describe('Monid 采集（库）', () => {
     expect(usage.map((u) => [u.source, Number(u.records), u.dataset])).toEqual([['monid:scrapecreators/linkedin/search-posts', 7, 'leads']]);
     expect(Number(usage[0].cost_usd)).toBeCloseTo(0.00376, 6);
     // 再跑一轮：都入过库，新增 0
-    const r2 = await monid.runSources([s], new FakeGlasser(() => linkedinPosts(5))) as any;
+    const r2 = await monid.runSources([s], new FakeMonid(() => linkedinPosts(5))) as any;
     expect(r2.sources[s.id]).toMatchObject({ kept: 5, new: 0 });
   });
 
   test('官方公司帖子记成 official；回灌放大条数上限、带上时间窗；第一页就失败的记错误', async () => {
     const off = src('mon-co', 'litescrape', '/linkedin/company-posts', { company: 'heygen', limit: 20 }, { cap: 20, dataset: 'product_intel', product: 'heygen' }, { official: '1' });
-    await monid.runSources([off], new FakeGlasser(() => linkedinPosts(2, 100)));
+    await monid.runSources([off], new FakeMonid(() => linkedinPosts(2, 100)));
     expect(await store.db.query<Row>(`SELECT DISTINCT kind FROM ${store.d}.mentions FINAL WHERE source_id = '${off.id}'`)).toEqual([{ kind: 'official' }]);
     expect(MonidCollectService.limitOf(off, 5, false)).toBe(5);
     expect(MonidCollectService.limitOf(off, undefined, true)).toBe(200);
     const yt = src('mon-yt', 'litescrape', '/youtube/search', { q: 'ai live host', upload_date: 'this_week' }, {}, { platform: 'youtube' });
-    const api = new FakeGlasser(() => youtube);
+    const api = new FakeMonid(() => youtube);
     await monid.runSources([yt], api, { backfillDays: 30 });
     expect(api.calls[0].input).toMatchObject({ queryParams: { q: 'ai live host', upload_date: 'this_month' } });
-    const fail = await monid.runSources([{ ...yt, id: 'mon-yt-fail' }], new FakeGlasser(() => ({ http: 500 }))) as any;
+    const fail = await monid.runSources([{ ...yt, id: 'mon-yt-fail' }], new FakeMonid(() => ({ http: 500 }))) as any;
     expect(fail.sources['mon-yt-fail'].error).toContain('/youtube/search');
   });
 });

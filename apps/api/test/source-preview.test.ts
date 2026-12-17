@@ -2,7 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import type { Source } from '@medo-radar/shared';
 import request from 'supertest';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
-import { GlasserError, GlasserService, type CatalogEntry, type GlasserApi, type GlasserRun } from '../src/collectors/glasser';
+import { MonidError, MonidService, type CatalogEntry, type MonidApi, type MonidRun } from '../src/collectors/monid-client';
 import { MonidCollectService } from '../src/collectors/monid.service';
 import { RedditService } from '../src/collectors/reddit.service';
 import { purchaseContract } from '../src/collectors/source-payment';
@@ -12,7 +12,7 @@ import { mention } from '../src/mentions/types';
 import { PurseService } from '../src/sources/purse.service';
 import { StrategyService } from '../src/strategy/strategy.service';
 import { PipelineService } from '../src/tasks/pipeline.service';
-import { apiApp, anyapi, FakeGlasser, login, LIMITED_BUDGET } from './helpers';
+import { apiApp, anyapi, FakeMonid, login, LIMITED_BUDGET } from './helpers';
 
 const source = (type: Source['type'], params: Source['params'], opts: Partial<Source> = {}): Source => ({
   type, params, id: 'src-' + type, name: '测试信源', product:'', cap:10, schedule:'daily', dataset:'leads', enabled:true,
@@ -25,7 +25,7 @@ const catalog = (provider: string, endpoint: string, value = 0.0004, type = 'PER
 };
 const x = source('x_search',{query:'test activity'});
 const board = source('reddit_subreddit',{subreddit:'studio'});
-const page = (id: string, provider = 'anyapi', endpoint = '/twitter.search'): GlasserRun => ({
+const page = (id: string, provider = 'anyapi', endpoint = '/twitter.search'): MonidRun => ({
   id, provider, endpoint, status:'COMPLETED', http:200, charge:0.0004, billing:'confirmed', error:'',
   output:anyapi({ items:[{ id:'2100200012345', text:'Can we automate our edits?', authorUsername:'owner',
     isReply:true, inReplyToId:'2000', createdUtc: Math.floor(Date.now()/1000) }] }),
@@ -47,7 +47,7 @@ test('预览按真实单价和请求量封顶，缺合同、单价升高、最�
 describe('管理试抓和常规采集同一归属与账本', () => {
   let app: INestApplication, cookie: string, db: ClickHouseService, cfg: StrategyService, store: StoreService, pipeline: PipelineService;
   const name = 'radar_test_source_preview';
-  const mock = (api: GlasserApi) => { app.get(GlasserService).override = api; };
+  const mock = (api: MonidApi) => { app.get(MonidService).override = api; };
   const post = (s: Source) => request(app.getHttpServer()).post('/api/admin/source-test').set('Cookie',cookie).send({source:s});
   beforeAll(async () => {
     app = await apiApp(name);
@@ -110,7 +110,7 @@ describe('管理试抓和常规采集同一归属与账本', () => {
     mock({ inspect:catalogAsync, run:async (_p,_e,_args,opts) => {
       sent++;
       await opts!.onAccepted('delayed');
-      throw new GlasserError('尚无回执',true);
+      throw new MonidError('尚无回执',true);
     }, receipt:async (id) => { lookups++; return page(id); } });
     await expect(pipeline.sampleSource(x)).rejects.toThrow('尚无回执');
     await expect(pipeline.sampleSource(x)).resolves.toMatchObject({costUsd:0.0004});
@@ -152,7 +152,7 @@ describe('管理试抓和常规采集同一归属与账本', () => {
 
   test('常规 X 与 Reddit 按来源预算放行；两种归属请求完全相同时只买一次', async () => {
     const reddit = app.get(RedditService);
-    const api = new FakeGlasser(() => anyapi({posts:[],items:[]}));
+    const api = new FakeMonid(() => anyapi({posts:[],items:[]}));
     await cfg.set('budget',{...await cfg.budget(),leads_daily_usd:0},'test');
     await app.get(XService).runSources([x],api);
     await reddit.runPosts([board],api);
@@ -173,7 +173,7 @@ describe('管理试抓和常规采集同一归属与账本', () => {
       runId:'filled',costUsd:1,dataset:'product_intel' });
     await store.upsertMentions([mention({ platform:'reddit',external_id:'t3_studio',source_id:board.id,community:'studio',
       metrics:{comments:5}, published_at:new Date(Date.now()-8*3600000),url:'https://www.reddit.com/r/studio/comments/studio/post/' })]);
-    const api = new FakeGlasser(() => anyapi({ comments:[] }));
+    const api = new FakeMonid(() => anyapi({ comments:[] }));
     const result = await app.get(RedditService).runComments(1,api);
     expect(result.posts).toBe(1);
     const rows = await db.query("SELECT dataset FROM " + name + ".usage FINAL WHERE source='reddit_comments'");

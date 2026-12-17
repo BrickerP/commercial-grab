@@ -5,7 +5,7 @@
 // AnyAPI 的结果在 output.data 里（monid inspect 的说明：output.data.items / posts / videos / ads），其余按服务商原样。
 import { sha1 } from '../common/util';
 import type { Mention } from '../mentions/types';
-import { unwrap } from './glasser';
+import { unwrap } from './monid-client';
 
 export type MonidEndpoint = {
   provider: string; endpoint: string;
@@ -118,7 +118,7 @@ export function boundedCount(spec: { min: number; max: number }, requested: unkn
 }
 
 /**
- * 一次调用的 input：queryParams 类端点包成 { queryParams }（scrapecreators 由 GlasserClient 自己包，传普通对象），body 类直接给对象。
+ * 一次调用的 input：queryParams 类端点包成 { queryParams }（scrapecreators 由 MonidClient 自己包，传普通对象），body 类直接给对象。
  * limit：本次还能购买的条数，与已配置参数及端点上限取小。
  * cursor：翻页游标；cursorAlone 的端点只发游标。
  */

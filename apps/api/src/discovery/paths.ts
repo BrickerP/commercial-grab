@@ -1,8 +1,8 @@
 // Monid 的 discover 只产生能力候选。程序按读取合同生成请求，模型不能指定端点和任意参数。
 import { SearchSpec, type SearchChannel, type SearchPath, type DiscoveryPolicy } from '@medo-radar/shared';
 import { clip, sha1 } from '../common/util';
-import type { CatalogEntry } from '../collectors/glasser';
-import { unwrap } from '../collectors/glasser';
+import type { CatalogEntry } from '../collectors/monid-client';
+import { unwrap } from '../collectors/monid-client';
 import { monidMention, monidNext, publicationDate, redactText } from '../collectors/monid';
 import { normDomain } from '../leads/lead-rules';
 import { fromRedditComment, fromRedditPost, fromXPost, redditCommentPage, redditPostsFrom, xPostsFromAnyApi } from '../mentions/normalize';

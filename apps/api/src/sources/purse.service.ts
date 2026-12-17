@@ -5,6 +5,8 @@
 //
 // 只管本进程：命令行（pnpm cli run …）起的任务在另一个进程里，看不见这里的在途占位，只按 usage 里已经记下的花费判。
 // 它们一次只跑一个、单次花费在美分以下，最坏多花一两次调用的钱，下一次调用就会被已记账的花费拦住。
+// 记账与查询里的 'glasser' 是 usage.provider 的历史存储值（对应 Monid 采集费用），glasser_* 预算键也是历史策略键；
+// 保留原名才能读到线上历史账目与已保存的预算快照。
 import { Injectable } from '@nestjs/common';
 import { BUDGET_WARN_RATIO, DATASET_DAILY_BUDGET_KEY, DATASET_IDS, DATASET_MONTHLY_BUDGET_KEY, type BudgetDatasetStatus, type BudgetLevel, type BudgetStatus, type DatasetId } from '@medo-radar/shared';
 import { StoreService } from '../mentions/store.service';
@@ -15,7 +17,7 @@ import { isUnlimited } from './source-rules';
 /** 花费闸门到了：调用方记成「跳过」并停掉这一类后面的调用。 */
 export class BudgetStop extends Error {}
 
-/** 一次 Glasser 调用先占多少额度（实测单次最多约 $0.004）：在途的调用还没记账，先按它占上。 */
+/** 一次 Monid 调用先占多少额度（实测单次最多约 $0.004）：在途的调用还没记账，先按它占上。 */
 export const CALL_RESERVE_USD = 0.005;
 
 /** 闸门提示里数据集的叫法 */
@@ -90,7 +92,7 @@ export class PurseService {
 
   /**
    * 各数据集的预算状态，给页面横幅和开发机上的如流提醒用。口径和真正拦花费的闸门一致：
-   * - 产品情报：日预算只看 Glasser、不算自家产品（x / reddit 采集里的判法）；月上限与竞品停采线看当月全部花费（含模型费），到了月上限打标也停。
+   * - 产品情报：日预算只看 Monid、不算自家产品（x / reddit 采集里的判法）；月上限与竞品停采线看当月全部花费（含模型费），到了月上限打标也停。
    * - 其他数据集：日预算与月上限都看这个数据集的全部花费（含模型费），同 reason()。
    * 日预算按 UTC 的「今天」算，北京时间早上 8 点换天；月上限按 UTC 的月份，北京时间 1 日早上 8 点换月。
    */
@@ -118,7 +120,7 @@ export class PurseService {
       if (!isUnlimited(dayCap) && (pi ? dayCap > 0 && day >= dayCap : !(dayCap > 0) || day >= dayCap)) {
         stops.push('day');
         lines.push(dayCap > 0
-          ? `${who}今天已花 ${usd(day)}${pi ? '（Glasser，不含自家产品）' : ''}，到了日预算 ${usd(dayCap)}：今天的付费采集已停${pi ? '（自家产品照抓）' : ''}，北京时间明早 8 点自动恢复。`
+          ? `${who}今天已花 ${usd(day)}${pi ? '（Monid，不含自家产品）' : ''}，到了日预算 ${usd(dayCap)}：今天的付费采集已停${pi ? '（自家产品照抓）' : ''}，北京时间明早 8 点自动恢复。`
           : `${who}日预算为 0，付费采集不会运行。`);
       }
       let level: BudgetLevel = stops.length ? 'stopped' : 'ok';
