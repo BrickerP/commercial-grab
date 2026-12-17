@@ -111,12 +111,12 @@ function ContactCard({ item, now }: { item: ContactOpportunity; now: number }) {
     const route = usable ? item.route : null;
     const info = route ? routeDetails(route) : null;
     const remainingDays = Math.max(0, Math.ceil((Date.parse(item.expiresAt) - now) / 86400_000));
-    const stateText = ended ? '已结束 · 只读' : !item.mine ? '同事跟进中 · 只读' : expired ? '入口已过期' : route ? '入口可用' : '暂无可用入口';
+    const stateText = ended ? '已结束 · 只读' : !item.mine ? '同事跟进中 · 只读' : expired ? '入口已过期' : route ? (route.kind === 'reply' ? '公开回复可用' : '入口可用') : '暂无可用入口';
     const emptyText = ended ? '跟进已结束，联系入口与草稿不再提供，可在下方恢复到先前阶段。' : !item.mine ? '已有团队成员跟进该项目，这里仅显示已共享的判断信息。' : expired ? '公开联系入口已过期，请等待下一次核验。' : '当前没有可用的公开联系入口。';
     return (
-        <section className="rw-contact-card" aria-label="对方联系方式">
+        <section className="rw-contact-card" aria-label="公开触达渠道">
             <div className="rw-contact-head">
-                <p className="rw-eyebrow">对方联系方式</p>
+                <p className="rw-eyebrow">公开触达渠道</p>
                 <span className={'rw-contact-state' + (route ? ' is-live' : ' is-off')}><i aria-hidden="true" />{stateText}</span>
             </div>
             <h2 className="rw-contact-name">{item.who}</h2>
@@ -129,6 +129,7 @@ function ContactCard({ item, now }: { item: ContactOpportunity; now: number }) {
                 <dl className="rw-contact-facts">
                     {route.kind === 'email' && <div><dt>邮箱</dt><dd>{info.email}</dd></div>}
                     <div><dt>联系入口</dt><dd>{CONTACT_LABEL[route.kind]}</dd></div>
+                    {route.kind === 'reply' && <div><dt>商务邮箱 / 电话</dt><dd>暂无可用</dd></div>}
                     <div><dt>入口核验</dt><dd>{stamp(route.verifiedAt)}</dd></div>
                     {item.postedAt && <div><dt>原帖发布</dt><dd>{dateOnly(item.postedAt)}</dd></div>}
                     <div><dt>有效期至</dt><dd>{dateOnly(item.expiresAt)}<span className="rw-remain">剩 {remainingDays} 天</span></dd></div>
@@ -311,7 +312,7 @@ export function CustomerContacts() {
                     <ProofDetails key={current.id + current.revision} item={current} />
                     <p className="rw-brief-foot">Radar 日报生成于 {stamp(data.generatedAt)}{current.route ? ' · 入口核验于 ' + stamp(current.route.verifiedAt) : ''}</p>
                 </article>
-                <aside id="rw-action" className="rw-action-pane" aria-label="联系方式与回复草稿">
+                <aside id="rw-action" className="rw-action-pane" aria-label="公开触达渠道与回复草稿">
                     {query.error && <p className="rw-inline-warning" role="alert">刷新失败，当前显示上次加载的内容。<button type="button" onClick={() => void query.refetch()}>重试</button></p>}
                     <ContactCard item={current} now={now} />
                     {draftUsable && <DraftCard key={current.id + current.revision} item={current} />}
