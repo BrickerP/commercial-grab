@@ -31,7 +31,7 @@ const router = createBrowserRouter([
     { path: 'intel', lazy: () => import('./radar/ProductIntel').then((m) => ({ Component: m.ProductIntel })) },
     { path: 'dossiers', lazy: () => import('./radar/Dossiers').then((m) => ({ Component: m.Dossiers })) },
     { path: 'profiles', element: <Navigate to="/dossiers" replace /> },
-    { path: 'evidence', element: <Navigate to="/dossiers" replace /> },
+    { path: 'evidence', element: <Navigate to="/dossiers?tab=evidence" replace /> },
     { path: 'discovery', lazy: () => import('./pages/Config').then((m) => ({ Component: m.Strategy })) },
     { path: 'standards', lazy: () => import('./pages/Config').then((m) => ({ Component: m.Standards })) },
     { path: 'operations', lazy: () => import('./pages/Config').then((m) => ({ Component: m.Operations })) },

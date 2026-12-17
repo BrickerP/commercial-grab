@@ -1,18 +1,58 @@
-import { X } from 'kubai-icons-react/line';
+import { ChevronLeft, ChevronRight, X } from 'kubai-icons-react/line';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 
-export function Page({ title, eyebrow, intro, actions, children, wide = false }: { title: ReactNode; eyebrow?: ReactNode; intro?: ReactNode; actions?: ReactNode; children: ReactNode; wide?: boolean }) {
+/** 页面骨架：眉标、标题、说明在左，切换或操作在右下对齐；手机底部留出标签栏的高度。 */
+export function Page({ title, eyebrow, intro, actions, children }: { title: ReactNode; eyebrow?: ReactNode; intro?: ReactNode; actions?: ReactNode; children: ReactNode }) {
   return (
-    <div className={`mx-auto w-full ${wide ? 'max-w-[1344px]' : 'max-w-[1152px]'} px-4 pb-14 pt-6 sm:px-7 lg:px-9 lg:pt-9 xl:px-12`}>
-      <header className="page-header mb-6 flex flex-wrap items-center justify-between gap-4">
+    <div className="mx-auto w-full max-w-[1180px] px-4 pb-24 pt-6 sm:px-6 md:pb-12 lg:px-10 lg:pt-10">
+      <header className="rise mb-6 flex flex-wrap items-end justify-between gap-4 lg:mb-8">
         <div className="min-w-0">
           {eyebrow && <div className="kicker mb-1.5">{eyebrow}</div>}
-          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{title}</h1>
-          {intro && <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-fg-secondary">{intro}</p>}
+          <h1 className="text-2xl font-semibold tracking-tight text-balance sm:text-3xl">{title}</h1>
+          {intro && <p className="mt-1.5 max-w-2xl text-base text-fg-secondary">{intro}</p>}
         </div>
         {actions && <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{actions}</div>}
       </header>
       {children}
+    </div>
+  );
+}
+
+/** 简报里的一块：白卡片，眉标 + 标题在左，补充入口在右。 */
+export function Section({ title, kicker, aside, children, className = '', id }: { title: ReactNode; kicker?: ReactNode; aside?: ReactNode; children: ReactNode; className?: string; id?: string }) {
+  const hid = useId();
+  return (
+    <section id={id} aria-labelledby={hid} className={`card rise scroll-mt-20 p-5 sm:p-6 md:scroll-mt-6 ${className}`}>
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          {kicker && <div className="kicker mb-1">{kicker}</div>}
+          <h2 id={hid} className="text-lg font-semibold tracking-tight text-fg-primary">{title}</h2>
+        </div>
+        {aside && <div className="min-w-0 shrink-0">{aside}</div>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+export function NewBadge() {
+  return <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-accent/12 px-1.5 text-[11px] font-semibold text-accent">新</span>;
+}
+
+/**
+ * 详情页的上一条 / 下一条。用 replace 切换，返回列表只需退一步；到头的一侧禁用。
+ * state 原样带给下一条：从列表点进来时记下的顺序与来处不因翻页丢失。
+ */
+export function Pager({ prev, next, index, total, label, state }: { prev: string; next: string; index: number; total: number; label: string; state?: unknown }) {
+  const cls = 'btn-icon h-8 w-8';
+  return (
+    <div className="flex items-center gap-0.5 rounded-xl bg-button-secondary p-1" role="group" aria-label={label}>
+      {prev ? <Link to={prev} replace state={state} className={cls} aria-label="上一条"><ChevronLeft size={17} strokeWidth={1.8} aria-hidden="true" /></Link>
+        : <button type="button" className={cls} disabled aria-label="上一条"><ChevronLeft size={17} strokeWidth={1.8} aria-hidden="true" /></button>}
+      <span className="min-w-14 px-1 text-center text-sm tabular-nums text-fg-secondary">{index + 1} / {total}</span>
+      {next ? <Link to={next} replace state={state} className={cls} aria-label="下一条"><ChevronRight size={17} strokeWidth={1.8} aria-hidden="true" /></Link>
+        : <button type="button" className={cls} disabled aria-label="下一条"><ChevronRight size={17} strokeWidth={1.8} aria-hidden="true" /></button>}
     </div>
   );
 }
