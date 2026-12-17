@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="460" viewBox="0 0 1280 460" role="img" aria-labelledby="title desc">
+  <title id="title">Wizstar Radar — Public signals in. Evidence-backed opportunities out.</title>
+  <desc id="desc">A dark editorial banner with a glowing amber radar sweep and the Wizstar Radar wordmark.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0B1220"/>
+      <stop offset=".55" stop-color="#111B2E"/>
+      <stop offset="1" stop-color="#1B2333"/>
+    </linearGradient>
+    <radialGradient id="warmGlow" cx=".82" cy=".42" r=".62">
+      <stop offset="0" stop-color="#FF7A45" stop-opacity=".34"/>
+      <stop offset=".45" stop-color="#FF9A5C" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#FF9A5C" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="coolGlow" cx=".08" cy=".12" r=".55">
+      <stop offset="0" stop-color="#58C4DC" stop-opacity=".18"/>
+      <stop offset="1" stop-color="#58C4DC" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="beam" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFB37E" stop-opacity="0"/>
+      <stop offset="1" stop-color="#FFB37E" stop-opacity=".72"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFB36B"/>
+      <stop offset="1" stop-color="#FF6B3D"/>
+    </linearGradient>
+    <linearGradient id="line" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FF8A55" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#FF8A55" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#9FB4CF" stroke-opacity=".055" stroke-width="1"/>
+    </pattern>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="8"/>
+    </filter>
+    <filter id="dotGlow" x="-300%" y="-300%" width="700%" height="700%">
+      <feGaussianBlur stdDeviation="4" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <clipPath id="frame"><rect width="1280" height="460" rx="28"/></clipPath>
+  </defs>
+
+  <g clip-path="url(#frame)">
+    <rect width="1280" height="460" fill="url(#bg)"/>
+    <rect width="1280" height="460" fill="url(#grid)"/>
+    <rect width="1280" height="460" fill="url(#warmGlow)"/>
+    <rect width="1280" height="460" fill="url(#coolGlow)"/>
+    <path d="M0 392C250 340 470 428 760 380S1110 330 1280 360V460H0Z" fill="#080D18" fill-opacity=".45"/>
+
+    <!-- Radar instrument -->
+    <g transform="translate(1028 220)">
+      <circle r="170" fill="none" stroke="#91A9C4" stroke-opacity=".11"/>
+      <circle r="138" fill="#0A1322" fill-opacity=".46" stroke="#91A9C4" stroke-opacity=".15"/>
+      <circle r="104" fill="none" stroke="#91A9C4" stroke-opacity=".14"/>
+      <circle r="70" fill="none" stroke="#91A9C4" stroke-opacity=".15"/>
+      <circle r="36" fill="none" stroke="#91A9C4" stroke-opacity=".18"/>
+      <path d="M-138 0H138M0-138V138" stroke="#91A9C4" stroke-opacity=".12"/>
+      <path d="M-98-98 98 98M-98 98 98-98" stroke="#91A9C4" stroke-opacity=".07"/>
+      <path d="M0 0L126-78A148 148 0 0 1 148 0Z" fill="url(#beam)" opacity=".44" filter="url(#soft)"/>
+      <path d="M0 0L126-78" stroke="#FFC49A" stroke-width="2" stroke-linecap="round" opacity=".9"/>
+      <circle r="6" fill="#FF8A4C" filter="url(#dotGlow)"/>
+      <circle cx="82" cy="-46" r="4.5" fill="#FFB36B" filter="url(#dotGlow)"/>
+      <circle cx="-62" cy="-76" r="3.5" fill="#70D6E8" filter="url(#dotGlow)"/>
+      <circle cx="104" cy="50" r="3" fill="#FF8A4C"/>
+      <circle cx="-96" cy="34" r="2.6" fill="#70D6E8"/>
+      <circle cx="22" cy="106" r="2.8" fill="#FFB36B"/>
+      <path d="M-170 0h10M160 0h10M0-170v10M0 160v10" stroke="#9FB4CF" stroke-opacity=".45" stroke-width="2" stroke-linecap="round"/>
+    </g>
+
+    <!-- Wordmark -->
+    <g transform="translate(72 74)">
+      <rect x="0" y="0" width="44" height="44" rx="12" fill="url(#accent)"/>
+      <path d="M22 10l3.4 8.6L34 22l-8.6 3.4L22 34l-3.4-8.6L10 22l8.6-3.4Z" fill="#1A120B"/>
+      <text x="60" y="31" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="25" font-weight="700" letter-spacing="-0.02em" fill="#F7F9FC">Wizstar Radar</text>
+      <text x="0" y="112" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="68" font-weight="760" letter-spacing="-0.055em" fill="#FFFFFF">Public signals in.</text>
+      <text x="0" y="180" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="68" font-weight="760" letter-spacing="-0.055em" fill="#FFB27D">Evidence-backed</text>
+      <text x="0" y="248" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="68" font-weight="760" letter-spacing="-0.055em" fill="#FFB27D">opportunities out.</text>
+      <text x="2" y="300" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="450" fill="#BCC9D9">An AI research agent for teams building AI products.</text>
+    </g>
+
+    <!-- Capability chips -->
+    <g transform="translate(74 413)" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="650" letter-spacing=".075em">
+      <rect x="0" y="-18" width="184" height="32" rx="16" fill="#FF8A4C" fill-opacity=".1" stroke="#FF9A5C" stroke-opacity=".34"/>
+      <text x="18" y="3.5" fill="#FFC39E">EVIDENCE-FIRST</text>
+      <rect x="196" y="-18" width="206" height="32" rx="16" fill="#70D6E8" fill-opacity=".075" stroke="#70D6E8" stroke-opacity=".24"/>
+      <text x="214" y="3.5" fill="#A8E4EF">BOUNDED AUTONOMY</text>
+      <rect x="414" y="-18" width="228" height="32" rx="16" fill="#FFFFFF" fill-opacity=".055" stroke="#FFFFFF" stroke-opacity=".14"/>
+      <text x="432" y="3.5" fill="#D8E1EC">HUMAN-IN-THE-LOOP</text>
+    </g>
+    <text x="1206" y="428" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#8192A8">github.com/BrickerP/commercial-grab</text>
+
+    <rect x=".75" y=".75" width="1278.5" height="458.5" rx="27.25" fill="none" stroke="#FFFFFF" stroke-opacity=".1" stroke-width="1.5"/>
+    <rect x="72" y="318" width="62" height="3" rx="1.5" fill="url(#line)"/>
+  </g>
+</svg>
