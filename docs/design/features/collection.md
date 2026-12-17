@@ -40,6 +40,8 @@ status: active
 - 支持多个已授权端点的常规采集按 `runChain` 选择。独立商机检索和手动预览则按各自合同执行。请求超时、轮询出错这类「可能已经扣费」的错误不换下一家，整条链停下，避免同一批数据付两次钱。
 - 请求必须带显式 User-Agent（否则被 Cloudflare 1010 拦）和 `Idempotency-Key`；200 是同步结果，202 要按 Run id 轮询 `GET /v1/runs/:runId`；被拒（余额不足、没有端点权限、参数不合法）不产生 Run、不扣钱。AnyAPI 的结果包一层（`output.data`）。Run 状态是大写（`COMPLETED`）。
 - `input` 分 `body` 与 `queryParams`：AnyAPI 的参数直接当 body，ScrapeCreators 在 Monid 上是 GET 端点，参数放进 `input.queryParams`（值转成字符串）。
+- 按条计费的通用 Monid 源以本地核准单价与本次 `cap` 控制购买量。即时目录声明整数 `limit` 时取目录范围、端点上限与可用额度的最小值；未声明 `limit` 的端点只有在目录同时声明 `max_cost_usd` 且计费类型为 `PER_ITEM`、`PER_UNIT` 或 `PER_UNIT_MATRIX` 时，才按实际目录单价 × 本次上限写入请求金额上限。调用方原有的更低 `max_cost_usd` 保留，更高或缺失时由核准金额补齐或压低；缺金额上限字段、价格高于本地核准值或计费单位不支持时在派发前闭锁。2026-12-17 的即时目录里，已登记的按条 AnyAPI 端点（包括 `anyapi /tiktok.search_keyword` 与 `anyapi /tiktok.ad_library_search`）报 `PER_UNIT_MATRIX`，后两者只声明 `max_cost_usd` 而不声明 `limit`。
+- 合同核对失败只输出脱敏诊断：错误码、登记的提供方与端点、目录计费类型、`limit`/`max_cost_usd` 声明情况、布尔值与计数；不含查询原词、请求参数值或上游响应正文。常规采集摘要按 200 字符截断，诊断码与上限字段排在前面。
 - 输出大于约 1MB 时 `output` 为空，结果在 `responseFile` 的链接里，客户端按链接取回（`MonidClient.withFile`）。链接来自服务商返回，按不可信处理：Key 只发给 Monid 自己的域名，且不跟重定向；其他链接（预签名的存储地址）只收 https、不带 Key、不跟重定向，域名解析到内网、回环或元数据地址的拒绝（复用 `safe-fetch.ts`）；响应体限 `FILE_MAX_BYTES`（30 MB），取不回按失败算。
 - 每次调用按返回的 `cost.value` 记账。余额缓存 5 分钟，低于 `glasser_low_balance_usd` 时 `/v1/status` 的 `collection_funds_low` 为 true；网页不展示 Monid 余额。
 - X 搜索经 `anyapi /twitter.search`，按 `apps/api/src/collectors/x.service.ts` 的单页 `max_cost_usd` 上限允许 AnyAPI 自动选路。Facebook 主页搜索的 `limit` 按端点最大值截断，Indeed 的 `country` 在发请求前统一为大写。
@@ -110,6 +112,7 @@ status: active
 - **更新页**：HTML / Markdown 更新页的条目没有日期，首次抓取只记为已见、不入库，之后新出现的才收；RSS / Atom 自带日期照常收。xml2js 对带属性的节点给出原型为 null 的对象，解析要容错。部分更新页响应头超过 Node 默认 16KB，镜像里设了 `NODE_OPTIONS=--max-http-header-size=65536`。
 - **Google News 关键词订阅**：`news.google.com/rss/search?q=<词>+when:7d` 免费可用，用来覆盖没有自己社区的产品。
 - **互动数可能为负**：被踩成负分的 Reddit 帖子 `upvotes` 为负，而 `metrics` 是无符号整数，入库时夹到 0 以上。
+- **X raw 入库**：raw 在序列化副本上把孤立的 UTF-16 代理项替换为 U+FFFD，合法的 emoji 等代理对保留；超过 8000 个 UTF-16 码元时按码点与 JSON 转义边界截断并闭合 JSON，不留下半截 emoji 或非法转义。落库前只对 `platform='x'` 的 raw 再做一次孤立代理项修复，原文、标题等其他字段不被改写。
 
 ## 各渠道的产出（2026-10-16 ～ 11-04 实测）
 

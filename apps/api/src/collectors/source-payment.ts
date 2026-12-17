@@ -50,51 +50,128 @@ const nativeCeiling: Record<string, number> = {
   'anyapi/reddit.search': 0.00085, 'anyapi/reddit.subreddit_posts': 0.00085,
 };
 
+/** 脱敏的合同核对诊断：只含本地合同与目录元数据、布尔值和计数，不带请求原文、查询词或上游响应。 */
+export type ContractDiagnostic = {
+  code: string; provider: string; endpoint: string;
+  billing?: string; currency?: string; amount?: number | null; approvedMax?: number | null;
+  input?: string; limit?: 'absent' | 'integer' | 'other'; maxCostUsd?: boolean; requestedLimit?: boolean;
+  missing?: number; unexpected?: number;
+};
+const safeProvider = (v: unknown) => typeof v === 'string' && /^[a-z0-9_.-]{1,40}$/i.test(v) ? v : 'invalid';
+const safeEndpoint = (v: unknown) => typeof v === 'string' && /^\/[a-z0-9/._-]{1,120}$/i.test(v) ? v : 'invalid';
+const safeRate = (v: unknown) => typeof v === 'string' && /^[A-Z][A-Z_]{1,31}$/.test(v) ? v : 'invalid';
+const safeCurrency = (v: unknown) => typeof v === 'string' && /^[A-Z]{3}$/.test(v) ? v : 'invalid';
+const finiteOrNull = (v: unknown): number | null => typeof v === 'number' && Number.isFinite(v) ? v : null;
+
+export function formatContractDiagnostic(d: ContractDiagnostic): string {
+  const parts = [d.code, `${d.provider} ${d.endpoint}`];
+  if (d.billing) parts.push(`billing=${d.billing}`);
+  if (d.limit) parts.push(`limit=${d.limit}`);
+  if (d.maxCostUsd !== undefined) parts.push(`max_cost_usd=${d.maxCostUsd ? 'declared' : 'absent'}`);
+  if (d.requestedLimit !== undefined) parts.push(`requestedLimit=${d.requestedLimit}`);
+  if (d.missing !== undefined) parts.push(`missing=${d.missing}`);
+  if (d.unexpected !== undefined) parts.push(`unexpected=${d.unexpected}`);
+  if (d.amount !== undefined) parts.push(`amount=${d.amount === null ? 'invalid' : d.amount}`);
+  return parts.join('; ');
+}
+
+export class PurchaseContractError extends Error {
+  readonly diagnostic: ContractDiagnostic;
+  constructor(message: string, diagnostic: ContractDiagnostic) {
+    super(`${message}（contract=${formatContractDiagnostic(diagnostic)}）`);
+    this.name = 'PurchaseContractError';
+    this.diagnostic = diagnostic;
+  }
+}
+
 export function purchaseContract(provider: string, endpoint: string, input: Record<string, unknown>, cap: number, info: CatalogEntry) {
   const e = monidEndpoint(provider, endpoint);
   const maximum = e?.price ?? nativeCeiling[provider + endpoint];
   const amount = info.price?.amount;
   const rate = info.price?.type;
-  if (!maximum || info.provider !== provider || info.endpoint !== endpoint || info.outage || info.metrics?.status === 'outage' ||
-      amount?.currency !== 'USD' || typeof amount.value !== 'number' || !Number.isFinite(amount.value) ||
-      amount.value < 0 || amount.value > maximum) throw new Error('服务商、可用状态或单价未通过核对，未发起付费请求');
-  const schema = info.input?.[e?.input === 'query' ? 'queryParams' : 'body'];
+  const providerLabel = safeProvider(provider), endpointLabel = safeEndpoint(endpoint);
+  const priceType = safeRate(rate), currency = safeCurrency(amount?.currency);
+  const observed = finiteOrNull(amount?.value), approved = finiteOrNull(maximum);
+  const unitPrice = amount?.value;
+  const fail = (message: string, diagnostic: Omit<ContractDiagnostic, 'provider' | 'endpoint'>) =>
+    new PurchaseContractError(message, { provider: providerLabel, endpoint: endpointLabel, ...diagnostic });
+  const identity = info.provider !== provider || info.endpoint !== endpoint;
+  const unavailable = Boolean(info.outage || info.metrics?.status === 'outage');
+  let priceCode = '';
+  if (identity) priceCode = 'identity_mismatch';
+  else if (unavailable) priceCode = 'endpoint_unavailable';
+  else if (!(typeof maximum === 'number' && Number.isFinite(maximum) && maximum > 0)) priceCode = 'approved_price_missing';
+  else if (amount?.currency !== 'USD') priceCode = 'currency_mismatch';
+  else if (!(typeof unitPrice === 'number' && Number.isFinite(unitPrice) && unitPrice >= 0)) priceCode = 'price_invalid';
+  else if (unitPrice > maximum) priceCode = 'price_above_approved';
+  if (priceCode || typeof unitPrice !== 'number' || typeof maximum !== 'number') {
+    throw fail('服务商、可用状态或单价未通过核对，未发起付费请求',
+      { code: priceCode || 'price_invalid', billing: priceType, currency, amount: observed, approvedMax: approved });
+  }
+  const schemaLocation = e?.input === 'query' ? 'queryParams' : 'body';
+  const schema = info.input?.[schemaLocation];
   const wrapper = e?.input === 'query' && provider !== 'scrapecreators' ? 'queryParams' :
     Object.hasOwn(input, 'body') ? 'body' : '';
   const raw = wrapper ? input[wrapper] : input;
   if (!schema?.properties || !raw || typeof raw !== 'object' || Array.isArray(raw) ||
-      (wrapper && Object.keys(input).length !== 1)) throw new Error('无法核实该接口的请求方式');
+      (wrapper && Object.keys(input).length !== 1)) {
+    const code = !schema?.properties ? 'schema_missing' :
+      !raw || typeof raw !== 'object' || Array.isArray(raw) ? 'request_shape_invalid' : 'input_envelope_invalid';
+    throw fail('无法核实该接口的请求方式',
+      { code, billing: priceType, amount: observed, currency, approvedMax: approved, input: schemaLocation,
+        maxCostUsd: Boolean(schema?.properties && Object.hasOwn(schema.properties, 'max_cost_usd')) });
+  }
   const params = { ...raw } as Record<string, unknown>;
   let maxUsd = maximum;
   const declared = schema.properties[e?.limit?.param ?? 'limit'] as { type?: string; minimum?: number; maximum?: number } | undefined;
+  const declaredLimit = declared === undefined ? 'absent' : declared.type === 'integer' ? 'integer' : 'other';
+  const hasMaxCostUsd = Object.hasOwn(schema.properties, 'max_cost_usd');
   const limit = (e?.limit || (e?.per === 'item' && declared?.type === 'integer'))
     ? { param:e?.limit?.param ?? 'limit', min:Math.max(e?.limit?.min ?? 1, declared?.minimum ?? 1),
       max:Math.min(e?.limit?.max ?? cap, declared?.maximum ?? cap) } : undefined;
+  const quote = { billing: priceType, amount: observed, currency, approvedMax: approved, input: schemaLocation };
   if (limit) {
-    const n = boundedCount(limit,params[limit.param],cap);
+    let n: number;
+    try { n = boundedCount(limit, params[limit.param], cap); } catch (error) {
+      throw fail((error as Error).message, { code: 'limit_unverifiable', ...quote, limit: declaredLimit,
+        maxCostUsd: hasMaxCostUsd, requestedLimit: Object.hasOwn(params, limit.param) });
+    }
     params[limit.param] = n;
     if (e?.per === 'item') maxUsd = Math.round(maximum * n * 1e8) / 1e8;
   } else if (e?.per === 'item') {
-    // 只有固定按条单价和端点声明的费用上限同时成立，才能从金额反推最多购买的条数。
-    if (Object.hasOwn(params,'limit') || !['PER_ITEM','PER_UNIT'].includes(rate ?? '') || !(amount.value > 0) ||
-      !Object.hasOwn(schema.properties,'max_cost_usd')) throw new Error('按条收费的端点无法验证单页上限，未发起付费请求');
-    maxUsd = Math.floor((amount.value * cap + Number.EPSILON) * 1e8) / 1e8;
+    // AnyAPI 的按条端点在目录里报 PER_UNIT_MATRIX，且不总是给 limit；此时只能用已声明的金额上限把本次 cap 封顶。
+    const supported = rate === 'PER_ITEM' || rate === 'PER_UNIT' || rate === 'PER_UNIT_MATRIX';
+    if (Object.hasOwn(params,'limit') || !supported || !(unitPrice > 0) || !hasMaxCostUsd) {
+      throw fail('按条收费的端点无法验证单页上限，未发起付费请求',
+        { code: 'item_ceiling_unverifiable', ...quote, limit: declaredLimit, maxCostUsd: hasMaxCostUsd,
+          requestedLimit: Object.hasOwn(params, 'limit') });
+    }
+    maxUsd = Math.floor((unitPrice * cap + Number.EPSILON) * 1e8) / 1e8;
     params.max_cost_usd ??= maxUsd;
   } else if (typeof params.limit === 'number' && params.limit > cap) {
     params.limit = cap;
   }
   if (rate === 'PER_UNIT_MATRIX' || Object.hasOwn(params, 'max_cost_usd')) {
     const ceiling = Number(params.max_cost_usd ?? maxUsd);
-    if (!(ceiling > 0) || !Number.isFinite(ceiling)) throw new Error('无法核实请求金额上限');
+    if (!(ceiling > 0) || !Number.isFinite(ceiling)) {
+      throw fail('无法核实请求金额上限', { code: 'ceiling_invalid', ...quote, limit: declaredLimit, maxCostUsd: hasMaxCostUsd });
+    }
     maxUsd = Math.min(maxUsd, ceiling);
-    if (rate === 'PER_CALL' && maxUsd < amount.value) throw new Error('请求金额上限低于已核实单价');
+    if (rate === 'PER_CALL' && maxUsd < unitPrice) {
+      throw fail('请求金额上限低于已核实单价', { code: 'ceiling_below_price', ...quote, limit: declaredLimit, maxCostUsd: hasMaxCostUsd });
+    }
     params.max_cost_usd = maxUsd;
   }
   if (rate !== 'PER_UNIT_MATRIX' && !(e?.per === 'item' ? rate === 'PER_ITEM' || rate === 'PER_UNIT' : rate === 'PER_CALL')) {
-    throw new Error('计费单位与已核准的规则不一致');
+    throw fail('计费单位与已核准的规则不一致', { code: 'billing_mismatch', ...quote, limit: declaredLimit, maxCostUsd: hasMaxCostUsd });
   }
-  if ((schema.required ?? []).some((k) => !Object.hasOwn(params,k) || params[k] == null || params[k] === '') ||
-    Object.keys(params).some((k) => !Object.hasOwn(schema.properties!, k))) throw new Error('请求参数与接口声明不符');
+  const missing = Array.isArray(schema.required) ? schema.required.filter((k) => !Object.hasOwn(params,k) || params[k] == null || params[k] === '') : [];
+  const unexpected = Object.keys(params).filter((k) => !Object.hasOwn(schema.properties!, k));
+  if (missing.length || unexpected.length) {
+    throw fail('请求参数与接口声明不符',
+      { code: missing.length ? 'required_fields' : 'unexpected_fields', ...quote, limit: declaredLimit,
+        maxCostUsd: hasMaxCostUsd, missing: missing.length, unexpected: unexpected.length });
+  }
   return { input: wrapper ? { [wrapper]: params } : params, maxUsd };
 }
 
