@@ -4,7 +4,7 @@ import { sha1 } from '../common/util';
 import { bjDate } from '../tasks/schedule';
 import { StoreService } from '../mentions/store.service';
 import { fromRedditPost, REDDIT_CLOSED, redditPostsFrom } from '../mentions/normalize';
-import { type MonidApi, type MonidRun, runOk, unwrap } from './monid-client';
+import { isEndpointCooling, type MonidApi, type MonidRun, runOk, unwrap } from './monid-client';
 import { PurseService } from '../sources/purse.service';
 import { StrategyService } from '../strategy/strategy.service';
 
@@ -97,8 +97,8 @@ export class RedditHistory {
         await this.store.setState('history_page', key, { ...pos, run: run.id, amount: run.charge, request: key, task });
         await this.store.setState('history_position', id, pos);
         if (pos.stop !== 'page_cap') break;
-      } catch {
-        pos.stop = 'unreconciled'; break;
+      } catch (e) {
+        pos.stop = isEndpointCooling(e) ? 'upstream_error' : 'unreconciled'; break;
       } finally { release(); }
     }
     await this.store.setState('history_position', id, pos);

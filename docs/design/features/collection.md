@@ -43,6 +43,11 @@ status: active
 - 按条计费的通用 Monid 源以本地核准单价与本次 `cap` 控制购买量。即时目录声明整数 `limit` 时取目录范围、端点上限与可用额度的最小值；未声明 `limit` 的端点只有在目录同时声明 `max_cost_usd` 且计费类型为 `PER_ITEM`、`PER_UNIT` 或 `PER_UNIT_MATRIX` 时，才按实际目录单价 × 本次上限写入请求金额上限。调用方原有的更低 `max_cost_usd` 保留，更高或缺失时由核准金额补齐或压低；缺金额上限字段、价格高于本地核准值或计费单位不支持时在派发前闭锁。2026-12-17 的即时目录里，已登记的按条 AnyAPI 端点（包括 `anyapi /tiktok.search_keyword` 与 `anyapi /tiktok.ad_library_search`）报 `PER_UNIT_MATRIX`，后两者只声明 `max_cost_usd` 而不声明 `limit`。
 - 合同核对失败只输出脱敏诊断：错误码、登记的提供方与端点、目录计费类型、`limit`/`max_cost_usd` 声明情况、布尔值与计数；不含查询原词、请求参数值或上游响应正文。常规采集摘要按 200 字符截断，诊断码与上限字段排在前面。
 - 输出大于约 1MB 时 `output` 为空，结果在 `responseFile` 的链接里，客户端按链接取回（`MonidClient.withFile`）。链接来自服务商返回，按不可信处理：Key 只发给 Monid 自己的域名，且不跟重定向；其他链接（预签名的存储地址）只收 https、不带 Key、不跟重定向，域名解析到内网、回环或元数据地址的拒绝（复用 `safe-fetch.ts`）；响应体限 `FILE_MAX_BYTES`（30 MB），取不回按失败算。
+- 端点失败分类和退避规则在 `apps/api/src/sources/endpoint-health.ts`（纯函数）。上游 provider 级失败区分 `provider_failure`、`provider_timeout`、`malformed`、`rate_limited`；402 余额归 `balance`；本地预算/合同预检与 `max_cost` 校验归 `local_preflight`；本地文本编码/Unicode 错误归 `local_unicode`；无法确认费用归 `billing_uncertain`，已产生费用的失败归 `upstream_billed`。`MonidClient` 只保存白名单提取的 `status`/`code`/`type`/`requestId` 到运行回执和错误诊断，不保存上游消息正文或响应体。
+- 只有运行回执明确 `billing === 'confirmed'` 且 `charge === 0`（或网关在创建 Run 前直接返回 429）的已知瞬态才允许自动退避：普通采集调用最多在请求内额外重试一次，等待从 250 ms 起、上限 2 s；带调用方幂等回执/预览 `opts` 的调用不在客户端代重发。已扣费、费用缺失/非 0、超时、断连、402 余额、本地预检/Unicode 均不重发 POST，也不因此建立端点退避；无法确认时继续抛 `MonidError(uncertain=true)`。
+- 读回执的 `GET /v1/runs/:runId` 是幂等恢复通道：对网络失败、408/425/429/5xx 与损坏的 JSON 响应最多尝试 3 次（首次 + 2 次重试，等待 250/500 ms、单次上限 2 s）；`Retry-After` 超过上限或最终仍失败时按“费用待核对”报错。轮询同一 Run 复用这套 GET 重试，不重新 POST。
+- 端点健康台账由 `EndpointHealthService` 写入现有 `state` 表（`scope = 'endpoint_health'`，键为 `provider + endpoint`），记录 `health`（`healthy` / `degraded` / `open`）、`failure_kind`、`consecutive_failures`、`last_success`、`last_failure_at`、`next_retry` 及脱敏诊断。明确未扣费的瞬态失败按连续失败次数做有界冷却：15 分钟起、每次 ×4，最长 24 小时；冷却期内 `open` 直接拒绝再发 POST，到期转为允许一次半开探测的 `degraded`，成功才恢复 `healthy` 并清空失败字段。余额、已扣费等非重试失败记为 `degraded` 但不设 `next_retry`；本地预检/Unicode 不改端点记录。
+- X、Reddit 帖子/评论、竞品广告、通用 Monid 源与 Wizstar 官网付费页都经 `EndpointHealthService.wrap` 做调用前熔断和调用后记账；`SourceStateService.plan` 读取端点快照，源的候选端点全部处于冷却期时以“端点退避中”跳过（手动 force 与自家源也不穿透端点冷却）。采集任务输出保留真实错误，并附脱敏 `failure_kind`/`charge`/可选 `next_retry`；冷却跳过明确写为 `skipped: ...`，不算成功也不重复打坏端点。任何失败都不改写已收到的回执费用或已记账的实收。
 - 每次调用按返回的 `cost.value` 记账。余额缓存 5 分钟，低于 `glasser_low_balance_usd` 时 `/v1/status` 的 `collection_funds_low` 为 true；网页不展示 Monid 余额。
 - X 搜索经 `anyapi /twitter.search`，按 `apps/api/src/collectors/x.service.ts` 的单页 `max_cost_usd` 上限允许 AnyAPI 自动选路。Facebook 主页搜索的 `limit` 按端点最大值截断，Indeed 的 `country` 在发请求前统一为大写。
 - 预算与用量记录里的服务商名仍是 `glasser`（`usage.provider`、`glasser_daily_usd`、`glasser_price_per_item`、`glasser_low_balance_usd`）：这些是已上线策略快照和历史费用行里的键，改名会让线上预算读不回来。记录中的该键对应 Monid 采集费用。
@@ -79,6 +84,7 @@ status: active
 - 订阅源与页面带 `If-None-Match` / `If-Modified-Since` 请求，304 记成功但不解析。
 - 低产出免费源只出停抓提案：非自家、非官方更新的免费源，近 14 天模型判过 20 条以上且有用率低于 5% 的，重算信源状态时出一条停抓提案（提案人 `system:source-quality`），管理员批准才停；一天最多提 5 个，同一个源 30 天内不重复提（`apps/api/src/sources/source-state.service.ts` 的 `MUTE_*`）。
 - 按真实调用和账单记录故障，不能把零返回、拒绝、响应未取全、费用待核与未提供端点混为一类。采集任务输出保留故障线索，步骤级错误由 `pipelineErrors` 汇总。已发生的实收不能因为任务失败而丢弃。
+- 端点退避只覆盖明确未扣费的上游瞬态；源级健康仍由任务输出里的真实失败累计，本地 `local_preflight` / `local_unicode` 与端点健康分开，不因它们冷却 provider/endpoint。
 
 ## 付费额度
 

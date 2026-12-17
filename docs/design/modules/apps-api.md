@@ -12,8 +12,8 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 
 | 目录 | 职责 |
 | --- | --- |
-| `apps/api/src/collectors` | 采集：`monid-client.ts`（Monid 付费采集客户端与服务商链）、`source-payment.ts`（预览额度、回执、实际费用和同批复用）、`x.service.ts`、`reddit.service.ts`、`free-sources.service.ts`（HN、Product Hunt、页面、订阅源，带条件请求） |
-| `apps/api/src/sources` | 信源运行状态与预算分配器：`source-rules.ts`（纯函数 `allocate` 与健康判定）、`source-state.service.ts`（每天重算写 `source_stats`，低产出免费源出停抓提案）、`purse.service.ts`（按数据集的花费闸门与预算状态） |
+| `apps/api/src/collectors` | 采集：`monid-client.ts`（Monid 付费采集客户端、分类诊断、GET 回执重试与服务商链）、`endpoint-routes.ts`（源到候选端点的映射）、`source-payment.ts`（预览额度、回执、实际费用和同批复用）、`x.service.ts`、`reddit.service.ts`、`free-sources.service.ts`（HN、Product Hunt、页面、订阅源，带条件请求） |
+| `apps/api/src/sources` | 信源运行状态、端点健康与预算：`source-rules.ts`（纯函数 `allocate` 与健康判定）、`endpoint-health.ts`（失败分类、退避与端点状态纯函数）、`endpoint-health.service.ts`（`state` 表 `endpoint_health` 记账、MonidApi 熔断包装）、`source-state.service.ts`（每天重算写 `source_stats`，按源健康与端点退避生成采集计划，低产出免费源出停抓提案）、`purse.service.ts`（按数据集的花费闸门与预算状态） |
 | `apps/api/src/discovery` | 读取合同、目录发现、按业务日冻结版本、检索去重、计费回执、复盘与独立增量验收。共用 `PipelineService.discover` |
 | `apps/api/src/commands/observe.command.ts` | 对已授权的空白隔离库运行同一商机链。封存版本和排重摘要，按真实时钟读取下一轮版本。`apps/api/src/commands/observation.ts` 核对首发原文、补证和回执 |
 | `apps/api/src/labeling` | 打标：规则预筛、重复折叠、模型两级判断、漏判补判 |
@@ -43,6 +43,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 ## 怎么工作
 
 - 调度器（`apps/api/src/tasks/scheduler.service.ts`）按时间调 `PipelineService` 的 `run`，其中 `daily` 和 `community` 在采集后调用 `PipelineService.discover`。网页「运行与预算」和命令行 `cli run <kind>` 使用 `RunTaskSchema` 校验输入，走 `runOne(kind, by, params)`。停用的任务种类仍可按原名查询历史，不接受重新执行。每个任务在 `TaskContext` 里跑，模型与采集费用记到这一轮。
+- Monid 端点：`MonidClient` 提取脱敏错误码并在只对明确未扣费的瞬态做有界退避；回执 `GET /v1/runs/:runId` 独立有界重试，可能计费的 POST 不盲重发。`EndpointHealthService` 把每个 `provider+endpoint` 的 `health`/`failure_kind`/`last_success`/`next_retry` 写到 `state` 的 `endpoint_health` scope，并在 X、Reddit、广告、通用 Monid 和 Wizstar 官网采集外层熔断；`SourceStateService.plan` 跳过候选端点全部冷却的源，`refresh` 输出端点数汇总。失败分类与状态见 `docs/design/features/collection.md`「Monid」「健康状态」。
 - `mentions` 只存一份原文。商机主链在 `state` 记录检索、补证与决定，按项目追加 `outreach_events`。日报的 `GET /api/brief` 读取实时项目，独立补充今天 `briefs` 的产品要点。
 - 历史 Web 提及补全：`WebHydrationService.hydrate(limit, runId, { retryTransient })` 只挑 `platform='web'` 且标题与正文均为空、或 URL 是 Google `/goto|/url` 跳转壳的行。默认只处理 `state` 的 `raw_hydration` scope 里还没有记录的新候选；显式传 `retryTransient: true`（CLI `--retry-transient`）才追加选择可恢复的临时失败：`timeout`、网络/技术失败 `fetch_failed`、`http_failed` 且状态码为 408/429/5xx（旧状态把 429 记在 `access_denied` 时同样按限流重试）。累计尝试最多 3 次（含首次），旧状态没有 `attempts` 按已尝试 1 次计；命中后在本次运行内逐次重试到成功或耗尽。`hydrated`、登录/付费/JS、访问拒绝、搜索页、目标校验失败、非 HTML、正文过短、`too_large` 与重定向无法解析都不重试。`web-hydration.ts` 只解析一次跳转参数并校验公开 http(s) 目标，复用 `safeFetch`（逐跳公网检查、9 秒超时、1.5MB 上限）、`readCapped`、cheerio 与现有日期/正文提取函数，只读 HTML；不调用模型、不外联、不改商机判定。目标缺失/不安全（含凭据、凭据参数、私网）、AI 搜索或搜索结果页直接拒绝；登录、付费、纯 JS、访问拒绝、HTTP/网络/超时/非 HTML/超限与正文过短分别记状态。成功才向 `mentions` 追加一条新的版本行：写入提取的标题、正文与 `raw.raw_hydration` 元数据，Google 跳转壳的 `url` 改为实际落地地址，旧标题/正文/URL 保留在 `raw.raw_hydration.original`，`state` 记录原始来源地址与目标/最终地址；页面没有明确发布日期时 `published_at` 设为新的 `fetched_at`，保持「两者相等即日期未知」的占位约定，有明确日期才写入提取日期；失败只写 `state`，不伪造正文。每次尝试都在 `raw_hydration` scope 留下来源、目标/最终地址、结果、原因与累计 `attempts`、`first_at`、`last_at`（`at` 为最近一次尝试时间），重试耗尽保留最后一次诊断；默认重跑跳过已有状态的行。
 - 产品打标写 `labels`，话题归并写 `topics` 和 `topic_assignments`，产品信号与建议写 `intel_cards` 与 `product_suggestions`，周报写 `weekly_reports`。原有 `reports` 供公开报告接口读取。

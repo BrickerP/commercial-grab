@@ -2,7 +2,9 @@
 // 花费闸门和产品情报的 X 采集同一口径：当月花费到了竞品停采线或月上限就停；当天 Monid 花费（不含自家产品）到了日预算就停。
 import { Injectable } from '@nestjs/common';
 import { DATASET_DAILY_BUDGET_KEY, DATASET_MONTHLY_BUDGET_KEY, type Source } from '@medo-radar/shared';
-import { ChainError, MonidService, runChain, type MonidApi } from '../collectors/monid-client';
+import { ChainError, isEndpointCooling, MonidService, runChain, type MonidApi } from '../collectors/monid-client';
+import { classifyError, failureSummary } from '../sources/endpoint-health';
+import { EndpointHealthService } from '../sources/endpoint-health.service';
 import { StoreService } from '../mentions/store.service';
 import { isUnlimited } from '../sources/source-rules';
 import { SourceStateService } from '../sources/source-state.service';
@@ -13,7 +15,7 @@ import { adSteps, isAdNetwork, parseAds } from './normalize';
 @Injectable()
 export class AdsService {
   constructor(private readonly store: StoreService, private readonly ads: AdsStore, private readonly strategy: StrategyService, private readonly monid: MonidService,
-    private readonly sourceState: SourceStateService) {}
+    private readonly sourceState: SourceStateService, private readonly endpointHealth: EndpointHealthService) {}
 
   /**
    * 一轮采集。runId 是这一轮 usage 记录的前缀。
@@ -36,7 +38,7 @@ export class AdsService {
     const stop = (!isUnlimited(compStop) && compStop > 0 && spent >= compStop) || (!isUnlimited(cap) && cap > 0 && spent >= cap);
     const dayCap = Number(b[DATASET_DAILY_BUDGET_KEY.product_intel] || 0);
     let daySpent = !isUnlimited(dayCap) && dayCap > 0 ? await this.store.daySpend('glasser', 'product_intel', own) : 0;
-    const api = opts.api ?? this.monid.client();
+    const api = this.endpointHealth.wrap(opts.api ?? this.monid.client());
     const res: Record<string, unknown> = {};
     for (const s of sources) {
       const network = s.params.network;
@@ -50,10 +52,13 @@ export class AdsService {
         const ads = parseAds(network, r.run.output, now);
         got = ads.length;
         fresh = await this.ads.save(ads, { product: s.product, advertiser: s.params.advertiser || s.name, sourceId: s.id });
-      } catch (e) { err = e as Error; charge ||= e instanceof ChainError ? e.charge : 0; }
+      } catch (e) {
+        if (isEndpointCooling(e)) { res[s.id] = 'skipped: ' + e.message; continue; }
+        err = e as Error; charge ||= e instanceof ChainError ? e.charge : 0;
+      }
       await this.store.recordUsage({ provider: 'glasser', source: `ads_${network}`, brand: s.product, records: got, newRecords: fresh, runId: `${runId}:${s.id}`, costUsd: charge, dataset: 'product_intel', sourceId: s.id });
       if (s.product !== own) daySpent += charge;
-      res[s.id] = err ? { error: err.message.slice(0, 200) } : { got, new: fresh };
+      res[s.id] = err ? { error: err.message.slice(0, 200), ...failureSummary(classifyError(err)) } : { got, new: fresh };
     }
     out.sources = res;
     return out;

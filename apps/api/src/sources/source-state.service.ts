@@ -7,6 +7,9 @@ import { AnalyticsService, COLLECT_KINDS, sourceOutcomes } from '../analytics/an
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
+import { sourceEndpoints } from '../collectors/endpoint-routes';
+import type { EndpointHealth } from './endpoint-health';
+import { EndpointHealthService } from './endpoint-health.service';
 import { DEGRADED_AFTER_FAILURES, allocate, dueToday, healthOf, qualityOf, type PaidSource } from './source-rules';
 
 /** 发布型的源：自己会持续出内容，长期没有新内容说明停更或换了地址。搜索型的源没结果是正常的。 */
@@ -34,7 +37,7 @@ const iso = (d?: Date) => (d ? d.toISOString() : '');
 export class SourceStateService {
   private readonly log = new Logger('sources');
   private cache?: { at: number; m: Record<string, SourceState> };
-  constructor(private readonly db: ClickHouseService, private readonly strategy: StrategyService, private readonly analytics: AnalyticsService, private readonly store: StoreService) {}
+  constructor(private readonly db: ClickHouseService, private readonly strategy: StrategyService, private readonly analytics: AnalyticsService, private readonly store: StoreService, private readonly endpointHealth: EndpointHealthService) {}
   private get d() { return this.db.database; }
 
   async states(): Promise<Record<string, SourceState>> {
@@ -60,11 +63,20 @@ export class SourceStateService {
    */
   async plan(sources: Source[], now = new Date(), force = false): Promise<{ run: Source[]; quota: Record<string, number>; skipped: Record<string, string> }> {
     const st = await this.states();
+    const endpoints = await this.endpointHealth.snapshot(now.getTime());
     const own = (await this.strategy.ownProduct())?.name ?? '';
     const probeDay = now.getUTCDay() === 1;
     const run: Source[] = [], quota: Record<string, number> = {}, skipped: Record<string, string> = {};
     for (const s of sources) {
       const x = st[s.id];
+      // 端点冷却独立于源级健康：同一端点上的所有源都不再发 POST，也不因自家产品或手动指定而穿透；到期后自动半开探测。
+      const keys = sourceEndpoints(s);
+      const cooling = keys.map((key) => endpoints[key]).filter((e): e is EndpointHealth => Boolean(e) && Date.parse(e.next_retry) > now.getTime());
+      if (keys.length && cooling.length === keys.length) {
+        const earliest = cooling.slice().sort((a, b) => Date.parse(a.next_retry) - Date.parse(b.next_retry))[0];
+        skipped[s.id] = `端点退避中（${earliest.failure_kind || 'unknown'}），${earliest.next_retry} 后再试`;
+        continue;
+      }
       if (!x || (own && s.product === own)) { run.push(s); continue; }
       const probing = x.health === 'failed' && (probeDay || force);
       if (x.health === 'failed' && !probing) { skipped[s.id] = '失效，等每周一试抓'; continue; }
@@ -131,8 +143,11 @@ export class SourceStateService {
     const muteProposed = await this.proposeMute(base.filter((b) => b.src.dataset === 'product_intel' && b.src.enabled && SOURCE_PROVIDER[b.src.type] === 'free' && !(b.src.product && own.has(b.src.product)) && b.src.type !== 'changelog').map((b) => b.src), now);
     const count = (h: SourceHealth) => rows.filter((r) => r.health === h).length;
     const paidRows = rows.filter((r) => alloc[r.source_id]);
+    const endpoints = await this.endpointHealth.snapshot(now.getTime());
+    const endpointList = Object.values(endpoints);
     return { sources: rows.length, healthy: count('healthy'), degraded: count('degraded'), failed: count('failed'), unknown: count('unknown'),
-      paid: paidRows.length, paid_with_quota: paidRows.filter((r) => r.quota !== 0).length, paid_slow: paidRows.filter((r) => r.cadence_days > 1).length, mute_proposed: muteProposed };
+      paid: paidRows.length, paid_with_quota: paidRows.filter((r) => r.quota !== 0).length, paid_slow: paidRows.filter((r) => r.cadence_days > 1).length, mute_proposed: muteProposed,
+      endpoint_cooling: endpointList.filter((e) => e.health === 'open').length, endpoint_degraded: endpointList.filter((e) => e.health === 'degraded').length };
   }
 
   /**
