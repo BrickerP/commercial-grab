@@ -38,7 +38,7 @@ import { OutreachService } from '../leads/outreach.service';
 import { intake } from '../leads/outreach.queue';
 import { ACTIVE_DAYS } from '../leads/outreach.rules';
 import { bjAt, bjDate } from './schedule';
-import { lastSlotV2, nextSlotV2, PendingFollowupTracker, PIPELINES_V2, pipelineV2Spec, type PipelineV2Name } from './schedule-v2';
+import { lastSlotV2, nextSlotV2, PendingFollowupTracker, PIPELINES_V2, pipelineV2Spec, type OutreachHistoryBatch, type PipelineV2Name } from './schedule-v2';
 import { TaskBusyError, TasksService } from './tasks.service';
 
 const isReddit = (s: Source) => s.type === 'reddit_subreddit' || s.type === 'reddit_keyword';
@@ -189,6 +189,18 @@ export class PipelineService {
       case 'review': return this.syncLlmPrice().then(() => this.tasks.run('review', trigger, {}, () => this.review.run(), opts));
       case 'backup': return this.tasks.run('backup', trigger, {}, () => this.backup.run(), opts);
     }
+  }
+
+  /** 调度器发起的显式历史批次：沿用 outreach 的模型、策略和任务锁，不绕过 intake，不另设付费额度。 */
+  async runScheduledHistory(plan: OutreachHistoryBatch): Promise<RunOut> {
+    const checked = intake({ ...plan });
+    const limit = checked.limit;
+    if (checked.scope !== 'history' || checked.order !== 'expiry' || limit === undefined) {
+      throw new Error('定时历史复核只接受显式天数、条数的临期优先批次');
+    }
+    const input = { scope: 'history' as const, days: checked.days, limit, order: 'expiry' as const };
+    await this.syncLlmPrice();
+    return this.tasks.run('outreach', 'schedule:history', input, (s) => this.outreach.run(s.runId, input));
   }
 
   /** 按量触发经验条目整理（同一范围 ≥5 条且 ≥2 人标注时提炼候选，写入管理员收件箱 proposals，不自动生效）。 */

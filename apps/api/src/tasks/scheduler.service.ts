@@ -3,10 +3,11 @@
 //   - 按信源类别的采集时刻：00:00 daily、01:00 / 07:00 / 13:00 / 19:00 community（每轮采完直接跑完整条链，不再有 08:00 morning）
 //   - 固定发布与治理时刻：03:00 backup、09:00 digest（直接取库里已有内容，不等采集；失败每 15 分钟重试到 11:00）、周一 09:00 weekly、周日 22:00 review
 // 补跑只认成功记录（status=done/ok）；失败按 15/30/60 分钟退避重试（最多 3 次）；被进程重启打断的立刻重跑。
-import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
+import { APP_CONFIG, type AppConfig } from '../config/config';
 import { PipelineService } from './pipeline.service';
-import { bjDayStart } from './schedule';
-import { PIPELINES_V2, duePipelinesV2, type PipelineV2Name } from './schedule-v2';
+import { bjAt, bjDayStart } from './schedule';
+import { OUTREACH_HISTORY_HOUR, PIPELINES_V2, duePipelinesV2, scheduledOutreachHistory, type PipelineV2Name } from './schedule-v2';
 import { TasksService } from './tasks.service';
 
 export function describePipelinesV2(): string {
@@ -19,8 +20,9 @@ export class SchedulerService implements OnApplicationBootstrap, OnModuleDestroy
   private readonly log = new Logger('scheduler');
   private timer?: NodeJS.Timeout;
   private readonly inflight = new Set<PipelineV2Name>();
+  private historyInflight = false;
   private ticking = false;
-  constructor(private readonly pipeline: PipelineService, private readonly tasks: TasksService) {}
+  constructor(private readonly pipeline: PipelineService, private readonly tasks: TasksService, @Inject(APP_CONFIG) private readonly cfg: AppConfig) {}
 
   async onApplicationBootstrap() {
     await this.pipeline.seedOnce().then((r) => this.log.log(`出厂名单 ${JSON.stringify(r).slice(0, 300)}`)).catch((e) => this.log.error(`出厂名单补齐失败: ${(e as Error).message}`));
@@ -43,6 +45,23 @@ export class SchedulerService implements OnApplicationBootstrap, OnModuleDestroy
           .then((r) => this.log.log(`${name} 完成 ${JSON.stringify(r.output).slice(0, 300)}`))
           .catch((e) => this.log.error(`${name} 失败: ${(e as Error).message}`))
           .finally(() => this.inflight.delete(name));
+      }
+      // 定时历史复核是显式启用的额外小批次：给常规流水线和任何人工 outreach 让路，同一时段只启动一次。
+      if (this.cfg.MEDO_RADAR_OUTREACH_HISTORY_AUTO && !this.historyInflight && now.getTime() >= bjAt(now, OUTREACH_HISTORY_HOUR).getTime()) {
+        const recent = await this.tasks.runsSince(['outreach'], bjAt(now, OUTREACH_HISTORY_HOUR));
+        const busy = ['outreach', 'pipe_daily', 'pipe_community', 'backfill'].some((kind) => this.tasks.isRunning(kind));
+        const plan = scheduledOutreachHistory(now, {
+          enabled: this.cfg.MEDO_RADAR_OUTREACH_HISTORY_AUTO,
+          days: this.cfg.MEDO_RADAR_OUTREACH_HISTORY_DAYS,
+          limit: this.cfg.MEDO_RADAR_OUTREACH_HISTORY_LIMIT,
+        }, recent, busy || this.historyInflight);
+        if (plan) {
+          this.historyInflight = true;
+          this.pipeline.runScheduledHistory(plan)
+            .then((r) => this.log.log(`outreach 定时历史复核完成 ${JSON.stringify(r.output).slice(0, 300)}`))
+            .catch((e) => this.log.error(`outreach 定时历史复核失败: ${(e as Error).message}`))
+            .finally(() => { this.historyInflight = false; });
+        }
       }
       return fire;
     } catch (e) {

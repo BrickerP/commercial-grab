@@ -96,6 +96,25 @@ export function duePipelinesV2(now: Date, runs: readonly TaskRun[], busy: (spec:
   return PIPELINES_V2.filter((p) => !busy(p) && needsRunV2(p, now, runs)).map((p) => p.name);
 }
 
+/** 定时历史复核的唯一次入口：北京时间每天 04:00，避开备份、简报和常规采集时段。 */
+export const OUTREACH_HISTORY_HOUR = 4;
+export type OutreachHistorySchedule = { enabled: boolean; days: number | null; limit: number | null };
+export type OutreachHistoryBatch = { scope: 'history'; days: number; limit: number; order: 'expiry' };
+
+/**
+ * 定时历史复核只在显式启用且写明天数、条数时成立，始终临期优先。
+ * 每天最多一批：到点后只要已有任何 outreach 运行（手动、增量或本批），当天就不再启动，避免并发争抢和失败后自动重发付费请求。
+ */
+export function scheduledOutreachHistory(now: Date, cfg: OutreachHistorySchedule, runs: readonly TaskRun[], busy: boolean): OutreachHistoryBatch | null {
+  if (!cfg.enabled || busy) return null;
+  const slot = bjAt(now, OUTREACH_HISTORY_HOUR);
+  if (now.getTime() < slot.getTime()) return null;
+  const { days, limit } = cfg;
+  if (days === null || limit === null || !Number.isInteger(days) || days < 1 || days > 30 || !Number.isInteger(limit) || limit < 1 || limit > 500) return null;
+  if (runs.some((r) => r.kind === 'outreach' && r.started_at.getTime() >= slot.getTime())) return null;
+  return { scope: 'history', days, limit, order: 'expiry' };
+}
+
 /**
  * 进程内「待续」追踪器（PRD「运行机制与定时」）：
  * 某一步被另一轮占着时记一次待续，占着的那次跑完后如果 pending 为真，立刻再补跑一次，

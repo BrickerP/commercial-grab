@@ -260,26 +260,30 @@ test('provider 旧形状的顶层 cachedInputTokens / reasoningTokens 也能读�
   expect(r.state.calls[0]).toMatchObject({ cached_in: 400, reasoning_out: 60 });
 });
 
-test('思考把输出额度吃光、一个字没输出时，下一次尝试自动关掉思考', async () => {
+test('思考把输出额度吃光、一个字没输出时，下一次尝试保持原档位并追加严格结构约束', async () => {
   const usage = { inputTokens: 5000, outputTokens: 16000, totalTokens: 21000, inputTokenDetails: { noCacheTokens: 5000, cacheReadTokens: 0, cacheWriteTokens: 0 }, outputTokenDetails: { textTokens: 0, reasoningTokens: 16000 } };
   const empty = new NoObjectGeneratedError({ message: 'No object generated: the model did not return a response.', text: '', response: { id: '1', timestamp: new Date(), modelId: 'm' }, usage, finishReason: 'length' });
   const { ctx, llm } = stub([empty, ok]);
   const r = await inRun(ctx, () => llm.object(Schema, 's', 'u', { thinking: 'high', task: 'cluster' }));
   expect(r.value.value).toEqual({ ok: true });
   expect(llm.seen[0].providerOptions).toEqual({ deepseek: { thinking: { type: 'enabled' }, reasoningEffort: 'high' } });
-  expect(llm.seen[1].providerOptions).toEqual({ deepseek: { thinking: { type: 'disabled' } } });
-  expect(r.state.calls.map((c) => [c.effort, c.outcome])).toEqual([['high', 'error'], ['off', 'ok']]);
+  expect(llm.seen[1].providerOptions).toEqual({ deepseek: { thinking: { type: 'enabled' }, reasoningEffort: 'high' } });
+  expect(llm.seen[1].prompt).toContain('字段不得超长、增补或改名');
+  expect(llm.seen[1].prompt).toContain('避免任何字段超长');
+  expect(r.state.calls.map((c) => [c.effort, c.outcome])).toEqual([['high', 'error'], ['high', 'ok']]);
 });
 
-test('正文写到一半被截断（finishReason=length）同样关思考重试；正文完整但不合 schema 的保持原档位', async () => {
+test('正文截断或正文完整但不合 schema 的重试都保持原档位，并追加完整闭合与字段长度约束', async () => {
   const usage = { inputTokens: 5000, outputTokens: 16000, totalTokens: 21000, inputTokenDetails: { noCacheTokens: 5000, cacheReadTokens: 0, cacheWriteTokens: 0 }, outputTokenDetails: { textTokens: 1000, reasoningTokens: 15000 } };
   const mk = (finishReason: 'length' | 'stop') => new NoObjectGeneratedError({ message: 'no object', text: '{"nope": [1, 2', response: { id: '1', timestamp: new Date(), modelId: 'm' }, usage, finishReason });
   const cut = stub([mk('length'), ok]);
   await inRun(cut.ctx, () => cut.llm.object(Schema, 's', 'u', { thinking: 'high', task: 'cluster' }));
-  expect(cut.llm.seen[1].providerOptions).toEqual({ deepseek: { thinking: { type: 'disabled' } } });
+  expect(cut.llm.seen[1].providerOptions).toEqual({ deepseek: { thinking: { type: 'enabled' }, reasoningEffort: 'high' } });
+  expect(cut.llm.seen[1].prompt).toContain('JSON 完整闭合');
   const bad = stub([mk('stop'), ok]);
   await inRun(bad.ctx, () => bad.llm.object(Schema, 's', 'u', { thinking: 'high', task: 'cluster' }));
   expect(bad.llm.seen[1].providerOptions).toEqual({ deepseek: { thinking: { type: 'enabled' }, reasoningEffort: 'high' } });
+  expect(bad.llm.seen[1].prompt).toContain('字段不得超长、增补或改名');
 });
 
 test('宽松解析救回的调用记成 ok_loose', async () => {

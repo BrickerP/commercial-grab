@@ -9,9 +9,10 @@ import { z } from 'zod';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { clip, esc, sha1 } from '../common/util';
-import { EFFORT_MID, LlmService, type LlmEffort } from '../llm/llm.service';
+import { classifyErr, EFFORT_MID, extractTransport, LlmService, type LlmEffort } from '../llm/llm.service';
 import { StoreService } from '../mentions/store.service';
 import { StrategyService } from '../strategy/strategy.service';
+import { IncompleteTask } from '../tasks/task-context';
 import { normTitle, TopicsService } from '../topics/topics.service';
 import { seedCapabilities, seedPolicies } from './baseline-seed';
 import { IntelStore } from './intel.store';
@@ -106,9 +107,10 @@ export class IntelJobsService {
     let cost = 0, written = 0, newcomers = 0;
     const dropped: Record<string, number> = {};
 
-    // 各赛道并行跑卡片生成（受 LlmService 重活档 heavy=2 并发信号量限流，不再逐赛道干等）
+    // 各赛道并行跑卡片生成（受 LlmService 重活档 heavy=2 并发信号量限流，不再逐赛道干等）。
+    // 必须等所有赛道收尾：单个赛道失败不能提前释放任务锁，让其他在途请求的写入和费用落空。
     const trackEntries = [...byTrack.entries()];
-    await Promise.all(trackEntries.map(async ([track, items]) => {
+    const settled = await Promise.allSettled(trackEntries.map(async ([track, items]) => {
       const topicIds = new Set(items.map((r) => String(r.topic_id || '')).filter(Boolean));
       const brands = new Set(items.map((r) => String(r.brand || '')).filter(Boolean));
       const topics = allTopics.filter((t) => topicIds.has(t.topic_id) || t.products.some((p) => brands.has(p))).slice(0, 40)
@@ -160,7 +162,19 @@ export class IntelJobsService {
         return { scope: CARD_INPUT_SCOPE, key: id, value: JSON.stringify(signatures.get(id)), updated_at: new Date() };
       }));
     }));
-    return { cards: written, newcomers, cost: Math.round(cost * 1e5) / 1e5, ...(Object.keys(dropped).length ? { dropped } : {}) };
+    // 只汇总安全分类和诊断；已成功赛道的卡片、输入指纹和费用继续保留，失败赛道下轮按原指纹重试。
+    const failedTracks = settled.flatMap((result, index) => {
+      if (result.status === 'fulfilled') return [];
+      const diagnostic = extractTransport(result.reason);
+      return [{ track: trackEntries[index][0], kind: classifyErr(result.reason), ...diagnostic }];
+    });
+    const output = { cards: written, newcomers, cost: Math.round(cost * 1e5) / 1e5,
+      ...(Object.keys(dropped).length ? { dropped } : {}),
+      ...(failedTracks.length ? { failedTracks } : {}) };
+    if (failedTracks.length) {
+      throw new IncompleteTask(`卡片生成有 ${failedTracks.length} 个赛道未完成：${failedTracks.map((f) => f.track).join('、')}`, output);
+    }
+    return output;
   }
 
   /** 相近的已有卡片：补上新证据和对照能力，差异点重算去重独立用户数；状态和人的处理不动 */
