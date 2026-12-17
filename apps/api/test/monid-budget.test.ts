@@ -30,7 +30,7 @@ test('显式条数、来源上限和当日额度取交集，不能用历史回�
   expect(MonidCollectService.limitOf(reviews,undefined,true)).toBe(10);
 });
 
-test('无条数字段时只有已验证的固定单价和金额上限可换算购买量，拒绝不明计费模式', () => {
+test('无条数字段时已验证的固定单价（含即时目录的 PER_UNIT_MATRIX）和金额上限可换算购买量，拒绝不明计费模式', () => {
   const query = { query:'activity' };
   const check = (type:string) => purchaseContract('anyapi','/tiktok.search_keyword',query,10,{
     provider:'anyapi',endpoint:'/tiktok.search_keyword',
@@ -39,7 +39,8 @@ test('无条数字段时只有已验证的固定单价和金额上限可换算�
   });
   expect(check('PER_ITEM').maxUsd).toBeCloseTo(0.003,7);
   expect(check('PER_UNIT').input.max_cost_usd).toBeCloseTo(0.003,7);
-  expect(() => check('PER_UNIT_MATRIX')).toThrow('上限');
+  expect(check('PER_UNIT_MATRIX')).toMatchObject({ input:{ query:'activity', max_cost_usd:0.003 }, maxUsd:0.003 });
+  expect(() => check('PER_CALL')).toThrow('上限');
 });
 
 describe('常规采集的实际请求上限与逐页预算', () => {

@@ -1,6 +1,7 @@
 // 把各来源的原始记录规范化为 Mention。字段缺失给空值，不抛错。
 import { clip, parseDate, stripTags, toInt } from '../common/util';
 import { mention, type Mention } from './types';
+import { safeJsonRaw } from './raw';
 
 type Raw = Record<string, any>;
 const js = (v: unknown, n = 0) => { const s = JSON.stringify(v ?? {}); return n ? s.slice(0, n) : s; };
@@ -69,7 +70,7 @@ export function fromXPost(p: XPost, brand: string, keyword: string, kind = 'ment
     platform: 'x', external_id: p.id, kind, brand_hint: brand, keyword, author: clip(p.handle, 200), author_id: p.authorId,
     text: clip(p.text), url: p.url, lang: p.lang,
     metrics: { likes: p.likes, replies: p.replies, reposts: p.retweets + p.quotes, views: p.views, followers: p.followers },
-    parent_id: p.inReplyToId, published_at: p.createdAt ?? new Date(), raw: js({ via: LEGACY_RAW_VIA, ...p }, 8000), source_run: run,
+    parent_id: p.inReplyToId, published_at: p.createdAt ?? new Date(), raw: safeJsonRaw({ via: LEGACY_RAW_VIA, ...p }, 8000), source_run: run,
   });
 }
 

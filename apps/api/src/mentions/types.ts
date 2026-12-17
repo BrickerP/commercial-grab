@@ -1,3 +1,5 @@
+import { repairLoneSurrogates } from './raw';
+
 // 与 ddl/*.sql 一一对应，字段名相同。
 export type Mention = {
   platform: string; external_id: string; kind: string; brand_hint: string; keyword: string; source_id: string;
@@ -33,7 +35,11 @@ export function mentionRow(m: Mention): Record<string, unknown> {
   // 负数夹到 0：Reddit 被踩的帖子 upvotes 为负，而 metrics 列是无符号整数，一条负值会让整批写入失败，
   // 之后每轮都卡在同一行（2026-09-18 起连续失败 38 次才被发现）
   for (const [k, v] of Object.entries(m.metrics)) if (v !== null && v !== undefined) metrics[k] = Math.max(0, Math.trunc(Number(v)) || 0);
-  return { ...m, metrics };
+  const row: Record<string, unknown> = { ...m, metrics };
+  // X raw 是最外层 JSON 里的字符串值：末尾若留下孤立代理项，ClickHouse 解析整行时会把整源写入一起拒掉。
+  // 只在落库副本修复这一列，不改原文、标题等其他字段。
+  if (m.platform === 'x' && m.raw) row.raw = repairLoneSurrogates(m.raw);
+  return row;
 }
 export function labelRow(l: Label): Record<string, unknown> {
   return { ...l, relevant: l.relevant ? 1 : 0, useful: l.useful ? 1 : 0, has_comparison: l.has_comparison ? 1 : 0, sampled_audit: l.sampled_audit ? 1 : 0, impact: Math.max(1, Math.min(10, Math.trunc(l.impact) || 2)) };
