@@ -35,7 +35,7 @@ const llm = new FakeLlm((system, user) => {
     const gapCard = input.cards.find((c: { kind: string }) => c.kind === 'gap');
     return {
       suggestions: [
-        { card_id: gapCard?.card_id ?? '', title: '直播控制台支持多店铺', change_type: '新增功能', verdict: '未观察到', q_user_problem: '代运营管多店', q_evidence: '两位用户', evidence_ids: ['reddit:p1', 'reddit:p2'],
+        { card_id: gapCard?.card_id ?? '', title: '直播控制台支持多店铺', change_type: '新增功能', verdict: '未观察到', q_user_problem: '代运营管多店', q_evidence: '两位用户', evidence_ids: ['reddit:p1', 'reddit:p2'], users: 99, independent_users: 99, single_case: true,
           q_current: '单店直播', capability_ids: ['live', 'live_promo'], q_gap: '切店', q_change: '控制台', q_acceptance: '5 店不切换', q_unknown: '多账号公开资料未观察到' },
         { card_id: gapCard?.card_id ?? '', title: '已有能力却出成新功能', change_type: '新增功能', verdict: '已有', q_user_problem: 'a', q_evidence: 'b', evidence_ids: ['reddit:p1'],
           q_current: 'c', capability_ids: ['live'], q_gap: 'd', q_change: 'e', q_acceptance: 'f', q_unknown: 'g' },
@@ -110,12 +110,14 @@ test('卡片 → 建议 → 评审', async () => {
   expect(s.suggestions).toBe(1);
   const sugg = (await request(srv()).get('/api/suggestions').set('Cookie', cookie)).body.items;
   expect(sugg).toHaveLength(1);
-  expect(sugg[0]).toMatchObject({ card_id: gap.card_id, verdict: '未观察到', change_type: '新增功能', single_case: false, independent_users: 2, status: '待评审' });
+  expect(sugg[0]).toMatchObject({ card_id: gap.card_id, verdict: '未观察到', change_type: '新增功能', single_case: false, feedback_accounts: 2, status: '待评审' });
+  expect(sugg[0]).not.toHaveProperty('independent_users');
   expect(sugg[0].q_unknown).toContain('只有官方宣传口径');
   const detail = (await request(srv()).get('/api/suggestions/' + sugg[0].suggestion_id).set('Cookie',cookie).expect(200)).body;
   expect(detail.card.card_id).toBe(gap.card_id);
   expect(detail.unresolved).toBe(0);
   expect(detail.evidence).toHaveLength(2);
+  expect(detail.suggestion).toMatchObject({ feedback_accounts: 2, single_case: false });
   expect(detail.evidence[0]).toMatchObject({ platform:'reddit',source_label:'用户自述',url:expect.stringContaining('reddit.com') });
   await request(srv()).get('/api/cards/' + gap.card_id).expect(401);
   await request(srv()).get('/api/cards/missing').set('Cookie',cookie).expect(404);
@@ -137,7 +139,7 @@ test('卡片 → 建议 → 评审', async () => {
   const sid = sugg[0].suggestion_id;
   expect((await request(srv()).post(`/api/suggestions/${sid}/review`).set('Cookie', cookie).send({ status: '不采纳' })).status).toBe(400);
   const rev = await request(srv()).post(`/api/suggestions/${sid}/review`).set('Cookie', cookie).send({ status: '不采纳', reason: '和路线图冲突' });
-  expect(rev.body.item).toMatchObject({ status: '不采纳', reviewed_by: 'pm@example.com' });
+  expect(rev.body.item).toMatchObject({ status: '不采纳', reviewed_by: 'pm@example.com', feedback_accounts: 2, single_case: false });
 
   const ann = await app.get(ClickHouseService).query<{ target_type: string; field: string; model_value: string; human_value: string; note: string }>(
     `SELECT target_type, field, model_value, human_value, note FROM ${DB}.annotations ORDER BY created_at`);
@@ -212,4 +214,21 @@ test('同一来源的直接链接和编号均受人工排除限制，删除原�
   const view = await citations();
   expect(view.unresolved).toBe(2);
   expect(view.evidence.map((e) => e.url)).toEqual(['https://public.example/story']);
+});
+
+test('反馈账号数由服务端按原始证据重算，不采信库里的旧快照或模型数字', async () => {
+  const db = app.get(ClickHouseService);
+  const stored = await db.query<{ independent_users: number }>(`SELECT independent_users FROM ${DB}.product_suggestions FINAL`);
+  expect(stored[0]?.independent_users).toBe(2);
+  // 同一 Reddit 账号改名但 author_id 不变：历史快照仍是 2，读取接口应重算为 1 个反馈账号。
+  const at = new Date(Date.now() + 1000);
+  await db.insert('mentions', [
+    { ...mention({ platform: 'reddit', external_id: 'p1', author: 'seller_a_renamed', author_id: 'reddit-acct-1', title: 'multi shop pain', text: 'switching accounts for every shop is painful', url: 'https://reddit.com/r/Shopee/comments/p1/' }), fetched_at: at },
+    { ...mention({ platform: 'reddit', external_id: 'p2', author: 'seller_b_renamed', author_id: 'reddit-acct-1', title: 'same here', text: 'I run 4 shops and re-auth every time', url: 'https://reddit.com/r/Shopee/comments/p2/' }), fetched_at: at },
+  ]);
+  const list = (await request(srv()).get('/api/suggestions').set('Cookie', cookie)).body.items;
+  expect(list[0]).toMatchObject({ feedback_accounts: 1, single_case: true });
+  expect(list[0]).not.toHaveProperty('independent_users');
+  const detail = (await request(srv()).get('/api/suggestions/' + list[0].suggestion_id).set('Cookie', cookie).expect(200)).body;
+  expect(detail.suggestion).toMatchObject({ feedback_accounts: 1, single_case: true });
 });

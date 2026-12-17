@@ -1,4 +1,4 @@
-import type { Suggestion } from '@medo-radar/shared';
+import { FEEDBACK_ACCOUNTS_LABEL, FEEDBACK_ACCOUNTS_SCOPE_NOTE, type Suggestion } from '@medo-radar/shared';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowUpRight, ChevronLeft, ChevronRight } from 'kubai-icons-react/line';
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
@@ -21,12 +21,14 @@ function SuggestionEvidence({ item }: { item: Suggestion }) {
                 <p className="rw-intel-detail-kicker">对应的线上真实建议 · {item.status} · {item.change_type}</p>
                 <p className="rw-intel-detail-title">{item.title}</p>
                 <div className="rw-intel-tags">
-                    <span>{item.single_case ? '单一案例' : item.independent_users + ' 名独立用户'}</span>
+                    <span title={FEEDBACK_ACCOUNTS_SCOPE_NOTE}>{FEEDBACK_ACCOUNTS_LABEL} {item.feedback_accounts}</span>
+                    {item.single_case && <span>单一案例</span>}
                     <span>Radar 判断 · {item.verdict}</span>
                     <span>{trackName(item.track)}</span>
                     <span>来源卡 {item.card_id}</span>
                     <span>证据引用 {item.evidence_ids.length}</span>
                 </div>
+                <p className="rw-intel-unknown"><strong>统计范围</strong>{FEEDBACK_ACCOUNTS_SCOPE_NOTE}；只统计本条引用证据中平台可识别的用户自述账号。</p>
                 <div className="rw-intel-detail-block"><h4>用户证据</h4><p>{item.q_evidence}</p></div>
                 <div className="rw-intel-detail-block"><h4>建议怎么改</h4><p>{item.q_change}</p></div>
                 <div className="rw-intel-detail-block"><h4>现状核查</h4><p>{item.q_current}</p></div>
@@ -49,7 +51,7 @@ function SuggestionCard({ item, index }: { item: Suggestion; index: number }) {
         <article className="rw-intel-card" aria-labelledby={'rw-intel-title-' + index}>
             <div className="rw-intel-topline">
                 <p className="rw-intel-eyebrow"><span className="rw-intel-dot" aria-hidden="true" />产品建议<span className="rw-intel-sep" aria-hidden="true">·</span>{trackName(item.track)}<span className="rw-intel-sep" aria-hidden="true">·</span>{item.change_type}</p>
-                <span className="rw-intel-meta"><i aria-hidden="true" />{item.single_case ? '单一案例' : item.independent_users + ' 名独立用户'}</span>
+                <span className="rw-intel-meta" title={FEEDBACK_ACCOUNTS_SCOPE_NOTE}><i aria-hidden="true" />{FEEDBACK_ACCOUNTS_LABEL} {item.feedback_accounts}{item.single_case ? ' · 单一案例' : ''}</span>
             </div>
             <h2 id={'rw-intel-title-' + index} className="rw-intel-headline">{item.title}</h2>
             <p className="rw-intel-lead">{item.q_user_problem}</p>
@@ -76,7 +78,7 @@ export function ProductIntel() {
     const isLegacy = Boolean(legacy && ['signals', 'topics', 'market', 'ads'].includes(legacy));
     const query = useQuery({ queryKey: ['radar-intel-suggestions'], queryFn: () => api.suggestions({ status: '待评审', limit: 50 }), enabled: !isLegacy, staleTime: 60_000 });
     const items = [...(query.data?.items ?? [])].sort((a, b) => Number(b.status === '待评审') - Number(a.status === '待评审')
-        || Number(a.single_case) - Number(b.single_case) || b.independent_users - a.independent_users || b.updated_at.localeCompare(a.updated_at));
+        || Number(a.single_case) - Number(b.single_case) || b.feedback_accounts - a.feedback_accounts || b.updated_at.localeCompare(a.updated_at));
     const count = items.length;
     const [index, setIndex] = useState(0);
     const activeIndex = Math.max(0, Math.min(count - 1, index));
@@ -287,7 +289,7 @@ export function ProductIntel() {
         <div className="rw-intel">
             <div className="rw-deck-meta">
                 <p className="rw-deck-label"><span className="rw-deck-dot" aria-hidden="true" />产品情报<span className="rw-deck-muted"><span aria-hidden="true">·</span> 真实建议</span></p>
-                <p className="rw-deck-source">{count} 条待评审建议 · 按独立用户证据优先</p>
+                <p className="rw-deck-source">{count} 条待评审建议 · 按反馈账号数优先</p>
             </div>
             <div className="rw-deck-viewport" ref={viewportRef} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={(e) => finishDrag(e, false)} onPointerCancel={(e) => finishDrag(e, true)} onLostPointerCapture={(e) => { if (dragRef.current?.pointerId === e.pointerId) finishDrag(e, true); }}>
                 <div className="rw-intel-stage" ref={stageRef}><SuggestionCard key={current.suggestion_id} item={current} index={activeIndex} /></div>

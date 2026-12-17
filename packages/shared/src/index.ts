@@ -89,7 +89,7 @@ export const TASK_DATASET: Record<TaskKind, DatasetId | ''> = {
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
   enrich: 'enrich_v6', cluster: 'cluster_v5', consolidate: 'consolidate_v4', merge_check: 'merge_check_v2', digest: 'digest_v8', weekly: 'weekly_v4', review: 'review_v11', audit: 'audit_v2',
-  lead_judge: 'lead_judge_v1', cards: 'cards_v1', suggest: 'suggest_v1', capability_diff: 'capability_diff_v1', lessons: 'lessons_v1', buyer_scan: 'buyer_scan_v3', buyer_review: 'buyer_review_v3',
+  lead_judge: 'lead_judge_v1', cards: 'cards_v1', suggest: 'suggest_v2', capability_diff: 'capability_diff_v1', lessons: 'lessons_v1', buyer_scan: 'buyer_scan_v3', buyer_review: 'buyer_review_v3',
   search_plan: 'search_plan_v2', buyer_action: 'buyer_action_v4', discovery_review: 'discovery_review_v3',
 };
 /** 打标标签上记的版本，同时充当重洗游标：换 enrich 文件即触发全量重新打标。 */

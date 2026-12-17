@@ -117,11 +117,19 @@ export const SUGGESTION_VERDICTS = ['已有', '部分已有', '未观察到'] as
 export const SUGGESTION_STATUSES = ['待评审', '采纳', '不采纳'] as const;
 /** 建议的性质：对照结论为「已有」的只能是体验问题或认知问题 */
 export const SUGGESTION_CHANGE_TYPES = ['新增功能', '体验问题', '认知问题'] as const;
+/** 产品建议里引用证据的用户自述账号数，口径由服务端按原始证据重算。 */
+export const FEEDBACK_ACCOUNTS_LABEL = '反馈账号数';
+/** 这个数只覆盖本条建议引用的证据，不能把多条建议相加当作一个问题族的人数。 */
+export const FEEDBACK_ACCOUNTS_SCOPE_NOTE = '按本条建议引用证据去重，跨建议不去重，请勿相加';
 export type Suggestion = {
   suggestion_id: string; track: string; card_id: string; title: string; change_type: (typeof SUGGESTION_CHANGE_TYPES)[number];
   q_user_problem: string; q_evidence: string; evidence_ids: string[]; q_current: string; capability_ids: string[];
   q_gap: string; q_change: string; q_acceptance: string; q_unknown: string;
-  verdict: (typeof SUGGESTION_VERDICTS)[number]; single_case: boolean; independent_users: number;
+  verdict: (typeof SUGGESTION_VERDICTS)[number];
+  /** 服务端从原始证据重算：仅 user / 用户自述，平台 + 稳定账号 ID，同账号只计一次；范围仅限本条引用的证据 */
+  feedback_accounts: number;
+  /** 反馈账号数不足 2 时为单案例（服务端按证据计算） */
+  single_case: boolean;
   status: (typeof SUGGESTION_STATUSES)[number]; status_reason: string; reviewed_by: string; reviewed_at: string | null;
   judged_by: string; prompt_version: string; created_at: string; updated_at: string;
 };

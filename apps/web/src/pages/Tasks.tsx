@@ -11,12 +11,12 @@ const RUNNABLE: Record<string, TaskKind[]> = {
   '商机调查': ['outreach', 'discovery_search', 'discovery_review', 'lead_merge'],
   '采集与判读': ['collect_daily', 'collect_community', 'source_state', 'label', 'cluster', 'consolidate'],
   '产品与报告': ['cards', 'suggest', 'capability_diff', 'digest', 'weekly_report'],
-  '质量与维护': ['review', 'audit', 'lessons_distill', 'seed_defaults', 'backup'],
+  '质量与维护': ['review', 'audit', 'seed_defaults', 'backup'],
 };
 
 const labels: Record<string, string> = {
   ...TASK_LABEL, pipe_daily: '每日采集与调查', pipe_community: '社区采集与调查', pipe_morning: '历史晨间整理', source_test: '历史试抓',
-  pipe_digest: '日报与质检', lessons_distill: '提炼判断经验', lead_enrich: '修复档案', outreach: '增量商机调查',
+  pipe_digest: '日报与质检', lessons_distill: '整理标注（历史）', lead_enrich: '修复档案', outreach: '增量商机调查',
 };
 const labelOf = (kind: string) => labels[kind] ?? '其他任务';
 const scopeLabel = {

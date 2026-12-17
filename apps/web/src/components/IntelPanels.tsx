@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { latestByField } from '../lib/annotations';
-import { CARD_KIND_LABEL, CARD_REASON_REQUIRED, CARD_STATUSES, type IntelCard, type Suggestion } from '@medo-radar/shared';
+import { CARD_KIND_LABEL, CARD_REASON_REQUIRED, CARD_STATUSES, FEEDBACK_ACCOUNTS_LABEL, FEEDBACK_ACCOUNTS_SCOPE_NOTE, type IntelCard, type Suggestion } from '@medo-radar/shared';
 import { useState } from 'react';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -27,11 +27,14 @@ function Judgment({ type, id }: { type: 'card' | 'suggestion'; id: string }) {
   const last = latestByField(q.data.items)[field];
   const choices = isCard ? ['正确', '部分正确', '错误'] : ['具体且值得采纳', '不够具体', '不值得采纳'];
   return (
-    <dl>
-      <AnnotateField label={isCard ? '能力对照' : '建议质量'} target={{ type, id }} field={field}
-        value={last?.human_value ?? ''} options={choices.map((value) => ({ value, label: value }))}
-        human={Boolean(last)} last={last} disabled={false} />
-    </dl>
+    <div>
+      <p className="intel-note">仅保存人工反馈记录，用于标注统计；不会改写建议、卡片结论、能力基线或自动调整后续生成。</p>
+      <dl>
+        <AnnotateField label={isCard ? '能力对照人工反馈' : '建议质量人工反馈'} target={{ type, id }} field={field}
+          value={last?.human_value ?? ''} options={choices.map((value) => ({ value, label: value }))}
+          human={Boolean(last)} last={last} disabled={false} actionLabel="保存反馈" showOrigin={false} />
+      </dl>
+    </div>
   );
 }
 
@@ -188,9 +191,11 @@ function SuggestionDetail({ data }: { data: SuggestionData }) {
         <span>{trackName(s.track)}</span>
         <span>{s.change_type}</span>
         <span>Wizstar {s.verdict === '未观察到' ? '公开资料未观察到' : s.verdict}</span>
-        {s.single_case ? <strong className="text-warning">单案例</strong> : <span>{s.independent_users} 名独立用户</span>}
+        <span title={FEEDBACK_ACCOUNTS_SCOPE_NOTE}>{FEEDBACK_ACCOUNTS_LABEL} {s.feedback_accounts}</span>
+        {s.single_case && <strong className="text-warning">单案例</strong>}
         <time>{fmtDateTime(s.created_at)}</time>
       </div>
+      <p className="intel-note">{FEEDBACK_ACCOUNTS_SCOPE_NOTE}；只统计本条引用证据中平台可识别的用户自述账号。</p>
       <dl className="intel-facts">
         {questions.slice(0, 3).filter(([, v]) => v).map(([label, v]) => <div key={label}><dt>{label}</dt><dd>{v}</dd></div>)}
       </dl>
@@ -208,7 +213,7 @@ function SuggestionDetail({ data }: { data: SuggestionData }) {
         <summary>关联信号 · {data.card.title}</summary>
         <SignalFacts card={data.card} />
       </details>}
-      {can('product_review') && <details><summary>标注判断质量</summary>
+      {can('product_review') && <details><summary>人工反馈记录（仅保存）</summary>
         <Judgment type="suggestion" id={s.suggestion_id} />
       </details>}
     </div>

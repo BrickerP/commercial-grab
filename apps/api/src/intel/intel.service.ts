@@ -1,5 +1,5 @@
 // 产品情报的人工操作：卡片流转、建议评审、维护能力基线与平台政策、审批变更建议，以及竞品档案的汇总。
-// 忽略卡片、停止关注、不采纳建议、审批变更建议时同时写一条标注，复盘从标注里学，不靠前端另调。
+// 忽略卡片、停止关注、不采纳建议、审批变更建议时同时留一条人工标注，仅用于反馈统计，不自动改写判断。
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import {
   PROMPT_FILES, can,
@@ -11,7 +11,7 @@ import { ClickHouseService } from '../clickhouse/clickhouse.service';
 import type { MemberCtx } from '../http/roles';
 import { StrategyService } from '../strategy/strategy.service';
 import { IntelStore } from './intel.store';
-import { bjDate, cardDecisionAnnotated, cardStatusError, policyKey } from './rules';
+import { bjDate, cardDecisionAnnotated, cardStatusError, feedbackAccountStats, policyKey } from './rules';
 
 export type CompetitorView = { name: string; label: string; tier: 'fixed' | 'extended' | 'newcomer'; track: string; tracks: string[]; website: string; note: string; mentions_7d: number; cards: number };
 
@@ -26,10 +26,22 @@ export class IntelService {
   }
 
   async suggestionDetail(id: string) {
-    const suggestion = await this.store.suggestion(id);
-    if (!suggestion) throw new NotFoundException('找不到这项产品建议');
+    const raw = await this.store.suggestion(id);
+    if (!raw) throw new NotFoundException('找不到这项产品建议');
+    const suggestion = (await this.withFeedbackAccounts([raw]))[0];
     const card = suggestion.card_id ? await this.store.card(suggestion.card_id) : null;
     return { suggestion, card:card ?? null, ...await this.store.citations(suggestion.evidence_ids, this.analytics.labeledViewSql()) };
+  }
+
+  /** 列表和详情统一在这里重算：数字只来自原始 mentions 的稳定账号与标签出处，不读库里的旧快照。 */
+  private async withFeedbackAccounts(items: Suggestion[]): Promise<Suggestion[]> {
+    if (!items.length) return [];
+    const refs = await this.store.evidenceRefs(items.flatMap((s) => s.evidence_ids ?? []), this.analytics.labeledViewSql());
+    return items.map((s) => ({ ...s, ...feedbackAccountStats(s.evidence_ids ?? [], refs) }));
+  }
+
+  async suggestions(q: { offset?: number; track?: string; status?: string; cardIds?: string[]; limit?: number } = {}): Promise<Suggestion[]> {
+    return this.withFeedbackAccounts(await this.store.suggestions(q));
   }
 
   async setCardStatus(id: string, body: { status: string; reason: string }, m: MemberCtx): Promise<IntelCard> {
@@ -49,8 +61,9 @@ export class IntelService {
   }
 
   async reviewSuggestion(id: string, body: z.infer<typeof SuggestionReviewBody>, m: MemberCtx): Promise<Suggestion> {
-    const s = await this.store.suggestion(id);
-    if (!s) throw new NotFoundException('建议不存在');
+    const raw = await this.store.suggestion(id);
+    if (!raw) throw new NotFoundException('建议不存在');
+    const s = (await this.withFeedbackAccounts([raw]))[0];
     const now = new Date();
     const next: Suggestion = { ...s, status: body.status, status_reason: body.reason.trim(), reviewed_by: m.email, reviewed_at: now.toISOString(), updated_at: now.toISOString() };
     await this.store.writeSuggestions([{ ...next, reviewed_at: now, updated_at: now } as unknown as Suggestion]);

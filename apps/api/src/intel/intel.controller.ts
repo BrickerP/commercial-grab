@@ -30,7 +30,7 @@ export class IntelController {
 
   @Get('suggestions')
   async suggestions(@Query() q: Record<string, string>) {
-    return { items: await this.store.suggestions({ track: q.track || undefined, status: q.status || undefined, limit: limitOf(q.limit), offset: offsetOf(q.offset) }) };
+    return { items: await this.intel.suggestions({ track: q.track || undefined, status: q.status || undefined, limit: limitOf(q.limit), offset: offsetOf(q.offset) }) };
   }
   @Get('suggestions/:id')
   suggestion(@Param('id') id: string) { return this.intel.suggestionDetail(id); }

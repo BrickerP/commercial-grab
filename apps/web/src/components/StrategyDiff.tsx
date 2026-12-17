@@ -7,7 +7,7 @@ const param: Record<string, string> = {
   name: '名称', label: '显示名', aliases: '别名', enabled: '启用', is_own: '自有产品', website: '官网', track: '主要赛道', tracks: '全部赛道',
   tier: '类别', note: '备注', type: '类型', dataset: '归属', params: '检索条件', language: '语言', product: '关联产品', cap: '条数上限',
   schedule: '频率', daily: '每日', community: '随社区采集', provider: '服务商', endpoint: '接口', input: '检索参数', query: '搜索词',
-  prompt: '适用规则', body: '判断经验', triggers: '触发词', scope: '适用范围', status: '状态', active: '正常使用', paused: '暂停', candidate: '候选',
+  prompt: '适用规则', body: '历史标注内容', triggers: '触发词', scope: '适用范围', status: '状态', active: '正常使用', paused: '暂停', candidate: '候选',
   trial: '试抓', cooldown: '降低频率', probe: '重新探测', retired: '已退役', annotator_count: '标注人数', used_count: '引用次数',
   successes: '有效次数', misses: '未达标次数', last: '最近使用', next: '预计下次', reason: '原因', term: '检索内容', channel: '渠道', market: '市场',
   target: '限定对象', sort: '排序', days: '检索天数', pages: '页数', exact: '精确匹配', question: '核验目标', stop: '停止条件',

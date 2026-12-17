@@ -55,9 +55,11 @@ export function Block({ title, aside, children }: { title: string; aside?: React
  * 一个可改判的字段：显示当前值和 AI / 人工标记，点「改判」原地改。
  * options 为空时用文本输入（如场景）。
  */
-export function AnnotateField({ label, target, field, value, options, human, last, disabled }: {
+export function AnnotateField({ label, target, field, value, options, human, last, disabled, actionLabel = '改判', showOrigin = true }: {
   label: string; target: { type: AnnotationInput['target_type']; id: string }; field: string; value: string;
   options?: { value: string; label: string }[]; human: boolean; last?: Annotation; disabled: boolean;
+  /** 仅保存人工记录的反馈入口不改判任何结果，可自定义动作文案并隐藏 AI / 人工改判标记。 */
+  actionLabel?: string; showOrigin?: boolean;
 }) {
   const [edit, setEdit] = useState(false);
   const [v, setV] = useState(value);
@@ -72,9 +74,10 @@ export function AnnotateField({ label, target, field, value, options, human, las
         {!edit ? (
           <span className="flex flex-wrap items-center gap-1.5">
             <span className="font-medium">{shown}</span>
-            <OriginTag human={human} title={title} />
-            {human && last && <span className="text-xs text-fg-quaternary">{last.annotator_email} · 原值 {last.model_value || '空'}</span>}
-            <button type="button" className="text-xs text-fg-link disabled:text-fg-quaternary" disabled={disabled} title={disabled ? NO_PERM : undefined} onClick={() => { setV(value); setEdit(true); }}>改判</button>
+            {showOrigin && <OriginTag human={human} title={title} />}
+            {showOrigin && human && last && <span className="text-xs text-fg-quaternary">{last.annotator_email} · 原值 {last.model_value || '空'}</span>}
+            {!showOrigin && human && last && <span className="text-xs text-fg-quaternary">{last.annotator_email} · 已保存</span>}
+            <button type="button" className="text-xs text-fg-link disabled:text-fg-quaternary" disabled={disabled} title={disabled ? NO_PERM : undefined} onClick={() => { setV(value); setEdit(true); }}>{actionLabel}</button>
           </span>
         ) : (
           <form className="flex flex-wrap items-center gap-1.5" onSubmit={(e) => { e.preventDefault(); mut.mutate({ target_type: target.type, target_id: target.id, field, human_value: v, note }); }}>
@@ -84,7 +87,7 @@ export function AnnotateField({ label, target, field, value, options, human, las
                 {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
               </select>
             ) : <input className="input input-sm w-40" aria-label={label} value={v} onChange={(e) => setV(e.target.value)} maxLength={500} />}
-            <input className="input input-sm w-40" placeholder="理由（选填）" aria-label="改判理由" value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} />
+            <input className="input input-sm w-40" placeholder="说明（选填）" aria-label={actionLabel + '说明'} value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} />
             <button type="submit" className="btn-filled btn-sm" disabled={mut.isPending}>保存</button>
             <button type="button" className="btn-ghost btn-sm" onClick={() => setEdit(false)}>取消</button>
             {mut.error && <span className="w-full text-xs text-danger">{errText(mut.error)}</span>}

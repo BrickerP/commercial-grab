@@ -1,12 +1,12 @@
-// 卡片、产品建议、变更建议的底线规则：模型的输出先过这里，不合格的丢弃。规则写死在代码里，提示词和复盘都改不了。
+// 卡片、产品建议、变更建议的底线规则：模型的输出先过这里，不合格的丢弃。规则写死在代码里，提示词和人工评审都改不了。
 import {
   CAPABILITY_STATUSES, CARD_KINDS, CARD_REASON_REQUIRED, CARD_STATUSES, CapabilityUpsertBody, PolicyUpsertBody, SUGGESTION_CHANGE_TYPES, SUGGESTION_VERDICTS,
   type Capability, type CardKind, type ChangeProposal, type PlatformPolicy, type Suggestion,
 } from '@medo-radar/shared';
 import { normTitle } from '../topics/topics.service';
 
-/** 卡片和建议引用的一条原文：id 是 platform:external_id */
-export type EvidenceRef = { id: string; url: string; author: string; source_role: string };
+/** 卡片和建议引用的一条原文：id 是 platform:external_id；author_id 是原始提及里的稳定账号 ID（可能为空） */
+export type EvidenceRef = { id: string; url: string; author: string; author_id?: string; platform?: string; source_role: string };
 
 /** 每类卡片必须写清的字段（PRD「卡片」）。可借鉴功能的「Wizstar 当前进度」就是它对照的当前能力 */
 export const CARD_REQUIRED_FIELDS: Record<CardKind, readonly string[]> = {
@@ -33,9 +33,54 @@ export function bjDate(d = new Date()): string {
   return new Date(d.getTime() + 8 * 3600_000).toISOString().slice(0, 10);
 }
 
-/** 去重独立用户数：只算用户自述，按平台上的账号去重；官方、媒体、广告、推广帖都不算用户反馈（底线规则 2、3）。认不出账号的不计 */
-export function independentUsers(ev: EvidenceRef[]): number {
-  return new Set(ev.filter((e) => USER_ROLES.has(e.source_role) && e.author.trim()).map((e) => `${e.id.split(':')[0]}:${e.author.trim().toLowerCase()}`)).size;
+const ANONYMOUS_ACCOUNTS = new Set(['[deleted]', '[removed]', '[object object]', 'unknown', 'anonymous', 'null', 'undefined']);
+const ACCOUNT_PLATFORM_ALIAS: Record<string, string> = { reddit_comment: 'reddit' };
+const accountPart = (v: unknown): string => {
+  const s = String(v ?? '').trim().toLowerCase();
+  return s && !ANONYMOUS_ACCOUNTS.has(s) ? s : '';
+};
+const accountPlatform = (e: Pick<EvidenceRef, 'id' | 'platform'>): string => {
+  const raw = String(e.platform ?? '').trim().toLowerCase() || String(e.id.split(':')[0] ?? '').trim().toLowerCase();
+  return ACCOUNT_PLATFORM_ALIAS[raw] ?? raw;
+};
+
+/**
+ * 反馈账号键：只算用户自述（user / 用户自述），按平台 + 稳定账号 ID 去重；
+ * 原始证据有 author_id 时优先用它（改名不重复计），没有时退回平台公开 handle（Reddit / HN 等）。
+ * 官方、媒体、广告、推广帖都不算用户反馈（底线规则 2、3）；认不出平台或账号的不计。
+ */
+export function feedbackAccountKeys(ev: readonly EvidenceRef[]): string[] {
+  const alias = new Map<string, string>();
+  for (const e of ev) {
+    if (!USER_ROLES.has(e.source_role)) continue;
+    const platform = accountPlatform(e);
+    const id = accountPart(e.author_id), handle = accountPart(e.author);
+    if (platform && id && handle) alias.set(`${platform}:${handle}`, id);
+  }
+  const keys = new Set<string>();
+  for (const e of ev) {
+    if (!USER_ROLES.has(e.source_role)) continue;
+    const platform = accountPlatform(e);
+    if (!platform) continue;
+    const id = accountPart(e.author_id), handle = accountPart(e.author);
+    const account = id || (handle ? alias.get(`${platform}:${handle}`) ?? handle : '');
+    if (account) keys.add(`${platform}:${account}`);
+  }
+  return [...keys].sort();
+}
+
+/** 反馈账号数：服务端按权威证据确定性重算，同账号只计一次 */
+export function feedbackAccounts(ev: readonly EvidenceRef[]): number {
+  return feedbackAccountKeys(ev).length;
+}
+
+/** 兼容卡片侧的既有调用名；新代码统一用 feedbackAccounts。 */
+export const independentUsers = feedbackAccounts;
+
+/** 产品建议只统计它自己引用的证据；缺失的证据 id 不计，不把全库或跨建议的去重结果当成单条人数。 */
+export function feedbackAccountStats(evidenceIds: readonly string[], refs: ReadonlyMap<string, EvidenceRef>): { feedback_accounts: number; single_case: boolean } {
+  const accounts = feedbackAccounts([...new Set(evidenceIds)].map((id) => refs.get(id)).filter((e): e is EvidenceRef => Boolean(e)));
+  return { feedback_accounts: accounts, single_case: accounts < 2 };
 }
 
 const bigrams = (s: string): Set<string> => { const out = new Set<string>(); for (let i = 0; i < s.length - 1; i++) out.add(s.slice(i, i + 2)); return out; };
@@ -100,7 +145,7 @@ export function checkCard(d: CardDraft, ctx: CardCtx): Checked<CardDraft> {
   const missing = CARD_REQUIRED_FIELDS[kind].find((k) => !filled(fields[k]));
   if (missing) return { ok: false, reason: `missing:${missing}` };
   if (kind === 'gap') {
-    const users = independentUsers(ev);
+    const users = feedbackAccounts(ev);
     if (!users) return { ok: false, reason: 'no_user_evidence' };
     fields['去重独立用户数'] = users;
     fields['单案例标记'] = users < 2;
@@ -129,15 +174,15 @@ export function cardStatusError(kind: string, status: string, reason: string): s
   if ((CARD_REASON_REQUIRED as readonly string[]).includes(status) && !reason.trim()) return `改为「${status}」必须写原因`;
   return null;
 }
-/** 哪些处理要同时写一条标注（复盘学习用）：卡片忽略、停止关注 */
+/** 哪些处理要同时写一条标注（仅保存人工反馈统计）：卡片忽略、停止关注 */
 export const cardDecisionAnnotated = (status: string): boolean => (CARD_REASON_REQUIRED as readonly string[]).includes(status);
 
 export type SuggestionDraft = Pick<Suggestion, 'card_id' | 'track' | 'title' | 'q_user_problem' | 'q_evidence' | 'evidence_ids' | 'q_current' | 'capability_ids' | 'q_gap' | 'q_change' | 'q_acceptance' | 'q_unknown'> & { verdict: string; change_type: string };
 export type SuggestionCtx = { evidence: Map<string, EvidenceRef>; capabilities: Map<string, Pick<Capability, 'capability_id' | 'name' | 'status'>>; cards: Set<string> };
-export type CheckedSuggestion = SuggestionDraft & Pick<Suggestion, 'verdict' | 'change_type' | 'single_case' | 'independent_users'>;
+export type CheckedSuggestion = SuggestionDraft & Pick<Suggestion, 'verdict' | 'change_type' | 'single_case' | 'feedback_accounts'>;
 
 /**
- * 一条建议能不能收：七个问题都要答；对照结论为「已有」的不能是新增功能；至少 1 名独立用户的证据（不足 2 人标单案例）；引用能力基线里真实存在的能力；
+ * 一条建议能不能收：七个问题都要答；对照结论为「已有」的不能是新增功能；至少 1 个反馈账号的用户自述证据（不足 2 个标单案例）；引用能力基线里真实存在的能力；
  * 引用了「官方宣传」的能力，第七问要写明只有宣传口径（没写就由代码补一句）。
  */
 export function checkSuggestion(d: SuggestionDraft, ctx: SuggestionCtx): Checked<CheckedSuggestion> {
@@ -151,8 +196,8 @@ export function checkSuggestion(d: SuggestionDraft, ctx: SuggestionCtx): Checked
   if (d.verdict === '已有' && d.change_type === '新增功能') return { ok: false, reason: 'existing_as_new_feature' };
   const ev = linkedEvidence(d.evidence_ids ?? [], ctx.evidence);
   if (!ev.length) return { ok: false, reason: 'no_link' };
-  const users = independentUsers(ev);
-  if (!users) return { ok: false, reason: 'no_user_evidence' };
+  const accounts = feedbackAccounts(ev);
+  if (!accounts) return { ok: false, reason: 'no_user_evidence' };
   const caps = uniq(d.capability_ids ?? []).map((id) => ctx.capabilities.get(id)).filter((c): c is NonNullable<typeof c> => Boolean(c));
   if (!caps.length) return { ok: false, reason: 'no_capability' };
   const promo = caps.filter((c) => c.status === '官方宣传');
@@ -161,7 +206,7 @@ export function checkSuggestion(d: SuggestionDraft, ctx: SuggestionCtx): Checked
     ok: true,
     value: {
       ...q, title, track: d.track, card_id: ctx.cards.has(d.card_id) ? d.card_id : '', evidence_ids: ev.map((e) => e.id), capability_ids: caps.map((c) => c.capability_id),
-      verdict: d.verdict as Suggestion['verdict'], change_type: d.change_type as Suggestion['change_type'], independent_users: users, single_case: users < 2,
+      verdict: d.verdict as Suggestion['verdict'], change_type: d.change_type as Suggestion['change_type'], feedback_accounts: accounts, single_case: accounts < 2,
     },
   };
 }
