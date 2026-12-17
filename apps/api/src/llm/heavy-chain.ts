@@ -1,5 +1,5 @@
-// 重活档 4 级故障降级链：Gemini 4 Neon → Kimi K3.1 Pro → MiniMax-M4 → DeepSeek-V4.1-Flash。
-// 2026-12-10 在公司 OneAPI（OpenAI 兼容协议）实测四模型全通，统一走 response_format: json_object + 宽松 JSON 解析。
+// 默认重活档故障降级链：DeepSeek-V4.1-Flash-1214 → MiniMax-M4。
+// 统一走公司 OneAPI（OpenAI 兼容协议）的 response_format: json_object + 宽松 JSON 解析，也支持显式配置的旧模型链。
 // 约束：
 // 1) 仅在 429 / 5xx / 超时 / 网络错误 / 连续 schema 失败时按序切下一级；401/402/403 鉴权错直接停止，不切链。
 // 2) MiniMax-M4 不支持 reasoning_effort: "none"（报 HTTP 400），关思考时自动改为 "low"。
@@ -10,10 +10,8 @@ import type { LlmErrKind, LlmPrice } from './llm.service';
 
 /** 默认重活档降级链（按优先级从高到低）。 */
 export const DEFAULT_HEAVY_MODELS = [
-  'Gemini 4 Neon',
-  'Kimi K3.1 Pro',
+  'DeepSeek-V4.1-Flash-1214',
   'MiniMax-M4',
-  'DeepSeek-V4.1-Flash',
 ] as const;
 
 /** 解析逗号分隔的降级链配置；空或无效时回退默认链，去重保序。 */
@@ -27,7 +25,7 @@ export function parseModelChain(raw: string | undefined, fallback: readonly stri
 
 /**
  * 某个模型不支持 reasoning_effort: "none" 时（实测 MiniMax-M4 报 400），把关思考翻译成 "low"。
- * 其余模型（Gemini 4 Neon、Kimi K3.1 Pro、DeepSeek-V4.1-Flash）均接受 "none"。
+ * 其余模型（含 DeepSeek-V4.1-Flash-1214、Gemini 4 Neon、Kimi K3.1 Pro）均接受 "none"。
  */
 export function normalizeEffortForModel(model: string, effort: LlmEffort): 'none' | 'low' | 'high' | 'xhigh' | 'max' {
   if (effort === 'off') return /minimax/i.test(model) ? 'low' : 'none';
@@ -42,7 +40,7 @@ export function shouldFallbackOn(kind: LlmErrKind): boolean {
 }
 
 /**
- * 统一 OpenAI 兼容网关 fetch 改写（服务 4 级重活链与快速档）：
+ * 统一 OpenAI 兼容网关 fetch 改写（服务重活降级链与快速档）：
  * 1) 把 @ai-sdk/deepseek 发出的 thinking: { type: 'disabled' | 'enabled' } 归一化成 OneAPI 全模型通用的 reasoning_effort，
  *    并对 MiniMax-M4 把 'none' 自动降成 'low'，避免 HTTP 400。
  * 2) 缓存命中数统一补到 prompt_cache_hit_tokens（OneAPI 放在 prompt_tokens_details.cached_tokens），避免缓存费用高估。

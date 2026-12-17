@@ -236,8 +236,8 @@ test.each(['none','deadline','timeout'])('无档案招聘取得独立证据可�
     expect(output[0].data.trace.actions?.map((a) => a.action)).toEqual(['identify','visit','contact','decide']);
     expect(output[0].data.route.url).toBe('https://fixtureorchard.co/contact');
     expect(output[0].leadId).toBeTruthy();
-    expect(model.calls.filter((a) => a.opts.task === 'buyer_action').every((v) => effortOf(v.opts) === 'low')).toBe(true);
-    expect(model.calls.filter((a) => a.opts.task === 'buyer_scan').map((v) => v.opts.thinking)).toContain('off');
+    expect(model.calls.filter((a) => a.opts.task === 'buyer_action').every((v) => effortOf(v.opts) === 'max')).toBe(true);
+    expect(model.calls.filter((a) => a.opts.task === 'buyer_scan').map((v) => v.opts.thinking)).toContain('max');
   } finally {
     await db.command('DROP DATABASE IF EXISTS radar_test_company_inquiry');
     await mod.close();
@@ -557,25 +557,27 @@ test('同一主体的重复原文不占满调查队列，其他客户先各得�
 });
 
 test('慢调查不会阻断其他批次，失败退避仍保留尚未启动的键', async () => {
-  const { readBatches } = await import('../src/leads/outreach.service');
+  const { readBatches, BATCH, READ_PARALLEL } = await import('../src/leads/outreach.service');
+  expect([BATCH, READ_PARALLEL]).toEqual([20, 4]);
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const started: number[] = [];
   let inflight = 0, peak = 0, stop = false;
-  const ids = Array.from({ length: 65 },(_,i) => i);
+  const stopAt = BATCH * READ_PARALLEL;
+  const ids = Array.from({ length: stopAt + BATCH * 2 + 5 },(_,i) => i);
   const ready = readBatches(ids,async (batch) => {
     inflight++; peak = Math.max(inflight,peak);
     started.push(batch[0]);
     if (batch[0] === 0) await gate;
-    if (batch[0] === 30) stop = true;
+    if (batch[0] === stopAt) stop = true;
     inflight--;
   },() => stop);
   await Promise.resolve();
-  expect(started).toContain(30);
+  expect(started).toContain(stopAt);
   release();
-  expect(await ready).toEqual(ids.slice(40));
-  expect(started).toEqual([0,10,20,30]);
-  expect(peak).toBeLessThanOrEqual(3);
+  expect(await ready).toEqual(ids.slice(stopAt + BATCH));
+  expect(started).toEqual(Array.from({ length: READ_PARALLEL + 1 }, (_, i) => i * BATCH));
+  expect(peak).toBeLessThanOrEqual(READ_PARALLEL);
 });
 
 test('跨日的单条调用失败只补该项，已完成决定按原业务日复盘一次，未完成键可恢复', async () => {
@@ -771,7 +773,7 @@ test('模型容量已耗尽时停止提取更多原文，保存整批未完成�
   const { ClickHouseService } = await import('../src/clickhouse/clickhouse.service');
   const { StoreService } = await import('../src/mentions/store.service');
   const { mention } = await import('../src/mentions/types');
-  const { OutreachService } = await import('../src/leads/outreach.service');
+  const { OutreachService, BATCH, INVESTIGATE_PARALLEL } = await import('../src/leads/outreach.service');
   const { IntelJobsService } = await import('../src/intel/intel-jobs.service');
   let busy = true;
   const model = new FakeLlm((_sys,raw) => {
@@ -794,10 +796,12 @@ test('模型容量已耗尽时停止提取更多原文，保存整批未完成�
     const pending = await journal.getState<{ ids:string[];pause:string } | null>('discovery_incomplete','capacity-hold',null);
     expect(pending?.pause).toBe('模型容量不足');
     expect(new Set(pending?.ids).size).toBe(12);
-    expect(model.calls.filter((r) => r.opts.task === 'buyer_action').length).toBeLessThanOrEqual(4);
+    expect([BATCH, INVESTIGATE_PARALLEL]).toEqual([20, 4]);
+    expect(model.calls.filter((r) => r.opts.task === 'buyer_action').length).toBeLessThanOrEqual(INVESTIGATE_PARALLEL);
     busy = false;
     expect(await svc.run('capacity-recovered')).toMatchObject({screened:0,waiting:12,remaining:12,errors:0});
-    expect(model.calls.filter((r) => r.opts.task === 'buyer_scan')).toHaveLength(2);
+    // 12 条在批 20 内一次抽取完成；恢复轮复用已抽取事实，不重新收费。
+    expect(model.calls.filter((r) => r.opts.task === 'buyer_scan')).toHaveLength(1);
   } finally {
     await db.command('DROP DATABASE IF EXISTS radar_test_capacity_hold');
     await mod.close();

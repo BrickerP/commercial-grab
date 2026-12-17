@@ -16,7 +16,7 @@ import { buildProviderChains, type LlmEffort, type LlmProvider } from './provide
 export type { LlmEffort } from './providers';
 
 export const EFFORT_MID: LlmEffort = 'max';
-export const LABEL_EFFORT: LlmEffort = 'high';
+export const LABEL_EFFORT: LlmEffort = 'max';
 export type LlmUsage = { model: string; tokens_in: number; cached_in: number; tokens_out: number; reasoning_out: number; cost_usd: number; ms: number; transport: string };
 /** seq 与 llm_calls 的任务内序号一致，便于逐条核对证据使用的实际模型。 */
 export type LlmResult<T> = { value: T; usage: LlmUsage; seq?: number };
@@ -492,7 +492,7 @@ export class LlmService implements LlmApi {
       const streamed = id.toLowerCase() === 'gpt-6.3-astra' && (opts.task === 'search_plan' || opts.task === 'discovery_review' || opts.task === 'buyer_review');
       const maxAttempts = labelChain ? 1 : hasNext || investigation || streamed ? 2 : MAX_ATTEMPTS;
       // MiniMax 的 off 会由网关适配为 low。重活任务与显式指定模型的评测不受影响。
-      let effort: LlmEffort = labelChain && ci > 0 ? 'off' : effortOf(opts);
+      let effort: LlmEffort = effortOf(opts);
       let prompt = p.schemaInPrompt ? `${system}\n\n---\n输入数据：\n${user}${schemaPrompt(schema)}` : user;
 
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {

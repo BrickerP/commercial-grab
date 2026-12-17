@@ -41,17 +41,20 @@ function inRun<T>(ctx: TaskContext, fn: () => Promise<T>) {
 }
 
 describe('Stream 打标按顺序切换模型', () => {
-  const chainCfg = { ...cfg, MEDO_RADAR_LLM_LABEL_FALLBACK_MODELS: 'main-model,MiniMax-M4,MiniMax-M4,gpt-6.2-sol' };
+  const chainCfg = { ...cfg, MEDO_RADAR_LLM_LABEL_FALLBACK_MODELS: 'main-model,MiniMax-M4,MiniMax-M4,DeepSeek-V4.1-Flash-1214' };
   const run = (llm: StubLlm) => llm.object(Schema, 's', 'u', { task: 'label', thinking: 'high' });
 
   test('默认备用顺序使用快速档配置，显式清空备用名单时仍只请求主模型', async () => {
-    const env = { MEDO_RADAR_LLM_API_KEY: 'fake', MEDO_RADAR_LLM_ENDPOINT: 'https://gateway.example/v1', MEDO_RADAR_LLM_MODEL: 'DeepSeek-V4.1-Flash' };
-    const fallback = stub([httpErr(408), httpErr(503), ok], loadConfig(env));
+    const env = { MEDO_RADAR_LLM_API_KEY: 'fake', MEDO_RADAR_LLM_ENDPOINT: 'https://gateway.example/v1' };
+    const config = loadConfig(env);
+    expect(config.MEDO_RADAR_LLM_MODEL).toBe('DeepSeek-V4.1-Flash-1214');
+    expect(config.MEDO_RADAR_LLM_LABEL_FALLBACK_MODELS).toBe('MiniMax-M4');
+    const fallback = stub([httpErr(408), ok], config);
     await run(fallback.llm);
-    expect(hits(fallback.llm)).toEqual(['DeepSeek-V4.1-Flash', 'MiniMax-M4', 'gpt-6.2-sol']);
+    expect(hits(fallback.llm)).toEqual(['DeepSeek-V4.1-Flash-1214', 'MiniMax-M4']);
     const single = stub([httpErr(503), ok], loadConfig({ ...env, MEDO_RADAR_LLM_LABEL_FALLBACK_MODELS: '' }));
     await run(single.llm);
-    expect(hits(single.llm)).toEqual(['DeepSeek-V4.1-Flash', 'DeepSeek-V4.1-Flash']);
+    expect(hits(single.llm)).toEqual(['DeepSeek-V4.1-Flash-1214', 'DeepSeek-V4.1-Flash-1214']);
   });
 
   test('空响应、超时、成功各留一笔，调用结束后释放快速档并发位', async () => {
@@ -61,9 +64,9 @@ describe('Stream 打标按顺序切换模型', () => {
     });
     const { ctx, llm } = stub([empty, Object.assign(new Error('timeout'), { name: 'TimeoutError' }), ok], chainCfg);
     const result = await inRun(ctx, () => run(llm));
-    expect(result.value.usage.model).toBe('gpt-6.2-sol');
+    expect(result.value.usage.model).toBe('DeepSeek-V4.1-Flash-1214');
     expect(result.state.calls.map((c) => [c.model, c.effort, c.outcome])).toEqual([
-      ['main-model', 'high', 'error'], ['MiniMax-M4', 'low', 'error'], ['gpt-6.2-sol', 'off', 'ok'],
+      ['main-model', 'max', 'error'], ['MiniMax-M4', 'max', 'error'], ['DeepSeek-V4.1-Flash-1214', 'max', 'ok'],
     ]);
     expect(llm.limiter.stats().fast).toMatchObject({ inFlight: 0, waiting: 0 });
     const peak = new Date('2026-12-14T02:00:00Z');
@@ -83,7 +86,7 @@ describe('Stream 打标按顺序切换模型', () => {
   test('三次临时失败便停止，不重复链尾。无效请求和鉴权错误不切换', async () => {
     const { llm } = stub([httpErr(429), httpErr(502), new Error('fetch failed'), ok], chainCfg);
     await expect(run(llm)).rejects.toThrow('fetch failed');
-    expect(hits(llm)).toEqual(['main-model', 'MiniMax-M4', 'gpt-6.2-sol']);
+    expect(hits(llm)).toEqual(['main-model', 'MiniMax-M4', 'DeepSeek-V4.1-Flash-1214']);
     for (const status of [400, 401, 402, 403]) {
       const one = stub([httpErr(status), ok], chainCfg);
       await expect(run(one.llm)).rejects.toThrow();
@@ -339,9 +342,10 @@ describe('两档模型', () => {
 
   test('PROMPT_EFFORT 列了的提示词按表里的强度，其余按调用方传的，不传就是 off', () => {
     expect(effortOf({ task: 'review', thinking: EFFORT_MID })).toBe('max');
-    for (const task of ['search_plan', 'discovery_review']) expect(effortOf({task, thinking:EFFORT_MID})).toBe('high');
-    expect(effortOf({ task:'buyer_action', thinking:EFFORT_MID })).toBe('low');
-    expect(effortOf({ task:'buyer_review' })).toBe('max');
+    for (const task of ['capability_diff', 'search_plan', 'discovery_review', 'buyer_action', 'buyer_review', 'buyer_scan', 'label']) {
+      expect(effortOf({ task, thinking: EFFORT_MID })).toBe('max');
+    }
+    expect(effortOf({ task: 'buyer_action', thinking: 'low' })).toBe('max');
     expect(effortOf({ task: 'digest', thinking: EFFORT_MID })).toBe('max');
     expect(effortOf({ task: 'digest' })).toBe('off');
   });

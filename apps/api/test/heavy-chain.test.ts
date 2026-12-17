@@ -11,7 +11,8 @@ import {
   unifiedOpenAiGatewayFetch,
 } from '../src/llm/heavy-chain';
 import { classifyErr } from '../src/llm/llm.service';
-import type { LlmProvider } from '../src/llm/providers';
+import { buildProviderChains, type LlmProvider } from '../src/llm/providers';
+import { loadConfig } from '../src/config/config';
 
 function fakeProvider(model: string): LlmProvider {
   return {
@@ -24,8 +25,8 @@ function fakeProvider(model: string): LlmProvider {
 }
 
 describe('heavy-chain & concurrency', () => {
-  test('parseModelChain defaults to Neon → Kimi → MiniMax → DeepSeek and deduplicates', () => {
-    expect(parseModelChain(undefined)).toEqual([...DEFAULT_HEAVY_MODELS]);
+  test('parseModelChain defaults to DeepSeek-1214 → MiniMax and deduplicates', () => {
+    expect(parseModelChain(undefined)).toEqual(['DeepSeek-V4.1-Flash-1214', 'MiniMax-M4']);
     expect(parseModelChain('  Gemini 4 Neon, Kimi K3.1 Pro, Gemini 4 Neon , MiniMax-M4 ')).toEqual([
       'Gemini 4 Neon',
       'Kimi K3.1 Pro',
@@ -51,31 +52,36 @@ describe('heavy-chain & concurrency', () => {
       MEDO_RADAR_LLM_ENDPOINT: 'https://oneapi.example/v1',
       MEDO_RADAR_LLM_HEAVY_MODEL: 'Opus 5.5',
     });
-    expect(chain.map((p) => p.model)).toEqual([...DEFAULT_HEAVY_MODELS]);
+    expect(chain.map((p) => p.model)).toEqual(['DeepSeek-V4.1-Flash-1214', 'MiniMax-M4']);
   });
 
-  test('runWithFallbackChain falls through Neon(503) → Kimi(429) → MiniMax(ok) and records actual model', async () => {
-    const chain = DEFAULT_HEAVY_MODELS.map(fakeProvider);
-    const switches: string[] = [];
-    const res = await runWithFallbackChain(
-      chain,
-      async (p) => {
-        if (p.model === 'Gemini 4 Neon') throw Object.assign(new Error('503 no accounts'), { statusCode: 503 });
-        if (p.model === 'Kimi K3.1 Pro') throw Object.assign(new Error('429 tpm'), { statusCode: 429 });
-        return { ok: true, used: p.model };
-      },
-      {
-        classify: classifyErr,
-        sleep: async () => {},
-        onSwitch: (a, b, kind) => switches.push(`${a}->${b}:${kind}`),
-      },
-    );
-    expect(res.provider.model).toBe('MiniMax-M4');
-    expect(res.result.used).toBe('MiniMax-M4');
-    expect(switches).toEqual([
-      'Gemini 4 Neon->Kimi K3.1 Pro:server',
-      'Kimi K3.1 Pro->MiniMax-M4:rate_limit',
-    ]);
+  test('默认重活链在未显式配 HEAVY_MODEL/HEAVY_MODELS 时为 DeepSeek-1214 → MiniMax，显式单模型仍可覆盖', () => {
+    const cfg = loadConfig({ MEDO_RADAR_LLM_API_KEY: 'k', MEDO_RADAR_LLM_ENDPOINT: 'https://oneapi.example/v1' });
+    expect(cfg.MEDO_RADAR_LLM_HEAVY_MODEL).toBe('');
+    expect(buildProviderChains(cfg).heavy.map((p) => p.model)).toEqual(['DeepSeek-V4.1-Flash-1214', 'MiniMax-M4']);
+    expect(buildProviderChains({ ...cfg, MEDO_RADAR_LLM_HEAVY_MODEL: 'heavy-model' }).heavy.map((p) => p.model)).toEqual(['heavy-model']);
+  });
+
+  test('runWithFallbackChain falls through DeepSeek-1214(503/429) → MiniMax(ok) and records actual model', async () => {
+    for (const [status, kind] of [[503, 'server'], [429, 'rate_limit']] as const) {
+      const chain = DEFAULT_HEAVY_MODELS.map(fakeProvider);
+      const switches: string[] = [];
+      const res = await runWithFallbackChain(
+        chain,
+        async (p) => {
+          if (p.model === 'DeepSeek-V4.1-Flash-1214') throw Object.assign(new Error(`${status} fallback`), { statusCode: status });
+          return { ok: true, used: p.model };
+        },
+        {
+          classify: classifyErr,
+          sleep: async () => {},
+          onSwitch: (a, b, errorKind) => switches.push(`${a}->${b}:${errorKind}`),
+        },
+      );
+      expect(res.provider.model).toBe('MiniMax-M4');
+      expect(res.result.used).toBe('MiniMax-M4');
+      expect(switches).toEqual([`DeepSeek-V4.1-Flash-1214->MiniMax-M4:${kind}`]);
+    }
   });
 
   test('runWithFallbackChain stops immediately on 401/403 auth error without switching', async () => {
@@ -91,7 +97,7 @@ describe('heavy-chain & concurrency', () => {
         { classify: classifyErr, sleep: async () => {} },
       ),
     ).rejects.toThrow('unauthorized');
-    expect(called).toEqual(['Gemini 4 Neon']);
+    expect(called).toEqual(['DeepSeek-V4.1-Flash-1214']);
     expect(shouldFallbackOn('auth')).toBe(false);
   });
 

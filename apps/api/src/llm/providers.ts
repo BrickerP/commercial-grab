@@ -58,12 +58,11 @@ function buildHeavyProviders(cfg: AppConfig): LlmProvider[] {
     });
     return [{ tier: 'heavy', model: singleModel, languageModel: (id) => p(id), thinking: anthropicThinking, schemaInPrompt: true }];
   }
-  // 默认：统一 OpenAI 兼容 4 级降级链（Neon → Kimi K3.1 Pro → MiniMax-M4 → DeepSeek-V4.1-Flash）
-  // 如果没显式配重活 Key/Endpoint，只有在至少配了重活 Key/Endpoint 或者没显式置空时复用快速档 OneAPI
+  // 默认：统一 OpenAI 兼容降级链（DeepSeek-V4.1-Flash-1214 → MiniMax-M4）
+  // 没显式配重活 Key/Endpoint 时复用快速档 OneAPI；显式单模型或降级链配置仍优先。
   const hasHeavyCred = Boolean(cfg.MEDO_RADAR_LLM_HEAVY_API_KEY && cfg.MEDO_RADAR_LLM_HEAVY_ENDPOINT);
   const hasFastCred = Boolean(cfg.MEDO_RADAR_LLM_API_KEY && cfg.MEDO_RADAR_LLM_ENDPOINT);
   if (!hasHeavyCred && !hasFastCred) return [];
-  if (!hasHeavyCred && !explicitModels && singleModel === '') return [];
   return buildHeavyChain({
     MEDO_RADAR_LLM_API_KEY: cfg.MEDO_RADAR_LLM_API_KEY,
     MEDO_RADAR_LLM_ENDPOINT: cfg.MEDO_RADAR_LLM_ENDPOINT,
