@@ -7,7 +7,7 @@ import { StoreService } from '../src/mentions/store.service';
 import { AD_SOURCES, DEFAULT_PRODUCTS } from '../src/strategy/defaults';
 import { StrategyService, validateSource } from '../src/strategy/strategy.service';
 import { PipelineService } from '../src/tasks/pipeline.service';
-import { FakeGlasser, anyapi, apiApp, login } from './helpers';
+import { FakeMonid, anyapi, apiApp, login } from './helpers';
 
 const DB = 'radar_test_ads';
 let app: INestApplication;
@@ -48,7 +48,7 @@ test('采集：只跑 ugc_ads 源，写 ads 表，新增按库里没有的算，
   const sources = (await app.get(StrategyService).sources('product_intel')).filter((s) => s.type === 'ugc_ads');
   expect(sources.length).toBe(AD_SOURCES.length);
   const meta = { ...sources[0], id: 'ugc_ads-meta-heygen', params: { network: 'meta', page_id: '544022015466938', advertiser: 'HeyGen' }, product: 'heygen' };
-  const fake = new FakeGlasser((_p, endpoint, input) => (endpoint === '/facebook.company_ads' && input.pageId === meta.params.page_id ? anyapi({ ads: [metaAd('m1'), metaAd('m2', '2026-12-05T00:00:00Z')] }) : anyapi({ ads: [] })));
+  const fake = new FakeMonid((_p, endpoint, input) => (endpoint === '/facebook.company_ads' && input.pageId === meta.params.page_id ? anyapi({ ads: [metaAd('m1'), metaAd('m2', '2026-12-05T00:00:00Z')] }) : anyapi({ ads: [] })));
   const out = await app.get(AdsService).collect('ads-test-1', { sources: [meta], api: fake }) as { sources: Record<string, unknown> };
   expect(out.sources[meta.id]).toEqual({ got: 2, new: 2 });
   expect(fake.calls).toEqual([{ provider: 'anyapi', endpoint: '/facebook.company_ads', input: { pageId: meta.params.page_id, status: 'ACTIVE', country: 'US' } }]);
@@ -71,7 +71,7 @@ test('Google 广告读取公开的格式、来源链接与广告主，不伪造�
   const google = (await app.get(StrategyService).sources('product_intel')).find((s) => s.type === 'ugc_ads' && s.params.network === 'google')!;
   const source = { ...google, product: 'synthesia' };
   const raw = anyapi({ ads: [{ creativeId: 'g-visible', domain: 'synthesia.io', advertiserName: 'Synthesia', adUrl: 'https://adstransparency.google.com/advertiser/AR1/creative/g-visible', format: 'video', imageUrl: 'https://cdn.example/g-visible.png', firstShown: '2026-12-10', lastShown: '2026-12-15' }] });
-  const fake = new FakeGlasser((_p, endpoint) => endpoint === '/google_ads.company_ads' ? raw : anyapi({ ads: [] }));
+  const fake = new FakeMonid((_p, endpoint) => endpoint === '/google_ads.company_ads' ? raw : anyapi({ ads: [] }));
   await app.get(AdsService).collect('ads-google-1', { sources: [source], api: fake });
   const items = (await request(srv()).get('/api/ads?product=synthesia&days=30').set('Cookie', cookie).expect(200)).body.items;
   expect(items.find((a: { ad_id: string }) => a.ad_id === 'g-visible')).toMatchObject({ network: 'google', format: 'video', ad_url: 'https://adstransparency.google.com/advertiser/AR1/creative/g-visible', advertiser_name: 'Synthesia', media_url: 'https://cdn.example/g-visible.png', title: '', text: '', landing_url: '' });

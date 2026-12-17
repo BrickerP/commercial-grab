@@ -29,7 +29,7 @@ export const isDatasetId = (x: unknown): x is DatasetId => (DATASET_IDS as reado
 
 /**
  * 每个数据集付费采集的日预算是策略预算里的哪一项。各数据集的额度各算各的，互不挤占。
- * product_intel 沿用最早的 glasser_daily_usd；出厂预算里还没有的键读出来是 0，该数据集的付费源分不到额度。
+ * product_intel 沿用最早的 glasser_daily_usd（历史策略键，线上已存快照与费用查询都依赖它，不能随品牌改名）；出厂预算里还没有的键读出来是 0，该数据集的付费源分不到额度。
  */
 export const DATASET_DAILY_BUDGET_KEY: Record<DatasetId, string> = {
   product_intel: 'glasser_daily_usd',

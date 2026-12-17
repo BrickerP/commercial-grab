@@ -10,7 +10,7 @@ import { fromFeedEntry, fromHn, type FeedEntry } from '../mentions/normalize';
 import { StoreService } from '../mentions/store.service';
 import type { Mention } from '../mentions/types';
 import { BudgetStop, PurseService } from '../sources/purse.service';
-import { GlasserService, runOk, unwrap, type GlasserApi } from './glasser';
+import { MonidService, runOk, unwrap, type MonidApi } from './monid-client';
 import { monidEndpoint } from './monid';
 
 const UA = 'medo-radar/0.2 (+https://medo.dev; internal product research)';
@@ -213,7 +213,7 @@ function deniedPage(html: string): boolean {
 
 @Injectable()
 export class FreeSourcesService {
-  constructor(private readonly store: StoreService, private readonly glasser: GlasserService, private readonly purse: PurseService) {}
+  constructor(private readonly store: StoreService, private readonly monid: MonidService, private readonly purse: PurseService) {}
 
   private async hnHits(q: string, f: Fetcher, days = 3, perPage = 50): Promise<any[]> {
     const since = Math.floor(Date.now() / 1000) - days * 86400;
@@ -264,7 +264,7 @@ export class FreeSourcesService {
     return { run, got, new: nw };
   }
 
-  private async fetchWizstarPage(url: string, api: GlasserApi = this.glasser.client()): Promise<Page> {
+  private async fetchWizstarPage(url: string, api: MonidApi = this.monid.client()): Promise<Page> {
     const parsed = new URL(url);
     if (!['https://wizstar.com', 'https://www.wizstar.com'].includes(parsed.origin) || parsed.username || parsed.password) {
       throw new Error('Wizstar 官方页只允许无凭据的 wizstar.com HTTPS 地址');
@@ -365,7 +365,7 @@ export class FreeSourcesService {
   }
 
   /** 付费官网与其他付费预览走同一个请求及记账入口。 */
-  async sample(s: Source, cap = 10, f: Fetcher = defaultFetch, api?: GlasserApi): Promise<Mention[]> {
+  async sample(s: Source, cap = 10, f: Fetcher = defaultFetch, api?: MonidApi): Promise<Mention[]> {
     if (s.type === 'hn_query') return (await this.hnHits(s.params.query, f, 30)).slice(0, cap).map((h) => fromHn(h, s.product, s.params.query, 'sample'));
     if (s.type === 'producthunt') { const r = await f(PH_FEED, { 'User-Agent': UA }); if (!r.ok) throw new Error(`Product Hunt ${r.status}`); return phEntries(await parseFeed(await r.text())).slice(0, cap).map((e) => fromFeedEntry(e, 'producthunt', '', '', 'longform', 'sample', 'producthunt')); }
     if (isWizstarOfficialPage(s)) {

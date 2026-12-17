@@ -18,7 +18,7 @@ export const MUTE_USEFUL_RATE = 0.05;
 export const MUTE_MAX_PER_DAY = 5;
 /** 提议停过的源多少天内不再提：人驳回或批准后又重新启用就是明确的裁决，不能第二天又提 */
 export const MUTE_COOLDOWN_DAYS = 30;
-/** 一次请求最少拿回几条：Glasser 按页计费，一页约 20 条，额度小于一页也是付一页的钱 */
+/** 一次请求最少拿回几条：Monid 按页计费，一页约 20 条，额度小于一页也是付一页的钱 */
 const MIN_BATCH = 20;
 export const STATS_WINDOW_DAYS = 14;
 
@@ -93,7 +93,7 @@ export class SourceStateService {
       .map((r) => [String(r.source_id), asDate(r.t)]));
     const runs = await this.runLog(STATS_WINDOW_DAYS + FAILED_LOOKBACK_EXTRA);
     const own = new Set(s.products.filter((p) => p.is_own).map((p) => p.name));
-    const unitPrice = Number(s.budget.glasser_price_per_item) || 0;
+    const unitPrice = Number(s.budget.glasser_price_per_item) || 0;   // 历史策略键，沿用线上已有预算快照
 
     const base = s.sources.map((src) => {
       const st = stats[src.id];

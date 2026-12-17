@@ -1,12 +1,12 @@
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
-import { GlasserService } from '../src/collectors/glasser';
+import { MonidService } from '../src/collectors/monid-client';
 import { IntelJobsService } from '../src/intel/intel-jobs.service';
 import { OutreachService } from '../src/leads/outreach.service';
 import { StoreService } from '../src/mentions/store.service';
 import { mention, mentionRow, type Mention } from '../src/mentions/types';
 import { StrategyService } from '../src/strategy/strategy.service';
 import { TasksService } from '../src/tasks/tasks.service';
-import { coreModule, FakeGlasser, FakeLlm } from './helpers';
+import { coreModule, FakeMonid, FakeLlm } from './helpers';
 
 const ago = (days:number) => new Date(Date.now() - days * 86400_000);
 const org = 'Fixture Workshop';
@@ -32,11 +32,11 @@ async function fixture(suffix:string) {
   const mod=await coreModule(name,llm);
   await mod.get(IntelJobsService).seedBaseline();
   await mod.get(StrategyService).set('discovery',{channels:['web'],dailyCalls:4,dailyUsd:0.01,perCompany:3},'admin');
-  const api = new FakeGlasser(() => ({data:{results:[
+  const api = new FakeMonid(() => ({data:{results:[
     {title:org,link:'https://example.org/first',snippet:org + ' operates a venue.'},
     {title:org,link:'https://example.org/second',snippet:org + ' updated the tutorials.'},
   ]}}));
-  mod.get(GlasserService).override = Object.assign(api,{inspect:async (provider:string,endpoint:string) => ({
+  mod.get(MonidService).override = Object.assign(api,{inspect:async (provider:string,endpoint:string) => ({
     provider,endpoint,price:{type:'PER_UNIT_MATRIX',amount:{value:0.00044,currency:'USD'}},
     input:{body:{properties:{query:{},gl:{},hl:{},timeframe:{},limit:{},requireDirectLinks:{},max_cost_usd:{}}}},
   })});

@@ -1,5 +1,5 @@
 import { DiscoveryPolicy, SearchSpec, type SearchPath } from '@medo-radar/shared';
-import { GlasserClient } from '../src/collectors/glasser';
+import { MonidClient } from '../src/collectors/monid-client';
 import { advance, allowed, catalogBlock, CONTRACTS, parsePage, parsePath, pathKey, searchInput } from '../src/discovery/paths';
 import { directLink, discoveryPriority, jobOnly, type Material } from '../src/leads/outreach.rules';
 import { displayOrder, type StoredOpportunity } from '../src/leads/outreach.store';
@@ -52,7 +52,7 @@ test('目录不冒充商机，未知时间与真实发布时间可区分', () =>
 
 test('缺失费用按原编号 GET，实际为零与未取得金额不同', async () => {
   const calls: string[] = [];
-  const api = new GlasserClient('fixture', async (input, init) => {
+  const api = new MonidClient('fixture', async (input, init) => {
     calls.push(init?.method ?? 'GET');
     const reply = { runId: 'abc', provider: 'sft', endpoint: '/free/reddit/search',
       providerResponse: { httpStatus: 200 }, status: 'COMPLETED', output: { posts: [] } };
@@ -91,9 +91,9 @@ test('备份轮转只匹配每日归档，不匹配切换前永久恢复点', ()
 
 
 test('三次独立业务日从公开信号生成下一版、实际请求且同日重启不重扣', async () => {
-  const { coreModule, FakeGlasser, FakeLlm } = await import('./helpers');
+  const { coreModule, FakeMonid, FakeLlm } = await import('./helpers');
   const { DiscoveryService } = await import('../src/discovery/discovery.service');
-  const { GlasserService } = await import('../src/collectors/glasser');
+  const { MonidService } = await import('../src/collectors/monid-client');
   const { StoreService } = await import('../src/mentions/store.service');
   const { StrategyService } = await import('../src/strategy/strategy.service');
   const { ClickHouseService } = await import('../src/clickhouse/clickhouse.service');
@@ -106,10 +106,10 @@ test('三次独立业务日从公开信号生成下一版、实际请求且同�
   const db = mod.get(ClickHouseService);
   try {
     const svc = mod.get(DiscoveryService), cfg = mod.get(StrategyService), store = mod.get(StoreService);
-    const mock = new FakeGlasser(() => ({ data: { posts: [{ id: 'ab12', subreddit: 'PublicStudio', title: 'Editing for our clients',
+    const mock = new FakeMonid(() => ({ data: { posts: [{ id: 'ab12', subreddit: 'PublicStudio', title: 'Editing for our clients',
       selftext: 'Can a small team revise every version before the monthly delivery?', createdUtc: Math.floor(now.getTime()/1000) }] } }), 0.0003);
     let interrupted = false;
-    mod.get(GlasserService).override = Object.assign(mock, {
+    mod.get(MonidService).override = Object.assign(mock, {
       discover: async (query: string) => {
         if (!interrupted && query === 'search regional business posts') {
           interrupted = true;
@@ -160,13 +160,13 @@ test('三次独立业务日从公开信号生成下一版、实际请求且同�
 
 test.each(['none','deadline','timeout'])('无档案招聘取得独立证据可交付间接项目。复核中断 %s，已完成动作不重买', async (mode) => {
   const interruptReview = mode !== 'none';
-  const { coreModule, FakeGlasser, FakeLlm } = await import('./helpers');
+  const { coreModule, FakeMonid, FakeLlm } = await import('./helpers');
   const { BuyerResearch } = await import('../src/leads/outreach.research');
   const { OutreachService } = await import('../src/leads/outreach.service');
   const { OutreachStore } = await import('../src/leads/outreach.store');
   const { StoreService } = await import('../src/mentions/store.service');
   const { mention } = await import('../src/mentions/types');
-  const { GlasserService } = await import('../src/collectors/glasser');
+  const { MonidService } = await import('../src/collectors/monid-client');
   const { ClickHouseService } = await import('../src/clickhouse/clickhouse.service');
   const { StrategyService } = await import('../src/strategy/strategy.service');
   const org = 'Fixture Orchard', hiring = 'We need an editor for social campaigns.';
@@ -203,8 +203,8 @@ test.each(['none','deadline','timeout'])('无档案招聘取得独立证据可�
   try {
     const strategy = mod.get(StrategyService);
     await strategy.set('discovery', { channels: ['web'], dailyCalls: 3, dailyUsd: 0.02, perCompany: 4 }, 'admin');
-    const api = new FakeGlasser(() => ({ data: { results: [{ title: org, link: 'https://fixtureorchard.co/', snippet: org + ' services' }] } }));
-    mod.get(GlasserService).override = Object.assign(api, { inspect: async (provider: string, endpoint: string) => ({
+    const api = new FakeMonid(() => ({ data: { results: [{ title: org, link: 'https://fixtureorchard.co/', snippet: org + ' services' }] } }));
+    mod.get(MonidService).override = Object.assign(api, { inspect: async (provider: string, endpoint: string) => ({
       provider, endpoint, price: { type: 'PER_UNIT_MATRIX', amount: { value: 0.00044, currency: 'USD' } },
       input: { body: { properties: { query: {}, gl: {}, hl: {}, timeframe: {}, limit: {}, requireDirectLinks: {}, max_cost_usd: {} } } },
     }) });
@@ -246,7 +246,7 @@ test.each(['none','deadline','timeout'])('无档案招聘取得独立证据可�
 
 
 test('历史采集冻结发布时间，跨四页断点续抓。常规增量不改变历史位置', async () => {
-  const { coreModule, FakeGlasser } = await import('./helpers');
+  const { coreModule, FakeMonid } = await import('./helpers');
   const { RedditService, postSteps } = await import('../src/collectors/reddit.service');
   const { StrategyService, SourceSchema } = await import('../src/strategy/strategy.service');
   const { ClickHouseService } = await import('../src/clickhouse/clickhouse.service');
@@ -260,7 +260,7 @@ test('历史采集冻结发布时间，跨四页断点续抓。常规增量不�
     expect(postSteps(broad)[0].input.query).toBe('catalog updates');
     await cfg.set('sources', [source], 'admin');
     const service = mod.get(RedditService);
-    const api = new FakeGlasser((_p,_e,input) => {
+    const api = new FakeMonid((_p,_e,input) => {
       const i = Number(input.cursor ?? 1);
       const createdUtc = Math.floor(now.getTime() / 1000) - [0,1,6,13,20,27,31][i] * 86400;
       return { data: { posts: [{ id: 'z' + i, subreddit: 'public_examples', selftext: 'weekly product education', createdUtc }],
@@ -268,7 +268,7 @@ test('历史采集冻结发布时间，跨四页断点续抓。常规增量不�
     });
     const run = async () => (await service.runPosts([source], api, now, 30) as any).sources[source.id];
     expect(await run()).toMatchObject({ page: 4, stop: 'page_cap', gap: true, thisRun: 4 });
-    await service.runPosts([source], new FakeGlasser(() => ({ data: { posts: [] } })), now);
+    await service.runPosts([source], new FakeMonid(() => ({ data: { posts: [] } })), now);
     const final = await run();
     expect(final).toMatchObject({ page: 6, stop: 'boundary', gap: false, valid: 5, thisRun: 2 });
     expect(api.calls[4].input).toMatchObject({ cursor: '5' });
@@ -387,10 +387,10 @@ test('核对独立主体和新路径贡献，历史命中和多来源重复不�
 });
 
 test('免费索引缺发布时间时核对原帖，进程恢复只回读原回执', async () => {
-  const { coreModule, FakeGlasser, FakeLlm } = await import('./helpers');
+  const { coreModule, FakeMonid, FakeLlm } = await import('./helpers');
   const { StrategyService } = await import('../src/strategy/strategy.service');
   const { BuyerResearch } = await import('../src/leads/outreach.research');
-  const { GlasserService } = await import('../src/collectors/glasser');
+  const { MonidService } = await import('../src/collectors/monid-client');
   const { ClickHouseService } = await import('../src/clickhouse/clickhouse.service');
   const mod = await coreModule('radar_test_public_receipt', new FakeLlm(() => ({})));
   const db = mod.get(ClickHouseService);
@@ -399,9 +399,9 @@ test('免费索引缺发布时间时核对原帖，进程恢复只回读原回�
     await cfg.set('budget',{ ...await cfg.budget(), leads_daily_usd: -1, leads_monthly_usd: -1 },'admin');
     const reply = { data: { id: 'abc', createdUtc: 1797200000, isLocked: false, isArchived: false,
       title: 'Regular production', body: 'How do we handle new versions?' } };
-    const api = new FakeGlasser(() => reply);
+    const api = new FakeMonid(() => reply);
     let reads = 0;
-    mod.get(GlasserService).override = Object.assign(api, { receipt: async (id: string) => {
+    mod.get(MonidService).override = Object.assign(api, { receipt: async (id: string) => {
       reads++;
       return { provider: 'anyapi', endpoint: '/reddit.post', id, status: 'COMPLETED', http: 200, charge: 0.0005,
         error: '', output: reply };
@@ -579,10 +579,10 @@ test('慢调查不会阻断其他批次，失败退避仍保留尚未启动的�
 });
 
 test('跨日的单条调用失败只补该项，已完成决定按原业务日复盘一次，未完成键可恢复', async () => {
-  const { coreModule, FakeGlasser, FakeLlm } = await import('./helpers');
+  const { coreModule, FakeMonid, FakeLlm } = await import('./helpers');
   const { StoreService } = await import('../src/mentions/store.service');
   const { mention } = await import('../src/mentions/types');
-  const { GlasserService } = await import('../src/collectors/glasser');
+  const { MonidService } = await import('../src/collectors/monid-client');
   const { ClickHouseService } = await import('../src/clickhouse/clickhouse.service');
   const { PipelineService } = await import('../src/tasks/pipeline.service');
   const { IntelJobsService } = await import('../src/intel/intel-jobs.service');
@@ -601,7 +601,7 @@ test('跨日的单条调用失败只补该项，已完成决定按原业务日�
   const mod = await coreModule('radar_test_partial_daily',model);
   const db = mod.get(ClickHouseService);
   try {
-    mod.get(GlasserService).override = new FakeGlasser(() => ({}));
+    mod.get(MonidService).override = new FakeMonid(() => ({}));
     await mod.get(IntelJobsService).seedBaseline();
     const journal = mod.get(StoreService);
     await mod.get((await import('../src/leads/outreach.service')).OutreachService).start();
@@ -643,9 +643,9 @@ test('官网长导航之后的合作链接仍进入动作候选，不能仅凭�
 });
 
 test('复盘后只在下一个社区时段试抓新版本，旧路径不重扣，之后按实际业务日结算', async () => {
-  const { coreModule, FakeGlasser, FakeLlm } = await import('./helpers');
+  const { coreModule, FakeMonid, FakeLlm } = await import('./helpers');
   const { DiscoveryService, nextTrialSlot } = await import('../src/discovery/discovery.service');
-  const { GlasserService } = await import('../src/collectors/glasser');
+  const { MonidService } = await import('../src/collectors/monid-client');
   const { StoreService } = await import('../src/mentions/store.service');
   const { StrategyService } = await import('../src/strategy/strategy.service');
   const { PipelineService } = await import('../src/tasks/pipeline.service');
@@ -659,8 +659,8 @@ test('复盘后只在下一个社区时段试抓新版本，旧路径不重扣�
     const cfg = mod.get(StrategyService), journal = mod.get(StoreService), service = mod.get(DiscoveryService);
     await mod.get(IntelJobsService).seedBaseline();
     const pipe = mod.get(PipelineService);
-    const mock = new FakeGlasser(() => ({ data: { posts: [] } }),0.0003);
-    mod.get(GlasserService).override = Object.assign(mock, {
+    const mock = new FakeMonid(() => ({ data: { posts: [] } }),0.0003);
+    mod.get(MonidService).override = Object.assign(mock, {
       inspect: async (provider: string, endpoint: string) => ({ provider, endpoint,
         price: {type:'PER_UNIT_MATRIX',amount:{value:0.0003,currency:'USD'}},
         input:{ body:{ properties:{ subreddit:{}, query:{}, timeframe:{}, sort:{},max_cost_usd:{} } } } }),

@@ -67,7 +67,7 @@ flowchart TD
 | 找正在发生的任务 | 版内帖子与评论分查，结合 LinkedIn、X、行业论坛和项目委托。先读原帖，再读关键追问 | 识别发起人、回复者和自荐者。按真实发布日期核窗，旧帖的新评论需独立确认 |
 | 找商业活动 | 雇主招聘页、Upwork 项目、广告主公开素材、商品目录、产品文档及合作计划 | 薪资、外包费用和广告投放额不作软件采购预算。核对是否允许接洽及项目是否仍开放 |
 
-SFT、Keenable 等检索能力需实际授权，按请求时可用的合同和计费状态核对。付费采集经 Monid。已有白名单与预算规则见 `apps/api/src/collectors/monid.ts`、`apps/api/src/collectors/glasser.ts` 和 `apps/api/src/sources/purse.service.ts`。不能因某个端点免费就扩大访问权限。
+SFT、Keenable 等检索能力需实际授权，按请求时可用的合同和计费状态核对。付费采集经 Monid。已有白名单与预算规则见 `apps/api/src/collectors/monid.ts`、`apps/api/src/collectors/monid-client.ts` 和 `apps/api/src/sources/purse.service.ts`。不能因某个端点免费就扩大访问权限。
 
 ### 检索范围与时间
 

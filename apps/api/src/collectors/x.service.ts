@@ -1,7 +1,7 @@
-// X：经 Glasser 抓。x_search = 关键词搜索（AnyAPI twitter.search，按最新排序）；x_account = 官号 / 博主时间线（AnyAPI twitter.user_posts，ScrapeCreators 备用）。
+// X：经 Monid 抓。x_search = 关键词搜索（AnyAPI twitter.search，按最新排序）；x_account = 官号 / 博主时间线（AnyAPI twitter.user_posts，ScrapeCreators 备用）。
 // 两类都按页计费（一页约 20 条，单价约 $0.0005），没有 since_id 参数，所以游标是「已入库的最新帖子 id」：从最新一页往回翻，翻到不比游标新的帖子就停。
 // 预算规则：自家产品的源不限量（最多翻 OWN_MAX_PAGES 页）；其它源每轮最多翻「当日额度 / 每页条数」页（额度由预算分配器按真实新增量算，见 sources/source-rules）。
-// 当日 Glasser 花费到 glasser_daily_usd、或产品情报当月累计到 competitor_stop_usd / monthly_cap_usd 后只跑自家产品的源。费用按 Run 实收记账。
+// 当日 Monid 花费到 glasser_daily_usd、或产品情报当月累计到 competitor_stop_usd / monthly_cap_usd 后只跑自家产品的源。费用按 Run 实收记账。
 import { Injectable } from '@nestjs/common';
 import { DATASET_DAILY_BUDGET_KEY, DATASET_MONTHLY_BUDGET_KEY, isBloggerSource, type Source } from '@medo-radar/shared';
 import { esc, newRunId } from '../common/util';
@@ -12,7 +12,7 @@ import { isUnlimited } from '../sources/source-rules';
 import { BudgetStop, CALL_RESERVE_USD, PurseService } from '../sources/purse.service';
 import { sharedPages } from './source-payment';
 import { StrategyService } from '../strategy/strategy.service';
-import { ChainError, GlasserService, runChain, unwrap, type GlasserApi, type Step } from './glasser';
+import { ChainError, MonidService, runChain, unwrap, type MonidApi, type Step } from './monid-client';
 
 /** AnyAPI 自动选路默认只按最低有价档预留，最低费率上调时会拒单；允许到目录下一档。 */
 const X_SEARCH_MAX_COST_USD = 0.00046;
@@ -70,9 +70,9 @@ type Page = { receipt: string; posts: XPost[]; next?: string; charge: number; vi
 
 @Injectable()
 export class XService {
-  constructor(private readonly store: StoreService, private readonly strategy: StrategyService, private readonly glasser: GlasserService, private readonly purse: PurseService) {}
+  constructor(private readonly store: StoreService, private readonly strategy: StrategyService, private readonly monid: MonidService, private readonly purse: PurseService) {}
 
-  private async page(api: GlasserApi, s: Source, query: string, cursor?: string): Promise<Page> {
+  private async page(api: MonidApi, s: Source, query: string, cursor?: string): Promise<Page> {
     const handle = String(s.params.handle ?? '').replace(/^@/, '');
     const r = await runChain(api, s.type === 'x_account' ? accountSteps(handle, cursor) : searchSteps(query, cursor));
     if (r.step.provider === 'scrapecreators') return { receipt: r.run.id, posts: xPostsFromScrapeCreators((r.run.output ?? {}) as Record<string, any>, handle), charge: r.charge, via: r.step.provider };
@@ -84,7 +84,7 @@ export class XService {
    * 从最新一页往回翻：翻到不比游标新（或早于首跑回看起点）的帖子、没有下一页、或页数用完就停。置顶帖不参与判断（它常常是很久以前的）。
    * 返回 [新帖子, 实际拿回的条数, 总费用, 用到的服务商]。部分页失败时，已经拿到的照常返回，费用一并带上。
    */
-  async pull(api: GlasserApi, s: Source, query: string, maxPages: number, cursorId: string | undefined, since: Date | undefined, task?: string): Promise<{ posts: XPost[]; fetched: number; charge: number; via: string[]; error?: string }> {
+  async pull(api: MonidApi, s: Source, query: string, maxPages: number, cursorId: string | undefined, since: Date | undefined, task?: string): Promise<{ posts: XPost[]; fetched: number; charge: number; via: string[]; error?: string }> {
     const posts: XPost[] = [];
     let charge = 0, fetched = 0, cursor: string | undefined;
     const via = new Set<string>();
@@ -133,7 +133,7 @@ export class XService {
    * quota：源 id → 这一轮最多取几条（预算分配器给的当日额度），按页数折算；没给的用源自己的上限，再没有就一页。
    * backfillDays：回灌，不看游标，从最新往回翻到这么多天前（关键词搜索另加 since:），最多 BACKFILL_PAGES 页。
    */
-  async runSources(sources: Source[], api: GlasserApi = this.glasser.client(), quota: Record<string, number> = {}, now = new Date(), backfillDays?: number): Promise<Record<string, unknown>> {
+  async runSources(sources: Source[], api: MonidApi = this.monid.client(), quota: Record<string, number> = {}, now = new Date(), backfillDays?: number): Promise<Record<string, unknown>> {
     const b = await this.strategy.budget();
     const own = (await this.strategy.ownProduct())?.name ?? '';
     const run = newRunId('x');
@@ -188,7 +188,7 @@ export class XService {
   }
 
   /** 首次预览沿用正式采集的回复过滤规则，不推进游标。 */
-  async sample(s: Source, cap: number, api: GlasserApi): Promise<Mention[]> {
+  async sample(s: Source, cap: number, api: MonidApi): Promise<Mention[]> {
     const own = (await this.strategy.ownProduct())?.name;
     const isOwn = Boolean(own && s.product === own);
     const got = await this.pull(api, s, xQuery(s, isOwn), 1, undefined, undefined);

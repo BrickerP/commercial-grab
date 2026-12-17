@@ -356,7 +356,7 @@ test('budget: 要带 Key（办公网匿名也不行）；黄 / 红两档跟各�
 
   const use = (dataset: 'product_intel', provider: string, costUsd: number, runId: string, brand = '') =>
     store.recordUsage({ provider, source: 'test', brand, records: 0, newRecords: 0, runId, costUsd, dataset });
-  // 产品情报：模型费不算日预算（日预算只看 Glasser、不算自家产品），但算月上限与竞品停采线
+  // 产品情报：模型费不算日预算（日预算只看 Monid、不算自家产品），但算月上限与竞品停采线
   await use('product_intel', 'llm', 141, 'b-p1');
   await use('product_intel', 'glasser', 9, 'b-p2', own);
   const pi = (await get()).items.find((x: { dataset: string }) => x.dataset === 'product_intel');

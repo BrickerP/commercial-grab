@@ -1,7 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import type { Capability, ContactOpportunity } from '@medo-radar/shared';
 import request from 'supertest';
-import { apiApp, FakeGlasser, FakeLlm, login, memberCookie } from './helpers';
+import { apiApp, FakeMonid, FakeLlm, login, memberCookie } from './helpers';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { LeadStore } from '../src/leads/lead.store';
 import { urlHash } from '../src/leads/lead-rules';
@@ -14,7 +14,7 @@ import { REDDIT_CLOSED, fromRedditPost, redditPostsFrom } from '../src/mentions/
 import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
 import { PipelineService } from '../src/tasks/pipeline.service';
-import { GlasserClient, GlasserService, runOk } from '../src/collectors/glasser';
+import { MonidClient, MonidService, runOk } from '../src/collectors/monid-client';
 
 const post = 'We have 90 videos but no product video on our listing. Any suggestions for making a demo?';
 const url = 'https://www.reddit.com/r/TikTokshop/comments/abc/need_help/';
@@ -163,19 +163,19 @@ test('只把服务商明确返回的空搜帖视为零结果，其他 404 仍报
   const response = (message: string) => (async () => Response.json({
     runId: 'r', status: 'COMPLETED', cost: { value: 0 }, providerResponse: { httpStatus: 404, error: { message } },
   }, { status: 404 })) as typeof fetch;
-  const client = new GlasserClient('fixture', response('No posts found'));
+  const client = new MonidClient('fixture', response('No posts found'));
   const empty = await client.run('scrapecreators', '/linkedin/search-posts', {});
   expect(empty).toMatchObject({ http: 404, empty: true, output: { posts: [] } });
   expect(runOk(empty)).toBe(true);
   await expect(client.run('litescrape', '/linkedin/company', {})).rejects.toThrow('404');
-  await expect(new GlasserClient('fixture', response('resource missing')).run('scrapecreators', '/linkedin/search-posts', {})).rejects.toThrow('404');
+  await expect(new MonidClient('fixture', response('resource missing')).run('scrapecreators', '/linkedin/search-posts', {})).rejects.toThrow('404');
 });
 
 test('只对明确未扣费的上游 502 检索故障重试一次', async () => {
   for (const [charge, expected] of [[0, 2], [0.01, 1], [null, 1]] as const) {
     let calls = 0;
     let reads = 0;
-    const client = new GlasserClient('fixture', async (_url, options) => {
+    const client = new MonidClient('fixture', async (_url, options) => {
       if (options?.method === 'POST') calls++; else reads++;
       return Response.json({ runId: 'err', status: 'COMPLETED', providerResponse: { httpStatus: 502, error: { code: 'provider_failure' } },
         ...(charge === null ? {} : { cost: { value: charge } }) });
@@ -194,7 +194,7 @@ describe('联系人从原文到人工跟进', () => {
   const http = () => request(app.getHttpServer());
   const dbName = 'radar_test_contact_desk';
   const activePost = { id: 'abc', title: original.title, body: post, isLocked: false, isArchived: false };
-  const details = new FakeGlasser(() => ({ data: activePost }));
+  const details = new FakeMonid(() => ({ data: activePost }));
   const llm = new FakeLlm((_system, user) => {
     const data = JSON.parse(user);
     if (Array.isArray(data)) return { items: data.map((r: { id: string }) => ({ id: r.id, kind: 'pain', request: post, reason: '求助' })) };
@@ -204,7 +204,7 @@ describe('联系人从原文到人工跟进', () => {
   });
   beforeAll(async () => {
     app = await apiApp(dbName, llm);
-    app.get(GlasserService).override = details;
+    app.get(MonidService).override = details;
     admin = await login(app);
     sales = await memberCookie(app, admin, 'seller@example.com', 'sales');
     other = await memberCookie(app, admin, 'seller2@example.com', 'sales');

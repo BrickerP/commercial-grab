@@ -7,7 +7,7 @@ import { StoreService } from '../mentions/store.service';
 import type { Mention } from '../mentions/types';
 import { BudgetStop, PurseService } from '../sources/purse.service';
 import { purchaseContract, sharedPages } from './source-payment';
-import { GlasserError, GlasserService, runOk, type GlasserApi } from './glasser';
+import { MonidError, MonidService, runOk, type MonidApi } from './monid-client';
 import { monidEndpoint, monidInput, monidMention, monidNext, monidParams, monidRecords, validateMonidSource, type MonidEndpoint } from './monid';
 
 /** 平时一轮最多翻几页（有 cap 或额度、而一页不够时才翻） */
@@ -29,7 +29,7 @@ const str = (v: unknown) => (typeof v === 'string' ? v : typeof v === 'number' ?
 
 @Injectable()
 export class MonidCollectService {
-  constructor(private readonly store: StoreService, private readonly glasser: GlasserService, private readonly purse: PurseService) {}
+  constructor(private readonly store: StoreService, private readonly monid: MonidService, private readonly purse: PurseService) {}
 
   /** 按次计费的历史回采沿用历史页数。按条计费的源即使回采也不能放大可购买总量。 */
   static limitOf(s: Source, quota: number | undefined, backfill: boolean): number {
@@ -40,7 +40,7 @@ export class MonidCollectService {
   }
 
   /** 抓一个源：翻页直到够数、没有下一页、一页没有新条目或翻到上限。返回规整后的记录（已按 limit 截断）、总费用与调用次数。 */
-  private async pull(api: GlasserApi, s: Source, limit: number, maxPages: number, windowDays?: number,
+  private async pull(api: MonidApi, s: Source, limit: number, maxPages: number, windowDays?: number,
     purchase?: { task: string; reserve: (input: Record<string,unknown>, ceiling: number) => Promise<void> }
   ): Promise<{ items: Mention[]; fetched: number; charge: number; calls: number; error?: string }> {
     const e = monidEndpoint(String(s.params.provider ?? '').trim().toLowerCase(), String(s.params.endpoint ?? '').trim())!;
@@ -81,7 +81,7 @@ export class MonidCollectService {
       if (overcharged) await this.store.setState('sample_anomaly',usageSource(e),{ run:out.id, ceiling, charged:out.charge, requested });
       if (!runOk(out)) {
         const msg = `${e.provider}${e.endpoint}: ${out.status} ${out.http} ${out.error}`.trim().slice(0, 200);
-        if (!items.length) throw Object.assign(new GlasserError(msg), { charge });
+        if (!items.length) throw Object.assign(new MonidError(msg), { charge });
         return { items, fetched, charge, calls, error: msg };
       }
       const recs = monidRecords(out.output, e);
@@ -113,7 +113,7 @@ export class MonidCollectService {
     return { items: items.slice(0, Number.isFinite(limit) ? limit : undefined), fetched, charge, calls };
   }
 
-  async runSources(sources: Source[], api: GlasserApi = this.glasser.client(), opts: MonidRunOpts = {}): Promise<Record<string, unknown>> {
+  async runSources(sources: Source[], api: MonidApi = this.monid.client(), opts: MonidRunOpts = {}): Promise<Record<string, unknown>> {
     const run = newRunId('monid');
     const res: Record<string, any> = { run, sources: {} };
     const backfill = Boolean(opts.backfillDays);
@@ -150,7 +150,7 @@ export class MonidCollectService {
   }
 
   /** 预览的端点、价格和实际请求数量由统一入口再次核对。 */
-  async sample(s: Source, cap: number, api: GlasserApi): Promise<Mention[]> {
+  async sample(s: Source, cap: number, api: MonidApi): Promise<Mention[]> {
     const got = await this.pull(api, s, cap, 1);
     return got.items;
   }

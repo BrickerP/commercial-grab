@@ -8,7 +8,7 @@ import { DEFAULT_TRACK, PROMPT_VERSION, SIGNAL_TYPES, TRACKS, type DatasetId, ty
 import { AnalyticsService } from '../analytics/analytics.service';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc } from '../common/util';
-import { GlasserService } from '../collectors/glasser';
+import { MonidService } from '../collectors/monid-client';
 import { DigestService } from '../digest/digest.service';
 import { maskActor, stripCost } from '../http/public.controller';
 import { StoreService } from '../mentions/store.service';
@@ -54,7 +54,7 @@ function timeLit(v: string, name: string): string {
 @Injectable()
 export class V1Service {
   constructor(private readonly db: ClickHouseService, private readonly analytics: AnalyticsService, private readonly strategy: StrategyService, private readonly digest: DigestService,
-    private readonly weekly: WeeklyService, private readonly sourceState: SourceStateService, private readonly store: StoreService, private readonly tasks: TasksService, private readonly glasser: GlasserService) {}
+    private readonly weekly: WeeklyService, private readonly sourceState: SourceStateService, private readonly store: StoreService, private readonly tasks: TasksService, private readonly monid: MonidService) {}
   private get d() { return this.db.database; }
   /** changes 不给最近几秒写入的内容（测试里设 0） */
   settleSeconds = 5;
@@ -334,7 +334,7 @@ export class V1Service {
   async status() {
     const b = await this.strategy.budget();
     const [h, d] = await Promise.all([this.tasks.lastDone('collect_community'), this.tasks.lastDone('collect_daily')]);
-    const balance = await this.glasser.balance();
+    const balance = await this.monid.balance();
     return { last_collect_at: [h?.finished_at, d?.finished_at].filter(Boolean).map(String).sort().pop() ?? null, unlabeled: await this.store.unlabeledCount(PROMPT_VERSION),
       collection_funds_low: balance !== null && balance < Number(b.glasser_low_balance_usd ?? 0) };
   }

@@ -1,14 +1,14 @@
 import type { Source } from '@medo-radar/shared';
 import type { TestingModule } from '@nestjs/testing';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
-import type { GlasserApi } from '../src/collectors/glasser';
+import type { MonidApi } from '../src/collectors/monid-client';
 import { monidEndpoint, monidInput } from '../src/collectors/monid';
 import { MonidCollectService } from '../src/collectors/monid.service';
 import { purchaseContract } from '../src/collectors/source-payment';
 import { StoreService } from '../src/mentions/store.service';
 import { PurseService } from '../src/sources/purse.service';
 import { StrategyService } from '../src/strategy/strategy.service';
-import { coreModule, FakeGlasser, LIMITED_BUDGET } from './helpers';
+import { coreModule, FakeMonid, LIMITED_BUDGET } from './helpers';
 
 const source = (id:string,endpoint:string,input:Record<string,unknown>,cap:number): Source => ({
   id, type:'monid', name:id, enabled:true, dataset:'leads', cap, product:'', schedule:'daily', added_by:'test', added_at:'', note:'',
@@ -64,7 +64,7 @@ describe('常规采集的实际请求上限与逐页预算', () => {
       input:{body:{properties:{query:{},company:{},cursor:{},limit:{type:'integer',minimum:1,
         maximum:endpoint === videos.params.endpoint ? 6 : 200}}}},
     }));
-    const api:GlasserApi = {inspect, run:async (provider,endpoint,input) => {
+    const api:MonidApi = {inspect, run:async (provider,endpoint,input) => {
       const count=Number(input.limit);
       const index=quantities.length;
       held.push(purse.inflight('leads'));
@@ -119,7 +119,7 @@ describe('常规采集的实际请求上限与逐页预算', () => {
     const tooSmall=source('g2','/g2.reviews',{limit:50},4);
     await service.runSources([reviews,tooSmall],m.api,{quota:{small:0}});
     expect(m.quantities).toEqual([]);
-    const noCatalog=new FakeGlasser(() => ({}));
+    const noCatalog=new FakeMonid(() => ({}));
     await service.runSources([reviews],noCatalog);
     expect(noCatalog.calls).toHaveLength(0);
     expect(purse.inflight('leads')).toBeCloseTo(0);
@@ -145,7 +145,7 @@ describe('常规采集的实际请求上限与逐页预算', () => {
     const run = jest.fn(async (provider:string, endpoint:string) => ({
       provider,endpoint,id:'failed',status:'FAILED',http:500,output:null,error:'upstream',charge:0.01,billing:'confirmed' as const,
     }));
-    const api:GlasserApi = {run,inspect:async (provider,endpoint) => ({
+    const api:MonidApi = {run,inspect:async (provider,endpoint) => ({
       provider,endpoint,price:{type:'PER_ITEM',amount:{currency:'USD',value:0.00084}},
       input:{body:{properties:{product:{},limit:{type:'integer',minimum:10,maximum:500}}}},
     })};

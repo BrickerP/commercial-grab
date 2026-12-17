@@ -14,6 +14,7 @@ const param: Record<string, string> = {
   dailyCalls: '每日请求上限', dailyUsd: '调查日预算', channels: '授权渠道', disabled: '已禁用路径', perCompany: '单主体上限',
   maxActions: '单次调查动作数', maxSeconds: '调查时长上限', maxInvestigations: '调查数上限', exploratoryCalls: '试抓上限',
   promoteAfter: '转入常规采集的次数', retryDays: '重试间隔天数', product_intel: '产品情报', leads: '商机线索', product_suggestions: '产品建议',
+  // glasser_* 是已上线预算快照里的历史键名，展示为 Monid 的费用口径。
   monthly_cap_usd: '产品情报月上限', competitor_stop_usd: '竞品停采线', glasser_daily_usd: '产品情报日预算',
   leads_monthly_usd: '线索月上限', leads_daily_usd: '线索日预算', product_suggestions_daily_usd: '产品建议日预算',
   product_suggestions_monthly_usd: '产品建议月上限', glasser_low_balance_usd: 'Monid 余额提醒线', glasser_price_per_item: 'Monid 单条估价',

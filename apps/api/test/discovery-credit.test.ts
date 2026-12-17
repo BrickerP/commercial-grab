@@ -1,6 +1,6 @@
 import { DiscoveryPolicy, SearchSpec, type SearchPath } from '@medo-radar/shared';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
-import { GlasserService } from '../src/collectors/glasser';
+import { MonidService } from '../src/collectors/monid-client';
 import { DiscoveryService } from '../src/discovery/discovery.service';
 import { learnFromReceipts, type LearningDecision } from '../src/discovery/learning';
 import { advance, pathKey } from '../src/discovery/paths';
@@ -8,7 +8,7 @@ import type { PageReceipt } from '../src/discovery/requests.service';
 import { StoreService } from '../src/mentions/store.service';
 import { StrategyService } from '../src/strategy/strategy.service';
 import { TasksService } from '../src/tasks/tasks.service';
-import { coreModule, FakeGlasser, FakeLlm } from './helpers';
+import { coreModule, FakeMonid, FakeLlm } from './helpers';
 
 const day = '2026-12-11';
 const policy = DiscoveryPolicy.parse({ channels:['x_groups','x_community','linkedin_groups','linkedin','reddit'],
@@ -88,8 +88,8 @@ test('跨日复盘使用自动回执和断点补判，跳过人工与回填，�
   const db = mod.get(ClickHouseService);
   try {
     const service = mod.get(DiscoveryService), journal = mod.get(StoreService), strategy = mod.get(StrategyService);
-    const tasks = mod.get(TasksService), provider = new FakeGlasser(() => ({}));
-    mod.get(GlasserService).override = provider;
+    const tasks = mod.get(TasksService), provider = new FakeMonid(() => ({}));
+    mod.get(MonidService).override = provider;
     const p = route('reddit'), page = receipt(p.id);
     await strategy.set('discovery',policy,'admin');
     const version = await strategy.publishPaths(await strategy.currentVersion(),[p],day);

@@ -1,6 +1,6 @@
 import type { TestingModule } from '@nestjs/testing';
 import type { Row } from '../src/clickhouse/clickhouse.service';
-import { GlasserService } from '../src/collectors/glasser';
+import { MonidService } from '../src/collectors/monid-client';
 import { assertPublicUrl, isPrivateAddress } from '../src/common/safe-fetch';
 import { FreeSourcesService, PAGE_NEW_PER_RUN, absUrl, isReleaseNoise, type Fetcher } from '../src/collectors/free-sources.service';
 import { XService } from '../src/collectors/x.service';
@@ -12,7 +12,7 @@ import { MUTE_MIN_LABELED, SourceStateService } from '../src/sources/source-stat
 import { StrategyService } from '../src/strategy/strategy.service';
 import { PipelineService } from '../src/tasks/pipeline.service';
 import { TasksService } from '../src/tasks/tasks.service';
-import { coreModule, FakeGlasser, seedFixtures } from './helpers';
+import { coreModule, FakeMonid, seedFixtures } from './helpers';
 
 const DAY = 86400_000;
 const now = new Date('2026-10-12T08:00:00Z');   // 周一
@@ -76,11 +76,11 @@ describe('信源健康与质量', () => {
 });
 
 describe('预算分配器', () => {
-  const src = (id: string, o: Partial<PaidSource> = {}): PaidSource => ({ id, pool: 'glasser', own: false, unitPrice: 0.005, minBatch: 10, itemsPerDay: 10, labeled: 100, useful: 30, cost: 0.5, manualCap: 0, failed: false, ...o });
+  const src = (id: string, o: Partial<PaidSource> = {}): PaidSource => ({ id, pool: 'monid', own: false, unitPrice: 0.005, minBatch: 10, itemsPerDay: 10, labeled: 100, useful: 30, cost: 0.5, manualCap: 0, failed: false, ...o });
   const today = '2026-10-12';
 
   test('额度跟着真实新增量走，能涨也能落；不低于一次请求的最小计费量', () => {
-    const a = allocate([src('busy', { itemsPerDay: 20 }), src('quiet', { itemsPerDay: 1 }), src('bd', { pool: 'other', unitPrice: 0.0015, minBatch: 5, itemsPerDay: 1 })], { glasser: 10, other: 10 }, today);
+    const a = allocate([src('busy', { itemsPerDay: 20 }), src('quiet', { itemsPerDay: 1 }), src('bd', { pool: 'other', unitPrice: 0.0015, minBatch: 5, itemsPerDay: 1 })], { monid: 10, other: 10 }, today);
     expect(a.busy.quota).toBe(28);    // 20 × 1.3 + 2
     expect(a.quiet.quota).toBe(10);   // 想要 4 条，但 X 一页最少按 10 条计费
     expect(a.bd.quota).toBe(5);
@@ -88,12 +88,12 @@ describe('预算分配器', () => {
   });
 
   test('预算 -1 表示不限：每个源按 cap 拿满，没设 cap 按真实新增量，不降频；0 仍然分不到额度', () => {
-    const a = allocate([src('capped', { manualCap: 300, itemsPerDay: 5 }), src('busy', { itemsPerDay: 100, cost: 50, useful: 1 }), src('quiet', { itemsPerDay: 0 }), src('dead', { failed: true })], { glasser: -1 }, today);
+    const a = allocate([src('capped', { manualCap: 300, itemsPerDay: 5 }), src('busy', { itemsPerDay: 100, cost: 50, useful: 1 }), src('quiet', { itemsPerDay: 0 }), src('dead', { failed: true })], { monid: -1 }, today);
     expect(a.capped).toMatchObject({ quota: 300, cadence_days: 1 });
     expect(a.busy).toMatchObject({ quota: 132, cadence_days: 1 });    // 100 × 1.3 + 2，单条成本再高也不降频
     expect(a.quiet.quota).toBe(Math.max(EXPLORE_QUOTA, 10));
     expect(a.dead.quota).toBe(0);
-    expect(allocate([src('z')], { glasser: 0 }, today).z.quota).toBe(0);
+    expect(allocate([src('z')], { monid: 0 }, today).z.quota).toBe(0);
     expect([isUnlimited(-1), isUnlimited('-1'), isUnlimited(0), isUnlimited(5)]).toEqual([true, true, false, false]);
   });
 
@@ -109,7 +109,7 @@ describe('预算分配器', () => {
   });
 
   test('自家产品不限量、不占预算；失效的源不给额度', () => {
-    const a = allocate([src('own', { own: true, itemsPerDay: 500 }), src('dead', { failed: true }), src('s')], { glasser: 0.1 }, today);
+    const a = allocate([src('own', { own: true, itemsPerDay: 500 }), src('dead', { failed: true }), src('s')], { monid: 0.1 }, today);
     expect(a.own.quota).toBe(-1);
     expect(a.dead.quota).toBe(0);
     expect(a.s.quota).toBe(15);       // 预算 0.1 没被自家产品占掉
@@ -118,25 +118,25 @@ describe('预算分配器', () => {
   test('预算不够时所有源按同一比例缩，不让一个源把预算拿光；缩到不足一次最小请求的改成隔几天抓', () => {
     // 4 个源各想要 60 条 = 每个 $0.3，预算只有 $0.3：每个缩到 15 条
     const big = ['a', 'b', 'c', 'd'].map((id) => src(id, { itemsPerDay: 45 }));
-    const even = allocate(big, { glasser: 0.3 }, today);
+    const even = allocate(big, { monid: 0.3 }, today);
     for (const id of ['a', 'b', 'c', 'd']) { expect(even[id].quota).toBe(15); expect(even[id].cadence_days).toBe(1); expect(even[id].note).toContain('按比例缩到 15 条'); }
     const spend = (al: ReturnType<typeof allocate>, list: PaidSource[]) => list.reduce((s, x) => s + (Math.max(0, al[x.id].quota) * x.unitPrice) / al[x.id].cadence_days, 0);
     expect(spend(even, big)).toBeLessThanOrEqual(0.3 + 1e-9);
     // 10 个源各想要 15 条 = 共 $0.75，预算 $0.3：缩完是 6 条，不够一页 → 每 2 天抓 10 条，日均花费仍在预算内
     const many = Array.from({ length: 10 }, (_, i) => src(`s${i}`));
-    const stretched = allocate(many, { glasser: 0.3 }, today);
+    const stretched = allocate(many, { monid: 0.3 }, today);
     for (const s of many) { expect(stretched[s.id].quota).toBe(10); expect(stretched[s.id].cadence_days).toBe(2); }
     expect(spend(stretched, many)).toBeLessThanOrEqual(0.3 + 1e-9);
     // 预算小到要隔一周以上才轮得到：给 0 并写明原因，而不是悄悄不抓
-    const starved = allocate(many, { glasser: 0.3 / (MAX_CADENCE_DAYS + 1) }, today);
+    const starved = allocate(many, { monid: 0.3 / (MAX_CADENCE_DAYS + 1) }, today);
     expect(starved.s0.quota).toBe(0);
     expect(starved.s0.note).toContain('预算不够');
-    expect(allocate(many, { glasser: 0 }, today).s0.quota).toBe(0);
+    expect(allocate(many, { monid: 0 }, today).s0.quota).toBe(0);
     expect(allocate(many, {}, today).s0.quota).toBe(0);   // 没配预算等于 0
   });
 
   test('新源和样本不足的源先给探索额度；人设的上限是封顶', () => {
-    const a = allocate([src('new', { itemsPerDay: undefined, labeled: 0, useful: 0, cost: 0 }), src('few', { itemsPerDay: 1, labeled: COST_MIN_LABELED - 1 }), src('capped', { itemsPerDay: 50, manualCap: 20 }), src('tinycap', { itemsPerDay: 50, manualCap: 3 })], { glasser: 10 }, today);
+    const a = allocate([src('new', { itemsPerDay: undefined, labeled: 0, useful: 0, cost: 0 }), src('few', { itemsPerDay: 1, labeled: COST_MIN_LABELED - 1 }), src('capped', { itemsPerDay: 50, manualCap: 20 }), src('tinycap', { itemsPerDay: 50, manualCap: 3 })], { monid: 10 }, today);
     expect(a.new.quota).toBe(EXPLORE_QUOTA);
     expect(a.few.quota).toBe(EXPLORE_QUOTA);
     expect(a.capped.quota).toBe(20);
@@ -146,27 +146,27 @@ describe('预算分配器', () => {
   test('单条成本长期高于同类 3 倍：先降到每 3 天一次，14 天不改善就停抓；改善了就恢复', () => {
     const peers = [src('a', { cost: 0.3, useful: 30 }), src('b', { cost: 0.3, useful: 30 }), src('c', { cost: 0.3, useful: 30 })];
     const bad = src('bad', { cost: 1, useful: 2 });           // 0.5 / 条，同类中位数 0.01
-    const d1 = allocate([...peers, bad], { glasser: 10 }, today);
+    const d1 = allocate([...peers, bad], { monid: 10 }, today);
     expect(d1.bad.cadence_days).toBe(3);
     expect(d1.bad.slow_since).toBe(today);
     expect(d1.bad.quota).toBeGreaterThan(0);
     const later = (days: number) => new Date(Date.parse(today) + days * DAY).toISOString().slice(0, 10);
-    const d13 = allocate([...peers, { ...bad, slowSince: today }], { glasser: 10 }, later(SLOW_STOP_DAYS - 1));
+    const d13 = allocate([...peers, { ...bad, slowSince: today }], { monid: 10 }, later(SLOW_STOP_DAYS - 1));
     expect(d13.bad.quota).toBeGreaterThan(0);
     expect(d13.bad.slow_since).toBe(today);                   // 起点不随每天重算漂移
-    const d14 = allocate([...peers, { ...bad, slowSince: today }], { glasser: 10 }, later(SLOW_STOP_DAYS));
+    const d14 = allocate([...peers, { ...bad, slowSince: today }], { monid: 10 }, later(SLOW_STOP_DAYS));
     expect(d14.bad.quota).toBe(0);
-    const recovered = allocate([...peers, { ...bad, useful: 60, slowSince: today }], { glasser: 10 }, later(5));
+    const recovered = allocate([...peers, { ...bad, useful: 60, slowSince: today }], { monid: 10 }, later(5));
     expect(recovered.bad.cadence_days).toBe(1);
     expect(recovered.bad.slow_since).toBe('');
     // 判过很多条一条有用都没有：成本算无穷大，同样先降频
-    expect(allocate([...peers, src('zero', { useful: 0 })], { glasser: 10 }, today).zero.cadence_days).toBe(3);
+    expect(allocate([...peers, src('zero', { useful: 0 })], { monid: 10 }, today).zero.cadence_days).toBe(3);
     // 样本不足时不判
-    expect(allocate([...peers, src('thin', { labeled: COST_MIN_LABELED - 1, useful: 0, cost: 1 })], { glasser: 10 }, today).thin.cadence_days).toBe(1);
+    expect(allocate([...peers, src('thin', { labeled: COST_MIN_LABELED - 1, useful: 0, cost: 1 })], { monid: 10 }, today).thin.cadence_days).toBe(1);
   });
 
   test('两个计费方各用各的预算', () => {
-    const a = allocate([src('x1'), src('bd1', { pool: 'other', unitPrice: 0.0015, minBatch: 5 })], { glasser: 0, other: 1 }, today);
+    const a = allocate([src('x1'), src('bd1', { pool: 'other', unitPrice: 0.0015, minBatch: 5 })], { monid: 0, other: 1 }, today);
     expect(a.x1.quota).toBe(0);
     expect(a.bd1.quota).toBe(15);
   });
@@ -256,13 +256,13 @@ describe('db-backed', () => {
   });
 
   test('Wizstar 官网经 Monid 采集，同一个源 ID 进变更证据；空页记失败且照实记费', async () => {
-    const free = mod.get(FreeSourcesService), glasser = mod.get(GlasserService);
+    const free = mod.get(FreeSourcesService), monid = mod.get(MonidService);
     const url = 'https://www.wizstar.com/pricing';
     const src = { ...(await byName('lovable.dev/changelog')), id: 'wizstar-pricing-test', product: 'wizstar', params: { url, role: 'wizstar_official' } };
     const direct = jest.fn(async () => { throw new Error('不应直连'); });
-    const api = new FakeGlasser(() => ({ html: '<main><h1>Wizstar Pricing</h1><p>Current plan details.</p></main>' }), 0.001);
-    const previous = glasser.override;
-    glasser.override = api;
+    const api = new FakeMonid(() => ({ html: '<main><h1>Wizstar Pricing</h1><p>Current plan details.</p></main>' }), 0.001);
+    const previous = monid.override;
+    monid.override = api;
     try {
       expect((await free.runPages([src], direct)).sources).toMatchObject({ [src.id]: { entries: 1, new: 0, baseline: true } });
       expect(api.calls[0]).toMatchObject({ provider: 'mrscraper', endpoint: '/scrape/html', input: { body: { url, browserRendering: true, super: false } } });
@@ -275,7 +275,7 @@ describe('db-backed', () => {
       expect(direct).not.toHaveBeenCalled();
       expect(await store.db.query<Row>(`SELECT count() AS n FROM ${store.d}.usage WHERE provider = 'glasser' AND source_id = '${src.id}' AND cost_usd > 0`))
         .toEqual([{ n: 3 }]);
-    } finally { glasser.override = previous; }
+    } finally { monid.override = previous; }
   });
 
   test('重算信源状态：成败来自任务记录，额度来自预算；采集计划据此跳过', async () => {
@@ -349,7 +349,7 @@ describe('db-backed', () => {
     expect((await state.plan([{ ...hn, id: 'brand-new' }], tuesday)).run).toHaveLength(1);
   });
 
-  test('采集管线：跳过的源写进任务输出，X 的两类源都交给 Glasser 采集', async () => {
+  test('采集管线：跳过的源写进任务输出，X 的两类源都交给 Monid 采集', async () => {
     const pipeline = mod.get(PipelineService);
     const x = mod.get(XService);
     const xRan: string[][] = [];

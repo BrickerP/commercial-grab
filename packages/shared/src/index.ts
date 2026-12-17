@@ -107,7 +107,10 @@ export const SOURCE_TYPE_LABEL: Record<SourceType, string> = {
   x_search: 'X 搜索', x_account: 'X 账号', reddit_subreddit: 'Reddit 社区', reddit_keyword: 'Reddit 关键词', hn_query: 'Hacker News 搜索', feed: 'RSS / Atom', changelog: '更新日志页', producthunt: 'Product Hunt',
   ugc_ads: '竞品广告', monid: 'Monid 端点',
 };
-/** 计费方：X、Reddit 与竞品广告都经 Monid（按次实收，代码里沿用 glasser 这个名字），其余是免费直连。 */
+/**
+ * 计费方：X、Reddit 与竞品广告都经 Monid（按次实收），其余是免费直连。
+ * 'glasser' 是已上线费用行 usage.provider 的历史存储值，也是页面判断付费源的依据；保留它以免和历史账目失配。
+ */
 export const SOURCE_PROVIDER: Record<SourceType, 'glasser' | 'free'> = {
   x_search: 'glasser', x_account: 'glasser', reddit_subreddit: 'glasser', reddit_keyword: 'glasser', hn_query: 'free', feed: 'free', changelog: 'free', producthunt: 'free',
   ugc_ads: 'glasser', monid: 'glasser',

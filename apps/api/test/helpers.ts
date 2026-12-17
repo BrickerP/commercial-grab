@@ -8,7 +8,7 @@ import type { z } from 'zod';
 import { AppModule, CoreModule } from '../src/app.module';
 import { MembersService } from '../src/auth/members.service';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
-import type { GlasserApi, GlasserRun } from '../src/collectors/glasser';
+import type { MonidApi, MonidRun } from '../src/collectors/monid-client';
 import { APP_CONFIG, type AppConfig } from '../src/config/config';
 import { LlmService, type LlmApi, type LlmOpts, type LlmResult } from '../src/llm/llm.service';
 import { configureApp } from '../src/main';
@@ -119,11 +119,11 @@ export async function memberCookie(app: INestApplication, adminCookie: string, e
   return login(app, email, password);
 }
 
-/** 假 Glasser：按「服务商 + 端点」交给 handler 决定返回什么；handler 抛错或返回 { http } 模拟失败。 */
-export class FakeGlasser implements GlasserApi {
+/** 假 Monid：按「服务商 + 端点」交给 handler 决定返回什么；handler 抛错或返回 { http } 模拟失败。 */
+export class FakeMonid implements MonidApi {
   calls: { provider: string; endpoint: string; input: Record<string, unknown> }[] = [];
   constructor(public handler: (provider: string, endpoint: string, input: Record<string, unknown>) => unknown, public price = 0.0005) {}
-  async run(provider: string, endpoint: string, input: Record<string, unknown>): Promise<GlasserRun> {
+  async run(provider: string, endpoint: string, input: Record<string, unknown>): Promise<MonidRun> {
     this.calls.push({ provider, endpoint, input });
     const out = this.handler(provider, endpoint, input) as { http?: number; charge?: number } | null;
     if (out && typeof out === 'object' && 'http' in out && typeof out.http === 'number') {

@@ -593,8 +593,8 @@ test('changelog fallbacks: JSON releases and JSON-LD posts inside a Next.js payl
 });
 
 test('sourceErrors finds per-source errors at any depth of a collect task output', () => {
-  const out = { collect: { x: { run: 'x1', sources: { 'x_search-001': { error: 'Glasser 400: Invalid language specifier' }, 'x_search-002': { got: 3, new: 1 } } }, pages: { sources: { 'changelog-1': { error: 'HTTP 403' } } }, bd_collect: { collected: 1 } } };
-  expect(sourceErrors(out).sort()).toEqual([['changelog-1', 'HTTP 403'], ['x_search-001', 'Glasser 400: Invalid language specifier']]);
+  const out = { collect: { x: { run: 'x1', sources: { 'x_search-001': { error: 'Monid 400: Invalid language specifier' }, 'x_search-002': { got: 3, new: 1 } } }, pages: { sources: { 'changelog-1': { error: 'HTTP 403' } } }, bd_collect: { collected: 1 } } };
+  expect(sourceErrors(out).sort()).toEqual([['changelog-1', 'HTTP 403'], ['x_search-001', 'Monid 400: Invalid language specifier']]);
   expect(sourceErrors(null)).toEqual([]);
   // 步骤级报错：不属于任何源，也要被看见
   expect(stepErrors(out)).toEqual([]);

@@ -4,7 +4,7 @@ import { sha1 } from '../common/util';
 import { bjDate } from '../tasks/schedule';
 import { StoreService } from '../mentions/store.service';
 import { fromRedditPost, REDDIT_CLOSED, redditPostsFrom } from '../mentions/normalize';
-import { type GlasserApi, type GlasserRun, runOk, unwrap } from './glasser';
+import { type MonidApi, type MonidRun, runOk, unwrap } from './monid-client';
 import { PurseService } from '../sources/purse.service';
 import { StrategyService } from '../strategy/strategy.service';
 
@@ -27,7 +27,7 @@ export function boundary(times: number[], since: number, unknown: number): boole
 export class RedditHistory {
   constructor(private readonly store: StoreService, private readonly purse: PurseService, private readonly strategy: StrategyService) {}
 
-  async read(source: Source, api: GlasserApi, now: Date, days: number, task: string, startInput: Record<string, unknown>): Promise<HistoryReport> {
+  async read(source: Source, api: MonidApi, now: Date, days: number, task: string, startInput: Record<string, unknown>): Promise<HistoryReport> {
     const board = source.type === 'reddit_subreddit';
     const endpoint = board ? '/reddit.subreddit_posts' : '/reddit.search';
     const id = sha1(JSON.stringify([source.id, endpoint, source.dataset, days, startInput]));
@@ -52,7 +52,7 @@ export class RedditHistory {
       const release = got ? () => {} : await this.purse.reserve(source.dataset, LIMIT).catch(() => null);
       if (!release) { pos.stop = 'budget'; break; }
       try {
-        let run: GlasserRun;
+        let run: MonidRun;
         if (got) run = await api.receipt!(got);
         else {
           await this.store.setState('history_intent', key, { source: source.id, task, position: pos.page, upper: pos.upper, at: now.toISOString() });

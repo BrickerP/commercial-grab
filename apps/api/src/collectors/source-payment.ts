@@ -2,7 +2,7 @@ import type { Source } from '@medo-radar/shared';
 import { chDate, esc, newRunId, sha1 } from '../common/util';
 import type { StoreService } from '../mentions/store.service';
 import { CALL_RESERVE_USD, type PurseService } from '../sources/purse.service';
-import { GlasserError, runOk, type CatalogEntry, type GlasserApi, type GlasserRun } from './glasser';
+import { MonidError, runOk, type CatalogEntry, type MonidApi, type MonidRun } from './monid-client';
 import { boundedCount, monidEndpoint } from './monid';
 
 /** 同一批里完全相同的真实请求只发一次。不同归属仍各自记命中，只有首次发起方记账。 */
@@ -12,12 +12,12 @@ const signature = (provider: string, endpoint: string, input: Record<string, unk
     return Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]]));
   }));
 
-export function sharedPages(upstream: GlasserApi) {
-  const seen = new Map<string, Promise<GlasserRun>>();
+export function sharedPages(upstream: MonidApi) {
+  const seen = new Map<string, Promise<MonidRun>>();
   const contracts = new Map<string, Promise<CatalogEntry>>();
   return () => {
     let calls = 0, paid = 0;
-    const api: GlasserApi = {
+    const api: MonidApi = {
       async inspect(provider, endpoint) {
         if (!upstream.inspect) throw new Error('无法查验该端点的计价和参数');
         const key = provider + endpoint;
@@ -102,14 +102,14 @@ type Pending = { token: string; at: string; source: string; dataset: Source['dat
 
 /** 只持久化试抓收据和账目，绝不保存原文。结果不明时，下一次只能按原编号读回。 */
 export async function paidPreview<T>(
-  store: StoreService, purse: PurseService, upstream: GlasserApi, active: Set<string>, source: Source, cap: number,
-  read: (api: GlasserApi) => Promise<T[]>,
+  store: StoreService, purse: PurseService, upstream: MonidApi, active: Set<string>, source: Source, cap: number,
+  read: (api: MonidApi) => Promise<T[]>,
 ) {
   let attempted = false;
-  const tx: { key: string; lock?: string; receipt?: GlasserRun; pending?: Pending; release?: () => void; releaseEndpoint?: () => void } = { key: '' };
-  const client: GlasserApi = {
+  const tx: { key: string; lock?: string; receipt?: MonidRun; pending?: Pending; release?: () => void; releaseEndpoint?: () => void } = { key: '' };
+  const client: MonidApi = {
     async run(provider, endpoint, args) {
-      if (attempted) throw new GlasserError('不重复提交试抓付款', true);
+      if (attempted) throw new MonidError('不重复提交试抓付款', true);
       attempted = true;
       try {
         // 前一笔还在核对目录时就拦截重复点击。规范化后相同的实际输入也共用一把锁。
@@ -128,7 +128,7 @@ export async function paidPreview<T>(
         const request = old ?? { token:newRunId('sample'), at:new Date().toISOString(), source:name, dataset:source.dataset,
           product:source.product, run:'', maxUsd:quote.maxUsd };
         tx.pending = request;
-        let result: GlasserRun;
+        let result: MonidRun;
         if (old) {
           if (!old.run || !upstream.receipt || old.dataset !== source.dataset || old.product !== source.product) {
             throw new Error('上次试抓费用尚未核对，不能重复提交');
@@ -153,7 +153,7 @@ export async function paidPreview<T>(
               },
             });
           } catch (error) {
-            if (!request.run && error instanceof GlasserError && !error.uncertain) await store.setState('sample_pending',hash,null);
+            if (!request.run && error instanceof MonidError && !error.uncertain) await store.setState('sample_pending',hash,null);
             throw error;
           }
         }
@@ -169,7 +169,7 @@ export async function paidPreview<T>(
         return result;
       } catch (error) {
         // runChain 默认切到下一端点。预览的校验失败、预算不足或已发请求均必须在此收住。
-        throw new GlasserError((error as Error).message, true);
+        throw new MonidError((error as Error).message, true);
       }
     },
   };

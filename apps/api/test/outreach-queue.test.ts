@@ -2,7 +2,7 @@ import { queueSummary, taskState } from '@medo-radar/shared';
 import { TasksService } from '../src/tasks/tasks.service';
 import { z } from 'zod';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
-import { GlasserService } from '../src/collectors/glasser';
+import { MonidService } from '../src/collectors/monid-client';
 import type { AppConfig } from '../src/config/config';
 import { IntelJobsService } from '../src/intel/intel-jobs.service';
 import { BuyerInquiry } from '../src/leads/buyer-inquiry.service';
@@ -15,7 +15,7 @@ import { mention } from '../src/mentions/types';
 import { StrategyService } from '../src/strategy/strategy.service';
 import { PipelineService } from '../src/tasks/pipeline.service';
 import { newRunState, TaskContext } from '../src/tasks/task-context';
-import { coreModule, FakeGlasser, FakeLlm } from './helpers';
+import { coreModule, FakeMonid, FakeLlm } from './helpers';
 
 test('原文按检索路径轮转，补证背景只在无独立活动且有判据时单列', () => {
   const rows = Array.from({ length: 55 }, (_, i) => ({
@@ -120,11 +120,11 @@ test('同轮新增的补证照常读取，背景不触发付费调查，独立�
     await mod.get(IntelJobsService).seedBaseline();
     await mod.get(StrategyService).set('discovery',{ channels:['web'],dailyCalls:3,dailyUsd:0.02,perCompany:3 },'admin');
     const cases = jest.spyOn(mod.get(BuyerInquiry),'investigate');
-    const client = new FakeGlasser(() => ({ data:{results:[
+    const client = new FakeMonid(() => ({ data:{results:[
       { title:org,link:'https://example.org/company',snippet:org + ' company directory and background.' },
       { title:org,link:'https://example.org/launch',snippet:org + ' new delivery now available.' },
     ]}}));
-    mod.get(GlasserService).override = Object.assign(client, { inspect:async (provider: string, endpoint: string) => ({
+    mod.get(MonidService).override = Object.assign(client, { inspect:async (provider: string, endpoint: string) => ({
       provider, endpoint, price: { type:'PER_UNIT_MATRIX',amount:{value:0.00044,currency:'USD'} },
       input:{body:{properties:{query:{},gl:{},hl:{},timeframe:{},limit:{},requireDirectLinks:{},max_cost_usd:{}}}},
     }) });

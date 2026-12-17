@@ -12,7 +12,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 
 | 目录 | 职责 |
 | --- | --- |
-| `apps/api/src/collectors` | 采集：`glasser.ts`（付费采集客户端与服务商链）、`source-payment.ts`（预览额度、回执、实际费用和同批复用）、`x.service.ts`、`reddit.service.ts`、`free-sources.service.ts`（HN、Product Hunt、页面、订阅源，带条件请求） |
+| `apps/api/src/collectors` | 采集：`monid-client.ts`（Monid 付费采集客户端与服务商链）、`source-payment.ts`（预览额度、回执、实际费用和同批复用）、`x.service.ts`、`reddit.service.ts`、`free-sources.service.ts`（HN、Product Hunt、页面、订阅源，带条件请求） |
 | `apps/api/src/sources` | 信源运行状态与预算分配器：`source-rules.ts`（纯函数 `allocate` 与健康判定）、`source-state.service.ts`（每天重算写 `source_stats`，低产出免费源出停抓提案）、`purse.service.ts`（按数据集的花费闸门与预算状态） |
 | `apps/api/src/discovery` | 读取合同、目录发现、按业务日冻结版本、检索去重、计费回执、复盘与独立增量验收。共用 `PipelineService.discover` |
 | `apps/api/src/commands/observe.command.ts` | 对已授权的空白隔离库运行同一商机链。封存版本和排重摘要，按真实时钟读取下一轮版本。`apps/api/src/commands/observation.ts` 核对首发原文、补证和回执 |
