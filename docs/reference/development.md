@@ -17,6 +17,7 @@ Wizstar 在 GitHub 开发分支和草稿 PR 上构建与检查，不在本机编
 - 提交前在独立工作目录核对 `git status` 和 `git diff --check`，用明确路径暂存。提交后核对 GitHub Actions 结果、对应提交和产物摘要。
 - 已验证运行包的命令行入口为 `node dist/cli.js`，在包的 API 目录调用。建表、采集、重判、补跑和真实模型评测均需核对环境与相应权限。实际参数以 `apps/api/src/commands/commands.ts` 与 `apps/api/src/tasks/pipeline.service.ts` 为准。
 - 空库观察与数据保护流程见 `docs/reference/operations.md`「Wizstar 本机运行与隔离观察」。隔离库禁用生产调度、使用独立凭据并验证挂载。
+- 网页改动合入前可以用 PR 的运行包在本机对着正式数据预览，见 `docs/reference/operations.md`「本机预览候选版本」；合入后的发版与回滚见同一文件「本机发版与回滚」。
 
 ## 环境变量
 

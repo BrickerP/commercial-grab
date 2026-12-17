@@ -22,6 +22,60 @@ status: active
 - 登录后从 `GET /api/brief` 取当前项目与修订号。成员查 `GET /api/brief/contacts/:id/proof`，管理员按 `GET /api/brief/contacts/:id/trace` 中的模型、调用编号和证据核对 `llm_calls`。完整材料不写入日志或外部消息。
 - 隔离验证覆盖登录后的日报、手机与桌面、复制原文、过期拦截和人工进度回读。正式实例仅按获准范围核对，不能为了测试写入跟进事件。
 
+### 本机部署
+
+正式实例运行在一台 Mac 的当前用户下，下面的路径都在 `$HOME` 里。`deploy/wizstar/` 存放 launchd 作业、启动脚本和 ClickHouse 备份盘配置的模板，以及下面发版、回滚、预览用的脚本。三个模板装在本机的副本不随合并更新，改了模板要手动同步，目前没有检查；脚本直接在仓库检出目录里运行。
+
+| 组成 | 现状 |
+| --- | --- |
+| API 进程 | launchd 作业 `com.wizstar.radar.api`（模板 `deploy/wizstar/com.wizstar.radar.api.plist`，装在 `~/Library/LaunchAgents/`）登录后启动，退出后重新拉起，两次启动至少间隔 15 秒。作业执行 `~/.config/wizstar-radar/run-api.sh`（模板 `deploy/wizstar/run-api.sh`），进程监听 `127.0.0.1:8792`，开启定时任务和启动时建表。输出追加到 `~/.local/share/wizstar-radar/logs/api.log`，不轮转 |
+| 运行包 | `~/.local/share/wizstar-radar/releases/<提交>` 是解压后的 CI 运行包，`~/.local/share/wizstar-radar/app` 是指向当前版本的软链接 |
+| 凭据与模型 | 启动脚本把 `~/.config/medo-radar/local.env`（Monid 与模型的 Key、端点）和 `~/.config/wizstar-radar/prod.env`（ClickHouse 连接、会话签名、首个管理员、日报令牌）读进进程环境，变量含义见 `docs/reference/development.md`「环境变量」。本机副本另从模型网关的配置文件取重活档的 Key（端点与快速档相同），并在脚本里写定模型：2026-12-17 核对时快速档与重活档的主模型都是 DeepSeek-V4.1-Flash-1214，重活档和打标的备用模型是 MiniMax-M4 |
+| ClickHouse | Colima 虚拟机里的 Docker 容器 `wizstar-ch`，`--restart unless-stopped`，只映射 `127.0.0.1:18125`（容器内 HTTP 8123）。`~/.local/share/wizstar-radar/` 下的 `ch-data`、`ch-logs`、`backups` 分别挂成数据、日志和 `/backups` 目录，`ch-backup.xml`（模板 `deploy/wizstar/ch-backup.xml`）声明备份盘。镜像用 `latest` 标签，2026-12-17 运行的是 26.11.15.10 版 |
+| 备份 | 每天 03:00 备份到 `backups`，再复制一份到 `backups-copy`，两份在同一块盘上 |
+| 公网入口 | 本机 cloudflared 隧道（由它自己的 LaunchAgent 常驻）里有一条 ingress 指向 `http://127.0.0.1:8792`。隧道配置和凭据在 `~/.cloudflared`，不进仓库 |
+
+2026-12-17 核对时，和 `docs/design/core/wizstar-radar-prd.md`「部署」的要求还差两处：Colima 不随登录自启，Mac 重启后要先手动 `colima start`，在这之前 API 连不上库；`pmset -g` 显示 `sleep 30`，要求是 `sleep 0`。
+
+重建 `wizstar-ch` 时把镜像固定到正式在用的版本：恢复演练要求版本一致，`latest` 会拉到新版本。账号用 `prod.env` 里 API 连库的那一组：
+
+```sh
+( set -a; . "$HOME/.config/wizstar-radar/prod.env"; set +a
+  D="$HOME/.local/share/wizstar-radar"
+  cp deploy/wizstar/ch-backup.xml "$D/ch-backup.xml"
+  docker run -d --name wizstar-ch --restart unless-stopped --ulimit nofile=262144:262144 \
+    -p 127.0.0.1:18125:8123 \
+    -e CLICKHOUSE_USER="$MEDO_CH_USER" -e CLICKHOUSE_PASSWORD="$MEDO_CH_PASS" -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
+    -v "$D/ch-data:/var/lib/clickhouse" -v "$D/ch-logs:/var/log/clickhouse-server" \
+    -v "$D/backups:/backups" -v "$D/ch-backup.xml:/etc/clickhouse-server/config.d/backup.xml" \
+    clickhouse/clickhouse-server:<正式在用的版本> )
+```
+
+在新机器上首次安装：建好 `~/.local/share/wizstar-radar/` 下的 `releases` 与 `logs`，把 `deploy/wizstar/run-api.sh` 复制到 `~/.config/wizstar-radar/`，把模板 plist 里的 `__HOME__` 换成实际路径后放进 `~/Library/LaunchAgents/`，执行 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.wizstar.radar.api.plist`，再用 `FORCE=1 deploy/wizstar/deploy.sh <提交> <运行包>` 装第一个版本（这时还没有能查任务的实例）。
+
+### 本机发版与回滚
+
+合入 `master` 不会自动发布。push 触发的 `Wizstar Radar CI`（`.github/workflows/ci.yml`）通过后产出 `wizstar-radar` 运行包，由维护者在这台 Mac 上切换版本。只改文档或运维脚本的合入不需要发版。命令在仓库检出目录执行，需要已登录的 `gh`。
+
+1. `deploy/wizstar/fetch-artifact.sh <运行编号>`：确认运行成功，用签名地址分段下载运行包，按 GitHub 记录的 SHA-256 校验后解压，打印 `wizstar-radar.tar.gz` 的路径和包内 `COMMIT`。`gh run download` 在这台机器的网络下会卡住，所以不用它。
+2. `deploy/wizstar/deploy.sh <提交> <wizstar-radar.tar.gz>`：确认提交在 `master` 上、包内 `COMMIT` 一致、正式实例没有在跑的任务，然后解压到 `releases/<提交>`，原子替换 `app` 软链接，`launchctl kickstart -k` 重启作业，等新进程的 `/api/health` 返回 200，并核对首页引用的脚本来自新版本。
+3. 登录网页看一眼日报，查看 `~/.local/share/wizstar-radar/logs/api.log` 末尾有没有启动错误。
+
+- 重启会打断在跑的任务：新进程启动时把库里仍标着运行中的任务记为失败（`apps/api/src/tasks/tasks.service.ts` 的 `sweepInterrupted`）。`deploy.sh` 遇到在跑的任务会停下，确实要打断时加 `FORCE=1`。定时任务的时间见 `docs/design/core/architecture.md`「定时」，发版避开这些时段。
+- 回滚：`deploy/wizstar/deploy.sh <上一版提交>`，发版成功时脚本会打印这条命令。版本目录还在时不需要运行包，只切换链接并重启；正式实例起不来、查不了任务时加 `FORCE=1`。DDL 只增不删，旧版本能读新表结构，数据不随回滚退回。
+- `releases/` 不自动清理，清理时至少保留当前和上一个版本。
+
+### 本机预览候选版本
+
+网页改动在合入前可以用 PR 的运行包对着正式数据看效果：
+
+1. `deploy/wizstar/fetch-artifact.sh <PR 的运行编号>`。PR 运行的 `COMMIT` 是 GitHub 生成的预合并提交，不是分支上的提交。
+2. `deploy/wizstar/preview.sh start <解压目录>`：确认正式实例没有在跑的任务，再用 `deploy/wizstar/run-api.sh` 在 `127.0.0.1:8794` 起第二个进程，关闭定时任务和启动建表，Cookie 不加 Secure（本机走 http）。
+3. 打开 `http://127.0.0.1:8794`，用正式账号登录；看完执行 `deploy/wizstar/preview.sh stop`。
+
+- 预览进程和正式实例用同一个库，只能用来读：不记跟进进度、不改策略和预算、不手动跑任务。目前没有技术限制，靠操作的人遵守；要验证写入或新 DDL，用下面的「隔离观察」。
+- 预览进程启动时同样会清理运行中的任务（见上一节），所以 `preview.sh` 先确认正式实例空闲；起来之后不再改动任务状态。
+
 ### 商机主链和只读核对
 
 北京时间每日采集轮调用 `PipelineService.discover`。检索任务读取策略快照。首次获准启用时，Astra 以官方确认的能力和公开目录为起点提交初始范围，采集进程读取新版本再执行。之后每日复盘依据实际回执和独立调查结果生成下一轮的路径。社区轮续查未决项并补齐失败的日任务。复盘结束后若当日还有正常社区时段，只在下一个时段读取新版、对 Astra 选取且有父证据的新路径试一页。每条路径仍受原有额度和即时撤权限制。试抓结果留给下次日复盘按实际发生日期评估，不重复运行已完成的搜索或当日复盘。单条补证、合并与修复历史草稿仍走明确的人工入口。常规任务不会再对同一输入执行第二次档案分级。
@@ -78,7 +132,7 @@ SELECT id, status, total_size, error FROM system.backups WHERE id = '<operation-
 
 ## 发版
 
-**以下各节属于原 MeDo 云端部署。** Wizstar 请使用上文的本机规程，不能把本仓库的合并当作云端或本机已发布。
+**以下各节属于原 MeDo 云端部署。** Wizstar 用上文「本机发版与回滚」，不能把本仓库的合并当作云端或本机已发布。
 
 MeDo 的 master 合入后 iPipe 流水线 `aws-ecr`（空间 `baidu/miaoda/medo-radar`）自动跑四步：
 

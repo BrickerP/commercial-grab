@@ -54,5 +54,5 @@ Wizstar 雷达从公开业务活动发现值得沟通的项目，并为产品评
 - **各功能**：信息源、Monid 采集、信源状态与付费额度 `docs/design/features/collection.md`；打标、话题归并与去重、质检 `docs/design/features/labeling-and-topics.md`；策略、提案与自进化 `docs/design/features/strategy.md`；日报、简报、周报与 KU / 如流分发 `docs/design/features/reports.md`；网页导航、成员操作与管理权限 `docs/design/features/web-console.md`；对外数据 API 与 Key `docs/design/features/open-api.md`；全平台原始提及账本 `docs/design/features/raw-ledger.md`。
 - **代码**：各目录的档案与改它从哪下手 `docs/design/modules/index.md`。
 - **开发与协作**：运行环境、远端检查与代码规范 `docs/reference/development.md`；提示词版本与评测 `docs/reference/prompts-and-evals.md`；提交、CR、审查与交付 `docs/reference/collaboration.md`。
-- **运维**：发版与回滚、Secret、线上跑任务、查库、改线上数据、排障 `docs/reference/operations.md`。
+- **运维**：本机部署、发版与回滚、候选版本预览、Secret、线上跑任务、查库、改线上数据、排障 `docs/reference/operations.md`。
 - **写文档的规则**：`docs/CLAUDE.md`。
