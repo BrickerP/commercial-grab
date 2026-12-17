@@ -197,7 +197,7 @@ describe('打标前折叠重复', () => {
     ], seen);
     expect(keep.map((r) => r.external_id)).toEqual(['1', '4', '5', '6']);
     expect(rules.map((l) => l.external_id)).toEqual(['2', '3']);
-    expect(rules[0]).toMatchObject({ relevant: false, model: RULE_DUP_MODEL });
+    expect(rules[0]).toMatchObject({ relevant: false, model: RULE_DUP_MODEL, summary_zh: '', rule_reason: '规则：与另一条订阅源内容重复（同链接或同标题）' });
     // 上一轮已经判过的也算
     expect(foldDuplicates([row('7', 'A different headline but long enough', 'https://cursor.com/blog/background-agents')], seen)[1]).toHaveLength(1);
     expect(dupKeys(row('8', 'x', 'https://example.com/post/1', 'changelog'))).toEqual([]);

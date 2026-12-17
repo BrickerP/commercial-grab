@@ -230,7 +230,7 @@ export class DigestService {
         FROM (SELECT platform,external_id,published_at FROM ${this.d}.mentions FINAL
           WHERE published_at >= '${chDateTime(range.start)}' AND published_at < '${chDateTime(range.end)}') AS m
         INNER JOIN ${labels} AS v ON m.platform=v.platform AND m.external_id=v.external_id
-        WHERE v.relevant=1 AND (lower(v.brand)='${esc(own)}' OR v.signal_type='提及 Wizstar')
+        WHERE v.relevant=1 AND v.internal_rule=0 AND (lower(v.brand)='${esc(own)}' OR v.signal_type='提及 Wizstar')
           AND v.source_role NOT IN ('official','官方','ads','官方广告') ORDER BY m.published_at DESC, id`);
     const result: BriefCandidate[] = [];
     for (let i = 0; i < rows.length; i += 300) {

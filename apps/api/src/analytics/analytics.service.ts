@@ -1,6 +1,6 @@
 // 查询与聚合：网页、简报、复盘共用。人工覆盖优先于 AI 标签，在 SQL 里合并；话题归属 join 进来。
 import { Injectable } from '@nestjs/common';
-import type { Overview, SourceStat } from '@medo-radar/shared';
+import { INTERNAL_RULE_MODEL_PREFIX, type Overview, type SourceStat } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { chDateTime, esc } from '../common/util';
 
@@ -15,7 +15,11 @@ export class AnalyticsService {
   constructor(private readonly db: ClickHouseService) {}
   private get d() { return this.db.database; }
 
-  /** 最新标签 + 人工覆盖合并后的视图 SQL（子查询）。 */
+  /**
+   * 最新标签 + 人工覆盖合并后的视图 SQL（子查询）。
+   * summary_zh 只投影模型标签生成的摘要：model 为 rule/* 的行（包括历史行）在这里一律投影为空，规则理由留在 labels 表审计，不进入读者摘要。
+   * internal_rule / summary_status 供读取方区分模型摘要、模型空摘要和内部规则，不靠猜摘要正文。
+   */
   labeledViewSql(): string {
     const d = this.d;
     return `
@@ -28,7 +32,9 @@ export class AnalyticsService {
             coalesce(nullIf(o_signal, ''), l.signal_type) AS signal_type,
             l.impact,
             coalesce(nullIf(o_module, ''), l.module) AS module,
-            l.summary_zh,
+            if(startsWith(l.model, '${INTERNAL_RULE_MODEL_PREFIX}'), '', l.summary_zh) AS summary_zh,
+            toUInt8(startsWith(l.model, '${INTERNAL_RULE_MODEL_PREFIX}')) AS internal_rule,
+            multiIf(startsWith(l.model, '${INTERNAL_RULE_MODEL_PREFIX}'), 'rule_internal', trimBoth(l.summary_zh) = '', 'model_empty', 'model') AS summary_status,
             coalesce(nullIf(o_topic, ''), l.topic) AS topic,
             l.quote, l.quote_zh, l.has_comparison, coalesce(nullIf(o_role, ''), l.source_role) AS source_role, l.judged_last AS judged_at, l.prompt_version, l.model, coalesce(nullIf(o_track, ''), l.track) AS track
      FROM (SELECT platform, external_id, relevant, useful, why_useful, brand, products, sentiment, signal_type,

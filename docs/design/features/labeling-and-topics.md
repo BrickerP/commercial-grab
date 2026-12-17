@@ -19,6 +19,7 @@ status: active
 - 整批失败时保留原始待处理状态，当前任务跳过这些条目，下一次任务重新读取。整轮全部失败或遇到鉴权错误时停止取数。任务结果的 `attempted`、`deferred`、`remaining` 分别是尝试批数、因整批失败推迟的条数和总待处理量。
 - **提示词换版只重打近 `RELABEL_DAYS` 天发布的内容**，更早的保留旧标签；标签上的 `prompt_version` 就是重打游标。换版前后要做的事见 `docs/reference/prompts-and-evals.md`「改提示词的规矩」。
 - 管理员在网页上改的标签写 `label_overrides`，所有读取都以它为准，也是评测黄金集的增长来源。
+- **规则标签与读者摘要分开**：`model` 以 `rule/` 开头的规则标签（预筛、重复折叠、发布噪音、漏判占位）只把原因写进 `labels.rule_reason` 供内部审计，`summary_zh` 留空，不伪造摘要。历史规则行仍原样留在 `labels` 表审计。读取统一走 `AnalyticsService.labeledViewSql()`：`rule/*` 行的 `summary_zh` 一律投影为空并用 `internal_rule` 标记，`summary_status` 区分模型摘要、模型空摘要和内部规则；日报外部提及与证据库重点依据排除规则行，模型空摘要不以规则或原文回填。
 
 ## 热度分与价值分
 

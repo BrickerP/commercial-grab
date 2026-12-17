@@ -58,7 +58,7 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 | 表 | 存什么 |
 | --- | --- |
 | `mentions` | 原始内容，`ORDER BY (platform, external_id)`，按 `published_at` 分区 |
-| `labels` | 模型或规则的判断，按 `prompt_version` 区分，含 `track` |
+| `labels` | 模型或规则的判断，按 `prompt_version` 区分，含 `track`；`summary_zh` 只承载模型摘要，规则标签的内部理由放在 `rule_reason`，历史规则行保留审计 |
 | `label_overrides` | 管理员改过的标签，优先于 `labels` |
 | `topics` / `topic_assignments` | 话题（版本行）与内容的话题归属 |
 | `reports` / `reports_public` | 历史对外报告和去掉花费的视图 |

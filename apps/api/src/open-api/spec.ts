@@ -1,6 +1,6 @@
 // /v1 的 OpenAPI 3.1 描述与文档页。文档页由同一份描述在服务端渲染成静态 HTML，不加载任何外部脚本。
 // 新增或修改 /v1 接口时同步改这里；测试会核对控制器里的每个路由都在描述里。
-import { API_DEFAULT_RATE_PER_MIN, API_DEFAULT_SQL_PER_MIN, API_PAGE_MAX, API_SQL_MAX_ROWS, API_SQL_TIMEOUT_S, DATASETS, SIGNAL_TYPES, TRACKS } from '@medo-radar/shared';
+import { API_DEFAULT_RATE_PER_MIN, API_DEFAULT_SQL_PER_MIN, API_PAGE_MAX, API_SQL_MAX_ROWS, API_SQL_TIMEOUT_S, DATASETS, EVIDENCE_SUMMARY_STATUSES, SIGNAL_TYPES, TRACKS } from '@medo-radar/shared';
 import { ROLES } from './params';
 
 export const API_DISPLAY_NAME = 'Wizstar 雷达数据 API';
@@ -35,7 +35,9 @@ const ITEM = {
     author: { type: 'string' }, community: { type: 'string' }, lang: { type: 'string' }, published_at: { type: 'string', format: 'date-time' }, metrics: { type: 'object' }, source_id: { type: 'string' },
     product: { type: 'string', description: '主产品 slug' }, products: { type: 'array', items: { type: 'string' }, description: '提到的全部产品' },
     signal: en(SIGNAL_TYPES), role: en(ROLES), sentiment: { type: 'string' }, track: en(TRACKS), module: { type: 'string' },
-    summary: { type: 'string', description: '中文摘要' }, quote: { type: 'string' }, quote_zh: { type: 'string' }, topic_phrase: { type: 'string' },
+    summary: { type: 'string', description: '模型生成的中文摘要；内部规则标签、模型空摘要等没有模型摘要时为空字符串，不返回规则理由' },
+    summary_status: { type: 'string', enum: [...EVIDENCE_SUMMARY_STATUSES], description: '摘要口径：model = 模型生成的中文摘要；model_empty = 模型标签的摘要为空；rule_internal = 内部规则标签，不提供读者摘要，也不作为重点依据；unlabeled / source_only 只出现在证据库投影，不出现在 /v1/items' },
+    quote: { type: 'string' }, quote_zh: { type: 'string' }, topic_phrase: { type: 'string' },
     topic_id: { type: 'string', description: '所属话题，空 = 还没归进话题' }, topic_title: { type: 'string' }, why_useful: { type: 'string' },
     useful: { type: 'boolean' }, relevant: { type: 'boolean' }, impact: { type: 'number' }, labeled_at: { type: 'string', format: 'date-time', description: '标签（或人工改动）写入时间' },
     hit: { type: 'string', enum: ['summary', 'text'], description: '有关键词时：summary = 摘要/标题/引语命中（对口），text = 只在原文命中（多半不相关）' },

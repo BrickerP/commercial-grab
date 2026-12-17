@@ -146,6 +146,7 @@ describe('赛道改版', () => {
     // 占位标签落库之后，手动补判：这次模型返回了，占位被真实判断取代
     await store.upsertMentions([mention({ platform: 'x', external_id: 'trunc-never', text: 'heygen trunc-never', published_at: new Date() })]);
     const placeholder = labels.find((l) => l.external_id === 'trunc-never')!;
+    expect(placeholder).toMatchObject({ summary_zh: '', rule_reason: '模型未返回该条' });
     await store.db.insert('labels', [{ ...labelRow(placeholder), judged_at: new Date(Date.now() - 60_000) }]);   // 早一分钟：标签时间只到秒，同一秒写两条分不出先后
     expect((await store.missedRecent()).map((r) => r.external_id)).toEqual(['trunc-never']);
     giveNever = true;

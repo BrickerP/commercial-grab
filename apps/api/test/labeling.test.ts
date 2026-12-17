@@ -203,6 +203,7 @@ test('rulePrefilter only drops noisy platforms without terms', () => {
   const [keep, rules] = rulePrefilter(rows, ['app builder', 'lovable']);
   expect(keep.map((r) => r.external_id)).toEqual(['b', 'd', 'e', 'f']);
   expect(new Set(rules.map((r) => r.external_id))).toEqual(new Set(['a', 'c'])); expect(rules.every((r) => r.model === RULE_MODEL && !r.relevant)).toBe(true);
+  expect(rules.map((r) => [r.summary_zh, r.rule_reason])).toEqual([['', '规则：正文不含任何产品或领域词'], ['', '规则：正文不含任何产品或领域词']]);
 });
 
 test('更新页与订阅源里的预发布 / 子包版本直接记规则标签（相关但无用），正式版本照常送模型', () => {
@@ -215,6 +216,7 @@ test('更新页与订阅源里的预发布 / 子包版本直接记规则标签�
   const [keep, rules] = rulePrefilter(rows, ['agent']);
   expect(keep.map((r) => r.external_id)).toEqual(['ok', 'x1']);
   expect(rules.map((r) => [r.external_id, r.model, r.relevant, r.useful, r.brand])).toEqual([['n1', RULE_RELEASE_NOISE_MODEL, true, false, 'cline'], ['n2', RULE_RELEASE_NOISE_MODEL, true, false, 'other']]);
+  expect(rules.map((r) => [r.summary_zh, r.rule_reason])).toEqual([['', '规则：预发布或子包版本，不进情报'], ['', '规则：预发布或子包版本，不进情报']]);
 });
 
 test('xQuery adds retweet / reply filters', () => {

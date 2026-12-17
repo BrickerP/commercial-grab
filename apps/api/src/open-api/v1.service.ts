@@ -4,7 +4,7 @@
 // - total 是话题全部时间、全部产品的累计。
 // - people 是有署名的不同作者数，不能跨话题相加；去重人数看 stats。
 import { Injectable } from '@nestjs/common';
-import { DEFAULT_TRACK, PROMPT_VERSION, SIGNAL_TYPES, TRACKS, type DatasetId, type Product } from '@medo-radar/shared';
+import { DEFAULT_TRACK, PROMPT_VERSION, SIGNAL_TYPES, TRACKS, type DatasetId, type EvidenceSummaryStatus, type Product } from '@medo-radar/shared';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc } from '../common/util';
@@ -77,7 +77,7 @@ export class V1Service {
     return `(SELECT m.platform AS platform, m.external_id AS external_id, m.author AS author, m.title AS title, m.text AS text, m.url AS url, m.community AS community,
         m.metrics AS metrics, m.published_at AS published_at, m.source_id AS source_id, m.lang AS lang,
         v.brand AS brand, v.products AS products, v.signal_type AS signal, v.source_role AS role, v.sentiment AS sentiment, ${this.trackExpr(products)} AS track, v.module AS module,
-        v.summary_zh AS summary, v.quote AS quote, v.quote_zh AS quote_zh, v.topic AS topic_phrase, v.why_useful AS why_useful, v.useful AS useful, v.relevant AS relevant,
+        v.summary_zh AS summary, v.summary_status AS summary_status, v.quote AS quote, v.quote_zh AS quote_zh, v.topic AS topic_phrase, v.why_useful AS why_useful, v.useful AS useful, v.relevant AS relevant,
         v.impact AS impact, greatest(toDateTime64(v.judged_at, 3, 'UTC'), toDateTime64(o.o_at, 3, 'UTC')) AS labeled_at, a.topic_id AS topic_id
       FROM ${this.d}.mentions AS m
       INNER JOIN ${this.analytics.labeledViewSql()} AS v ON v.platform = m.platform AND v.external_id = m.external_id
@@ -126,12 +126,14 @@ export class V1Service {
 
   item(r: Row, full = false) {
     const text = String(r.text ?? '');
+    const summaryStatus = String(r.summary_status ?? 'model_empty') as EvidenceSummaryStatus;
+    const summary = summaryStatus === 'model' ? String(r.summary ?? '') : '';
     return {
       id: `${r.platform}:${r.external_id}`, dataset: DATASET, platform: String(r.platform), external_id: String(r.external_id), url: String(r.url ?? ''),
       title: String(r.title ?? ''), text: full ? text : text.slice(0, TEXT_MAX), text_truncated: !full && text.length > TEXT_MAX,
       author: String(r.author ?? ''), community: String(r.community ?? ''), lang: String(r.lang ?? ''), published_at: isoT(r.published_at), metrics: r.metrics ?? {}, source_id: String(r.source_id ?? ''),
       product: String(r.brand ?? ''), products: (r.products as string[]) ?? [], signal: String(r.signal ?? ''), role: String(r.role ?? ''), sentiment: String(r.sentiment ?? ''),
-      track: String(r.track ?? ''), module: String(r.module ?? ''), summary: String(r.summary ?? ''), quote: String(r.quote ?? ''), quote_zh: String(r.quote_zh ?? ''),
+      track: String(r.track ?? ''), module: String(r.module ?? ''), summary, summary_status: summaryStatus, quote: String(r.quote ?? ''), quote_zh: String(r.quote_zh ?? ''),
       topic_phrase: String(r.topic_phrase ?? ''), topic_id: String(r.topic_id ?? ''), ...(r.topic_title !== undefined ? { topic_title: String(r.topic_title ?? '') } : {}),
       why_useful: String(r.why_useful ?? ''), useful: Number(r.useful) === 1, relevant: Number(r.relevant) === 1, impact: Number(r.impact ?? 0), labeled_at: isoT(r.labeled_at),
       ...(r.hit !== undefined ? { hit: String(r.hit) } : {}),
