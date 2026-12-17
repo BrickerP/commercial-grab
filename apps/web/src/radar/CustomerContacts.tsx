@@ -70,17 +70,12 @@ function angleCopy(key: string | null) {
     return { label: '合作假设 · 先验证', hint: '这是需要先向对方确认的合作思路，还不是已经确定的需求。' };
 }
 
-function ProofDetails({ item }: { item: ContactOpportunity }) {
-    const [open, setOpen] = useState(false);
-    const query = useQuery({ queryKey: ['radar-proof', item.id, item.revision], queryFn: () => api.proof(item.id), enabled: open, staleTime: 15_000 });
+function ProofSection({ item }: { item: ContactOpportunity }) {
+    const query = useQuery({ queryKey: ['radar-proof', item.id, item.revision], queryFn: () => api.proof(item.id), staleTime: 60_000 });
     const data: ContactExplanation | undefined = query.data;
     return (
-        <details className="rw-evidence" onToggle={(e) => setOpen(e.currentTarget.open)}>
-            <summary>
-                <span className="rw-evidence-title"><span className="rw-evidence-caret" aria-hidden="true">›</span>判断依据{data ? ' · ' + data.evidence.length + ' 条公开原文' : ''}</span>
-                <small>默认收起 · 点击核对</small>
-            </summary>
-            {open && <div className="rw-evidence-body">
+        <section className="rw-evidence" aria-label="判断依据与公开原文">
+            <div className="rw-evidence-body">
                 {query.isLoading && <div className="rw-loading-lines" aria-label="正在读取判断依据"><i /><i /><i /></div>}
                 {query.error && <p className="rw-inline-error" role="alert">判断依据暂时无法读取：{String((query.error as Error).message ?? query.error)}</p>}
                 {data && <ol className="rw-evidence-list">
@@ -99,8 +94,9 @@ function ProofDetails({ item }: { item: ContactOpportunity }) {
                     {data.experiment && <p><strong>怎样验证合作假设</strong>{data.experiment}</p>}
                     {data.exit && <p><strong>停止条件</strong>{data.exit}</p>}
                 </div>}
-            </div>}
-        </details>
+                {data && <p className="rw-evidence-count">共 {data.evidence.length} 条公开原文 · 入口核验于 {stamp(data.verifiedAt)}</p>}
+            </div>
+        </section>
     );
 }
 
@@ -309,7 +305,7 @@ export function CustomerContacts() {
                         <p className="rw-angle-text">{current.angle}</p>
                         <p className="rw-angle-hint">{angle.hint}</p>
                     </section>}
-                    <ProofDetails key={current.id + current.revision} item={current} />
+                    <ProofSection key={current.id + current.revision} item={current} />
                     <p className="rw-brief-foot">Radar 日报生成于 {stamp(data.generatedAt)}{current.route ? ' · 入口核验于 ' + stamp(current.route.verifiedAt) : ''}</p>
                 </article>
                 <aside id="rw-action" className="rw-action-pane" aria-label="公开触达渠道与回复草稿">
