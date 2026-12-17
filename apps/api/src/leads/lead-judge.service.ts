@@ -70,8 +70,9 @@ const nowCh = () => new Date().toISOString().slice(0, 23).replace('T', ' ');
 const iso2 = (s: string) => (/^[a-z]{2}$/i.test(s.trim()) ? s.trim().toUpperCase() : '');
 const oneOf = (v: string, list: readonly string[], d = '') => (list.includes(v) ? v : d);
 
+const hasBusinessEmail = (lead: Pick<Lead, 'business_contacts'>) => lead.business_contacts.some((c) => c.kind === '商务邮箱');
 const hasDraft = (lead: Lead) => Boolean(lead.draft.trim() && lead.draft_zh.trim() && lead.draft_evidence_ids.length && lead.draft_channel
-  && draftChannelFor(lead.contact_permission, lead.draft_channel) === lead.draft_channel);
+  && draftChannelFor(lead.contact_permission, lead.draft_channel, hasBusinessEmail(lead)) === lead.draft_channel);
 const needsPriorityDraft = (lead: Lead) => lead.queue === 'priority' && lead.status !== LEAD_INVALID && !hasDraft(lead);
 const queueWithDraft = (lead: Lead, previousQueue?: Lead['queue']): Lead['queue'] =>
   lead.queue === 'priority' && previousQueue !== 'priority' && (!needsDraft(lead) || !hasDraft(lead)) ? 'nurture' : lead.queue;
@@ -82,7 +83,7 @@ function draftFields({ draft, draft_zh, draft_channel, draft_at, draft_evidence_
 
 function acceptedDraft(lead: Lead, out: z.infer<typeof DraftSchema>, refs: Map<string, Src>, allowed: Set<string>): DraftFields | undefined {
   if (!out.draft || !out.draft_zh || !out.draft_capability_ids || out.draft_capability_ids.some((id) => !allowed.has(id))) return;
-  const draft_channel = draftChannelFor(lead.contact_permission, out.draft_channel);
+  const draft_channel = draftChannelFor(lead.contact_permission, out.draft_channel, hasBusinessEmail(lead));
   const hashes = out.draft_evidence.map((id) => refs.get(id)).map((src) => src?.url ? src.url_hash : '');
   if (!draft_channel || !hashes.length || hashes.includes('')) return;
   return { draft: out.draft, draft_zh: out.draft_zh, draft_channel, draft_at: nowCh(), draft_evidence_ids: uniq(hashes.map((hash) => `${lead.lead_id}:${hash}`)) };
@@ -237,7 +238,7 @@ export class LeadJudgeService {
     }) ?? withRefs[0];
     const companyAccount = !lead.business_contacts.some((c) => c.kind === '商务邮箱' || c.kind === '合作入口')
       && lead.business_contacts.some((c) => c.kind === '企业公开账号');
-    const channel = draftChannelFor(lead.contact_permission, companyAccount ? '企业公开账号' : '');
+    const channel = draftChannelFor(lead.contact_permission, companyAccount ? '企业公开账号' : '', hasBusinessEmail(lead));
     if (!channel) return 0;
     const draftRefs = new Map([[strongest.id, refs.get(strongest.id)!]]);
     let cost = 0;

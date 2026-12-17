@@ -195,10 +195,18 @@ export function sanitizeContacts(list: BusinessContact[], limit = 10): BusinessC
   return out.slice(0, limit);
 }
 
-/** 草稿渠道必须和 contact_permission 一致：公开回复只能公开回复；商务联系走商务邮件或企业公开账号 */
-export function draftChannelFor(permission: string, channel: string): string {
+/**
+ * 草稿渠道必须和 contact_permission 以及真实可用的联系入口一致。
+ * 公开回复只能走公开回复；商务联系只有在档案确实记录了「商务邮箱」入口时才写商务邮件草稿，
+ * 否则仅允许有真实企业公开账号的线索走企业公开账号；官网、合作入口、招聘页或空入口不能兜底成商务邮件。
+ * 这里判断的是已观察到的入口字符串，不代表邮箱已经核验可投递；发送能力仍由独立投递链决定。
+ */
+export function draftChannelFor(permission: string, channel: string, hasBusinessEmail = false): string {
   if (permission === '公开回复') return '公开回复';
-  if (permission === '商务联系') return channel === '企业公开账号' ? channel : '商务邮件';
+  if (permission === '商务联系') {
+    if (channel === '企业公开账号') return channel;
+    return hasBusinessEmail ? '商务邮件' : '';
+  }
   return '';
 }
 

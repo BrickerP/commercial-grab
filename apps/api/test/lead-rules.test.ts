@@ -43,11 +43,18 @@ describe('草稿条件与渠道', () => {
     expect(needsDraft({ user_type: 'b2b', queue: 'priority', reachability: '高', contact_permission: '仅观察' })).toBe(false);
     expect(needsDraft({ user_type: 'undetermined', queue: 'priority', reachability: '高', contact_permission: '公开回复' })).toBe(false);
   });
-  it('渠道和 contact_permission 一致', () => {
-    expect(draftChannelFor('公开回复', '商务邮件')).toBe('公开回复');
-    expect(draftChannelFor('商务联系', '公开回复')).toBe('商务邮件');
-    expect(draftChannelFor('商务联系', '企业公开账号')).toBe('企业公开账号');
-    expect(draftChannelFor('仅观察', '商务邮件')).toBe('');
+  it('渠道同时受 contact_permission 与真实入口约束，不把商务联系默认成商务邮件', () => {
+    expect(draftChannelFor('公开回复', '商务邮件', true)).toBe('公开回复');
+    expect(draftChannelFor('公开回复', '商务邮件', false)).toBe('公开回复');
+    // 有已观察到的商务邮箱入口才允许商务邮件草稿；没有邮箱的官网、合作入口或空入口不能兜底。
+    expect(draftChannelFor('商务联系', '商务邮件', true)).toBe('商务邮件');
+    expect(draftChannelFor('商务联系', '商务邮件', false)).toBe('');
+    expect(draftChannelFor('商务联系', '公开回复', true)).toBe('商务邮件');
+    expect(draftChannelFor('商务联系', '公开回复', false)).toBe('');
+    expect(draftChannelFor('商务联系', '', true)).toBe('商务邮件');
+    expect(draftChannelFor('商务联系', '', false)).toBe('');
+    expect(draftChannelFor('商务联系', '企业公开账号', false)).toBe('企业公开账号');
+    expect(draftChannelFor('仅观察', '商务邮件', true)).toBe('');
   });
 });
 
