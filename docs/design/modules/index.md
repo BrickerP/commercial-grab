@@ -19,8 +19,8 @@ status: active
 
 ## apps/web
 
-- `apps/web/src/main.tsx` 注册路由，`apps/web/src/App.tsx` 让三个工作台主视图走 `apps/web/src/radar/RadarShell.tsx` 的顶部标签栏，其余管理页沿用角色导航。`apps/web/src/radar/CustomerContacts.tsx` 是三栏客户联系工作台（独立联系方式卡、按需判断依据、整卡复制草稿及人工确认的进度）；`apps/web/src/radar/ProductIntel.tsx` 是真实待评审建议的整页滑动卡组；`apps/web/src/radar/Dossiers.tsx` 合并公开档案与原文证据，只读筛选与按需展开。样式在 `apps/web/src/radar/radar.css`。
-- 原 `apps/web/src/pages/Intel.tsx` 继续承载产品信号、用户话题、竞品与广告工作区（`/intel?view=signals` 等）；原 `apps/web/src/pages/DailyBrief.tsx`、`Leads.tsx`、`Evidence.tsx` 及 `ContactAction.tsx` 属于旧版工作页与内部管理组件，工作台主路由不再渲染它们。管理员仍可通过原有管理接口做纠错和取证。
+- `apps/web/src/main.tsx` 注册路由，`apps/web/src/App.tsx` 是所有页面共用的外壳（桌面左侧栏，手机顶栏加底部标签栏）。页面骨架 `Page`、分块 `Section`、切换 `Tabs` 与详情页的上一条 / 下一条 `Pager` 在 `apps/web/src/components/ui.tsx`，设计令牌在 `apps/web/src/index.css`，页面直接用 Tailwind 工具类，不另写页面级样式表。`apps/web/src/radar/CustomerContacts.tsx` 是客户联系的列表与详情（公开触达渠道、整卡复制草稿、人工确认的进度）；`apps/web/src/radar/ProductIntel.tsx` 是产品情报的每日简报与建议详情；`apps/web/src/radar/Dossiers.tsx` 是档案与证据；三者共用的地址、平台与北京时间工具在 `apps/web/src/radar/shared.ts`。
+- 原 `apps/web/src/pages/Intel.tsx` 继续承载产品信号、用户话题、竞品与广告工作区（`/intel?view=signals` 等）；`apps/web/src/pages/Leads.tsx`、`apps/web/src/pages/Evidence.tsx` 与 `apps/web/src/pages/Weekly.tsx` 属于旧版工作页，主路由不再渲染它们。管理员仍可通过原有管理接口做纠错和取证。
 - `apps/web/src/pages/Config.tsx` 分别导出采集与判断、能力与政策、运行与预算、访问管理。页面与接口映射见 `docs/design/features/web-console.md`。
 - 后端调用集中在 `apps/web/src/lib/api.ts`（类型来自 `packages/shared`），登录状态在 `apps/web/src/lib/auth.ts`，周报导出在 `apps/web/src/lib/weekly-export.ts`。
 - 开发服务器与代理配置在 `apps/web/vite.config.ts`；构建产物由 API 进程托管。

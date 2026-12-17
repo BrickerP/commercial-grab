@@ -20,7 +20,7 @@ status: in_progress
 
 | 入口 | 调用链和责任 |
 | --- | --- |
-| 成员日报 | `apps/web/src/main.tsx` → `apps/web/src/pages/DailyBrief.tsx` → `GET /api/brief` → `apps/api/src/digest/brief.controller.ts`。实时项目来自 `apps/api/src/leads/outreach.store.ts`。依据、人工进度与管理员审计分开读取 |
+| 成员日报 | `apps/web/src/main.tsx` → `apps/web/src/radar/CustomerContacts.tsx`（客户联系）与 `apps/web/src/radar/ProductIntel.tsx`（产品情报的当日要点）→ `GET /api/brief` → `apps/api/src/digest/brief.controller.ts`。实时项目来自 `apps/api/src/leads/outreach.store.ts`。依据、人工进度与管理员审计分开读取 |
 | 日采与社区采集 | `apps/api/src/tasks/scheduler.service.ts` → `apps/api/src/tasks/pipeline.service.ts` 的 `discover`。隔离观察复用同一入口，关闭其他调度，不预设客户 |
 | 检索与复盘 | `apps/api/src/discovery/discovery.service.ts` 组织已授权的搜索与复盘。`apps/api/src/discovery/planning.ts` 将父查询的原词、实际参数和业务材料关联，按路径轮转，临时编号还原为持久证据键 |
 | 商业调查 | `apps/api/src/leads/outreach.service.ts` 从原文提取事实，`apps/api/src/leads/buyer-inquiry.service.ts` 每次让 Astra 选一个动作。资格按直接与间接两类证据标准核验。档案纠错和产品打标不另建销售推荐 |
