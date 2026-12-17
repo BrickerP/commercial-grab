@@ -45,6 +45,7 @@ export type LlmOpts = {
   tier?: ModelTier;
   thinking?: LlmEffort;
   model?: string;
+  /** 本次 object 调用的总预算，包含排队、退避、重试和切链；未指定时按档位取 300/600 秒。 */
   timeoutMs?: number;
   /** 业务的绝对截止时间。包含排队、冷却以及本次模型调用的全部尝试。 */
   deadlineMs?: number;
@@ -262,6 +263,7 @@ function firstToken(values: unknown[], limit: number, requestId = false): string
 /** 从 AI SDK APICallError 的响应头、响应体和 data（以及流式 ProviderStreamError）提取安全诊断。 */
 export function extractTransport(error: unknown): TransportDiagnostic {
   try {
+    if (error instanceof ModelRequestRejected) return JSON.parse(error.transport) as TransportDiagnostic;
     const layers = errorLayers(error);
     if (!layers.length) return {};
     const diagnostic: TransportDiagnostic = {};
@@ -343,6 +345,14 @@ export function classifyErr(e: unknown): LlmErrKind {
 }
 
 export const MAX_ATTEMPTS = 3;
+
+/** 结构校验失败后的重试仍沿用调用方档位，只追加更严格的输出约束，不自动关闭思考。 */
+export const SCHEMA_RETRY_INSTRUCTION = '\n严格按下列结构重写。只返回一个完整对象，字段不得超长、增补或改名。先保证必填字段齐全、JSON 完整闭合；精简每段文字和列表，避免任何字段超长。';
+
+/** 模型标识被网关明确判定不可用：换备用可能恢复，同一个模型重发没有意义。 */
+export function isModelUnavailable(diagnostic: TransportDiagnostic): boolean {
+  return diagnostic.code === 'model_not_found' || diagnostic.code === 'unsupported_model';
+}
 
 export function backoffMs(kind: LlmErrKind, attempt: number, tier: ModelTier): number {
   if (tier === 'heavy' && kind === 'rate_limit') return 30_000 * attempt;
@@ -475,8 +485,8 @@ export class LlmService implements LlmApi {
     const agent = ['search_plan','buyer_action','buyer_review','discovery_review'].includes(opts.task ?? '');
     const strictCompletion = agent || opts.task === 'buyer_scan';
     const timeoutMs = opts.timeoutMs ?? (effortOf(opts) === 'off' ? 300_000 : 600_000);
-    const deadline = strictCompletion
-      ? Math.min(opts.deadlineMs ?? Infinity, this.now() + timeoutMs) : opts.deadlineMs;
+    // 一次调用无论重试还是切换模型，都在同一个总预算内完成；不能每个模型各拿一份完整时限。
+    const deadline = Math.min(opts.deadlineMs ?? Infinity, this.now() + timeoutMs);
     const astra = agent && rawChain.find((p) => p.model.toLowerCase() === 'gpt-6.3-astra');
     // 启用了 Astra 的商机链不得在一次观察内悄悄切换决策模型。其余任务沿用各自的模型策略。
     const chain = opts.model ? [rawChain[0]] : astra ? [astra] : rawChain;
@@ -491,8 +501,8 @@ export class LlmService implements LlmApi {
       const hasNext = ci < chain.length - 1;
       const streamed = id.toLowerCase() === 'gpt-6.3-astra' && (opts.task === 'search_plan' || opts.task === 'discovery_review' || opts.task === 'buyer_review');
       const maxAttempts = labelChain ? 1 : hasNext || investigation || streamed ? 2 : MAX_ATTEMPTS;
-      // MiniMax 的 off 会由网关适配为 low。重活任务与显式指定模型的评测不受影响。
-      let effort: LlmEffort = effortOf(opts);
+      // 档位在本次调用内固定：只有调用方显式 off 才关思考（MiniMax 由网关适配为 low），失败重试不降级。
+      const effort: LlmEffort = effortOf(opts);
       let prompt = p.schemaInPrompt ? `${system}\n\n---\n输入数据：\n${user}${schemaPrompt(schema)}` : user;
 
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -533,10 +543,18 @@ export class LlmService implements LlmApi {
           const filtered = (NoObjectGeneratedError.isInstance(e) || e instanceof IncompleteReply) && e.finishReason === 'content-filter';
           const diagnostic = extractTransport(e);
           const status = diagnostic.status ?? (e as { statusCode?: number })?.statusCode ?? (e as { status?: number })?.status;
+          const unavailable = isModelUnavailable(diagnostic);
+          const attribution = [Number.isInteger(status) ? 'HTTP ' + status : '', diagnostic.code ? 'code=' + diagnostic.code : '',
+            diagnostic.type ? 'type=' + diagnostic.type : '', diagnostic.requestId ? 'requestId=' + diagnostic.requestId : '']
+            .filter(Boolean).join(' ');
           if (kind === 'rejected' || (strictCompletion && filtered)) {
             const refusalDiagnostic = filtered ? { ...diagnostic, code: 'content_filter' } : diagnostic;
             const refusal = new ModelRequestRejected(status, filtered ? 'content_filter' : rejectionCode(e, diagnostic), identify(), refusalDiagnostic);
             rec('error', (e as {usage?: TokenUsage}).usage, undefined, 'rejected: ' + refusal.message, refusalDiagnostic);
+            if (unavailable && hasNext) {
+              this.log.warn(`模型切换 [${opts.task ?? '-'}]: ${id} (${kind}, attempt ${attempt}${attribution ? ', ' + attribution : ''}) → ${chain[ci + 1].model}`);
+              break;
+            }
             throw refusal;
           }
           if (!agent && !filtered && kind === 'schema' && NoObjectGeneratedError.isInstance(e) && e.text &&
@@ -559,6 +577,14 @@ export class LlmService implements LlmApi {
             : `${kind}: ${reason}${String((lastErr as Error)?.message ?? lastErr).slice(0, 280)}`;
           rec('error', (e as { usage?: TokenUsage }).usage, undefined, errorText, diagnostic);
           if (kind === 'auth') throw (lastErr instanceof Error ? lastErr : new Error(String(lastErr)));
+          // 模型缺失与普通 5xx 不同：有备用立即切；整条链都不可用时立即熔断，不再按同模型重试。
+          if (unavailable) {
+            if (hasNext) {
+              this.log.warn(`模型切换 [${opts.task ?? '-'}]: ${id} (${kind}, attempt ${attempt}${attribution ? ', ' + attribution : ''}) → ${chain[ci + 1].model}`);
+              break;
+            }
+            throw new ModelRequestRejected(status, rejectionCode(e, diagnostic), identify(), diagnostic);
+          }
           if (filtered || e instanceof IncompleteReply || (labelChain && kind === 'other')) throw e;
           // 流式计划和终审若在网关被中断，保留断点，不能在客户端立即重发。
           if (streamed && (status === 504 || kind === 'timeout' || kind === 'network' || kind === 'other')) throw e;
@@ -566,15 +592,13 @@ export class LlmService implements LlmApi {
           if (investigation && !hasNext && (kind === 'timeout' || (capacityDelay(e, this.now()) ?? 0) > 120_000)) throw e;
 
           if (hasNext && shouldFallbackOn(kind) && (attempt === maxAttempts || kind === 'rate_limit' || kind === 'server')) {
-            this.log.warn(`模型切换 [${opts.task ?? '-'}]: ${id} (${kind}, ${attempt}次失败) → ${chain[ci + 1].model}`);
+            this.log.warn(`模型切换 [${opts.task ?? '-'}]: ${id} (${kind}, attempt ${attempt}${attribution ? ', ' + attribution : ''}) → ${chain[ci + 1].model}`);
             break;
           }
           if (attempt === maxAttempts) throw (lastErr instanceof Error ? lastErr : new Error(String(lastErr)));
-          if (agent && kind === 'schema') {
-            // 只对结构不符追加一次字段约束。不得补全被截断的动作，也不把失败原文再次拼入指令。
-            prompt = user + '\n严格按下列结构重写。只返回一个完整对象，字段不得超长、增补或改名。' + schemaPrompt(schema);
-          } else if (!streamed && kind === 'schema' && effort !== 'off' && (!(NoObjectGeneratedError.isInstance(e) && e.text) || (NoObjectGeneratedError.isInstance(e) && e.finishReason === 'length'))) {
-            effort = 'off';
+          if (kind === 'schema') {
+            // 只对结构不符追加字段与长度约束，保持原档位；不得补全被截断的动作，也不把失败原文再次拼入指令。
+            prompt = user + SCHEMA_RETRY_INSTRUCTION + schemaPrompt(schema);
           }
           if (capacityDelay(e,this.now()) === null && (kind === 'server' || kind === 'network')) {
             const delay = backoffMs(kind, attempt, tier) + Math.floor(Math.random() * 300);

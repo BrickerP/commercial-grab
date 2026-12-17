@@ -143,14 +143,15 @@ function HistoryQueue({ rows, busy, onOpen }: { rows: Task[]; busy: boolean; onO
   const { can } = useAuth();
   const daily = rows.find(isQueueRun);
   const snapshot = historySummary(queueSummary(rows));
-  const manual = rows.find((r) => r.status !== 'running' && outreachScope(r) === 'history');
-  const result = manual && manual.status === 'done' && !manual.error ? taskResult(manual.output) : null;
+  const latest = rows.find((r) => r.status !== 'running' && outreachScope(r) === 'history');
+  const scheduled = latest?.trigger === 'schedule:history';
+  const result = latest && latest.status === 'done' && !latest.error ? taskResult(latest.output) : null;
   const last = result?.scope === 'history' ? historySummary(result) : null;
-  // 只有全量历史分桶可更新近 30 天余额。手动选定的天数窗口永远单列。
-  const newer = manual && last && (!daily || when(manual.started_at) > when(daily.started_at))
+  // 只有全量历史分桶可更新近 30 天余额。手动或定时选定的天数窗口永远单列。
+  const newer = latest && last && (!daily || when(latest.started_at) > when(daily.started_at))
     && (!snapshot || snapshot.activatedAt === last.activatedAt);
   const h = newer ? last : snapshot;
-  const at = newer ? manual : daily;
+  const at = newer ? latest : daily;
   return (
     <details>
       <summary>历史待复核 · {h ? `近 30 天 ${h.remaining} 项` : '余额待核对'}</summary>
@@ -160,7 +161,7 @@ function HistoryQueue({ rows, busy, onOpen }: { rows: Task[]; busy: boolean; onO
           <p>本轮开始时，{h.unjudged} 项未记录判断，{h.previouslyJudged} 项沿用旧判断，共 {h.pending} 项待复核。本轮已复核 {h.screened} 项。</p>
           <p>另有 {h.delivered} 项历史已交付，{h.reactivated} 项因新证据重新进入调查，均不加到待复核量。</p>
         </> : <p>最近的增量记录中没有可核对的完整历史快照，不能据此判定历史待复核量为零。</p>}
-        {manual && last && <p>最近一次限量复核 · {fmtDateTime(manual.finished_at || manual.started_at)}　近 {last.days} 天范围内 {last.windowPending} 项，选入 {last.selected} 项，已复核 {last.screened} 项，该范围余 {last.windowRemaining} 项。</p>}
+        {latest && last && <p>最近一次{scheduled ? '定时历史批次' : '限量复核'} · {fmtDateTime(latest.finished_at || latest.started_at)}　近 {last.days} 天范围内 {last.windowPending} 项，选入 {last.selected} 项，已复核 {last.screened} 项，该范围余 {last.windowRemaining} 项。</p>}
         <p className="manage-meta">按材料计，不能当作客户数，也不能用来还原旧版当时的积压。历史复核不计入自主新增。</p>
         {can('admin') && <button type="button" className="btn-secondary btn-sm" onClick={onOpen} disabled={busy}>限量复核历史材料</button>}
       </div>
@@ -269,7 +270,7 @@ function TaskLine({ t, busy, onRun }: { t: Task; busy: boolean; onRun: () => voi
       <details>
         <summary>运行记录</summary>
         <div className="manage-inset">
-          <p>{t.trigger === 'schedule' ? '定时执行' : t.trigger.startsWith('manual:') ? '手动执行 · ' + t.trigger.slice(7) : '系统触发'}
+          <p>{t.trigger === 'schedule' ? '定时执行' : t.trigger === 'schedule:history' ? '定时执行 · 历史复核批次' : t.trigger.startsWith('manual:') ? '手动执行 · ' + t.trigger.slice(7) : '系统触发'}
             {typeof duration === 'number' && duration >= 0 && ' · 用时 ' + fmtDuration(duration)}</p>
           {t.kind === 'outreach' && output && <>
             {typeof output.unselected === 'number' && <p>尚未选入 {output.unselected} 项，已选待续 {output.deferred ?? 0} 项，技术失败 {countIssues(output.errors)} 项。

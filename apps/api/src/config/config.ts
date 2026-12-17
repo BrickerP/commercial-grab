@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 const bool = (d: boolean) => z.string().optional().transform((v) => (v === undefined || v === '' ? d : !['0', 'false', 'no'].includes(v.toLowerCase())));
 const num = (d: number) => z.string().optional().transform((v) => (v === undefined || v === '' ? d : Number(v)));
+const optionalCount = () => z.string().trim().optional().transform((v) => (v === undefined || v === '' ? null : Number(v)));
 
 export const ConfigSchema = z.object({
   MEDO_RADAR_DB_DATABASE: z.string().default('medo_radar'),
@@ -54,7 +55,25 @@ export const ConfigSchema = z.object({
   MEDO_RADAR_READER_PASS: z.string().default(''),
   MEDO_RADAR_SCHEDULER: bool(true),        // 进程内定时任务；本地开发 / 测试设 0
   MEDO_RADAR_AUTO_DDL: bool(true),         // 启动时执行幂等 DDL
+  // 定时历史复核：默认关闭；开启时须显式给出本次授权的天数与条数，使用现有模型和付费额度，不新增预算。
+  MEDO_RADAR_OUTREACH_HISTORY_AUTO: bool(false),
+  MEDO_RADAR_OUTREACH_HISTORY_DAYS: optionalCount(),
+  MEDO_RADAR_OUTREACH_HISTORY_LIMIT: optionalCount(),
   PORT: num(8080),
+}).superRefine((cfg, ctx) => {
+  const enabled = cfg.MEDO_RADAR_OUTREACH_HISTORY_AUTO;
+  const check = (key: 'MEDO_RADAR_OUTREACH_HISTORY_DAYS' | 'MEDO_RADAR_OUTREACH_HISTORY_LIMIT', min: number, max: number) => {
+    const value = cfg[key];
+    if (value === null) {
+      if (enabled) ctx.addIssue({ code: 'custom', path: [key], message: '开启定时历史复核时必须显式设置' });
+      return;
+    }
+    if (!Number.isInteger(value) || value < min || value > max) {
+      ctx.addIssue({ code: 'custom', path: [key], message: `须为 ${min} 至 ${max} 的整数` });
+    }
+  };
+  check('MEDO_RADAR_OUTREACH_HISTORY_DAYS', 1, 30);
+  check('MEDO_RADAR_OUTREACH_HISTORY_LIMIT', 1, 500);
 });
 export type AppConfig = z.infer<typeof ConfigSchema>;
 
