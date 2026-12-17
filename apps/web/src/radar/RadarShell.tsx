@@ -1,13 +1,13 @@
-import { Activity, KeyRound, Sliders, Users } from 'kubai-icons-react/line';
+import { Activity, Database, KeyRound, Lightbulb, Newspaper, Sliders, Users } from 'kubai-icons-react/line';
 import { Link, NavLink, Outlet } from 'react-router-dom';
 import { AccountMenu } from '../components/AccountMenu';
 import { useAuth } from '../lib/auth';
 import './radar.css';
 
 const PRIMARY = [
-    { to: '/', label: '客户联系', end: true },
-    { to: '/intel', label: '产品情报', end: false },
-    { to: '/dossiers', label: '档案', end: false },
+    { to: '/', label: '客户联系', icon: Newspaper, end: true },
+    { to: '/intel', label: '产品情报', icon: Lightbulb, end: false },
+    { to: '/dossiers', label: '档案与证据', icon: Database, end: false },
 ] as const;
 
 const ADMIN_LINKS = [
@@ -18,43 +18,45 @@ const ADMIN_LINKS = [
     { to: '/access', label: '访问管理', icon: KeyRound, admin: true },
 ];
 
-/** 工作台外壳：三个主视图共用浅色暖灰设计，管理入口只对可用的角色出现。 */
+/** 工作台外壳：对齐简报式左侧导航与中性浅色画布，仅承载雷达已有入口。 */
 export function RadarShell() {
     const { role } = useAuth();
     const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
     const manage = role === 'sales' ? [] : ADMIN_LINKS.filter((item) => !item.admin || role === 'admin');
     return (
-        <div className="radar-app">
+        <div className="radar-app rb-app">
             <a className="radar-skip" href="#radar-main">跳到主要内容</a>
-            <header className="radar-topbar">
-                <Link className="radar-brand" to="/" aria-label="Wizstar Radar">
-                    <span className="radar-brand-mark" aria-hidden="true">✦</span>
-                    <span className="radar-brand-name">Wizstar Radar</span>
-                </Link>
-                <nav className="radar-tabs" aria-label="主视图">
-                    {PRIMARY.map((item) => (
-                        <NavLink key={item.to} to={item.to} end={item.end}
-                            className={({ isActive }) => 'radar-tab' + (isActive ? ' is-active' : '')}>
-                            {item.label}
-                        </NavLink>
-                    ))}
-                </nav>
-                <div className="radar-top-right">
-                    <span className="radar-live"><i aria-hidden="true" />实时数据 · {today}</span>
-                    {manage.length > 0 && (
-                        <details className="radar-manage">
-                            <summary>管理</summary>
-                            <div className="radar-manage-menu">
-                                {manage.map(({ to, label, icon: Icon }) => (
-                                    <Link key={to} to={to}><Icon size={16} strokeWidth={1.8} aria-hidden="true" />{label}</Link>
+            <div className="rb-shell">
+                <aside className="rb-side">
+                    <Link className="rb-brand" to="/" aria-label="Wizstar Radar 首页">
+                        <span className="rb-brand-mark" aria-hidden="true">✦</span>
+                        <span className="rb-brand-copy"><strong>Wizstar Radar</strong><small>商机与产品情报</small></span>
+                    </Link>
+                    <nav className="rb-nav" aria-label="主导航">
+                        <div className="rb-nav-group">
+                            <p className="rb-kicker">工作台</p>
+                            <ul>
+                                {PRIMARY.map(({ to, label, icon: Icon, end }) => (
+                                    <li key={to}><NavLink to={to} end={end} className={({ isActive }) => 'rb-nav-link' + (isActive ? ' is-active' : '')}><Icon size={18} strokeWidth={1.8} aria-hidden="true" />{label}</NavLink></li>
                                 ))}
-                            </div>
-                        </details>
-                    )}
-                    <div className="radar-account"><AccountMenu compact /></div>
-                </div>
-            </header>
-            <main id="radar-main" className="radar-main" tabIndex={-1}><Outlet /></main>
+                            </ul>
+                        </div>
+                        {manage.length > 0 && <div className="rb-nav-group">
+                            <p className="rb-kicker">管理</p>
+                            <ul>
+                                {manage.map(({ to, label, icon: Icon }) => (
+                                    <li key={to}><Link to={to} className="rb-nav-link"><Icon size={18} strokeWidth={1.8} aria-hidden="true" />{label}</Link></li>
+                                ))}
+                            </ul>
+                        </div>}
+                    </nav>
+                    <div className="rb-side-foot">
+                        <p className="rb-live"><i aria-hidden="true" />实时数据 · {today}</p>
+                        <div className="radar-account rb-account"><AccountMenu compact /></div>
+                    </div>
+                </aside>
+                <main id="radar-main" className="rb-main" tabIndex={-1}><Outlet /></main>
+            </div>
         </div>
     );
 }
