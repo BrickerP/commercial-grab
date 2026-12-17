@@ -174,7 +174,7 @@ export function planMerges(leads: Pick<Lead, 'lead_id' | 'kind' | 'domain' | 'pr
 const FREE_MAIL = /@(gmail|googlemail|yahoo|ymail|hotmail|outlook|live|msn|icloud|me|mac|aol|proton|protonmail|gmx|yandex|mail|qq|163|126|sina|sohu|foxmail|naver|hanmail|zoho)\.[a-z.]+$/i;
 const PHONE = /(\+?\d[\d\s().-]{6,}\d)/;
 const EMAIL_VALUE = /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i;
-const LINKEDIN_COMPANY_PATH = /^\/company\/[a-z0-9][a-z0-9-]{0,99}(?:\/|$)/i;
+const LINKEDIN_COMPANY_PATH = /^\/company\/([a-z0-9][a-z0-9-]{0,99})(?:\/|$)/i;
 /** 公开页面观察到的商务邮箱只做形态校验，不代表已核验可投递。 */
 export function isObservedBusinessEmail(value: string): boolean {
   const s = String(value ?? '').trim();
