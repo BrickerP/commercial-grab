@@ -107,6 +107,13 @@ test('商业合格与联系可达分开判断，缺入口不抹掉已验证的�
   expect(typeof validateOpportunity(indirect,{ ...input, routes: [], domain:'acme.example', materials:[original, verified] })).toBe('string');
 });
 
+test('档案里的公开观察邮箱只是未核验线索，不能代替独立核验的投递入口', () => {
+  const lead = { ...blankLead('observed-email', now.toISOString()), kind: 'company' as const, name: 'Synthetic Company', domain: 'acme.example',
+    contact_permission: '商务联系' as const,
+    business_contacts: [{ kind: '商务邮箱', value: 'partner@acme.example', url: 'https://acme.example/contact' }] };
+  expect(validateOpportunity(proposal, { ...input, routes: [], lead })).toBe('缺少允许的联系入口');
+});
+
 test('平台或市场无关的政策不能使项目误下架，同编号的不同市场分开核对', () => {
   const data = { proposal: { ...proposal,topic:'live',region:'ID',context:'安排 Shopee 直播排期' } } as Recommendation;
   const rule = { policy_id:'ai_live',market:'ID',platform:'Shopee' };

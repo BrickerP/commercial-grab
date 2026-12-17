@@ -1,9 +1,9 @@
 // 线索的人工操作与读取：列表、详情、核查有效性、合并、屏蔽、标注、证据库与补充来源。判定与合并的模型部分在 LeadJudgeService。
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import {
-  LEAD_INVALID, LEAD_LOCKABLE_FIELDS, LEVELS, MODEL_TIERS, ORG_TYPES, SOURCE_ROLES, USER_TYPES, can, queueOf, statusesFor,
+  LEAD_INVALID, LEAD_LOCKABLE_FIELDS, LEGACY_DRAFT_STATES, LEVELS, MODEL_TIERS, ORG_TYPES, SOURCE_ROLES, USER_TYPES, can, queueOf, statusesFor,
   type Annotation, type AnnotationBody, type EvidenceAddBody, type EvidenceItem, type Lead, type Profile, type LeadDetailView, type LeadEvidence, type LeadListQuery, type LeadListView,
-  type LeadValidityBody, type Permission, type ProjectCitation,
+  type LeadValidityBody, type LegacyDraftAuditItem, type LegacyDraftAuditView, type LegacyDraftState, type Permission, type ProjectCitation,
 } from '@medo-radar/shared';
 import type { z } from 'zod';
 import { AnalyticsService } from '../analytics/analytics.service';
@@ -13,7 +13,7 @@ import { esc, stripTags } from '../common/util';
 import type { MemberCtx } from '../http/roles';
 import { LeadJudgeService, platformOfUrl, sourceLabelOf } from './lead-judge.service';
 import { redactText } from '../collectors/monid';
-import { LEAD_TRACKS, isSuppressed, normDomain, similarName, suppressSetOf, urlHash } from './lead-rules';
+import { LEAD_TRACKS, isSuppressed, legacyDraftProjection, normDomain, similarName, suppressSetOf, urlHash } from './lead-rules';
 import { buildLeadTimeline, extractDuplicateDecisionTarget } from './lead-state';
 import { LeadStore } from './lead.store';
 import { OutreachStore } from './outreach.store';
@@ -52,7 +52,7 @@ function guessKind(url: string, lead: Lead): string {
 export function profileOf(lead: Lead): Profile {
   const { business_contacts: _contacts, draft: _draft, draft_zh: _translation, draft_channel: _channel,
     draft_at: _at, draft_evidence_ids: _evidence, ...profile } = lead;
-  return profile;
+  return { ...profile, legacy_draft: legacyDraftProjection(lead) };
 }
 
 const citationContains = (citations: ProjectCitation[] | undefined, term: string) =>
@@ -147,6 +147,23 @@ export class LeadsService {
     const timeline = buildLeadTimeline(ev, events);
     return { lead:{...profileOf(lead),citations:byProfile.get(id)}, evidence:ev, events, annotations,
       people:people.map(profileOf), duplicates:duplicates.map(profileOf), timeline };
+  }
+
+  /** 历史草稿只读审计：不写回、不回填，只返回状态与渠道标签，不返回草稿正文、证据编号或联系方式原值。 */
+  async draftAudit(state = ''): Promise<LegacyDraftAuditView> {
+    if (state && !(LEGACY_DRAFT_STATES as readonly string[]).includes(state)) throw new BadRequestException('未知草稿状态');
+    const leads = await this.store.leads();
+    const counts: Record<LegacyDraftState, number> = { none: 0, supported: 0, unverified_email: 0, isolated: 0 };
+    const items: LegacyDraftAuditItem[] = [];
+    for (const lead of leads) {
+      const projection = legacyDraftProjection(lead);
+      counts[projection.state]++;
+      if (projection.state === 'none' || (state && projection.state !== state)) continue;
+      items.push({ lead_id: lead.lead_id, contact_permission: lead.contact_permission, ...projection });
+    }
+    const rank: Record<string, number> = { isolated: 0, unverified_email: 1, supported: 2 };
+    items.sort((a, b) => (rank[a.state] ?? 3) - (rank[b.state] ?? 3) || a.lead_id.localeCompare(b.lead_id));
+    return { scanned: leads.length, total: items.length, counts, items };
   }
 
   /** 档案只能标记或撤销无效。撤销恢复上次人工状态，不能从这里推进项目。 */

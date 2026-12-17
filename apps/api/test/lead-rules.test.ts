@@ -1,8 +1,8 @@
 // 线索底线规则：意向降级、队列、草稿条件、锁定字段、屏蔽丢弃、合并键、联系方式、支持状态与排序。纯函数，不连库。
-import { needsDraft, queueOf, type Lead } from '@medo-radar/shared';
+import { needsDraft, queueOf, type BusinessContact, type Lead } from '@medo-radar/shared';
 import {
-  applyFloor, compareLeads, computePolicyRisk, computeSupport, draftChannelFor, isSuppressed, keepLocked, mergeKeys, normDomain, normName, normalizeUrl, planMerges,
-  sanitizeContacts, similarName, suppressSetOf, urlHash,
+  applyFloor, compareLeads, computePolicyRisk, computeSupport, draftChannelFor, isEnterpriseAccountUrl, isObservedBusinessEmail, isSuppressed, keepLocked,
+  legacyDraftProjection, mergeKeys, normDomain, normName, normalizeUrl, observedBusinessChannels, planMerges, sanitizeContacts, similarName, suppressSetOf, urlHash,
 } from '../src/leads/lead-rules';
 import { blankLead } from '../src/leads/lead-judge.service';
 
@@ -43,18 +43,67 @@ describe('草稿条件与渠道', () => {
     expect(needsDraft({ user_type: 'b2b', queue: 'priority', reachability: '高', contact_permission: '仅观察' })).toBe(false);
     expect(needsDraft({ user_type: 'undetermined', queue: 'priority', reachability: '高', contact_permission: '公开回复' })).toBe(false);
   });
-  it('渠道同时受 contact_permission 与真实入口约束，不把商务联系默认成商务邮件', () => {
-    expect(draftChannelFor('公开回复', '商务邮件', true)).toBe('公开回复');
-    expect(draftChannelFor('公开回复', '商务邮件', false)).toBe('公开回复');
-    // 有已观察到的商务邮箱入口才允许商务邮件草稿；没有邮箱的官网、合作入口或空入口不能兜底。
-    expect(draftChannelFor('商务联系', '商务邮件', true)).toBe('商务邮件');
-    expect(draftChannelFor('商务联系', '商务邮件', false)).toBe('');
-    expect(draftChannelFor('商务联系', '公开回复', true)).toBe('商务邮件');
-    expect(draftChannelFor('商务联系', '公开回复', false)).toBe('');
-    expect(draftChannelFor('商务联系', '', true)).toBe('商务邮件');
-    expect(draftChannelFor('商务联系', '', false)).toBe('');
-    expect(draftChannelFor('商务联系', '企业公开账号', false)).toBe('企业公开账号');
-    expect(draftChannelFor('仅观察', '商务邮件', true)).toBe('');
+  it('渠道同时受 contact_permission 与真实 business_contacts 约束，不把模型给的渠道名当成入口', () => {
+    const email: BusinessContact = { kind: '商务邮箱', value: 'partner@acme.example', url: 'https://acme.example/contact' };
+    const account: BusinessContact = { kind: '企业公开账号', value: 'https://www.linkedin.com/company/acme-live', url: 'https://www.linkedin.com/company/acme-live' };
+    const partner: BusinessContact = { kind: '合作入口', value: 'https://acme.example/partner', url: 'https://acme.example/partner' };
+    const none: BusinessContact[] = [];
+    expect(draftChannelFor('公开回复', '商务邮件', [email])).toBe('公开回复');
+    expect(draftChannelFor('公开回复', '商务邮件', none)).toBe('公开回复');
+    // 有公开观察到的商务邮箱入口才允许商务邮件草稿；官网、合作入口或空入口不能兜底。
+    expect(draftChannelFor('商务联系', '商务邮件', [email])).toBe('商务邮件');
+    expect(draftChannelFor('商务联系', '商务邮件', none)).toBe('');
+    expect(draftChannelFor('商务联系', '商务邮件', [partner])).toBe('');
+    expect(draftChannelFor('商务联系', '公开回复', [email])).toBe('商务邮件');
+    expect(draftChannelFor('商务联系', '公开回复', none)).toBe('');
+    expect(draftChannelFor('商务联系', '', [email])).toBe('商务邮件');
+    expect(draftChannelFor('商务联系', '', none)).toBe('');
+    // 企业公开账号必须有真实 kind 与企业主页链接，模型单独声称不算；只有邮箱时不能升级成账号。
+    expect(draftChannelFor('商务联系', '企业公开账号', none)).toBe('');
+    expect(draftChannelFor('商务联系', '企业公开账号', [email])).toBe('商务邮件');
+    expect(draftChannelFor('商务联系', '企业公开账号', [account])).toBe('企业公开账号');
+    expect(draftChannelFor('商务联系', '商务邮件', [account])).toBe('企业公开账号');
+    expect(draftChannelFor('商务联系', '', [account])).toBe('企业公开账号');
+    expect(draftChannelFor('商务联系', '企业公开账号', [partner])).toBe('');
+    expect(draftChannelFor('商务联系', '商务邮件', [
+      { kind: '商务邮箱', value: 'https://acme.example/contact', url: 'https://acme.example/contact' },
+    ])).toBe('');
+    expect(draftChannelFor('商务联系', '商务邮件', [
+      { kind: '商务邮箱', value: 'personal@gmail.com', url: 'https://acme.example/contact' },
+    ])).toBe('');
+    expect(draftChannelFor('商务联系', '企业公开账号', [
+      { kind: '企业公开账号', value: 'https://acme.example/partner', url: 'https://acme.example/partner' },
+      { kind: '企业公开账号', value: 'https://www.linkedin.com/in/acme-person', url: 'https://www.linkedin.com/in/acme-person' },
+    ])).toBe('');
+    expect(draftChannelFor('仅观察', '商务邮件', [email])).toBe('');
+  });
+
+  it('历史草稿读取投影：ThinkBig/H2H/Nuwhite 形态的合成 fixture 明确隔离或标注', () => {
+    const partner: BusinessContact = { kind: '合作入口', value: 'https://thinkbig.example/partner', url: 'https://thinkbig.example/partner' };
+    const email: BusinessContact = { kind: '商务邮箱', value: 'partner@h2h.example', url: 'https://h2h.example/contact' };
+    const account: BusinessContact = { kind: '企业公开账号', value: 'https://www.linkedin.com/company/nuwhite-synthetic', url: 'https://www.linkedin.com/company/nuwhite-synthetic' };
+    const draft = (p: Partial<Lead>) => lead({ lead_id: 'ld_fixture', contact_permission: '商务联系', draft: 'Synthetic draft', draft_zh: '合成草稿',
+      draft_evidence_ids: ['ld_fixture:0123456789abcdef'], ...p });
+    // ThinkBig：只有合作入口，历史商务邮件是错标，读取时隔离。
+    expect(legacyDraftProjection(draft({ business_contacts: [partner], draft_channel: '商务邮件' }))).toEqual({
+      state: 'isolated', stored_channel: '商务邮件', allowed_channel: '', observed_channels: [], deliverable: false, reason: 'missing_business_email',
+    });
+    // H2H：公开观察邮箱只允许未核验的商务邮件投影，永远不可直接投递。
+    expect(legacyDraftProjection(draft({ business_contacts: [email], draft_channel: '商务邮件' }))).toEqual({
+      state: 'unverified_email', stored_channel: '商务邮件', allowed_channel: '商务邮件', observed_channels: ['商务邮件'], deliverable: false, reason: 'observed_email_unverified',
+    });
+    // Nuwhite：历史声称企业公开账号但档案没有该 kind，隔离；真有企业主页入口才支持。
+    expect(legacyDraftProjection(draft({ business_contacts: [email], draft_channel: '企业公开账号' }))).toEqual({
+      state: 'isolated', stored_channel: '企业公开账号', allowed_channel: '商务邮件', observed_channels: ['商务邮件'], deliverable: false, reason: 'missing_enterprise_account',
+    });
+    expect(legacyDraftProjection(draft({ business_contacts: [account], draft_channel: '企业公开账号' }))).toEqual({
+      state: 'supported', stored_channel: '企业公开账号', allowed_channel: '企业公开账号', observed_channels: ['企业公开账号'], deliverable: false, reason: 'enterprise_account_observed',
+    });
+    expect(legacyDraftProjection(draft({ contact_permission: '公开回复', business_contacts: [email], draft_channel: '商务邮件' })))
+      .toMatchObject({ state: 'isolated', reason: 'permission_mismatch', deliverable: false });
+    expect(legacyDraftProjection(draft({ business_contacts: [email], draft_channel: '私信' })))
+      .toMatchObject({ state: 'isolated', stored_channel: '未知渠道', reason: 'unsupported_channel', deliverable: false });
+    expect(legacyDraftProjection(lead({}))).toMatchObject({ state: 'none', reason: 'no_draft', deliverable: false });
   });
 });
 
@@ -132,6 +181,31 @@ describe('联系方式', () => {
       { kind: '商务邮箱', value: 'partner@acme.com', url: 'https://acme.com/contact' },
       { kind: '合作表单', value: 'https://acme.com/partner', url: 'https://acme.com/partner' },
     ]);
+  });
+  it('kind 与值形态必须一致，公开观察邮箱和企业主页账号才计入真实商务渠道', () => {
+    expect(isObservedBusinessEmail('partner@acme.example')).toBe(true);
+    expect(isObservedBusinessEmail('personal@gmail.com')).toBe(false);
+    expect(isObservedBusinessEmail('https://acme.example/contact')).toBe(false);
+    expect(isEnterpriseAccountUrl('https://www.linkedin.com/company/acme-live/')).toBe(true);
+    expect(isEnterpriseAccountUrl('https://id.linkedin.com/company/acme-live')).toBe(true);
+    expect(isEnterpriseAccountUrl('https://www.linkedin.com/in/acme-person')).toBe(false);
+    expect(isEnterpriseAccountUrl('https://acme.example/partner')).toBe(false);
+    expect(sanitizeContacts([
+      { kind: '商务邮箱', value: 'https://acme.example/contact', url: 'https://acme.example/contact' },
+      { kind: '企业公开账号', value: 'https://acme.example/partner', url: 'https://acme.example/partner' },
+      { kind: '企业公开账号', value: 'https://www.linkedin.com/in/acme-person', url: 'https://www.linkedin.com/in/acme-person' },
+      { kind: '合作入口', value: 'partner@acme.example', url: 'https://acme.example/partner' },
+      { kind: '商务邮箱', value: 'partner@acme.example', url: 'https://acme.example/contact' },
+      { kind: '企业公开账号', value: 'https://www.linkedin.com/company/acme-live', url: 'https://www.linkedin.com/company/acme-live' },
+    ])).toEqual([
+      { kind: '商务邮箱', value: 'partner@acme.example', url: 'https://acme.example/contact' },
+      { kind: '企业公开账号', value: 'https://www.linkedin.com/company/acme-live', url: 'https://www.linkedin.com/company/acme-live' },
+    ]);
+    expect(observedBusinessChannels([
+      { kind: '合作入口', value: 'https://acme.example/partner', url: 'https://acme.example/partner' },
+      { kind: '商务邮箱', value: 'https://acme.example/contact', url: 'https://acme.example/contact' },
+      { kind: '商务邮箱', value: 'partner@acme.example', url: 'https://acme.example/contact' },
+    ])).toEqual(['商务邮件']);
   });
 });
 

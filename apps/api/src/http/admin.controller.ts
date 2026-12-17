@@ -13,13 +13,14 @@ import { TopicsService } from '../topics/topics.service';
 import { CurrentMember, MemberGuard, RequirePermission, type MemberCtx } from './roles';
 import { ZodPipe } from './zod.pipe';
 import { PurseService } from '../sources/purse.service';
+import { LeadsService } from '../leads/leads.service';
 
 @Controller('api/admin')
 @UseGuards(MemberGuard) @RequirePermission('admin')
 export class AdminController {
   constructor(private readonly db: ClickHouseService, private readonly strategy: StrategyService, private readonly topics: TopicsService, private readonly pipeline: PipelineService,
     private readonly rawLedger: RawLedgerService, private readonly tasks: TasksService, private readonly review: ReviewService, private readonly feedback: FeedbackService,
-    private readonly purse: PurseService, private readonly discovery: DiscoveryService) {}
+    private readonly purse: PurseService, private readonly discovery: DiscoveryService, private readonly leads: LeadsService) {}
 
   /** 限管理员，展示偏好和实际跟进单独查询。 */
   @Get('discovery')
@@ -67,6 +68,10 @@ export class AdminController {
   budgetStatus() { return this.purse.status(); }
   @Get('annotation-stats')
   annotationStats(@Query('days') days = '30') { return this.review.annotationStats(Math.min(180, Math.max(1, Number(days) || 30))); }
+
+  /** 历史线索草稿只读审计：仅管理员，只返回渠道状态，不返回草稿正文、联系方式或证据编号，不触发回填。 */
+  @Get('lead-draft-audit')
+  leadDraftAudit(@Query('state') state = '') { return this.leads.draftAudit(state); }
 
   /** 全平台原始提及账本：每个 raw 只能归入一个分类，零值平台也返回。 */
   @Get('raw-ledger')

@@ -10,7 +10,7 @@ import { esc } from '../common/util';
 import { EFFORT_MID, LlmService, type LlmOpts } from '../llm/llm.service';
 import { StrategyService } from '../strategy/strategy.service';
 import {
-  LEAD_TRACKS, applyFloor, asLevel, canonPlatform, computePolicyRisk, computeSupport, draftChannelFor, isIntentEvidence, keepLocked, mergeKeys, normDomain, normName,
+  LEAD_TRACKS, applyFloor, asLevel, canonPlatform, computePolicyRisk, computeSupport, draftChannelFor, enterpriseAccountSlug, isIntentEvidence, keepLocked, mergeKeys, normDomain, normName,
   normProfileUrl, planMerges, sanitizeContacts, uniq,
 } from './lead-rules';
 import { formatLessonsSection, selectLessons, type Lesson } from '../lessons/lessons.rules';
@@ -70,9 +70,8 @@ const nowCh = () => new Date().toISOString().slice(0, 23).replace('T', ' ');
 const iso2 = (s: string) => (/^[a-z]{2}$/i.test(s.trim()) ? s.trim().toUpperCase() : '');
 const oneOf = (v: string, list: readonly string[], d = '') => (list.includes(v) ? v : d);
 
-const hasBusinessEmail = (lead: Pick<Lead, 'business_contacts'>) => lead.business_contacts.some((c) => c.kind === '商务邮箱');
 const hasDraft = (lead: Lead) => Boolean(lead.draft.trim() && lead.draft_zh.trim() && lead.draft_evidence_ids.length && lead.draft_channel
-  && draftChannelFor(lead.contact_permission, lead.draft_channel, hasBusinessEmail(lead)) === lead.draft_channel);
+  && draftChannelFor(lead.contact_permission, lead.draft_channel, lead.business_contacts) === lead.draft_channel);
 const needsPriorityDraft = (lead: Lead) => lead.queue === 'priority' && lead.status !== LEAD_INVALID && !hasDraft(lead);
 const queueWithDraft = (lead: Lead, previousQueue?: Lead['queue']): Lead['queue'] =>
   lead.queue === 'priority' && previousQueue !== 'priority' && (!needsDraft(lead) || !hasDraft(lead)) ? 'nurture' : lead.queue;
@@ -83,7 +82,7 @@ function draftFields({ draft, draft_zh, draft_channel, draft_at, draft_evidence_
 
 function acceptedDraft(lead: Lead, out: z.infer<typeof DraftSchema>, refs: Map<string, Src>, allowed: Set<string>): DraftFields | undefined {
   if (!out.draft || !out.draft_zh || !out.draft_capability_ids || out.draft_capability_ids.some((id) => !allowed.has(id))) return;
-  const draft_channel = draftChannelFor(lead.contact_permission, out.draft_channel, hasBusinessEmail(lead));
+  const draft_channel = draftChannelFor(lead.contact_permission, out.draft_channel, lead.business_contacts);
   const hashes = out.draft_evidence.map((id) => refs.get(id)).map((src) => src?.url ? src.url_hash : '');
   if (!draft_channel || !hashes.length || hashes.includes('')) return;
   return { draft: out.draft, draft_zh: out.draft_zh, draft_channel, draft_at: nowCh(), draft_evidence_ids: uniq(hashes.map((hash) => `${lead.lead_id}:${hash}`)) };
@@ -120,9 +119,12 @@ export class LeadJudgeService {
       cost += await this.generateNeutralDraft(w, items[0].materials, refs);
       if (!hasDraft(w.lead)) continue;
       // 模型返回后重新读档案，避免用调用之前的快照覆盖进行中的人工操作。
+      const draft = draftFields(w.lead);
       const current = await this.store.lead(lead.lead_id);
       if (!current || current.suppressed || current.merged_into || !needsPriorityDraft(current) || !needsDraft(current) || current.contact_permission !== lead.contact_permission) continue;
-      if (!(await this.store.saveDraftForVersion(current, draftFields(w.lead)))) continue;
+      // 模型调用期间入口可能被并发更新；落库前按当前真实 business_contacts 再核一次渠道。
+      if (!hasDraft({ ...current, ...draft })) continue;
+      if (!(await this.store.saveDraftForVersion(current, draft))) continue;
       await this.store.addEvents([{ lead_id: lead.lead_id, action: 'draft', from_status: current.status, to_status: current.status, invalid_reason: '', note: `${w.lead.draft_channel} 草稿已补齐`, actor: 'system' }]);
       generated++;
     }
@@ -216,7 +218,7 @@ export class LeadJudgeService {
       const { id, materials } = items[k];
       const out = res.items.get(id);
       if (!out) continue;
-      this.applyOutput(w, out, refs, ctx, tier, res.model);
+      this.applyOutput(w, out, refs, ctx, tier, res.model, materials);
       if (tier !== 'heavy' || !needsDraft(w.lead)) continue;
       const draft = acceptedDraft(w.lead, out, refs, ctx.confirmed);
       if (draft) Object.assign(w.lead, draft);
@@ -236,9 +238,7 @@ export class LeadJudgeService {
       const evidence = w.evidence.get(refs.get(m.id)!.url_hash);
       return evidence && isIntentEvidence(evidence);
     }) ?? withRefs[0];
-    const companyAccount = !lead.business_contacts.some((c) => c.kind === '商务邮箱' || c.kind === '合作入口')
-      && lead.business_contacts.some((c) => c.kind === '企业公开账号');
-    const channel = draftChannelFor(lead.contact_permission, companyAccount ? '企业公开账号' : '', hasBusinessEmail(lead));
+    const channel = draftChannelFor(lead.contact_permission, '', lead.business_contacts);
     if (!channel) return 0;
     const draftRefs = new Map([[strongest.id, refs.get(strongest.id)!]]);
     let cost = 0;
@@ -289,7 +289,7 @@ export class LeadJudgeService {
   }
 
   /** 模型结论写进档案：人工锁定的字段不动；评分走底线规则；草稿只在复核时写 */
-  private applyOutput(w: Work, out: JudgeItem, refs: Map<string, Src>, ctx: Ctx, tier: ModelTier, model: string): void {
+  private applyOutput(w: Work, out: JudgeItem, refs: Map<string, Src>, ctx: Ctx, tier: ModelTier, model: string, materials: Material[]): void {
     this.applyEvidence(w, out, refs);
     const prev = w.lead;
     const tracks = uniq(out.tracks.filter((t) => (LEAD_TRACKS as readonly string[]).includes(t)));
@@ -303,13 +303,20 @@ export class LeadJudgeService {
       track, tracks: uniq([track, ...tracks].filter(Boolean)), platforms: uniq(out.platforms.map(canonPlatform)), markets: uniq(out.markets.map(iso2).filter(Boolean)),
       scene: out.scene, target_role: out.target_role, current_tools: uniq(out.current_tools), pain_points: uniq(out.pain_points),
       fit: out.fit, intent: out.intent, reachability: out.reachability, contact_permission: out.contact_permission,
-      // 保留代码侧补资料抓到的合规公开商务联系方式；若仍为空但已有 LinkedIn 企业主页，则把它补充为「企业公开账号」
+      // 保留代码侧补资料抓到的合规公开商务联系方式；企业公开账号必须由公开材料里真实出现的企业主页链接派生，
+      // 模型只在 draft_channel 里声称或单独编造 kind 都不算。没有其他真实入口时才用企业主页兜底。
       business_contacts: (() => {
-        const merged = sanitizeContacts([...prev.business_contacts, ...out.business_contacts]);
+        const materialText = materials.map((m) => `${m.url}\n${m.title}\n${m.text}`).join('\n').toLowerCase();
+        const groundedAccount = (raw: string) => {
+          const slug = enterpriseAccountSlug(raw);
+          return Boolean(slug) && materialText.includes(`linkedin.com/company/${slug}`);
+        };
+        const fromModel = out.business_contacts.filter((c) => String(c.kind ?? '').trim() !== '企业公开账号' || groundedAccount(c.value));
+        const merged = sanitizeContacts([...prev.business_contacts, ...fromModel]);
         if (merged.length) return merged;
         return sanitizeContacts(
           uniq([...prev.profile_urls, ...out.profile_urls.map(normProfileUrl).filter(Boolean)])
-            .filter((u) => /linkedin\.com\/company\//i.test(u))
+            .filter((u) => groundedAccount(u))
             .map((u) => ({ kind: '企业公开账号', value: u, url: u })),
         );
       })(),
@@ -322,7 +329,7 @@ export class LeadJudgeService {
       next.contact_permission = '商务联系';
     }
     if (next.business_contacts.length && next.reachability !== '高' && !prev.locked_fields.includes('reachability')) {
-      // 已核验公开商务邮箱、官网合作入口或企业 LinkedIn 官方主页时，可建联性为「高」；仅有企业官网首页时至少「中」
+      // 有公开观察到的商务邮箱、合作入口或企业公开账号时可建联性为「高」；邮箱只代表观察到地址，不代表可投递。
       const hasDirect = next.business_contacts.some((c) => c.kind === '商务邮箱' || c.kind === '合作入口' || c.kind === '企业公开账号');
       if (hasDirect) next.reachability = '高';
       else if (next.reachability === '低' || next.reachability === '待定') next.reachability = '中';
@@ -349,6 +356,7 @@ export class LeadJudgeService {
     for (const w of ws) {
       const previous = w.before;
       if (needsDraft(w.lead) && !hasDraft(w.lead) && previous && hasDraft(previous) && previous.contact_permission === w.lead.contact_permission
+        && hasDraft({ ...w.lead, ...draftFields(previous) })
         && previous.draft_evidence_ids.every((id) => [...w.evidence.values()].some((e) => !e.irrelevant && evidenceId(e) === id))) Object.assign(w.lead, draftFields(previous));
       w.lead.queue = queueWithDraft(w.lead, previous?.queue);
     }

@@ -4,7 +4,7 @@ import { Injectable } from '@nestjs/common';
 import type { Annotation, BusinessContact, Capability, Lead, LeadEvent, LeadEvidence, PlatformPolicy } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
 import { esc, parseDate } from '../common/util';
-import { normDomain, sanitizeContacts } from './lead-rules';
+import { draftChannelFor, normDomain, sanitizeContacts } from './lead-rules';
 import { applyLeadEventsState } from './lead-state';
 
 const JSON_COLS = ['wizstar_support', 'policy_risk', 'business_contacts'] as const;
@@ -121,6 +121,7 @@ export class LeadStore {
 
   /** 草稿补跑期间档案有更新时跳过，避免覆盖合并或人工改判。 */
   async saveDraftForVersion(lead: Lead, draft: Pick<Lead, 'draft' | 'draft_zh' | 'draft_channel' | 'draft_at' | 'draft_evidence_ids'>): Promise<boolean> {
+    if (draftChannelFor(lead.contact_permission, draft.draft_channel, lead.business_contacts) !== draft.draft_channel) return false;
     const table = `${this.d}.leads`;
     const byId = `lead_id = '${esc(lead.lead_id)}'`;
     this.last = Math.max(this.stamp().getTime(), parseDate(lead.updated_at).getTime() + 1);
