@@ -6,8 +6,10 @@ import { newRunId } from '../common/util';
 import { StoreService } from '../mentions/store.service';
 import type { Mention } from '../mentions/types';
 import { BudgetStop, PurseService } from '../sources/purse.service';
+import { classifyError, classifyRunFailure, failureSummary, type EndpointFailureKind } from '../sources/endpoint-health';
+import { EndpointHealthService } from '../sources/endpoint-health.service';
 import { purchaseContract, sharedPages } from './source-payment';
-import { MonidError, MonidService, runOk, type MonidApi } from './monid-client';
+import { isEndpointCooling, MonidError, MonidService, runOk, type MonidApi } from './monid-client';
 import { monidEndpoint, monidInput, monidMention, monidNext, monidParams, monidRecords, validateMonidSource, type MonidEndpoint } from './monid';
 
 /** 平时一轮最多翻几页（有 cap 或额度、而一页不够时才翻） */
@@ -29,7 +31,7 @@ const str = (v: unknown) => (typeof v === 'string' ? v : typeof v === 'number' ?
 
 @Injectable()
 export class MonidCollectService {
-  constructor(private readonly store: StoreService, private readonly monid: MonidService, private readonly purse: PurseService) {}
+  constructor(private readonly store: StoreService, private readonly monid: MonidService, private readonly purse: PurseService, private readonly endpointHealth: EndpointHealthService) {}
 
   /** 按次计费的历史回采沿用历史页数。按条计费的源即使回采也不能放大可购买总量。 */
   static limitOf(s: Source, quota: number | undefined, backfill: boolean): number {
@@ -42,7 +44,7 @@ export class MonidCollectService {
   /** 抓一个源：翻页直到够数、没有下一页、一页没有新条目或翻到上限。返回规整后的记录（已按 limit 截断）、总费用与调用次数。 */
   private async pull(api: MonidApi, s: Source, limit: number, maxPages: number, windowDays?: number,
     purchase?: { task: string; reserve: (input: Record<string,unknown>, ceiling: number) => Promise<void> }
-  ): Promise<{ items: Mention[]; fetched: number; charge: number; calls: number; error?: string }> {
+  ): Promise<{ items: Mention[]; fetched: number; charge: number; calls: number; error?: string; failure_kind?: EndpointFailureKind }> {
     const e = monidEndpoint(String(s.params.provider ?? '').trim().toLowerCase(), String(s.params.endpoint ?? '').trim())!;
     const base = monidParams(s.params);
     const run = newRunId('mon');
@@ -81,8 +83,9 @@ export class MonidCollectService {
       if (overcharged) await this.store.setState('sample_anomaly',usageSource(e),{ run:out.id, ceiling, charged:out.charge, requested });
       if (!runOk(out)) {
         const msg = `${e.provider}${e.endpoint}: ${out.status} ${out.http} ${out.error}`.trim().slice(0, 200);
-        if (!items.length) throw Object.assign(new MonidError(msg), { charge });
-        return { items, fetched, charge, calls, error: msg };
+        const failure = classifyRunFailure(out);
+        if (!items.length) throw Object.assign(new MonidError(msg, false, failure), { charge, ...(out.next_retry ? { next_retry: out.next_retry } : {}) });
+        return { items, fetched, charge, calls, error: msg, failure_kind: failure.kind };
       }
       const recs = monidRecords(out.output, e);
       fetched += recs.length;
@@ -117,7 +120,7 @@ export class MonidCollectService {
     const run = newRunId('monid');
     const res: Record<string, any> = { run, sources: {} };
     const backfill = Boolean(opts.backfillDays);
-    const pageFor = sharedPages(api);
+    const pageFor = sharedPages(this.endpointHealth.wrap(api));
     for (const s of sources.filter((x) => x.type === 'monid')) {
       const bad = validateMonidSource(s);
       if (bad) { res.sources[s.id] = { error: bad }; res.failed = (res.failed ?? 0) + 1; continue; }
@@ -137,13 +140,18 @@ export class MonidCollectService {
         });
         const [, nw] = await this.store.upsertMentions(got.items, false);
         if (request.issued()) await this.store.recordUsage({ provider: 'glasser', source: usageSource(e), brand: s.product, records: got.items.length, newRecords: nw, runId: `${run}:${s.id}`, costUsd: got.charge, sourceId: s.id, dataset: s.dataset });
-        res.sources[s.id] = { got: got.fetched, kept: got.items.length, new: nw, calls: got.calls, cost: Math.round(got.charge * 1e5) / 1e5, ...(got.error ? { partial: got.error } : {}) };
+        res.sources[s.id] = { got: got.fetched, kept: got.items.length, new: nw, calls: got.calls, cost: Math.round(got.charge * 1e5) / 1e5,
+          ...(got.error ? { partial: got.error, ...(got.failure_kind ? { partial_failure_kind: got.failure_kind } : {}) } : {}) };
       } catch (err) {
         if (err instanceof BudgetStop) { res.sources[s.id] = 'skipped: ' + err.message; continue; }
+        if (isEndpointCooling(err)) { res.sources[s.id] = 'skipped: ' + err.message; continue; }
         // 供应商可能已经结算，随后才发生解析或原文入库错误。只补本源真正发起的回执。
         const charge = request.paid();
         if (charge > 0) await this.store.recordUsage({ provider: 'glasser', source: usageSource(e), brand: s.product, records: 0, newRecords: 0, runId: `${run}:${s.id}`, costUsd: charge, sourceId: s.id, dataset: s.dataset });
-        res.sources[s.id] = { error: (err as Error).message.slice(0, 200) }; res.failed = (res.failed ?? 0) + 1;
+        const diagnostic = classifyError(err);
+        const retryAt = (err as { next_retry?: string }).next_retry;
+        res.sources[s.id] = { error: (err as Error).message.slice(0, 200), ...failureSummary(diagnostic), ...(retryAt ? { next_retry: retryAt } : {}) };
+        res.failed = (res.failed ?? 0) + 1;
       } finally { for (const release of holds) release(); }
     }
     return res;

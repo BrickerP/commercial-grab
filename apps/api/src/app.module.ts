@@ -37,6 +37,7 @@ import { V1Service } from './open-api/v1.service';
 import { LabelingService } from './labeling/labeling.service';
 import { LlmService } from './llm/llm.service';
 import { PurseService } from './sources/purse.service';
+import { EndpointHealthService } from './sources/endpoint-health.service';
 import { StoreService } from './mentions/store.service';
 import { WebHydrationService } from './mentions/web-hydration.service';
 import { LessonsService } from './lessons/lessons.service';
@@ -54,7 +55,7 @@ import { WeeklyService } from './weekly/weekly.service';
 
 export const CORE_PROVIDERS = [TaskContext, StrategyService, StoreService, WebHydrationService, AnalyticsService, RawLedgerService, LlmService, LabelingService, TopicsService, DigestService, AnnotationReplayService, LessonsService, ReviewService,
   MonidService, XService, FreeSourcesService, RedditService, RedditHistory, MonidCollectService, BackfillService, SourceStateService, TasksService, PipelineService, SessionService, FeedbackService, EvalService, WeeklyService,
-  ApiKeysService, RequestLogService, V1Service, SqlService, PurseService, AdsStore, AdsService, MemberGuard, BackupService, ...LEADS_PROVIDERS, ...INTEL_PROVIDERS, ...AUTH_PROVIDERS];
+  ApiKeysService, RequestLogService, V1Service, SqlService, PurseService, EndpointHealthService, AdsStore, AdsService, MemberGuard, BackupService, ...LEADS_PROVIDERS, ...INTEL_PROVIDERS, ...AUTH_PROVIDERS];
 
 const scheduler = loadConfig().MEDO_RADAR_SCHEDULER && process.env.NODE_ENV !== 'test';
 

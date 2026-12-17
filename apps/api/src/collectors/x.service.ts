@@ -10,9 +10,11 @@ import { StoreService } from '../mentions/store.service';
 import type { Mention } from '../mentions/types';
 import { isUnlimited } from '../sources/source-rules';
 import { BudgetStop, CALL_RESERVE_USD, PurseService } from '../sources/purse.service';
+import { classifyError, failureSummary, type EndpointFailureKind } from '../sources/endpoint-health';
+import { EndpointHealthService } from '../sources/endpoint-health.service';
 import { sharedPages } from './source-payment';
 import { StrategyService } from '../strategy/strategy.service';
-import { ChainError, MonidService, runChain, unwrap, type MonidApi, type Step } from './monid-client';
+import { ChainError, isEndpointCooling, MonidService, runChain, unwrap, type MonidApi, type Step } from './monid-client';
 
 /** AnyAPI 自动选路默认只按最低有价档预留，最低费率上调时会拒单；允许到目录下一档。 */
 const X_SEARCH_MAX_COST_USD = 0.00046;
@@ -70,7 +72,7 @@ type Page = { receipt: string; posts: XPost[]; next?: string; charge: number; vi
 
 @Injectable()
 export class XService {
-  constructor(private readonly store: StoreService, private readonly strategy: StrategyService, private readonly monid: MonidService, private readonly purse: PurseService) {}
+  constructor(private readonly store: StoreService, private readonly strategy: StrategyService, private readonly monid: MonidService, private readonly purse: PurseService, private readonly endpointHealth: EndpointHealthService) {}
 
   private async page(api: MonidApi, s: Source, query: string, cursor?: string): Promise<Page> {
     const handle = String(s.params.handle ?? '').replace(/^@/, '');
@@ -84,7 +86,7 @@ export class XService {
    * 从最新一页往回翻：翻到不比游标新（或早于首跑回看起点）的帖子、没有下一页、或页数用完就停。置顶帖不参与判断（它常常是很久以前的）。
    * 返回 [新帖子, 实际拿回的条数, 总费用, 用到的服务商]。部分页失败时，已经拿到的照常返回，费用一并带上。
    */
-  async pull(api: MonidApi, s: Source, query: string, maxPages: number, cursorId: string | undefined, since: Date | undefined, task?: string): Promise<{ posts: XPost[]; fetched: number; charge: number; via: string[]; error?: string }> {
+  async pull(api: MonidApi, s: Source, query: string, maxPages: number, cursorId: string | undefined, since: Date | undefined, task?: string): Promise<{ posts: XPost[]; fetched: number; charge: number; via: string[]; error?: string; failure_kind?: EndpointFailureKind }> {
     const posts: XPost[] = [];
     let charge = 0, fetched = 0, cursor: string | undefined;
     const via = new Set<string>();
@@ -93,7 +95,7 @@ export class XService {
       try { pg = await this.page(api, s, query, cursor); } catch (e) {
         charge += e instanceof ChainError ? e.charge : 0;
         if (!posts.length) throw Object.assign(e as Error, { charge });
-        return { posts, fetched, charge, via: [...via], error: (e as Error).message.slice(0, 200) };
+        return { posts, fetched, charge, via: [...via], error: (e as Error).message.slice(0, 200), failure_kind: classifyError(e).kind };
       }
       charge += pg.charge; fetched += pg.posts.length; via.add(pg.via);
       if (task) {
@@ -143,7 +145,7 @@ export class XService {
     const stop = (!isUnlimited(b.competitor_stop_usd) && spent >= Number(b.competitor_stop_usd)) || (cap > 0 && spent >= cap);
     const dayCap = Number(b[DATASET_DAILY_BUDGET_KEY.product_intel] || 0);
     let daySpent = dayCap > 0 ? await this.store.daySpend('glasser', 'product_intel', own) : 0;
-    const pageFor = sharedPages(api);
+    const pageFor = sharedPages(this.endpointHealth.wrap(api));
     const result: Record<string, any> = { run, sources: {}, month_spend_before: Math.round(spent * 1000) / 1000, competitors_stopped: stop };
     for (const s of sources.filter((x) => x.type === 'x_search' || x.type === 'x_account')) {
       const intel = s.dataset === 'product_intel';
@@ -176,12 +178,13 @@ export class XService {
         // 游标只往前：已经过滤掉的转推、回复也算看过了。中途有页失败时不动游标：已拿到的这页和旧游标之间可能还有没翻到的帖子，下一轮重翻（按 id 去重，不会重复入库）
         const newest = got.posts.reduce<string | undefined>((m, p) => (newer(p.id, m) ? p.id : m), cursor.newest_id);
         if (!got.error && newest && newest !== cursor.newest_id) await this.store.setState('x_cursor', s.id, { newest_id: newest });
-        result.sources[s.id] = { got: got.fetched, new: nw, via: got.via.join(','), ...(got.error ? { partial: got.error } : {}) };
+        result.sources[s.id] = { got: got.fetched, new: nw, via: got.via.join(','), ...(got.error ? { partial: got.error, ...(got.failure_kind ? { partial_failure_kind: got.failure_kind } : {}) } : {}) };
       } catch (e) {
         if (e instanceof BudgetStop) { result.sources[s.id] = 'skipped: ' + e.message; continue; }
+        if (isEndpointCooling(e)) { result.sources[s.id] = 'skipped: ' + e.message; continue; }
         const charge = Number((e as { charge?: number }).charge ?? 0);
         if (charge > 0) { await this.store.recordUsage({ provider: 'glasser', source: s.type, brand: s.product, records: 0, newRecords: 0, runId: `${run}:${s.id}`, costUsd: charge, sourceId: s.id, dataset: s.dataset }); if (intel && !isOwn) daySpent += charge; }
-        result.sources[s.id] = { error: (e as Error).message.slice(0, 200) }; result.failed = (result.failed ?? 0) + 1;
+        result.sources[s.id] = { error: (e as Error).message.slice(0, 200), ...failureSummary(classifyError(e)) }; result.failed = (result.failed ?? 0) + 1;
       } finally { release?.(); }
     }
     return result;

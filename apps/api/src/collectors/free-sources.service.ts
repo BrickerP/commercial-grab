@@ -10,7 +10,9 @@ import { fromFeedEntry, fromHn, type FeedEntry } from '../mentions/normalize';
 import { StoreService } from '../mentions/store.service';
 import type { Mention } from '../mentions/types';
 import { BudgetStop, PurseService } from '../sources/purse.service';
-import { MonidService, runOk, unwrap, type MonidApi } from './monid-client';
+import { classifyError, failureSummary } from '../sources/endpoint-health';
+import { EndpointHealthService } from '../sources/endpoint-health.service';
+import { isEndpointCooling, MonidService, runOk, unwrap, type MonidApi } from './monid-client';
 import { monidEndpoint } from './monid';
 
 const UA = 'medo-radar/0.2 (+https://medo.dev; internal product research)';
@@ -213,7 +215,7 @@ function deniedPage(html: string): boolean {
 
 @Injectable()
 export class FreeSourcesService {
-  constructor(private readonly store: StoreService, private readonly monid: MonidService, private readonly purse: PurseService) {}
+  constructor(private readonly store: StoreService, private readonly monid: MonidService, private readonly purse: PurseService, private readonly endpointHealth: EndpointHealthService) {}
 
   private async hnHits(q: string, f: Fetcher, days = 3, perPage = 50): Promise<any[]> {
     const since = Math.floor(Date.now() / 1000) - days * 86400;
@@ -264,13 +266,15 @@ export class FreeSourcesService {
     return { run, got, new: nw };
   }
 
-  private async fetchWizstarPage(url: string, api: MonidApi = this.monid.client()): Promise<Page> {
+  private async fetchWizstarPage(url: string, api?: MonidApi, tracked = true): Promise<Page> {
     const parsed = new URL(url);
     if (!['https://wizstar.com', 'https://www.wizstar.com'].includes(parsed.origin) || parsed.username || parsed.password) {
       throw new Error('Wizstar 官方页只允许无凭据的 wizstar.com HTTPS 地址');
     }
     const sitemap = parsed.pathname === '/sitemap.xml';
-    const run = await api.run(WIZSTAR_SCRAPE.provider, WIZSTAR_SCRAPE.endpoint, {
+    const upstream = api ?? this.monid.client();
+    const client = tracked ? this.endpointHealth.wrap(upstream) : upstream;
+    const run = await client.run(WIZSTAR_SCRAPE.provider, WIZSTAR_SCRAPE.endpoint, {
       body: { url, browserRendering: !sitemap, blockResources: true, timeout: 45, super: false },
     });
     const fail = (message: string) => Object.assign(new Error(message), { charge: run.charge });
@@ -355,9 +359,10 @@ export class FreeSourcesService {
         res.sources[s.id] = { entries: entries.length, new: nw, baseline: !prev };
       } catch (e) {
         if (e instanceof BudgetStop) { res.sources[s.id] = `skipped: ${e.message}`; continue; }
+        if (isEndpointCooling(e)) { res.sources[s.id] = `skipped: ${e.message}`; continue; }
         const cost = charge || Number((e as { charge?: number }).charge ?? 0);
         if (paid && !recorded && cost > 0) await usage(0, 0, cost);
-        res.sources[s.id] = { error: String((e as Error).message ?? e).slice(0, 200) };
+        res.sources[s.id] = { error: String((e as Error).message ?? e).slice(0, 200), ...failureSummary(classifyError(e)) };
         res.failed = (res.failed ?? 0) + 1;
       } finally { release?.(); }
     }
@@ -370,7 +375,7 @@ export class FreeSourcesService {
     if (s.type === 'producthunt') { const r = await f(PH_FEED, { 'User-Agent': UA }); if (!r.ok) throw new Error(`Product Hunt ${r.status}`); return phEntries(await parseFeed(await r.text())).slice(0, cap).map((e) => fromFeedEntry(e, 'producthunt', '', '', 'longform', 'sample', 'producthunt')); }
     if (isWizstarOfficialPage(s)) {
       if (!api) throw new Error('付费官网需要通过试抓预算核验');
-      const page = await this.fetchWizstarPage(s.params.url,api);
+      const page = await this.fetchWizstarPage(s.params.url,api,false);
       return this.toMentions(s, page.entries.slice(0, cap), 'sample');
     }
     if (s.type === 'changelog' || s.type === 'feed') return this.toMentions(s, (await this.fetchEntries(s, f)).slice(0, cap), 'sample');

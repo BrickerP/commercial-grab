@@ -11,9 +11,11 @@ import { StoreService } from '../mentions/store.service';
 import type { Mention } from '../mentions/types';
 import { isUnlimited } from '../sources/source-rules';
 import { BudgetStop, CALL_RESERVE_USD, PurseService } from '../sources/purse.service';
+import { classifyError, failureSummary } from '../sources/endpoint-health';
+import { EndpointHealthService } from '../sources/endpoint-health.service';
 import { sharedPages } from './source-payment';
 import { StrategyService } from '../strategy/strategy.service';
-import { ChainError, MonidService, runChain, unwrap, type MonidApi, type Step } from './monid-client';
+import { ChainError, isEndpointCooling, MonidService, runChain, unwrap, type MonidApi, type Step } from './monid-client';
 
 /** 只收最近几天发的帖子：冷清的社区「最新」能翻回去十几天，不设这条第一次跑会把一批旧帖当新内容灌进来 */
 export const POST_MAX_AGE_DAYS = 3;
@@ -51,7 +53,7 @@ export function commentSteps(url: string): Step[] {
 
 @Injectable()
 export class RedditService {
-  constructor(private readonly store: StoreService, private readonly strategy: StrategyService, private readonly analytics: AnalyticsService, private readonly monid: MonidService, private readonly history: RedditHistory, private readonly purse: PurseService) {}
+  constructor(private readonly store: StoreService, private readonly strategy: StrategyService, private readonly analytics: AnalyticsService, private readonly monid: MonidService, private readonly history: RedditHistory, private readonly purse: PurseService, private readonly endpointHealth: EndpointHealthService) {}
 
   private async budgetStop(): Promise<{ stop: boolean; dayCap: number; daySpent: number; own: string }> {
     const b = await this.strategy.budget();
@@ -72,7 +74,7 @@ export class RedditService {
     const run = newRunId('rdr');
     const res: Record<string, any> = { run, sources: {} };
     const g = await this.budgetStop();
-    const pageFor = sharedPages(api);
+    const pageFor = sharedPages(this.endpointHealth.wrap(api));
     for (const s of sources.filter((x) => x.type === 'reddit_subreddit' || x.type === 'reddit_keyword')) {
       const intel = s.dataset === 'product_intel';
       const isOwn = intel && Boolean(g.own) && s.product === g.own;
@@ -117,9 +119,10 @@ export class RedditService {
         res.sources[s.id] = { got: posts.length, new: nw, via: r.step.provider };
       } catch (e) {
         if (e instanceof BudgetStop) { res.sources[s.id] = 'skipped: ' + e.message; continue; }
+        if (isEndpointCooling(e)) { res.sources[s.id] = 'skipped: ' + e.message; continue; }
         const charge = e instanceof ChainError ? e.charge : 0;
         if (charge > 0) { await this.store.recordUsage({ provider: 'glasser', source: 'reddit_posts', brand: s.product, records: 0, newRecords: 0, runId: `${run}:${s.id}`, costUsd: charge, sourceId: s.id, dataset: s.dataset }); if (intel && !isOwn) g.daySpent += charge; }
-        res.sources[s.id] = { error: (e as Error).message.slice(0, 200) }; res.failed = (res.failed ?? 0) + 1;
+        res.sources[s.id] = { error: (e as Error).message.slice(0, 200), ...failureSummary(classifyError(e)) }; res.failed = (res.failed ?? 0) + 1;
       } finally { release?.(); }
     }
     return res;
@@ -153,7 +156,7 @@ export class RedditService {
       ORDER BY if(m.source_id IN (${leadSources}) AND cityHash64(m.external_id, today()) % 5=0, 0, 1), c DESC LIMIT ${max}`);
     if (!rows.length) return { posts: 0 };
     const run = newRunId('rdc');
-    const pageFor = sharedPages(api);
+    const pageFor = sharedPages(this.endpointHealth.wrap(api));
     const res: Record<string, any> = { run, posts: 0, got: 0, new: 0, cost: 0 };
     for (const r of rows) {
       const lead = leadById.get(r.source_id);
@@ -178,9 +181,11 @@ export class RedditService {
         res.posts++; res.got += got; res.new += nw;
       } catch (e) {
         if (e instanceof BudgetStop) { res.skipped = e.message; continue; }
+        if (isEndpointCooling(e)) { res.skipped = e.message; continue; }
         const charge = e instanceof ChainError ? e.charge : 0;
         if (charge > 0) { await this.store.recordUsage({ provider: 'glasser', source: 'reddit_comments', brand: r.brand_hint, records: 0, newRecords: 0, runId: `${run}:${r.external_id}`, costUsd: charge, sourceId: r.source_id, dataset }); if (!lead) g.daySpent += charge; res.cost += charge; }
-        res.failed = (res.failed ?? 0) + 1; res.last_error = (e as Error).message.slice(0, 200);
+        const diagnostic = classifyError(e);
+        res.failed = (res.failed ?? 0) + 1; res.last_error = (e as Error).message.slice(0, 200); res.failure_kind = diagnostic.kind;
       } finally { release?.(); }
     }
     res.cost = Math.round(res.cost * 1e5) / 1e5;
