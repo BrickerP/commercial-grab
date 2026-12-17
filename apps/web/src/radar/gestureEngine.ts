@@ -65,7 +65,6 @@ export function createWheelGuard(options: WheelGuardOptions = {}): WheelGuard {
     let preX = 0;
     let preY = 0;
     let lastEventAt = 0;
-    let commitAt = -Infinity;
     let allowedAt = -Infinity;
     let ignored = 0;
     let commits = 0;
@@ -81,7 +80,7 @@ export function createWheelGuard(options: WheelGuardOptions = {}): WheelGuard {
         return { action, direction: 0, progress: 0, locked: phase === 'locked', preventDefault, state: snapshot(), ...extra };
     }
     function reset() {
-        phase = 'idle'; axis = null; acc = 0; preX = 0; preY = 0; lastEventAt = 0; commitAt = -Infinity; allowedAt = -Infinity; ignored = 0; commits = 0; streamId = 0; events = 0; lastAction = 'reset';
+        phase = 'idle'; axis = null; acc = 0; preX = 0; preY = 0; lastEventAt = 0; allowedAt = -Infinity; ignored = 0; commits = 0; streamId = 0; events = 0; lastAction = 'reset';
     }
     function startStream(now: number) {
         phase = 'tracking'; axis = null; acc = 0; preX = 0; preY = 0; streamId += 1; lastEventAt = now;
@@ -116,7 +115,7 @@ export function createWheelGuard(options: WheelGuardOptions = {}): WheelGuard {
         if (Math.abs(acc) >= config.threshold) {
             if (now < allowedAt) { lastAction = 'armed'; return decision('armed', { progress: 1 }); }
             const direction: 1 | -1 = acc > 0 ? 1 : -1;
-            phase = 'locked'; commitAt = now; allowedAt = now + config.refractoryMs; commits += 1; acc = 0; lastAction = 'commit';
+            phase = 'locked'; allowedAt = now + config.refractoryMs; commits += 1; acc = 0; lastAction = 'commit';
             return decision('commit', { direction });
         }
         lastAction = 'charge';

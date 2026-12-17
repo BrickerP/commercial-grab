@@ -212,7 +212,7 @@ export function ProductIntel() {
         function onWheel(event: WheelEvent) {
             const result = guard.push(event, performance.now());
             if (result.preventDefault) event.preventDefault();
-            if (result.action === 'commit') requestStep(result.direction, { source: 'wheel' });
+            if (result.action === 'commit' && result.direction !== 0) requestStep(result.direction, { source: 'wheel' });
         }
         viewport.addEventListener('wheel', onWheel, { passive: false });
         return () => viewport.removeEventListener('wheel', onWheel);
