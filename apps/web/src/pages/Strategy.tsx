@@ -198,7 +198,7 @@ function VersionDetails({ entry, current, admin }: { entry: StrategyVersion; cur
   const restore = useMutation({
     mutationFn: () => api.rollback(target, `恢复第 ${target} 版`),
     onSuccess: () => {
-      for (const key of ['strategy', 'usage', 'budget-status', 'meta', 'competitors', 'proposals', 'annotation-stats']) {
+      for (const key of ['strategy', 'budget-status', 'meta', 'competitors', 'proposals', 'annotation-stats']) {
         void qc.invalidateQueries({ queryKey: [key] });
       }
       setConfirm(false);

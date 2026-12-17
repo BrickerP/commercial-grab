@@ -1,4 +1,4 @@
-// /api/* 读接口：除健康检查外都要登录。花费、预算、任务记录只给管理员：这里按角色裁掉这些字段，任务与费用在 /api/admin 下。
+// /api/* 读接口：除健康检查外都要登录。花费、预算、任务记录只给管理员：这里按角色裁掉这些字段，任务与预算在 /api/admin 下。
 import { BadRequestException, Controller, Get, NotFoundException, Param, Query, UseGuards } from '@nestjs/common';
 import { DATASETS, STREAM_DATASETS, PROMPT_VERSION, SIGNAL_TYPES, TOPIC_KINDS, can } from '@medo-radar/shared';
 import { allowed, CONTRACTS } from '../discovery/paths';

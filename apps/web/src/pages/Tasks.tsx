@@ -3,7 +3,7 @@ import { SEARCH_CHANNEL_LABEL, auditCounts, countIssues, historyReviewBounds, hi
 import { useState } from 'react';
 import { Empty, ErrorBox, Loading, Modal, Select } from '../components/ui';
 import { SourceBalance } from '../components/SourceBalance';
-import { api, ApiError, type StrategyView, TASK_LABEL, SOURCE_TYPE_LABEL, type Task, type UsageView } from '../lib/api';
+import { api, ApiError, type StrategyView, TASK_LABEL, type Task } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDateTime, fmtDuration, fmtPrice } from '../lib/format';
 
@@ -69,13 +69,13 @@ function ReviewAudit() {
               {d.followup || stats.trial
                 ? `后续试抓中，${stats.trial} 条路径有独立请求回执。`
                 : d.complete?.trialAt && `计划试抓时间为 ${fmtDateTime(d.complete.trialAt)}，尚无试抓回执。`}</p>
-            <p>Monid 已核对 {stats.returned} 份回执，合计 <b>{stats.collected.toFixed(6)}</b> 美元，不含模型费用。
+            <p>Monid 已核对 {stats.returned} 份回执。
               {stats.pending > 0 && <span className="text-warning">另有 {stats.pending} 次请求待核账。</span>}</p>
             {stats.blocked > 0 && <details>
               <summary>有 {stats.blocked} 次请求在付费前被拦截，查看原因</summary>
               <ul className="mt-2 space-y-1">{stats.blockReasons.map((b) =>
                 <li key={b.channel+':'+b.reason}>{SEARCH_CHANNEL_LABEL[b.channel]} · {b.reason}（{b.count} 次）</li>)}</ul>
-              <p className="manage-meta">这些请求未发出，不计入费用或空结果。接口恢复后可在下一轮核对。</p>
+              <p className="manage-meta">这些请求未发出，不计入回执或空结果。接口恢复后可在下一轮核对。</p>
             </details>}
             {(stats.failed > 0 || stats.unavailable > 0) && <p className="text-warning">
               {stats.failed} 条路径报错，{stats.unavailable} 份回执不可用或未成功解析。
@@ -197,7 +197,7 @@ function Queue({ rows, onRun, onHistory, busy }: { rows: Task[]; onRun: () => vo
       <div className="mt-2"><SourceBalance /></div>
       <div><HistoryQueue rows={rows} busy={busy} onOpen={onHistory} /></div>
       <details onToggle={(e) => setAudit(e.currentTarget.open)}>
-        <summary>核对自主检索、跨来源互证与采集费用</summary>
+        <summary>核对自主检索与跨来源互证</summary>
         {audit && <ReviewAudit />}
       </details>
     </section>
@@ -249,7 +249,6 @@ function TaskLine({ t, busy, onRun }: { t: Task; busy: boolean; onRun: () => voi
   const duration = t.finished_at && when(t.finished_at) - when(t.started_at);
   const running = state === '运行中';
   const canRetry = t.kind !== 'outreach' && (state === '待续' || state === '失败') && Object.values(RUNNABLE).some((g) => g.some((entry) => entry === t.kind));
-  const unknown = output?.llm_warnings?.some((v) => typeof v === 'string' && v.includes('usage_not_reported'));
   return (
     <li>
       <div className="manage-row">
@@ -268,11 +267,10 @@ function TaskLine({ t, busy, onRun }: { t: Task; busy: boolean; onRun: () => voi
         {canRetry && <button type="button" className="btn-secondary" onClick={onRun} disabled={busy} aria-label={`再运行一次${labelOf(t.kind)}`}>再运行一次</button>}
       </div>
       <details>
-        <summary>运行记录{t.cost_usd > 0 && ` · ${fmtPrice(t.cost_usd)}`}</summary>
+        <summary>运行记录</summary>
         <div className="manage-inset">
           <p>{t.trigger === 'schedule' ? '定时执行' : t.trigger.startsWith('manual:') ? '手动执行 · ' + t.trigger.slice(7) : '系统触发'}
-            {typeof duration === 'number' && duration >= 0 && ' · 用时 ' + fmtDuration(duration)}
-            {t.tokens_in + t.tokens_out > 0 && ` · 已报告 ${(t.tokens_in + t.tokens_out).toLocaleString()} 个模型词元`}</p>
+            {typeof duration === 'number' && duration >= 0 && ' · 用时 ' + fmtDuration(duration)}</p>
           {t.kind === 'outreach' && output && <>
             {typeof output.unselected === 'number' && <p>尚未选入 {output.unselected} 项，已选待续 {output.deferred ?? 0} 项，技术失败 {countIssues(output.errors)} 项。
               {typeof output.waiting === 'number' && `另有 ${output.waiting} 项已有判断、等待复查。`}</p>}
@@ -287,7 +285,6 @@ function TaskLine({ t, busy, onRun }: { t: Task; busy: boolean; onRun: () => voi
             {typeof output.reused === 'number' && <p>复用已提取的材料 {output.reused} 项，本轮尝试恢复 {output.resumed ?? 0} 项。{typeof output.resolvedOnRetry === 'number' && `其中 ${output.resolvedOnRetry} 项已处理。`}</p>}
             {typeof output.excluded === 'number' && <p>结案中，初筛排除 {output.excluded} 项，只作佐证 {output.evidenceOnly ?? 0} 项，完成深查 {output.researched ?? 0} 项。</p>}
           </>}
-          {unknown && <p className="text-warning">部分请求未报告模型用量，费用不完整。</p>}
           {t.error && <p className="mt-2 whitespace-pre-wrap text-danger">{t.error}</p>}
           {output?.llm_warnings?.length ? <details><summary>模型服务提示</summary>
             {output.llm_warnings.map((v, i) => <p key={i}>{v}</p>)}
@@ -307,7 +304,7 @@ function Submitted({ id }: { id: string }) {
     queryFn: async () => {
       const task = await api.task(id);
       if (task.status !== 'running') {
-        for (const key of ['tasks', 'raw-ledger', 'discovery-audit', 'usage', 'budget-status', 'strategy', 'proposals', 'annotation-stats', 'daily', 'brief']) {
+        for (const key of ['tasks', 'raw-ledger', 'discovery-audit', 'budget-status', 'strategy', 'proposals', 'annotation-stats', 'daily', 'brief']) {
           void qc.invalidateQueries({ queryKey: [key] });
         }
       }
@@ -424,7 +421,7 @@ function BudgetEditor({ snapshot, onClose }: { snapshot: BudgetSnapshot; onClose
       if (e instanceof ApiError && e.status === 409) void qc.invalidateQueries({ queryKey: ['strategy'] });
     },
     onSuccess: () => {
-      for (const k of ['usage', 'budget-status', 'strategy']) void qc.invalidateQueries({ queryKey: [k] });
+      for (const k of ['budget-status', 'strategy']) void qc.invalidateQueries({ queryKey: [k] });
       onClose();
     },
   });
@@ -492,46 +489,22 @@ function BudgetRow({ row }: { row: BudgetDatasetStatus }) {
   );
 }
 
-function totals(usage: UsageView) {
-  const costs = new Map<string, number>();
-  const sourceNames: Record<string, string> = {
-    ...SOURCE_TYPE_LABEL, reddit_posts: 'Reddit 帖子', reddit_comments: 'Reddit 评论', sample: '试抓',
-    x_official: 'X 官方账号', x_mentions: 'X 提及', monid: '其他公开渠道',
-  };
-  for (const r of usage.by_source) {
-    if (!r.cost) continue;
-    const label = r.provider === 'llm' ? '模型 · ' + labelOf(r.source)
-      : r.provider === 'glasser' ? 'Monid · ' + (sourceNames[r.source] ?? '其他公开渠道') : '其他计费渠道';
-    costs.set(label, (costs.get(label) ?? 0) + r.cost);
-  }
-  return [...costs].sort((a, b) => b[1] - a[1]);
-}
-
-function Costs() {
+function BudgetPanel() {
   const [edit, setEdit] = useState<BudgetSnapshot | null>(null);
-  const usage = useQuery({ queryKey: ['usage'], queryFn: api.usage });
   const caps = useQuery({ queryKey: ['budget-status'], queryFn: api.budgetStatus });
   const strategy = useQuery({ queryKey: ['strategy'], queryFn: api.strategy });
-  const u = usage.data;
-  const balance = strategy.data?.glasser_balance;
   const amounts = caps.data?.items ?? [];
-  const pay = u?.by_source.filter((r) => r.provider === 'glasser').reduce((n, r) => n + r.cost, 0) ?? 0;
-  if (usage.error) return <ErrorBox error={usage.error} />;
-  if (!u) return <Loading />;
   return (
     <div className="manage-stack">
       <div className="manage-focus manage-row">
         <div className="manage-main">
-          <h2>{u.month} 已记录 {fmtPrice(u.total_cost)}</h2>
-          <p>Monid 已核账 {fmtPrice(pay)}，模型按已报告用量估算 {fmtPrice(u.llm_cost)}。</p>
-          <small>{u.missing_calls > 0 && <span className="text-warning">{u.missing_calls} 次模型调用未报告用量，已从估算中排除。</span>}实际费用以服务商账单为准。</small>
-          {balance != null && <p>Monid 余额 {fmtPrice(balance)}{balance < u.budget.glasser_low_balance_usd &&
-            <span className="text-warning"> · 低于提醒线</span>}</p>}
-          {strategy.error && <p>暂时无法读取最新账户和预算，刷新后再试。</p>}
+          <h2>预算与处理能力</h2>
+          <p>核对各数据集预算闸门，按需调整预算、估算单价与并发等处理能力。</p>
+          {strategy.error && <p className="text-warning">暂时无法读取最新预算，刷新后再试。</p>}
         </div>
         <div className="manage-actions">
-          <button type="button" className="btn-secondary" disabled={usage.isFetching || caps.isFetching} onClick={() => {
-            void usage.refetch(); void caps.refetch(); void strategy.refetch();
+          <button type="button" className="btn-secondary" disabled={caps.isFetching || strategy.isFetching} onClick={() => {
+            void caps.refetch(); void strategy.refetch();
           }}>刷新</button>
           <button type="button" className="btn-filled" disabled={strategy.isFetching || !!strategy.error || !strategy.data?.version}
             onClick={() => {
@@ -546,20 +519,11 @@ function Costs() {
         {caps.error ? <ErrorBox error={caps.error} /> : caps.isLoading ? <Loading /> :
           <ul className="manage-list">{amounts.map((r) => <BudgetRow key={r.dataset} row={r} />)}</ul>}
       </section>
-      <details>
-        <summary>查看费用明细</summary>
-        <ul className="mt-2 divide-y divide-border-l1">
-          {totals(u).map(([name, amount]) => <li key={name} className="manage-row py-3 text-sm">
-            <span>{name}</span><b className="font-medium tabular-nums">{fmtPrice(amount)}</b>
-          </li>)}
-        </ul>
-        {!u.total_cost && <p className="manage-meta">本月暂无已记录费用。</p>}
-      </details>
       {edit && <BudgetEditor snapshot={edit} onClose={() => setEdit(null)} />}
     </div>
   );
 }
 
 export function TasksPanel({ view }: { view: string }) {
-  return view === 'costs' ? <Costs /> : <Runs />;
+  return view === 'budget' ? <BudgetPanel /> : <Runs />;
 }

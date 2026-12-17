@@ -26,18 +26,13 @@ export type StrategyView = {
   discoverySummary?: { active: number; candidate: number; trial: number; cooldown: number; paused: number; probe: number; blocked: number };
   discoveryMaxUsd?: Record<SearchChannel,number>;
   products: Product[]; sources: Source[]; budget: Budget; prompts: { name: string; text: string; customized: boolean }[]; signal_types: readonly string[]; prompt_version: string;
-  versions: StrategyVersion[]; source_stats: Record<string, SourceStat>; month_spend: number;
+  versions: StrategyVersion[]; source_stats: Record<string, SourceStat>;
   /** 每个源的运行状态（健康、质量分、付费源的当日额度），每天早上重算一次 */
   source_states?: Record<string, SourceState>;
-  /** 今天竞品与领域在付费方上已经花的钱，只对管理员返回 */
-  day_spend?: { glasser: number } | null;
-  /** 付费采集账户可用余额（美元），只给管理员；查不到时为 null */
-  glasser_balance?: number | null;
   /** 采集步骤级的报错（不属于任何单个源），只对管理员返回 */
   pipeline_errors?: { step: string; failed_runs: number; last_error: string; last_error_at: string; failing_now: boolean }[];
 };
 export type MetaView = { products: { name: string; label: string; is_own: boolean; website: string; tier: ProductTier; track: Track; tracks: Track[] }[]; signal_types: readonly string[]; datasets: { id: DatasetId; name: string; stream: boolean }[] };
-export type UsageView = { month: string; total_cost: number; llm_cost: number; missing_calls: number; by_source: { provider: string; source: string; source_id: string; records: number; new_records: number; cost: number }[]; daily: { dt: string; provider: string; cost: number; records: number }[]; budget: Budget };
 export type DiscoveryAudit = {
   contractBlocks:ContractBlockSummary[];
   complete: { added: number; qualified: number; closedAt: string; trialAt?: string } | null;
@@ -115,7 +110,6 @@ export const api = {
   freshness: () => call<FreshnessView>('/api/freshness'),
   annotationStats: (days = 30) => call<AnnotationStatsView>(`/api/admin/annotation-stats?days=${days}`),
   meta: () => call<MetaView>('/api/meta'),
-  usage: () => call<UsageView>('/api/admin/usage'),
   budgetStatus: () => call<BudgetStatus>('/api/admin/budget-status'),
   rawLedger: () => call<RawLedgerReport>('/api/admin/raw-ledger'),
   discoveryAudit: (day: string) => call<DiscoveryAudit>(`/api/admin/discovery?${qs({ day })}`),

@@ -14,7 +14,7 @@ const ADMIN_LINKS = [
     { to: '/discovery', label: '采集与判断', icon: Sliders, admin: false },
     { to: '/standards', label: '能力与政策', icon: KeyRound, admin: false },
     { to: '/intel?view=signals', label: '产品信号与话题', icon: Users, admin: false },
-    { to: '/operations', label: '运行与费用', icon: Activity, admin: true },
+    { to: '/operations', label: '运行与预算', icon: Activity, admin: true },
     { to: '/access', label: '访问管理', icon: KeyRound, admin: true },
 ];
 

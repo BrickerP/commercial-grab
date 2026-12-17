@@ -13,7 +13,7 @@ status: active
 ## 打标
 
 - 调度器和手动任务均调用 `LabelingService.labelPending`。`apps/api/src/strategy/defaults.ts` 的 `DEFAULT_BUDGET` 默认每批 20 条，每轮最多 3 批并发，轮间隔 300 毫秒。快速档有多个并发位时，打标至少让出 1 个给其他任务。只有 1 个并发位时串行。每次任务的 `label_max_batches_per_run` 同时计算成功批和失败批。
-- 已有实例沿用策略快照。在「运行与费用」的预算里只更新 `label_batch` 和 `label_concurrency`，核对 `label_gap_ms` 和 `llm_fast_concurrency`。保存后回读最新版本，其他预算和信源不变。
+- 已有实例沿用策略快照。在「运行与预算」的预算视图里只更新 `label_batch` 和 `label_concurrency`，核对 `label_gap_ms` 和 `llm_fast_concurrency`。保存后回读最新版本，其他预算和信源不变。
 - 打标按相关性、有用性、来源角色、信号类型、产品与赛道给出判断，保留原文引用。`apps/api/src/labeling/labeling.service.ts` 的 `LABEL_TIMEOUT_MS` 限制单次请求为 100 秒。`labelTokens` 为 20 条输入分配 18,000 个输出 token，包含思考。主模型取 `LABEL_EFFORT`，切换规则见 `docs/design/core/architecture.md`「模型服务」。
 - 返回空数组或没有任何本批编号时触发模型切换。乱序响应按本批短编号匹配，忽略未知及重复编号。部分缺失只补判缺失项一次，仍缺失则写 `rule/model-missing`，可用 `label` 任务的 `missed` 参数重新判断。
 - 整批失败时保留原始待处理状态，当前任务跳过这些条目，下一次任务重新读取。整轮全部失败或遇到鉴权错误时停止取数。任务结果的 `attempted`、`deferred`、`remaining` 分别是尝试批数、因整批失败推迟的条数和总待处理量。

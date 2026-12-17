@@ -368,13 +368,13 @@ def budget_lines(s):
 
 def budget_check(cfg, now, dry_run=False, test=False):
     """
-    读 /v1/budget（和「运行与费用」里预算的同一份状态），按两档提醒管理员：
+    读 /v1/budget（和「运行与预算」里预算的同一份状态），按两档提醒管理员：
     - 已停（日预算、月上限或竞品停采线到了）：每个数据集每道闸门每天（UTC 日，和日预算同一个「今天」）提醒一次；
     - 快到上限（本月花到月上限的 80%）：每个数据集每月提醒一次。
     同一轮里新触发的合成一条消息；发出去以后才记状态，发失败下一轮再来。
     """
     s = api(cfg, "/v1/budget")
-    page = cfg["RADAR_URL"].rstrip("/") + "/operations?view=costs"
+    page = cfg["RADAR_URL"].rstrip("/") + "/operations?view=budget"
     if test:
         text = "\n".join(["【测试】MeDo 雷达预算提醒通道检查，不是真的超预算。当前各数据集：", *budget_lines(s), "", "预算页：" + page])
         if dry_run:

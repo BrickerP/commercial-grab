@@ -118,20 +118,6 @@ export class AnalyticsService {
     return { rows: [...byProduct.values()].sort((a, b) => b.total - a.total).slice(0, maxProducts), signals: bySignal, modules };
   }
 
-  async usageSummary(month?: string): Promise<{ month: string; total_cost: number; llm_cost: number; missing_calls: number; by_source: Row[]; daily: Row[] }> {
-    const m = month && /^\d{4}-\d{2}$/.test(month) ? month : new Date().toISOString().slice(0, 7); // 直接拼进 SQL，只认 YYYY-MM
-    const ym = m.replace('-', '');
-    const rows: Row[] = (await this.db.query<Row>(`SELECT provider, source, source_id, sum(records) AS records, sum(new_records) AS new_records, sum(cost_usd) AS cost FROM ${this.d}.usage FINAL WHERE toYYYYMM(dt) = ${ym} GROUP BY provider, source, source_id ORDER BY cost DESC`))
-      .map((r) => ({ ...r, records: Number(r.records), new_records: Number(r.new_records), cost: Number(r.cost) }));
-    const daily: Row[] = (await this.db.query<Row>(`SELECT dt, provider, sum(cost_usd) AS cost, sum(records) AS records FROM ${this.d}.usage FINAL WHERE toYYYYMM(dt) = ${ym} GROUP BY dt, provider ORDER BY dt`))
-      .map((r) => ({ ...r, cost: Number(r.cost), records: Number(r.records) }));
-    const total = rows.reduce((a, r) => a + Number(r.cost), 0);
-    const llm = rows.filter((r) => r.provider === 'llm').reduce((a, r) => a + Number(r.cost), 0);
-    const missing = await this.db.queryOne<Row>(`SELECT count() AS n FROM ${this.d}.llm_calls FINAL
-      WHERE toYYYYMM(dt) = ${ym} AND position(warnings,'usage_not_reported') > 0`);
-    return { month: m, missing_calls: Number(missing.n), by_source: rows, daily, total_cost: Math.round(total * 1000) / 1000, llm_cost: Math.round(llm * 1000) / 1000 };
-  }
-
   /** 每个信息源近 N 天：抓了多少、新入库多少、花了多少、打标后相关 / 有用多少。策略中心与复盘 Agent 用。 */
   async sourceStats(days = 7): Promise<Record<string, SourceStat>> {
     const d = this.d;

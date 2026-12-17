@@ -18,7 +18,7 @@ test('周报回执须匹配任务、期次和新版本，截断、跳过或其�
   ]) expect(weeklyReceipt({...run,...patch},target)).toEqual({status:'invalid'});
 });
 
-test('分发阅读地址进入指定期次，下载走成员接口，预算提醒直达费用视图', () => {
+test('分发阅读地址进入指定期次，下载走成员接口，预算提醒直达预算视图', () => {
   const filename = resolve(__dirname,'../../../tools/radar-dist/radar_dist.py');
   const code = `
 import runpy,sys
@@ -33,5 +33,5 @@ check(cfg,None,dry_run=True,test=True)
   const [page,download] = output.split('\n');
   expect(page).toBe('https://radar.example.invalid/?period=week&doc=w-2026-11-09');
   expect(download).toBe('https://radar.example.invalid/api/weekly/w-2026-11-09/download');
-  expect(output).toContain('https://radar.example.invalid/operations?view=costs');
+  expect(output).toContain('https://radar.example.invalid/operations?view=budget');
 });
