@@ -23,7 +23,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 | `apps/api/src/weekly` | 周报生成与入库前清理（`sanitize.ts`） |
 | `apps/api/src/review` | 复盘 Agent（只出提案）与质检 |
 | `apps/api/src/strategy` | 策略版本、提案、出厂默认值（`defaults.ts`：信息源、产品、博主、竞品广告源 `AD_SOURCES`、预算） |
-| `apps/api/src/leads` | `outreach.controller.ts` 提供按项目核实的依据、人工进度与管理员审计。`outreach.queue.ts` 按首发与补证分别核算工作量。`outreach.service.ts` 从原文提取事件，`buyer-inquiry.service.ts` 每步由 Astra 决定一个调查动作，`outreach.research.ts` 核验原文、企业和合作入口，`outreach.rules.ts` 做准入校验，`outreach.store.ts` 保留版本、跟进与复盘依据。档案与人工屏蔽继续由 `LeadStore` 读取。 |
+| `apps/api/src/leads` | `outreach.controller.ts` 提供按项目核实的依据、人工进度与管理员审计。`outreach.queue.ts` 按首发与补证分别核算工作量。`outreach.service.ts` 从原文提取事件，`buyer-inquiry.service.ts` 每步由 Astra 决定一个调查动作，`outreach.research.ts` 核验原文、企业和合作入口，`outreach.rules.ts` 做准入校验，`outreach.store.ts` 保留版本、跟进与复盘依据。档案与人工屏蔽继续由 `LeadStore` 读取。 `contact-investigation.rules.ts` 与 `contact-investigation.service.ts` 提供公开主体联系调查的独立最小闭环：按公司名、业务上下文和作者公开链接生成带业务限定词的查询计划，经可注入检索与抓取端口做候选收集、同名消歧评分、官网归属核验和官方同域入口候选抽取，状态记录覆盖未调查/调查中/候选待确认/查到官方入口/未找到/失败；目前未接入生产调用链。 |
 | `apps/api/src/tasks` | 调度器、定时入口（daily、community、digest 等）与单步任务分派（`pipeline.service.ts`）、任务记录、费用归集（`task-context.ts`） |
 | `apps/api/src/llm` | 模型调用：模型服务适配器与网关差异的改写（`providers.ts`）；重试、结构化输出、思考档位、计价（`llm.service.ts`） |
 | `apps/api/src/mentions` | 内容入库与读取（`store.service.ts`）、规范化、历史 Web 提及原文补全（`web-hydration.ts` 纯解析/提取/分类，`web-hydration.service.ts` 受控服务） |
@@ -68,6 +68,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 | 开放一个新数据集 | `packages/shared/src/datasets.ts` 的定义与日预算项；自己的原始内容表与标签表（`apps/api/ddl/`）、采集任务种类、`/v1` 控制器（标 `@Dataset`） | `docs/design/core/architecture.md`「数据集」、`docs/design/features/open-api.md`、出厂预算加日预算项、有真实调用方的网页功能与接口权限 |
 | 加表或列 | `apps/api/ddl/` 新增一个编号文件，幂等 | `docs/design/core/architecture.md`「数据表」；只读账号要不要授权 |
 | 改预算默认值 | `apps/api/src/strategy/defaults.ts` 的 `DEFAULT_BUDGET` | 已有环境不自动跟随，管理员在「运行与预算」核对后修改 |
+| 接入公开主体联系调查 | `apps/api/src/leads/contact-investigation.service.ts`、`apps/api/src/leads/contact-investigation.rules.ts` | 当前独立模块，尚未接入 `BuyerInquiry` 或 `OutreachService`；接入时复用现有检索与 `createSafeContactPageFetcher`，并补真实调用链与持久化测试 |
 | 改产品情报价值分等阈值 | `packages/shared/src/index.ts` 里的常量 | 随发版生效，策略中心改不了；同时改引用它的设计文档 |
 | 往出厂名单加源或产品 | `apps/api/src/strategy/defaults.ts`：`DEFAULT_SOURCES` 前段的 id 按位置计数，只能往末尾加；新源写进按批次的列表并登记进 `SEED_BATCHES`（新批次 id） | 新批次 id 在已有环境启动时补一次；标了 `products: true` 的批次会把人删掉的产品也补回来，规则见 `docs/design/features/collection.md`「出厂名单」 |
 
