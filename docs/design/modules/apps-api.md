@@ -25,7 +25,7 @@ NestJS 11 后端，一个进程同时是网页 API、对外 API、调度器和�
 | `apps/api/src/strategy` | 策略版本、提案、出厂默认值（`defaults.ts`：信息源、产品、博主、竞品广告源 `AD_SOURCES`、预算） |
 | `apps/api/src/leads` | `outreach.controller.ts` 提供按项目核实的依据、人工进度与管理员审计。`outreach.queue.ts` 按首发与补证分别核算工作量。`outreach.service.ts` 从原文提取事件，`buyer-inquiry.service.ts` 每步由 Astra 决定一个调查动作，`outreach.research.ts` 核验原文、企业和合作入口，`outreach.rules.ts` 做准入校验，`outreach.store.ts` 保留版本、跟进与复盘依据。档案与人工屏蔽继续由 `LeadStore` 读取。`lead-rules.ts` 的 `draftChannelFor` / `legacyDraftProjection` 按真实 `business_contacts` 约束草稿渠道并在读取投影标注历史草稿状态，`GET /api/admin/lead-draft-audit` 提供管理员只读脱敏审计，不返回草稿正文或联系方式原值，不触发回填。`contact-investigation.rules.ts` 与 `contact-investigation.service.ts` 提供公开主体联系调查的独立最小闭环：按公司名、业务上下文和作者公开链接生成带业务限定词的查询计划，经可注入检索与抓取端口做候选收集、同名消歧评分、官网归属核验和官方同域入口候选抽取，状态记录覆盖未调查/调查中/候选待确认/查到官方入口/未找到/失败；目前未接入生产调用链。 |
 | `apps/api/src/tasks` | 调度器、定时入口（daily、community、digest 等，以及显式开启的临期优先历史批次 `runScheduledHistory`）与单步任务分派（`pipeline.service.ts`）、任务记录、费用归集（`task-context.ts`） |
-| `apps/api/src/llm` | 模型调用：模型服务适配器与网关差异的改写（`providers.ts`）；总预算、模型缺失快速切换/熔断、保持原档位的结构重试、结构化输出、思考档位、计价（`llm.service.ts`） |
+| `apps/api/src/llm` | 模型调用：模型服务适配器与网关差异的改写（`providers.ts`）；HTTP/1.1 连接池与多 Key 轮流、额度用完暂停（`gateway.ts`）；总预算、模型缺失快速切换/熔断、保持原档位的结构重试、结构化输出、思考档位、计价（`llm.service.ts`） |
 | `apps/api/src/mentions` | 内容入库与读取（`store.service.ts`）、规范化、历史 Web 提及原文补全（`web-hydration.ts` 纯解析/提取/分类，`web-hydration.service.ts` 受控服务） |
 | `apps/api/src/analytics` | 原文查询、信源效果、候选产品与社区、步骤报错；`raw-ledger.service.ts` 与 `raw-ledger.logic.ts` 提供原始提及全平台账本，口径见 `docs/design/features/raw-ledger.md` |
 | `apps/api/src/http` | 网页用的公开与管理员控制器、会话、周报接口、SPA 兜底（`/v1` 下未知路径返回 problem 404） |

@@ -187,6 +187,7 @@ MeDo 的 master 合入后 iPipe 流水线 `aws-ecr`（空间 `baidu/miaoda/medo-
 | --- | --- |
 | 某轮任务失败或很慢 | 「运行与预算」页该轮的输出；`tasks` 表 |
 | 模型输出为空、截断、超时 | `llm_calls`（档位、尝试次数、结果、思考 token） |
+| 模型调用报 HTTP 403 `insufficient_user_quota` | Key 所属账号的额度用完。进程日志出现「模型网关第 N 个 Key 的额度已用完」表示 Key 池已暂停它、其余 Key 继续用；`llm_calls` 出现这个错误表示池里所有 Key 都用完了 |
 | 某个源没数据 | 策略中心信息源表的健康与报错；`source_stats`；手动跑采集并指定这个源（不受健康状态跳过） |
 | 某付费端点集中失败，或源被“端点退避中”跳过 | 任务输出里看该源的 `failure_kind`、`charge`、`next_retry`；端点台账在现有 `state` 表：`SELECT key, JSONExtractString(value,'health') AS health, JSONExtractString(value,'failure_kind') AS kind, JSONExtractString(value,'last_success') AS last_success, JSONExtractString(value,'next_retry') AS next_retry FROM medo_radar.state FINAL WHERE scope='endpoint_health' ORDER BY key`。只有明确未扣费的瞬态会进入冷却（`open`）；到 `next_retry` 后自动半开探测，成功恢复 `healthy` 并清空失败字段。`local_preflight`/`local_unicode` 是本地问题，不冷却端点；`balance`(402)、`billing_uncertain`、`upstream_billed` 不会自动重发 POST。读回执 GET 自带有限重试；不要用重发付费 POST 或手工删状态行“修复”。 |
 | 策略中心顶部标红 | 步骤级报错（`pipelineErrors`） |
