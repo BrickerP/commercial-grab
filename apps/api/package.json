@@ -26,6 +26,7 @@
     "reflect-metadata": "^0.2.2",
     "rss-parser": "^3.13.0",
     "rxjs": "^7.8.0",
+    "undici": "^7.29.1",
     "zod": "^4.0.0"
   },
   "devDependencies": {

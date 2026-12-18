@@ -295,8 +295,8 @@ test('宽松解析救回的调用记成 ok_loose', async () => {
   expect(r.state.calls.map((c) => c.outcome)).toEqual(['ok_loose']);
 });
 
-test('定档规则：业务默认思考档位为 max（Neon 自动映射 xhigh），业务调用点不硬编码档位字面量', () => {
-  expect(EFFORT_MID).toBe('max');
+test('定档规则：业务默认思考档位按中位规则取 high，业务调用点不硬编码档位字面量', () => {
+  expect(EFFORT_MID).toBe('high');
   const dir = join(__dirname, '..', 'src');
   const hits: string[] = [];
   for (const f of readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
@@ -345,13 +345,14 @@ describe('两档模型', () => {
   });
 
   test('PROMPT_EFFORT 列了的提示词按表里的强度，其余按调用方传的，不传就是 off', () => {
-    expect(effortOf({ task: 'review', thinking: EFFORT_MID })).toBe('max');
-    for (const task of ['capability_diff', 'search_plan', 'discovery_review', 'buyer_action', 'buyer_review', 'buyer_scan']) {
-      expect(effortOf({ task, thinking: EFFORT_MID })).toBe('max');
+    // 商机链：检索计划、单步动作与复盘 high，最终商业复核 max，不随调用方传的档位变
+    for (const task of ['search_plan', 'discovery_review', 'buyer_action']) {
+      expect(effortOf({ task })).toBe('high');
+      expect(effortOf({ task, thinking: 'low' })).toBe('high');
     }
+    expect(effortOf({ task: 'buyer_review', thinking: EFFORT_MID })).toBe('max');
     expect(effortOf({ task: 'label', thinking: EFFORT_MID })).toBe('off');
-    expect(effortOf({ task: 'buyer_action', thinking: 'low' })).toBe('max');
-    expect(effortOf({ task: 'digest', thinking: EFFORT_MID })).toBe('max');
+    for (const task of ['review', 'capability_diff', 'buyer_scan', 'digest']) expect(effortOf({ task, thinking: EFFORT_MID })).toBe('high');
     expect(effortOf({ task: 'digest' })).toBe('off');
   });
 
@@ -359,7 +360,7 @@ describe('两档模型', () => {
     const chainCfg = { ...cfg, MEDO_RADAR_LLM_HEAVY_MODELS: 'Gemini 4 Neon,Kimi K3.1 Pro,MiniMax-M4,DeepSeek-V4.1-Flash' } as unknown as AppConfig;
     const { ctx, llm } = stub([ok, ok], chainCfg);
     const r = await inRun(ctx, async () => [
-      await llm.object(Schema, 's', '正文', { task: 'digest', thinking: EFFORT_MID }),
+      await llm.object(Schema, 's', '正文', { task: 'digest', thinking: 'max' }),
       await llm.object(Schema, 's', '正文', { task: 'digest', thinking: 'off', temperature: 0.3 }),
     ]);
     expect(hits(llm)).toEqual(['Gemini 4 Neon', 'Gemini 4 Neon']);
@@ -372,7 +373,7 @@ describe('两档模型', () => {
     const opusCfg = { ...heavyCfg, MEDO_RADAR_LLM_HEAVY_MODEL: 'Opus 5.5' } as unknown as AppConfig;
     const op = stub([ok], opusCfg);
     await op.llm.object(Schema, 's', '正文', { task: 'digest', thinking: EFFORT_MID });
-    expect(op.llm.seen[0].providerOptions).toEqual({ anthropic: { thinking: { type: 'adaptive' }, effort: 'max', structuredOutputMode: 'outputFormat' } });
+    expect(op.llm.seen[0].providerOptions).toEqual({ anthropic: { thinking: { type: 'adaptive' }, effort: 'high', structuredOutputMode: 'outputFormat' } });
     expect(op.llm.seen[0].prompt.startsWith('s\n\n---\n输入数据：\n正文\n\n---\n输出要求')).toBe(true);
   });
 

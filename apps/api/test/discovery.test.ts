@@ -236,8 +236,9 @@ test.each(['none','deadline','timeout'])('无档案招聘取得独立证据可�
     expect(output[0].data.trace.actions?.map((a) => a.action)).toEqual(['identify','visit','contact','decide']);
     expect(output[0].data.route.url).toBe('https://fixtureorchard.co/contact');
     expect(output[0].leadId).toBeTruthy();
-    expect(model.calls.filter((a) => a.opts.task === 'buyer_action').every((v) => effortOf(v.opts) === 'max')).toBe(true);
-    expect(model.calls.filter((a) => a.opts.task === 'buyer_scan').map((v) => v.opts.thinking)).toContain('max');
+    expect(model.calls.filter((a) => a.opts.task === 'buyer_action').every((v) => effortOf(v.opts) === 'high')).toBe(true);
+    expect(model.calls.filter((a) => a.opts.task === 'buyer_review').every((v) => effortOf(v.opts) === 'max')).toBe(true);
+    expect(model.calls.filter((a) => a.opts.task === 'buyer_scan').map((v) => effortOf(v.opts))).toContain('high');
   } finally {
     await db.command('DROP DATABASE IF EXISTS radar_test_company_inquiry');
     await mod.close();

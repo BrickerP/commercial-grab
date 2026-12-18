@@ -444,7 +444,7 @@ Wizstar 雷达是面向 B 端增长和产品迭代的线索与决策系统：从
 | 模型档 | 2026-12-14 实例配置 | 已有职责 | 目标职责 |
 | --- | --- | --- | --- |
 | 快速 | `DeepSeek-V4.1-Flash` | `buyer_scan`、产品打标、档案初判、话题归并 | 批量抽取业务事实、原话和缺口 |
-| 重活 | `gpt-6.3-astra` → `Kimi K3.1 Pro` → `MiniMax-M4` → `DeepSeek-V4.1-Flash` | `buyer_review`、档案复核、卡片、建议、能力对照、简报、周报、周复盘、质检与经验整理 | 以 Astra 6.3 的 `max` 档优先进行搜索规划、迭代调查和每日复盘 |
+| 重活 | `gpt-6.3-astra` → `Kimi K3.1 Pro` → `MiniMax-M4` → `DeepSeek-V4.1-Flash` | `buyer_review`、档案复核、卡片、建议、能力对照、简报、周报、周复盘、质检与经验整理 | 以 Astra 6.3 优先进行搜索规划、迭代调查和每日复盘，档位见 `PROMPT_EFFORT` |
 
 - 实例通过 `MEDO_RADAR_LLM_HEAVY_MODELS` 显式配置重活链。未设时由 `apps/api/src/config/config.ts` 和 `apps/api/src/llm/providers.ts` 解析。仓库默认值与已部署首选模型可能不同。按 `llm_calls` 记录的模型、调用阶段和思考档位核对实际执行情况。
 - **故障与模型选择**　配置 Astra 6.3 时，商机规划、下一步调查、项目复核和每日复盘使用它作决定，出现容量问题记录缺口并按断点恢复。其余重活任务沿配置的模型链执行，认证错误不切换，快速打标按自身策略切换。

@@ -33,8 +33,12 @@ export const CONTRACTS: Record<SearchChannel, Contract> = {
 export const DAY_MS = 86400000;
 const iso = (v: Date) => v.toISOString().slice(0, 10);
 export const later = (day: string, n: number) => iso(new Date(Date.parse(day) + n * DAY_MS));
+/** 交给模型的公开文本：隐去邮箱、电话、网址和账号。模型引用的原话按同一口径核对（`includesQuote`）。 */
+export function publicText(value: string): string {
+  return redactText(value).replace(/https?:\/\/\S+|@[\w.-]+|\+?\d[\d ().-]{8,}\d/giu, ' ').replace(/\s+/g, ' ').trim();
+}
 export function publicSnippet(value: string, n = 480): string {
-  return redactText(value).replace(/https?:\/\/\S+|@[\w.-]+|\+?\d[\d ().-]{8,}\d/giu, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
+  return publicText(value).slice(0, n);
 }
 
 export function pathKey(p: SearchSpec): string {

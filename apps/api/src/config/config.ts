@@ -14,14 +14,15 @@ export const ConfigSchema = z.object({
   MEDO_CH_SECURE: bool(true),               // 本地 Docker 测试关 TLS
   // Monid 数据 API：X、Reddit、竞品广告等付费采集都经它走
   MEDO_MONID_API_KEY: z.string().default(''),
-  // 快速模型：DeepSeek V4.1 Flash 的 OpenAI 兼容端点（带 /v1；公司 OneAPI 或企业模型平台）。Key 或端点为空时调用模型会直接报错
+  // 快速模型：DeepSeek V4.1 Flash 的 OpenAI 兼容端点（带 /v1；公司 OneAPI 或企业模型平台）。Key 或端点为空时调用模型会直接报错。
+  // Key 可以写多个（逗号分隔），按请求轮流使用，额度用完的 Key 暂停一段时间（apps/api/src/llm/gateway.ts）
   MEDO_RADAR_LLM_API_KEY: z.string().default(''),
   MEDO_RADAR_LLM_ENDPOINT: z.string().default(''),
   // 只给 Stream 打标使用。备用模型复用快速档的端点和凭据，按逗号分隔的顺序调用。
   MEDO_RADAR_LLM_LABEL_FALLBACK_MODELS: z.string().default('MiniMax-M4'),
   MEDO_RADAR_LLM_MODEL: z.string().default('DeepSeek-V4.1-Flash-1214'),
   // 重活模型：默认 DeepSeek-V4.1-Flash-1214 → MiniMax-M4 的 OpenAI 兼容降级链。
-  // 留空 MEDO_RADAR_LLM_HEAVY_API_KEY / ENDPOINT 时复用快速档 OneAPI 凭据；显式配置 MEDO_RADAR_LLM_HEAVY_MODELS 可自定义链。
+  // 留空 MEDO_RADAR_LLM_HEAVY_API_KEY / ENDPOINT 时复用快速档的 Key 池；单独配置时同样可写多个 Key。显式配置 MEDO_RADAR_LLM_HEAVY_MODELS 可自定义链。
   MEDO_RADAR_LLM_HEAVY_API_KEY: z.string().default(''),
   MEDO_RADAR_LLM_HEAVY_ENDPOINT: z.string().default(''),
   // 显式指定单个重活模型（Opus/Claude 走 Anthropic 适配）；默认留空，使用上面的默认降级链。
