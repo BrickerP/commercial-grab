@@ -71,7 +71,7 @@ describe('Key 池', () => {
     const h = harness(['key-a', 'key-b'], () => quota());
     const res = await h.call();
     expect(res.status).toBe(403);
-    expect((await res.json()).error.code).toBe('insufficient_user_quota');
+    expect(await res.json()).toMatchObject({ error: { code: 'insufficient_user_quota' } });
     expect(h.sent).toEqual(['key-a', 'key-b']);
     expect((await h.call()).status).toBe(403);
     expect(h.sent).toHaveLength(3);

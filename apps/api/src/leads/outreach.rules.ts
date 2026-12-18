@@ -196,7 +196,7 @@ export const normalProof = (text: string) => compactText(text).toLocaleLowerCase
  * 失配由 111 条降到 1 条，原来能对上的引文全部仍能对上）。
  */
 const quoteView = (s: string) => normalProof(publicText(s.replace(/\[([^\]\n]*)\]\([^)\s]*\)/g, '$1'))
-  .replace(/[*_`~[\]()]+|[\p{Extended_Pictographic}\u{FE0F}\u{200D}\u{20E3}]/gu, ' '));
+  .replace(/[*_`~[\]()]+|\p{Extended_Pictographic}|\u{FE0F}|\u{200D}|\u{20E3}/gu, ' '));
 export function includesQuote(m: Material, text: string): boolean {
   const quote = quoteView(text).replace(/[\s.,;:!?。，；：！？…]+$/u, '');
   return quote.length >= 6 && quoteView(articleText(m)).includes(quote);
