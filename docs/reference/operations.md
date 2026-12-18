@@ -62,6 +62,7 @@ status: active
 3. 登录网页看一眼日报，查看 `~/.local/share/wizstar-radar/logs/api.log` 末尾有没有启动错误。
 
 - 重启会打断在跑的任务：新进程启动时把库里仍标着运行中的任务记为失败（`apps/api/src/tasks/tasks.service.ts` 的 `sweepInterrupted`）。`deploy.sh` 遇到在跑的任务会停下，确实要打断时加 `FORCE=1`。定时任务的时间见 `docs/design/core/architecture.md`「定时」，发版避开这些时段。
+- 改了本机启动脚本或配置要重启时，同样用 `deploy/wizstar/deploy.sh <当前版本>`，`<当前版本>` 是 `app` 链接指向的 `releases/` 子目录名。目录已在，脚本只切换链接并重启，也会先查空闲。不要直接 `launchctl kickstart`；目前没有检查拦住它。拆成两个进程、发版不再等空闲的计划见 `docs/design/core/api-worker-split-prd.md`。
 - 回滚：`deploy/wizstar/deploy.sh <上一版提交>`，发版成功时脚本会打印这条命令。版本目录还在时不需要运行包，只切换链接并重启；正式实例起不来、查不了任务时加 `FORCE=1`。DDL 只增不删，旧版本能读新表结构，数据不随回滚退回。
 - `releases/` 不自动清理，清理时至少保留当前和上一个版本。
 
