@@ -100,7 +100,9 @@ export default function App() {
       <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-surface-elevated focus:px-3 focus:py-2 focus:text-sm">跳到正文</a>
       <header className="sticky top-0 z-30 border-b border-border-l1 bg-surface-base/85 backdrop-blur-md">
         <div className="mx-auto flex h-14 w-full max-w-[1180px] items-center justify-between px-4 sm:px-6 lg:px-10">
-          <Link to="/" className="flex items-center gap-2.5 font-semibold tracking-tight" aria-label={`${BRAND} 首页`}><LogoMark size={30} />{BRAND}</Link>
+          <Link to="/" className="flex shrink-0 items-center gap-2.5 font-semibold tracking-tight" aria-label={`${BRAND} 首页`}>
+            <LogoMark size={30} /><span className="hidden min-[400px]:inline">{BRAND}</span>
+          </Link>
           <div className="flex items-center gap-1">
             <Link to={AREAS[0].tabs[0].to} className="btn-secondary mr-1">内部工作台<ChevronRight size={16} strokeWidth={1.8} aria-hidden="true" /></Link>
             <ThemeButton /><AccountMenu compact />
