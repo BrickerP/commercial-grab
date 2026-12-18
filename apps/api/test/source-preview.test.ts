@@ -12,7 +12,7 @@ import { mention } from '../src/mentions/types';
 import { PurseService } from '../src/sources/purse.service';
 import { StrategyService } from '../src/strategy/strategy.service';
 import { PipelineService } from '../src/tasks/pipeline.service';
-import { apiApp, anyapi, FakeMonid, login, LIMITED_BUDGET } from './helpers';
+import { ADMIN, apiApp, anyapi, FakeMonid, login, LIMITED_BUDGET, waitForTask } from './helpers';
 
 const source = (type: Source['type'], params: Source['params'], opts: Partial<Source> = {}): Source => ({
   type, params, id: 'src-' + type, name: '测试信源', product:'', cap:10, schedule:'daily', dataset:'leads', enabled:true,
@@ -63,16 +63,23 @@ describe('管理试抓和常规采集同一归属与账本', () => {
   test('真实试抓入口先验源和预算，线索预览包含回复且保存真实费用，不写游标和原文', async () => {
     const calls: unknown[] = [];
     mock({ inspect: catalogAsync, run:async (p,e,input) => { calls.push(input); return page('reply',p,e); } });
+    // 信源本身不合法的在提交时就拒绝，不排进队列
     await post({ ...x,dataset:'product_suggestions' }).expect(400);
     await post({ ...x,params:{query:' '} }).expect(400);
+    // 试抓排进队列，由 worker 执行；预算在执行时检查，不够时任务失败、不发请求
     await cfg.set('budget',{...await cfg.budget(),leads_daily_usd:0},'test');
-    await post(x).expect(400);
-    await post(board).expect(400);
+    for (const s of [x, board]) {
+      const submitted = await post(s).expect(200);
+      expect(calls).toEqual([]);
+      const t = await waitForTask(app, cookie, submitted.body.run_id);
+      expect(t).toMatchObject({ kind:'source_test', status:'failed' });
+      expect(t.error).toContain('日预算');
+    }
     expect(calls).toEqual([]);
     await cfg.set('budget',{...await cfg.budget(),leads_daily_usd:1},'test');
-    const out = await post({ ...x,product:'selected-brand' }).expect(200);
-    expect(out.body.costUsd).toBe(0.0004);
-    expect(out.body.items).toHaveLength(1);
+    const out = await waitForTask(app, cookie, (await post({ ...x,product:'selected-brand' }).expect(200)).body.run_id);
+    expect(out).toMatchObject({ kind:'source_test', status:'done', trigger:'manual:' + ADMIN, output:{ costUsd:0.0004 } });
+    expect(out.output.items).toEqual([expect.objectContaining({ platform:'x', external_id:'2100200012345', text:'Can we automate our edits?' })]);
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({query:expect.not.stringContaining('-is:reply')});
     const rows = await db.query("SELECT brand, dataset, records FROM " + name + ".usage FINAL WHERE source='sample' AND run_id='sample:anyapi:reply'");

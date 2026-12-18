@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { SEARCH_CHANNEL_LABEL, auditCounts, countIssues, historyReviewBounds, historyReviewRequest, historySummary, isQueueRun, outreachScope, queueChange, queueSummary, taskResult, taskState, taskSummary, type BudgetDatasetStatus, type TaskKind } from '@medo-radar/shared';
+import { SEARCH_CHANNEL_LABEL, WORKER_STALE_MS, auditCounts, countIssues, historyReviewBounds, historyReviewRequest, historySummary, isQueueRun, isTaskPending, outreachScope, queueChange, queueSummary, taskResult, taskState, taskSummary, type BudgetDatasetStatus, type TaskKind } from '@medo-radar/shared';
 import { useState } from 'react';
 import { Empty, ErrorBox, Loading, Modal, Select } from '../components/ui';
 import { SourceBalance } from '../components/SourceBalance';
@@ -15,7 +15,7 @@ const RUNNABLE: Record<string, TaskKind[]> = {
 };
 
 const labels: Record<string, string> = {
-  ...TASK_LABEL, pipe_daily: '每日采集与调查', pipe_community: '社区采集与调查', pipe_morning: '历史晨间整理', source_test: '历史试抓',
+  ...TASK_LABEL, pipe_daily: '每日采集与调查', pipe_community: '社区采集与调查', pipe_morning: '历史晨间整理',
   pipe_digest: '日报与质检', lessons_distill: '整理标注（历史）', lead_enrich: '修复档案', outreach: '增量商机调查',
 };
 const labelOf = (kind: string) => labels[kind] ?? '其他任务';
@@ -34,8 +34,9 @@ const taskLabel = (t: Task) => {
 const when = (text: string) => Date.parse(/(?:Z|[+-]\d\d:?\d\d)$/.test(text) ? text : text.replace(' ', 'T') + 'Z');
 const today = () => new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
 const statusClass: Record<string, string> = {
-  有异常: 'text-warning', 运行中: 'text-info', 已完成: 'text-success', 失败: 'text-danger', 待续: 'text-warning', 待核对: 'text-warning',
+  有异常: 'text-warning', 排队中: 'text-info', 运行中: 'text-info', 已完成: 'text-success', 失败: 'text-danger', 待续: 'text-warning', 待核对: 'text-warning',
 };
+const shortVersion = (v: string) => v ? v.slice(0, 7) : '本地开发版';
 
 function advice(error: string) {
   if (/timeout|timed out|超时|abort/i.test(error)) return '响应超时。先确认服务恢复，再决定是否重新运行。';
@@ -143,7 +144,7 @@ function HistoryQueue({ rows, busy, onOpen }: { rows: Task[]; busy: boolean; onO
   const { can } = useAuth();
   const daily = rows.find(isQueueRun);
   const snapshot = historySummary(queueSummary(rows));
-  const latest = rows.find((r) => r.status !== 'running' && outreachScope(r) === 'history');
+  const latest = rows.find((r) => !isTaskPending(r.status) && outreachScope(r) === 'history');
   const scheduled = latest?.trigger === 'schedule:history';
   const result = latest && latest.status === 'done' && !latest.error ? taskResult(latest.output) : null;
   const last = result?.scope === 'history' ? historySummary(result) : null;
@@ -221,7 +222,7 @@ function RunTask({ initial, running, onClose, onDone }: {
         <label className="grid gap-2 text-sm">选择任务
           <select className="input" value={kind} onChange={(e) => { setKind(e.target.value); run.reset(); }} disabled={run.isPending}>
             {Object.entries(RUNNABLE).map(([group, keys]) => <optgroup label={group} key={group}>
-              {keys.map((k) => <option key={k} value={k}>{labelOf(k)}{running.includes(k) ? '（运行中）' : ''}</option>)}
+              {keys.map((k) => <option key={k} value={k}>{labelOf(k)}{running.includes(k) ? '（运行中或排队中）' : ''}</option>)}
             </optgroup>)}
           </select>
         </label>
@@ -248,7 +249,7 @@ function TaskLine({ t, busy, onRun }: { t: Task; busy: boolean; onRun: () => voi
   const state = taskState(t, output);
   const message = taskSummary(t.kind, output);
   const duration = t.finished_at && when(t.finished_at) - when(t.started_at);
-  const running = state === '运行中';
+  const running = isTaskPending(t.status);
   const canRetry = t.kind !== 'outreach' && (state === '待续' || state === '失败') && Object.values(RUNNABLE).some((g) => g.some((entry) => entry === t.kind));
   return (
     <li>
@@ -260,6 +261,7 @@ function TaskLine({ t, busy, onRun }: { t: Task; busy: boolean; onRun: () => voi
             <time className="manage-meta">{fmtDateTime(t.started_at)}</time>
           </div>
           {state === '失败' && <p>{advice(t.error || output?.error || '')}</p>}
+          {state === '排队中' && <p>等任务进程认领后开始。</p>}
           {state === '待核对' && <p>本轮记录不完整，无法确认是否处理完毕。</p>}
           {message && <p>{message}</p>}
           {outreachScope(t) === 'history' && <small>复核已有材料，单独计量，不计入自主新增。</small>}
@@ -304,14 +306,14 @@ function Submitted({ id }: { id: string }) {
     queryKey: ['manual-task', id],
     queryFn: async () => {
       const task = await api.task(id);
-      if (task.status !== 'running') {
+      if (!isTaskPending(task.status)) {
         for (const key of ['tasks', 'raw-ledger', 'discovery-audit', 'budget-status', 'strategy', 'proposals', 'annotation-stats', 'daily', 'brief']) {
           void qc.invalidateQueries({ queryKey: [key] });
         }
       }
       return task;
     },
-    refetchInterval: (query) => query.state.data?.status === 'running' ? 5_000 : false,
+    refetchInterval: (query) => isTaskPending(query.state.data?.status) ? 5_000 : false,
   });
   if (q.error) return <div role="alert" className="manage-inset">任务已提交，暂未读到结果。
     <button type="button" className="btn-secondary btn-sm" onClick={() => void q.refetch()}>重新读取</button>
@@ -324,6 +326,22 @@ function Submitted({ id }: { id: string }) {
   );
 }
 
+/** 任务进程的版本与心跳。发版后它等手上的任务跑完才换到新版本，期间排队的任务不执行。 */
+function WorkerLine() {
+  const q = useQuery({ queryKey: ['worker'], queryFn: api.worker, refetchInterval: 15_000 });
+  const w = q.data;
+  if (!w) return null;
+  if (!w.beatAt) return <p className="manage-meta text-danger">任务进程还没有上报状态，排队的任务暂不执行。</p>;
+  return (
+    <p className="manage-meta">
+      任务进程 {shortVersion(w.version)} · 最近心跳 {fmtDateTime(w.beatAt)}
+      {w.stale ? <span className="text-danger"> · 超过 {WORKER_STALE_MS / 60_000} 分钟没有心跳，排队的任务暂不执行</span>
+        : w.draining ? <span className="text-warning"> · 已收到新版本，手上的任务跑完后切换；定时任务照常运行，排队的任务换版后执行</span>
+        : w.version !== w.apiVersion ? <span className="text-warning"> · 与网页版本 {shortVersion(w.apiVersion)} 不同</span> : null}
+    </p>
+  );
+}
+
 function Runs() {
   const [kind, setKind] = useState('');
   const [state, setState] = useState('');
@@ -332,11 +350,16 @@ function Runs() {
   const [take, setTake] = useState(15);
   const q = useQuery({ queryKey: ['tasks', 'recent'], queryFn: () => api.tasks({ limit: 100 }), refetchInterval: 15_000 });
   const rows = q.data?.items ?? [];
-  const running = [...new Set([...(q.data?.running ?? []), ...rows.filter((t) => t.status === 'running').map((t) => t.kind)])];
-  const progress = running.map((key) => {
-    const active = rows.find((r) => r.kind === key && r.status === 'running');
-    return active ? taskLabel(active) : key === 'outreach' ? '商机调查' : labelOf(key);
-  });
+  const kindsIn = (status: string, listed: string[] = []) => [...new Set([...listed, ...rows.filter((t) => t.status === status).map((t) => t.kind)])];
+  const active = kindsIn('running', q.data?.running);
+  const waiting = kindsIn('queued', q.data?.queued).filter((k) => !active.includes(k));
+  // 运行中或排队中的种类不能再提交
+  const running = [...active, ...waiting];
+  const names = (kinds: string[], status: string) => kinds.map((key) => {
+    const row = rows.find((r) => r.kind === key && r.status === status);
+    return row ? taskLabel(row) : key === 'outreach' ? '商机调查' : labelOf(key);
+  }).join('、');
+  const progress = [active.length ? '正在运行 ' + names(active, 'running') : '', waiting.length ? '排队中 ' + names(waiting, 'queued') : ''].filter(Boolean).join('；');
   const current = new Map<string, Task>();
   for (const t of rows) {
     const group = taskGroup(t);
@@ -356,7 +379,7 @@ function Runs() {
       <div className="manage-row">
         <div className="manage-main">
           <h2>最近任务</h2>
-          <p>{running.length ? '正在运行 ' + progress.join('、') : '当前没有任务在运行。'}
+          <p>{progress ? progress + '。' : '当前没有任务在运行。'}
             {warning.length > 0 && <button type="button" className="text-fg-link" onClick={() => { reset(); setState('attention'); }}>
               查看 {warning.length} 类待处理任务
             </button>}
@@ -367,13 +390,14 @@ function Runs() {
           <button className="btn-secondary" type="button" onClick={() => setDialog('collect_daily')}>运行其他任务</button>
         </div>
       </div>
+      <WorkerLine />
       {submitted && <Submitted id={submitted} />}
       <div className="manage-tools">
         <Select label="任务类型" value={kind} onChange={(v) => { setKind(v); setTake(15); }}
           options={[{ value: '', label: '所有任务' }, ...[...current.entries()].map(([k, row]) => ({ value: k, label: taskLabel(row) }))]} />
         <Select label="任务状态" value={state} onChange={(v) => { setState(v); setTake(15); }}
           options={[{ value: '', label: '全部状态' }, { value: 'attention', label: '每类任务最近一次需处理' },
-            ...['运行中', '待续', '失败', '有异常', '待核对', '已完成', '已跳过'].map((value) => ({ value, label: value }))]} />
+            ...['排队中', '运行中', '待续', '失败', '有异常', '待核对', '已完成', '已跳过'].map((value) => ({ value, label: value }))]} />
         <span className="manage-meta">近 {rows.length} 次中匹配 {shown.length} 次</span>
         {(state || kind) && <button className="btn-ghost btn-sm" type="button" onClick={reset}>重置</button>}
       </div>

@@ -34,6 +34,9 @@ export function taskResult(raw: string): Result | null {
 
 export const countIssues = (n: unknown) => Array.isArray(n) ? n.length : typeof n === 'number' ? n : 0;
 
+/** 还没结束：排队中或运行中。网页轮询、判断能否再提交都按它。 */
+export const isTaskPending = (status: string | undefined) => status === 'queued' || status === 'running';
+
 function isRecord(v: unknown): v is Record<string,unknown> {
   return Boolean(v && typeof v === 'object' && !Array.isArray(v));
 }
@@ -75,6 +78,7 @@ function childReport(kind: string, output: Result) {
 }
 
 export function taskState(task: Run, output = taskResult(task.output)) {
+  if (task.status === 'queued') return '排队中';
   if (task.status === 'running') return '运行中';
   if (task.status === 'failed' || task.error) return '失败';
   if (task.status !== 'done' || !output) return '待核对';
@@ -144,13 +148,13 @@ export function outreachScope(t: Run): Scope | 'legacy' | 'window' | 'unknown' |
   if (input.scope === 'history' || output?.scope === 'history') return 'history';
   if ((input.scope && input.scope !== 'incremental') || (output?.scope && output.scope !== 'incremental')) return 'unknown';
   if (input.days || input.dataset || input.source || input.source_id || input.source_ids) return 'window';
-  if (input.scope === 'incremental' || output?.scope === 'incremental' || t.status === 'running') return 'incremental';
+  if (input.scope === 'incremental' || output?.scope === 'incremental' || isTaskPending(t.status)) return 'incremental';
   return 'legacy';
 }
 
 export function isQueueRun(t: Run) {
   const scope = outreachScope(t);
-  return t.status !== 'running' && (scope === 'incremental' || scope === 'legacy');
+  return !isTaskPending(t.status) && (scope === 'incremental' || scope === 'legacy');
 }
 
 /** 既有交付和被新证据唤醒的材料单列。不能用缺失、损坏或不平的回执推断没有积压。 */

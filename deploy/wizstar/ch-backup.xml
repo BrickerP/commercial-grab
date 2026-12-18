@@ -1,0 +1,6 @@
+<!-- Wizstar 本机 ClickHouse 的备份盘。挂进容器的 /etc/clickhouse-server/config.d/backup.xml，
+     备份目录 ~/.local/share/wizstar-radar/backups 挂到容器的 /backups。 -->
+<clickhouse>
+  <storage_configuration><disks><backups><type>local</type><path>/backups/</path></backups></disks></storage_configuration>
+  <backups><allowed_disk>backups</allowed_disk><allowed_path>/backups/</allowed_path></backups>
+</clickhouse>

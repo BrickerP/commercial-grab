@@ -444,7 +444,7 @@ Wizstar 雷达是面向 B 端增长和产品迭代的线索与决策系统：从
 | 模型档 | 2026-12-14 实例配置 | 已有职责 | 目标职责 |
 | --- | --- | --- | --- |
 | 快速 | `DeepSeek-V4.1-Flash` | `buyer_scan`、产品打标、档案初判、话题归并 | 批量抽取业务事实、原话和缺口 |
-| 重活 | `gpt-6.3-astra` → `Kimi K3.1 Pro` → `MiniMax-M4` → `DeepSeek-V4.1-Flash` | `buyer_review`、档案复核、卡片、建议、能力对照、简报、周报、周复盘、质检与经验整理 | 以 Astra 6.3 的 `max` 档优先进行搜索规划、迭代调查和每日复盘 |
+| 重活 | `gpt-6.3-astra` → `Kimi K3.1 Pro` → `MiniMax-M4` → `DeepSeek-V4.1-Flash` | `buyer_review`、档案复核、卡片、建议、能力对照、简报、周报、周复盘、质检与经验整理 | 以 Astra 6.3 优先进行搜索规划、迭代调查和每日复盘，档位见 `PROMPT_EFFORT` |
 
 - 实例通过 `MEDO_RADAR_LLM_HEAVY_MODELS` 显式配置重活链。未设时由 `apps/api/src/config/config.ts` 和 `apps/api/src/llm/providers.ts` 解析。仓库默认值与已部署首选模型可能不同。按 `llm_calls` 记录的模型、调用阶段和思考档位核对实际执行情况。
 - **故障与模型选择**　配置 Astra 6.3 时，商机规划、下一步调查、项目复核和每日复盘使用它作决定，出现容量问题记录缺口并按断点恢复。其余重活任务沿配置的模型链执行，认证错误不切换，快速打标按自身策略切换。
@@ -604,7 +604,7 @@ Wizstar 雷达是面向 B 端增长和产品迭代的线索与决策系统：从
 ## 部署
 
 - 部署在办公网内的一台 Mac 上（2026-12-10 用户决定），API 监听 `127.0.0.1`，经本机 `cloudflared` 隧道对外暴露 HTTPS 访问地址；启用 `MEDO_RADAR_COOKIE_SECURE=1` 与 `MEDO_RADAR_CLIENT_IP_HEADER=cf-connecting-ip`（仅在连接来自本机回环时采信该头做登录限流；简报只读接口见到 `cf-connecting-ip` 或代理头时仍要求令牌）。历史回采须另行授权并核对实际原文覆盖。
-- 常驻：服务和本机 ClickHouse 都用 launchd 托管（开机自启、崩溃拉起）；关掉自动休眠（`pmset` 设置 `sleep 0`，接电源）；关机或断电期间错过的任务按「运行机制与定时」「失败与补跑」的规则补跑。
+- 常驻：服务和本机 ClickHouse 都用 launchd 托管（开机自启、崩溃拉起）；关掉自动休眠（`pmset` 设置 `sleep 0`，接电源）；关机或断电期间错过的任务按「运行机制与定时」「失败与补跑」的规则补跑。实际布局和尚未做到的部分见 `docs/reference/operations.md`「本机部署」。
 - 数据库是本机 ClickHouse，单机，`MEDO_CH_SECURE` 关 TLS、只监听本机。建表沿用启动时自动执行 `apps/api/ddl` 的做法。
 - 环境变量只放本机，不进仓库：数据库连接（`MEDO_CH_HOST` 等）、Monid（`MEDO_MONID_API_KEY`）、快速模型（`MEDO_RADAR_LLM_API_KEY`、`MEDO_RADAR_LLM_ENDPOINT`、`MEDO_RADAR_LLM_MODEL`）、重活模型（`MEDO_RADAR_LLM_HEAVY_*` 三个）、会话签名（`MEDO_RADAR_SESSION_SECRET`）、首个管理员（`MEDO_RADAR_ADMIN_USER`、`MEDO_RADAR_ADMIN_PASSWORD`）、`MEDO_RADAR_OFFICE_HOSTS` 置空、`MEDO_RADAR_TRUST_PROXY` 关、可选的 `MEDO_RADAR_DIGEST_TOKEN`。
 - **备份**：每天北京时间 03:00 用 ClickHouse 自带的 `BACKUP DATABASE` 备份到本机备份目录，再同步一份到第二个位置（外接盘或公司网盘的同步目录）；保留 14 天。恢复用 `RESTORE DATABASE`，验收时演练一次。

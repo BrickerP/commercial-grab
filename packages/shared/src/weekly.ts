@@ -106,6 +106,7 @@ export function weeklyDocument(doc: Parameters<typeof weeklyArticle>[0]): string
 export function weeklyReceipt(task: Pick<Task, 'run_id' | 'kind' | 'status' | 'output'>,
   request: { runId: string; docId: string; previous: number }) {
   if (task.run_id !== request.runId || task.kind !== 'weekly_report') return { status:'invalid' } as const;
+  if (task.status === 'queued') return { status:'queued' } as const;
   if (task.status === 'running') return { status:'running' } as const;
   if (task.status === 'failed') return { status:'failed' } as const;
   if (task.status !== 'done') return { status:'invalid' } as const;

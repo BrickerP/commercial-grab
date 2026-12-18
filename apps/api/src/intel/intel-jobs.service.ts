@@ -128,7 +128,8 @@ export class IntelJobsService {
         existing_cards: existing.filter((c) => c.track === track || c.kind === 'newcomer').slice(0, 200).map((c) => ({ card_id: c.card_id, kind: c.kind, product: c.product, title: c.title, status: c.status })),
         groups: [...groups].map(([product, list]) => ({ product, items: list })),
       };
-      const r = await this.llm.object(CardsSchema, template, JSON.stringify(input), { maxOutputTokens: 32000, task: 'cards', thinking: effortOf('cards') });
+      // 思考 token 计入额度：2026-12-18 回放 high 档卡片，思考加结果约 2.9 万 token。网关对非流式响应 300 秒断开，额度再高也写不完。
+      const r = await this.llm.object(CardsSchema, template, JSON.stringify(input), { maxOutputTokens: 40000, task: 'cards', thinking: effortOf('cards') });
       cost += r.usage.cost_usd;
       const judged_by = `heavy:${r.usage.model}`;
       const drafts: CardDraft[] = [

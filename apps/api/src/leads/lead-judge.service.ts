@@ -173,7 +173,7 @@ export class LeadJudgeService {
     return { items: out, model: r.usage.model, cost: r.usage.cost_usd };
   }
 
-  /** 对一个档案立刻重判一次（人工补充来源后）：快模型带全部证据重判，需要草稿的复核 */
+  /** 对一个档案重判一次（人工补充来源后，由 worker 执行的 lead_rejudge 任务调用）：快模型带全部证据重判，需要草稿的复核 */
   async rejudgeLead(leadId: string): Promise<Lead> {
     const lead = await this.store.lead(leadId);
     if (!lead) throw new Error(`没有档案 ${leadId}`);

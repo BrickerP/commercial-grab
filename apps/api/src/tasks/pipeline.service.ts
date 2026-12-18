@@ -3,7 +3,7 @@
 // community：四轮社区增量 → 商机检索 → 续查商机与产品情报分别执行 → 汇总状态。
 // digest：每日简报 → 质检 → 重算信源状态与额度。weekly、review、backup 各是一步。
 // 每轮采集先问信源状态（sources/source-state.service）：失效的源跳过、付费源按当日额度抓。
-import { COLLECT_DATASETS, PROMPT_VERSION, SOURCE_PROVIDER, type Source, type TaskKind } from '@medo-radar/shared';
+import { COLLECT_DATASETS, PROMPT_VERSION, SOURCE_PROVIDER, SourceTestSchema, TASK_KINDS, type Source, type TaskKind } from '@medo-radar/shared';
 import { Injectable, Logger } from '@nestjs/common';
 import { AdsService } from '../ads/ads.service';
 import { BackfillService } from '../collectors/backfill.service';
@@ -39,12 +39,65 @@ import { intake } from '../leads/outreach.queue';
 import { ACTIVE_DAYS } from '../leads/outreach.rules';
 import { bjAt, bjDate } from './schedule';
 import { lastSlotV2, nextSlotV2, PendingFollowupTracker, PIPELINES_V2, pipelineV2Spec, type OutreachHistoryBatch, type PipelineV2Name } from './schedule-v2';
-import { TaskBusyError, TasksService } from './tasks.service';
+import { TaskBusyError, TasksService, type QueuedTask } from './tasks.service';
 
 const isReddit = (s: Source) => s.type === 'reddit_subreddit' || s.type === 'reddit_keyword';
 const isCommunity = (s: Source) => String(s.schedule) === 'community';
 type StepOut = Record<string, unknown>;
 type RunOut = { run_id: string; output: unknown; detached?: boolean };
+/** detached：写完「运行中」就返回；runId：沿用排队那一行的 run_id。 */
+type RunOpts = { detached?: boolean; runId?: string };
+type PreviewInput = Pick<Source, 'type' | 'dataset' | 'params' | 'cap' | 'product' | 'language'>;
+
+/** 回采的天数、数据集、唯一来源与随后调查的窗口。 */
+function backfillPlan(params: Record<string, unknown>) {
+  const days = params.days === undefined ? 30 : params.days;
+  if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > 90) throw new Error('回采天数须为 1 至 90 的整数');
+  const dataset = COLLECT_DATASETS.find((id) => id === params.dataset);
+  if (params.dataset !== undefined && !dataset) throw new Error('回采必须指定可采集的数据集');
+  const ids = new Set(Array.isArray(params.source_ids) ? params.source_ids : []);
+  const targets = [params.source, params.source_id, ...ids].filter((id) => id !== undefined);
+  if (targets.length > 1 || targets.some((id) => typeof id !== 'string' || !id.trim())) throw new Error('请一次指定一个回采来源');
+  const window = { days: Math.min(days, ACTIVE_DAYS), limit: params.limit === undefined ? 500 : params.limit };
+  intake(window, []);
+  return { days, dataset, source: targets[0] as string | undefined, window };
+}
+
+/**
+ * 手动运行的参数校验。网页提交时不合法直接返回 400，不排进队列；worker 执行前再查一次，排队期间换了版本也不会带着坏参数跑。
+ * 要到运行时才知道的条件（例如重新归并前还有没打标的内容）仍在任务里查，失败记在任务上。
+ */
+export function checkRunParams(kind: string, params: Record<string, unknown>): void {
+  if (!(TASK_KINDS as readonly string[]).includes(kind)) throw new Error(`未知任务 ${kind}`);
+  if (kind.startsWith('pipe_')) {
+    if (!PIPELINES_V2.some((p) => p.kind === kind)) throw new Error(`未知任务 ${kind}`);
+    return;
+  }
+  const ids = params.source_ids;
+  if (ids !== undefined && (!Array.isArray(ids) || !ids.length || !ids.every((id) => typeof id === 'string' && id.trim()))) {
+    throw new Error('source_ids 必须是非空信源 ID 列表');
+  }
+  if (kind === 'outreach') intake(params);
+  if (kind === 'backfill') backfillPlan(params);
+  if (kind === 'lead_enrich' && params.repair_contacts !== true && params.drafts_only !== true) {
+    throw new Error('请明确选择档案联系方式清理或历史缺失草稿修复。商机调查统一使用 outreach');
+  }
+}
+
+/** 试抓的信源：网页只传类型、归属和参数，其余字段补占位值。 */
+export function previewSource(source: PreviewInput): Source {
+  return { id: 'test', name: 'test', enabled: true, schedule: 'daily', note: '', added_by: '', added_at: '', ...source };
+}
+
+/** 试抓前的校验，网页提交时先查一遍，不合法的不排进队列。返回这次最多取几条。 */
+export function previewLimit(s: Source, cap = 10): number {
+  const bad = validateSource(s);
+  if (bad) throw new Error(bad);
+  if (s.type === 'ugc_ads') throw new Error('竞品广告源不支持试抓');
+  const limit = Math.min(10, cap, s.cap || 10);
+  if (!Number.isInteger(limit) || limit < 1) throw new Error('预览条数无效');
+  return limit;
+}
 
 @Injectable()
 export class PipelineService {
@@ -91,7 +144,7 @@ export class PipelineService {
   }
 
   /** 日报生成失败时整轮转入定时重试，采集与调查的单步错误留在输出中供续查。 */
-  private pipe(name: PipelineV2Name, trigger: string, body: (out: StepOut) => Promise<void>, opts: { detached?: boolean } = {}): Promise<RunOut> {
+  private pipe(name: PipelineV2Name, trigger: string, body: (out: StepOut) => Promise<void>, opts: RunOpts = {}): Promise<RunOut> {
     return this.tasks.run(pipelineV2Spec(name).kind, trigger, {}, async () => {
       const out: StepOut = {};
       await this.syncLlmPrice();
@@ -147,7 +200,7 @@ export class PipelineService {
    * 跑一条定时流水线（调度器与手动触发都走这里）。多步的流水线同步占住 pipe_* 的锁再开始第一次 await，
    * 调度器同一轮里先后启动的流水线（比如周一的 digest 与 weekly 一起到期）据此看得到谁在跑。
    */
-  run(name: PipelineV2Name, trigger: string, opts: { detached?: boolean } = {}): Promise<RunOut> {
+  run(name: PipelineV2Name, trigger: string, opts: RunOpts = {}): Promise<RunOut> {
     switch (name) {
       // 每轮只有一个商机决定。每日结果落库后再单独复盘，不重跑产品打标。
       case 'daily': return this.pipe(name, trigger, async (out) => {
@@ -297,20 +350,38 @@ export class PipelineService {
     return waited;
   }
 
-  /** 手动跑单步或整条流水线（pipe_*）。 */
-  async runOne(kind: TaskKind, by: string, params: Record<string, unknown> = {}, opts: { detached?: boolean } = {}): Promise<RunOut> {
+  /**
+   * worker 执行网页排进队列的任务：沿用提交时的 run_id、触发人和参数，写完「运行中」就返回。
+   * 同类任务正在跑时抛 TaskBusyError，任务留在队列里等下一轮认领。
+   */
+  async runQueued(t: QueuedTask): Promise<RunOut> {
+    const input = t.input;
+    if (!input) throw new Error('提交的参数读不出来');
+    const opts = { detached: true, runId: t.run_id };
+    if (t.kind === 'source_test') return this.tasks.run(t.kind, t.trigger, input, () => this.sourceTest(input), opts);
+    if (t.kind === 'lead_rejudge') {
+      const leadId = input.lead_id;
+      if (typeof leadId !== 'string' || !leadId) throw new Error('缺少档案编号');
+      return this.tasks.run(t.kind, t.trigger, input, async () => {
+        await this.syncLlmPrice();
+        const lead = await this.leadJudge.rejudgeLead(leadId);
+        return { lead_id: lead.lead_id, status: lead.status, queue: lead.queue };
+      }, opts);
+    }
+    const by = t.trigger.startsWith('manual:') ? t.trigger.slice('manual:'.length) : t.trigger;
+    return this.runOne(t.kind as TaskKind, by, input, opts);
+  }
+
+  /** 手动跑单步或整条流水线（pipe_*）。网页提交的经 runQueued 由 worker 执行，命令行直接调。 */
+  async runOne(kind: TaskKind, by: string, params: Record<string, unknown> = {}, opts: RunOpts = {}): Promise<RunOut> {
+    checkRunParams(kind, params);
     const trigger = `manual:${by}`;
     if (kind.startsWith('pipe_')) {
       const spec = PIPELINES_V2.find((p) => p.kind === kind);
       if (!spec) throw new Error(`未知任务 ${kind}`);
       return this.run(spec.name, trigger, opts);
     }
-    const requestedSources = params.source_ids;
-    if (requestedSources !== undefined && (!Array.isArray(requestedSources) || !requestedSources.length
-      || !requestedSources.every((id) => typeof id === 'string' && id.trim()))) {
-      throw new Error('source_ids 必须是非空信源 ID 列表');
-    }
-    const sourceIds = new Set<string>(Array.isArray(requestedSources) ? requestedSources : []);
+    const sourceIds = new Set<string>(Array.isArray(params.source_ids) ? params.source_ids : []);
     const pick = (all: Source[]) => sourceIds.size ? all.filter((s) => sourceIds.has(s.id))
       : params.source_id ? all.filter((s) => s.id === params.source_id)
       : params.type ? all.filter((s) => s.type === params.type) : all;
@@ -326,9 +397,7 @@ export class PipelineService {
         return this.collectSources(pick([...daily, ...community].filter(isReddit)), { force, comments: Boolean(params.comments ?? true) });
       });
       case 'label': return run(() => (params.missed ? this.labeling.relabelMissed(params.days ? Number(params.days) : undefined) : this.labeling.labelPending(params.max_batches ? Number(params.max_batches) : undefined)));   // missed：把近几天模型漏判的补判一遍
-      case 'outreach':
-        intake(params); // 后台任务登记前先校验，避免不合法的历史范围返回“已启动”。
-        return run((runId) => this.outreach.run(runId, params));
+      case 'outreach': return run((runId) => this.outreach.run(runId, params));
       case 'discovery_search': return run(async (id) => {
         await this.outreach.start();
         return this.discovery.search(id);
@@ -340,9 +409,8 @@ export class PipelineService {
           if (!this.leadStore) throw new Error('线索存储服务不可用');
           return this.leadStore.repairCompanyContacts();
         }
-        const limit = params.limit ? Number(params.limit) : undefined;
-        if (params.drafts_only === true) return this.leadJudge.backfillMissingDrafts(limit);
-        throw new Error('请明确选择档案联系方式清理或历史缺失草稿修复。商机调查统一使用 outreach');
+        // checkRunParams 已确保没选联系方式清理时选了草稿修复
+        return this.leadJudge.backfillMissingDrafts(params.limit ? Number(params.limit) : undefined);
       });
       case 'lessons_distill': return run(() => this.distillLessons(`manual:${by}`));
       case 'cluster': return run(() => this.topics.clusterPending('agent:cluster', params.max_batches ? Number(params.max_batches) : 40));
@@ -356,15 +424,7 @@ export class PipelineService {
       case 'weekly_report': return run(() => this.weekly.build({ weekStart: params.week_start ? String(params.week_start) : undefined, force: Boolean(params.force), by }));
       case 'backup': return run(() => this.backup.run());
       case 'backfill': {
-        const days = params.days === undefined ? 30 : params.days;
-        if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > 90) throw new Error('回采天数须为 1 至 90 的整数');
-        const dataset = COLLECT_DATASETS.find((id) => id === params.dataset);
-        if (params.dataset !== undefined && !dataset) throw new Error('回采必须指定可采集的数据集');
-        const targets = [params.source,params.source_id,...sourceIds].filter((id) => id !== undefined);
-        if (targets.length > 1 || targets.some((id) => typeof id !== 'string' || !id.trim())) throw new Error('请一次指定一个回采来源');
-        const source = targets[0] as string | undefined;
-        const window = { days:Math.min(days,ACTIVE_DAYS), limit:params.limit === undefined ? 500 : params.limit };
-        intake(window,[]);
+        const { days, dataset, source, window } = backfillPlan(params);
         return run(async (runId) => {
           await this.outreach.start();
           const collect = await this.backfillSvc.backfill(runId, days, { dataset,source });
@@ -400,13 +460,17 @@ export class PipelineService {
 
   private readonly previews = new Set<string>();
 
+  /** 网页的试抓：结果只留在这次任务的输出里（每条正文截前 400 字），不写内容库，也不推进采集游标。 */
+  private async sourceTest(input: Record<string, unknown>) {
+    const { source } = SourceTestSchema.parse(input);
+    const { items, costUsd } = await this.sampleSource(previewSource(source));
+    return { costUsd, items: items.map((m) => ({ platform: m.platform, external_id: m.external_id, title: m.title, text: m.text.slice(0, 400), url: m.url,
+      author: m.author, community: m.community, published_at: m.published_at, metrics: m.metrics })) };
+  }
+
   /** 预览只记账，不写原文和采集游标。实际采集参数与来源归属沿用保存时的校验。 */
   async sampleSource(s: Source, cap = 10): Promise<{ items: Mention[]; costUsd: number }> {
-    const bad = validateSource(s);
-    if (bad) throw new Error(bad);
-    if (s.type === 'ugc_ads') throw new Error('竞品广告源不支持试抓');
-    const limit = Math.min(10, cap, s.cap || 10);
-    if (!Number.isInteger(limit) || limit < 1) throw new Error('预览条数无效');
+    const limit = previewLimit(s, cap);
     if (SOURCE_PROVIDER[s.type] === 'free' && !isWizstarOfficialPage(s)) {
       return { items: await this.free.sample(s,limit), costUsd: 0 };
     }

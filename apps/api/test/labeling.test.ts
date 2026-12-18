@@ -1,4 +1,4 @@
-import type { LlmService } from '../src/llm/llm.service';
+import { EFFORT_MID, type LlmService } from '../src/llm/llm.service';
 import type { TestingModule } from '@nestjs/testing';
 import { coreModule, FakeLlm } from './helpers';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
@@ -535,7 +535,7 @@ describe('db-backed', () => {
     expect(Number(pending.c)).toBe(r.released);
   });
 
-  test('每次 LLM 调用都落一行 llm_calls，档位按环节给（打标、归并都是 max）', async () => {
+  test('每次 LLM 调用都落一行 llm_calls，档位按环节给（打标 off、归并用业务默认档位）', async () => {
     const store = mod.get(StoreService), db = mod.get(ClickHouseService);
     const now = new Date();
     await store.upsertMentions([mention({ platform: 'x', external_id: 'call1', text: 'heygen.dev add custom domains please', published_at: now })]);
@@ -554,13 +554,13 @@ describe('db-backed', () => {
     const before = llm.calls.length;
     await tasks.run('label', 'test', {}, () => mod.get(LabelingService).labelPending());
     await tasks.run('cluster', 'test', {}, () => mod.get(TopicsService).clusterPending());
-    // 打标、归并统一用 max
+    // 打标关闭思考以恢复结构化产出，归并用业务默认档位
     const efforts = llm.calls.slice(before).map((c) => [c.opts.task, c.opts.thinking]);
-    expect(efforts).toEqual(expect.arrayContaining([['label', 'max'], ['cluster', 'max']]));
+    expect(efforts).toEqual(expect.arrayContaining([['label', 'off'], ['cluster', EFFORT_MID]]));
     const rows = await db.query<{ kind: string; task: string; effort: string; outcome: string; seq: string; prompt_sha: string; ms: string }>(
       `SELECT kind, task, effort, outcome, seq, prompt_sha, ms FROM ${db.database}.llm_calls ORDER BY kind, seq`);
     // 前面用例留下的内容会让打标 / 归并多跑几批，这里只看每类调用的档位与结果
-    expect([...new Set(rows.map((r) => [r.kind, r.task, r.effort, r.outcome].join('|')))]).toEqual(['cluster|cluster|max|ok', 'label|label|max|ok']);
+    expect([...new Set(rows.map((r) => [r.kind, r.task, r.effort, r.outcome].join('|')))]).toEqual([`cluster|cluster|${EFFORT_MID}|ok`, 'label|label|off|ok']);
     expect(rows[0].prompt_sha).toBe('faketest');
     expect(Number(rows[0].seq)).toBe(1);
     // 模型费用按任务种类记到它的数据集：打标、归并都是产品情报

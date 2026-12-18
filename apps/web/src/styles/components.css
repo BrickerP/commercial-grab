@@ -85,6 +85,7 @@ dialog.modal::backdrop {
 
 .popover {
     @apply absolute z-40 min-w-56 rounded-xl border border-border-l1 bg-surface-elevated p-1.5;
+    max-width: min(84vw, 280px);
     box-shadow: var(--shadow-pop);
     animation: var(--animate-fade);
 }

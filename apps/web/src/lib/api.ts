@@ -1,5 +1,5 @@
 // Wizstar 雷达 前端数据层：所有请求走同源 /api，带 cookie，全部要成员登录。类型与枚举来自 @medo-radar/shared。
-import type { ContactExplanation, DailyEdition, OutreachStage, BudgetStatus, Feedback, Strategy, StrategyEdit, DiscoveryPolicy, SearchChannel, ContractBlockSummary, RawLedgerReport } from '@medo-radar/shared';
+import type { ContactExplanation, DailyEdition, OutreachStage, BudgetStatus, Feedback, Strategy, StrategyEdit, DiscoveryPolicy, SearchChannel, ContractBlockSummary, RawLedgerReport, LeadRejudgeView, WorkerStatus } from '@medo-radar/shared';
 export type { BudgetStatus, Feedback };
 import type { Annotation, ApiKeyView, ApiScope, AuditReport, Budget, Capability, ChangeProposal, Change, DatasetId, EvidenceItem, IntelCard, Profile as Lead, LeadDetailView, LeadEvidence, LeadListView, Member, MeView, Mention, PlatformPolicy, Product, ProductTier, Proposal, Role, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Suggestion, Task, Topic, Track, WeeklyDoc, WeeklyMeta, FreshnessView, WizBriefItem } from '@medo-radar/shared';
 export type { Annotation, AuditReport, Budget, Capability, ChangeProposal, Change, DatasetId, EvidenceItem, IntelCard, Lead, LeadDetailView, LeadEvidence, LeadListView, Member, MeView, Mention, PlatformPolicy, Product, ProductTier, Proposal, Role, Source, SourceHealth, SourceStat, SourceState, StrategyVersion, Suggestion, Task, Topic, Track, WeeklyDoc, WeeklyMeta, WizBriefItem };
@@ -80,7 +80,8 @@ export const api = {
   annotate: (b: AnnotationInput) => post<{ ok: boolean; annotation: Annotation }>('/api/annotations', { note: '', ...b }),
   annotations: (target_type: string, target_id: string) => call<{ items: Annotation[] }>(`/api/annotations?${qs({ target_type, target_id })}`),
   evidence: (p: Record<string, unknown>) => call<{ items: EvidenceItem[] }>(`/api/evidence?${qs(p)}`),
-  addEvidence: (b: { lead_id: string; url: string; note?: string }) => post<{ ok: boolean; evidence: LeadEvidence; rejudged: boolean; error?: string }>('/api/evidence', { note: '', ...b }),
+  addEvidence: (b: { lead_id: string; url: string; note?: string }) => post<{ ok: boolean; evidence: LeadEvidence }>('/api/evidence', { note: '', ...b }),
+  leadRejudge: (leadId: string) => call<{ item: LeadRejudgeView | null }>(`/api/leads/${id(leadId)}/rejudge`),
 
   // 产品情报
   card: (key: string) => call<{ card: IntelCard; evidence: IntelEvidence[]; unresolved: number }>(`/api/cards/${id(key)}`),
@@ -121,10 +122,12 @@ export const api = {
   proposals: (status = '') => call<{ items: Proposal[]; last_review: { at: string; assessment: string } | null; last_audit?: AuditReport | null }>(`/api/admin/proposals?${qs({ status })}`),
   task: (runId: string) => call<Task>(`/api/admin/tasks/${id(runId)}`),
   previewStrategy: (changes: Change[]) => post<{ next: Strategy; keys: string[] }>('/api/admin/strategy/preview', { changes }),
-  tasks: (p: { limit?: number; kind?: string } = {}) => call<{ items: Task[]; running: string[] }>(`/api/admin/tasks?${qs(p)}`),
+  tasks: (p: { limit?: number; kind?: string } = {}) => call<{ items: Task[]; running: string[]; queued: string[] }>(`/api/admin/tasks?${qs(p)}`),
+  worker: () => call<WorkerStatus>('/api/admin/worker'),
   putStrategy: (edit: StrategyEdit) => call<{ ok: boolean; version: number }>('/api/admin/strategy', { method: 'PUT', body: JSON.stringify(edit) }),
   rollback: (version: number, reason = '') => post<{ ok: boolean; version: number }>('/api/admin/strategy/rollback', { version, reason }),
-  sourceTest: (source: Pick<Source,'type'|'dataset'|'params'|'cap'|'product'|'language'>) => post<{ items: Partial<Mention>[]; costUsd: number }>('/api/admin/source-test', { source }),
+  /** 试抓排进队列，返回任务编号；结果 { costUsd, items } 在任务输出里 */
+  sourceTest: (source: Pick<Source,'type'|'dataset'|'params'|'cap'|'product'|'language'>) => post<{ run_id: string }>('/api/admin/source-test', { source }),
   createProposal: (b: { title: string; reason?: string; evidence?: string; changes: Change[] }) => post<{ ok: boolean; proposal_id: string }>('/api/admin/proposals', b),
   decide: (proposal_id: string, decision: 'approve' | 'reject', note = '') => post<{ ok: boolean; status: string; version?: number }>('/api/admin/proposals/decide', { proposal_id, decision, note }),
   override: (b: { platform: string; external_id: string; field: string; value: string }) => post<{ ok: boolean }>('/api/admin/overrides', b),
@@ -132,7 +135,7 @@ export const api = {
   createApiKey: (b: { name: string; owner: string; scopes: ApiScope[]; expires_days: number; note: string }) => post<{ key: string; data: ApiKeyView }>('/api/admin/api-keys', b),
   revokeApiKey: (keyId: string) => post<{ data: ApiKeyView }>(`/api/admin/api-keys/${id(keyId)}/revoke`),
   updateTopic: (b: { topic_id: string; title?: string; status?: string; status_reason?: string; description?: string; merge_into?: string }) => post<{ ok: boolean; topic: Topic }>('/api/admin/topics', b),
-  runTask: (kind: string, params: Record<string, unknown> = {}) => post<{ run_id: string; output: unknown }>('/api/admin/tasks/run', { kind, params }),
+  runTask: (kind: string, params: Record<string, unknown> = {}) => post<{ run_id: string; status: string }>('/api/admin/tasks/run', { kind, params }),
 };
 
 export { SOURCE_HEALTH, SOURCE_HEALTH_LABEL, SOURCE_PROVIDER, MODULES, TRACKS, TRACK_HINT, TRACK_LABEL, PLATFORM_LABEL, SOURCE_TYPE_LABEL, SOURCE_TYPES, SIGNAL_TYPES, TOPIC_KINDS, TOPIC_STATUS, TASK_KINDS } from '@medo-radar/shared';
@@ -140,7 +143,7 @@ export const TASK_LABEL: Record<string, string> = {
   collect_daily: '每日采集', collect_community: '社区采集', collect_hourly: '每小时采集', collect_reddit: 'Reddit 采集', label: 'AI 打标', cluster: '归并话题', consolidate: '话题去重',
   outreach: '核验联系需求', discovery_search: '执行商机检索', discovery_review: '复盘检索范围', lead_judge: '历史档案判定', lead_merge: '线索合并去重', cards: '生成卡片', suggest: '生成产品建议', capability_diff: '能力基线对照',
   digest: '生成日报', weekly_digest: '生成近 7 天简报', weekly_report: '生成周报', review: '策略复盘', audit: '热点质检', source_state: '重算信源状态与额度', seed_defaults: '补齐出厂名单', recluster: '重新清洗话题', pipeline: '打标 + 归并',
-  backup: '备份', backfill: '补跑',
+  backup: '备份', backfill: '补跑', source_test: '信源试抓', lead_rejudge: '补充来源后重新核查',
 };
 
 export type AnnotationStatsView = {

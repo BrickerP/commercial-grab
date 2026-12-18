@@ -9,6 +9,7 @@ const run = {run_id:target.runId,kind:'weekly_report',status:'done',output:JSON.
 
 test('周报回执须匹配任务、期次和新版本，截断、跳过或其他操作不报成功', () => {
   expect(weeklyReceipt(run,target)).toEqual({status:'done',version:3});
+  expect(weeklyReceipt({...run,status:'queued'},target)).toEqual({status:'queued'});
   expect(weeklyReceipt({...run,status:'running'},target)).toEqual({status:'running'});
   expect(weeklyReceipt({...run,status:'failed'},target)).toEqual({status:'failed'});
   expect(weeklyReceipt({...run,output:JSON.stringify({doc_id:target.docId,skipped:'no data'})},target)).toEqual({status:'skipped'});

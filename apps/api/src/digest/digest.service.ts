@@ -145,7 +145,8 @@ export class DigestService {
         if (typeof value !== 'string' || ['ref_id','ref_type','start','end','date','published_at'].includes(key)) return value;
         return publicSnippet(value, 800);
       });
-      const r = await this.llm.object(BriefSchema, system, user, { maxOutputTokens: 12000, task: 'digest', thinking: EFFORT_MID });
+      // 思考 token 计入额度：2026-12-18 回放 high 档简报，思考加结果约 8000～12400 token。
+      const r = await this.llm.object(BriefSchema, system, user, { maxOutputTokens: 32000, task: 'digest', thinking: EFFORT_MID });
       raw = r.value;
       judged = r.usage.model;
     }

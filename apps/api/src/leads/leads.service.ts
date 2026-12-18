@@ -3,7 +3,7 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import {
   LEAD_INVALID, LEAD_LOCKABLE_FIELDS, LEGACY_DRAFT_STATES, LEVELS, MODEL_TIERS, ORG_TYPES, SOURCE_ROLES, USER_TYPES, can, queueOf, statusesFor,
   type Annotation, type AnnotationBody, type EvidenceAddBody, type EvidenceItem, type Lead, type Profile, type LeadDetailView, type LeadEvidence, type LeadListQuery, type LeadListView,
-  type LeadValidityBody, type LegacyDraftAuditItem, type LegacyDraftAuditView, type LegacyDraftState, type Permission, type ProjectCitation,
+  type LeadValidityBody, type LegacyDraftAuditItem, type LegacyDraftAuditView, type LegacyDraftState, type Permission, type ProjectCitation, type LeadRejudgeView,
 } from '@medo-radar/shared';
 import type { z } from 'zod';
 import { AnalyticsService } from '../analytics/analytics.service';
@@ -11,6 +11,7 @@ import type { Row } from '../clickhouse/clickhouse.service';
 import { readCapped, safeFetch } from '../common/safe-fetch';
 import { esc, stripTags } from '../common/util';
 import type { MemberCtx } from '../http/roles';
+import { TasksService } from '../tasks/tasks.service';
 import { LeadJudgeService, platformOfUrl, sourceLabelOf } from './lead-judge.service';
 import { redactText } from '../collectors/monid';
 import { LEAD_TRACKS, isSuppressed, legacyDraftProjection, normDomain, similarName, suppressSetOf, urlHash } from './lead-rules';
@@ -64,7 +65,7 @@ export class LeadsService {
   /** 测试里替换成不出网的实现 */
   fetcher = fetchPage;
   constructor(private readonly store: LeadStore, private readonly judge: LeadJudgeService, private readonly analytics: AnalyticsService,
-    private readonly outreach: OutreachStore) {}
+    private readonly outreach: OutreachStore, private readonly tasks: TasksService) {}
 
   /** 只复用日报仍允许查看的业务事实。原文与档案分别按确切的来源键和档案键关联，不能凭同名猜归属。 */
   private async citations(leadId = '') {
@@ -441,8 +442,11 @@ export class LeadsService {
     });
   }
 
-  /** 补充来源：抓页面标题和正文片段存成证据，再对这条线索立即重判一次 */
-  async addEvidence(b: z.infer<typeof EvidenceAddBody>, m: MemberCtx): Promise<{ evidence: LeadEvidence; rejudged: boolean; error?: string }> {
+  /**
+   * 补充来源：抓页面标题和正文片段存成证据，再排一次重新核查（lead_rejudge），由 worker 调模型。
+   * 已有一次排队还没开始的，它开始时会读到这条新证据，不再重复排。
+   */
+  async addEvidence(b: z.infer<typeof EvidenceAddBody>, m: MemberCtx): Promise<{ evidence: LeadEvidence }> {
     const lead = await this.editable(b.lead_id);
     if (isSuppressed({ urls: [b.url] }, suppressSetOf(await this.store.leads()))) throw new BadRequestException('这个链接属于已屏蔽的档案');
     let page: { title: string; text: string };
@@ -456,12 +460,18 @@ export class LeadsService {
     };
     await this.store.saveEvidence([ev]);
     await this.store.addEvents([{ lead_id: lead.lead_id, action: 'evidence', from_status: lead.status, to_status: lead.status, invalid_reason: '', note: `补充来源 ${b.url}${b.note ? `：${b.note}` : ''}`, actor: m.email }]);
-    try {
-      await this.judge.rejudgeLead(lead.lead_id);
-    } catch (e) {
-      return { evidence: ev, rejudged: false, error: `重判失败：${(e as Error).message}` };
+    if ((await this.tasks.latest('lead_rejudge', 'lead_id', lead.lead_id))?.status !== 'queued') {
+      await this.tasks.submit('lead_rejudge', `manual:${m.email}`, { lead_id: lead.lead_id });
     }
-    return { evidence: (await this.store.evidence([lead.lead_id])).find((e) => e.url_hash === hash) ?? ev, rejudged: true };
+    return { evidence: ev };
+  }
+
+  /** 这个档案最近一次重新核查的进度。失败原因只记在任务上，不给成员看。 */
+  async rejudgeStatus(leadId: string): Promise<{ item: LeadRejudgeView | null }> {
+    const t = await this.tasks.latest('lead_rejudge', 'lead_id', leadId);
+    if (!t) return { item: null };
+    const status = (['queued', 'running', 'done'] as const).find((s) => s === t.status) ?? 'failed';
+    return { item: { status, finished_at: t.finished_at } };
   }
 
   // ---------- 工具 ----------

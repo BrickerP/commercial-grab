@@ -15,8 +15,16 @@ import { buildProviderChains, type LlmEffort, type LlmProvider } from './provide
 
 export type { LlmEffort } from './providers';
 
-export const EFFORT_MID: LlmEffort = 'max';
-export const LABEL_EFFORT: LlmEffort = 'max';
+/**
+ * 业务调用默认的思考档位，按中位规则取 high，不用最高档。DeepSeek 的思考 token 计入 max_tokens：max 档常常在额度内还没写出
+ * 结果就被截断，耗时也更容易超过网关对非流式响应的 300 秒上限（2026-12-18 按生产流水回放）。
+ */
+export const EFFORT_MID: LlmEffort = 'high';
+/**
+ * 打标是机械结构化任务；2026-12-17 测得 DeepSeek-1214 在 8 并发下开思考会在 100 秒超时，关闭思考全部返回。
+ * 当时模型请求还在 HTTP/2 单连接上串行（gateway.ts），超时里可能有排队的时间。
+ */
+export const LABEL_EFFORT: LlmEffort = 'off';
 export type LlmUsage = { model: string; tokens_in: number; cached_in: number; tokens_out: number; reasoning_out: number; cost_usd: number; ms: number; transport: string };
 /** seq 与 llm_calls 的任务内序号一致，便于逐条核对证据使用的实际模型。 */
 export type LlmResult<T> = { value: T; usage: LlmUsage; seq?: number };

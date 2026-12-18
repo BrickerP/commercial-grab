@@ -21,6 +21,20 @@ body {
     background: var(--color-highlight);
 }
 
+/* Tailwind v4 的预置样式不再给按钮手形光标；可点的控件在这里统一补上 */
+:where(button:not(:disabled), select, summary) {
+    cursor: pointer;
+}
+
+/* 窄屏上表单控件、标签和按钮不撑破容器 */
+:where(select, input, textarea, button, .chip) {
+    max-width: 100%;
+}
+
+:where(p, blockquote, li) {
+    text-wrap: pretty;
+}
+
 :focus-visible {
     outline: 2px solid var(--color-ring);
     outline-offset: 2px;

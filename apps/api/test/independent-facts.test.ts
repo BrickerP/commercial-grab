@@ -1,4 +1,5 @@
-import { corroboration, directLink, jobOnly, proposalSupport, sameOrigin, type Material, type Proposal } from '../src/leads/outreach.rules';
+import { publicText } from '../src/discovery/paths';
+import { corroboration, directLink, includesQuote, jobOnly, proposalSupport, sameOrigin, type Material, type Proposal } from '../src/leads/outreach.rules';
 
 const event: Material = {
   platform:'web',ref:'m1',url:'https://example.org/press/1',title:'Example Studio · Production',
@@ -51,5 +52,19 @@ test('公开采购标题中的 Hiring 可以继续核实提案入口，普通招
     {...post,url:'https://www.upwork.com/account'}]) {
     expect(jobOnly(bad)).toBe(true);
     expect(directLink(bad)).toBeUndefined();
+  }
+});
+
+test('引文按模型读到的公开文本核对：隐去的联系方式、网址、Markdown 记号和表情不造成失配，原文没有的话仍失配',() => {
+  const post: Material = { ...event, title:'Weekly videos',
+    text:'Need a **partner** for [weekly product videos](https://example.org/brief) 🎬 — email ops@example.org or call +1 415 555 0100. Budget is fixed per month.' };
+  // 模型读到的是 publicText 处理后的正文，照抄它必须对得上
+  expect(includesQuote(post,publicText(post.text))).toBe(true);
+  for (const quote of ['Need a partner for weekly product videos','Need a partner for [weekly product videos](',
+    'email [邮箱已隐去] or call [电话已隐去].','email ops@example.org or call','Budget is fixed per month!']) {
+    expect(includesQuote(post,quote)).toBe(true);
+  }
+  for (const quote of ['Need a partner for daily product videos','https://example.org/brief','🎬 🎬 🎬 🎬','call me']) {
+    expect(includesQuote(post,quote)).toBe(false);
   }
 });

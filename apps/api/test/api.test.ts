@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
-import { ADMIN, apiApp, FakeLlm, FIXTURE_SOURCES, login, memberCookie, seedFixtures } from './helpers';
+import { ADMIN, apiApp, claimQueued, FakeLlm, FIXTURE_SOURCES, login, memberCookie, seedFixtures, waitForTask } from './helpers';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { StoreService } from '../src/mentions/store.service';
 import { AnalyticsService } from '../src/analytics/analytics.service';
@@ -44,15 +44,8 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app.get(ClickHouseService).command(`DROP DATABASE IF EXISTS ${DB}`); await app.close(); });
 const srv = () => app.getHttpServer();
-/** 手动任务是后台跑的（立即返回 run_id），等它结束再看输出。 */
-async function waitTask(runId: string): Promise<{ status: string; output: Record<string, unknown>; tokens_in: number; run_id: string; kind: string; trigger: string }> {
-  for (let i = 0; i < 600; i++) {
-    const t = (await request(srv()).get(`/api/admin/tasks/${runId}`).set('Cookie', cookie)).body;
-    if (t.status && t.status !== 'running') return { ...t, output: typeof t.output === 'string' ? JSON.parse(t.output) : t.output };
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  throw new Error('任务没结束');
-}
+/** 手动任务先排队（立即返回 run_id），由 worker 认领后执行，等它结束再看输出。 */
+const waitTask = (runId: string) => waitForTask(app, cookie, runId);
 
 test('health, overview (service), mentions', async () => {
   const overview = (days: number, brand = '') => app.get(AnalyticsService).overview(rangeOf(days), brand);
@@ -167,8 +160,14 @@ test('topics: cluster via task, list, detail, update, merge', async () => {
   };
   expect((await request(srv()).post('/api/admin/tasks/run').send({ kind: 'cluster' })).status).toBe(401);
   expect((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'bogus' })).status).toBe(400);
+  const calls = llm.calls.length;
   const run = await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'cluster' });
-  expect(run.body).toMatchObject({ detached: true }); expect(run.body.run_id).toMatch(/^cluster-/);
+  expect(run.body).toMatchObject({ status: 'queued' }); expect(run.body.run_id).toMatch(/^cluster-/);
+  // API 只写排队记录，不调模型；排队中的同类任务不能再提交
+  expect(llm.calls.length).toBe(calls);
+  expect((await request(srv()).get(`/api/admin/tasks/${run.body.run_id}`).set('Cookie', cookie)).body).toMatchObject({ status: 'queued', trigger: `manual:${ADMIN}` });
+  expect((await request(srv()).get('/api/admin/tasks').set('Cookie', cookie)).body).toMatchObject({ running: [], queued: ['cluster'] });
+  expect((await request(srv()).post('/api/admin/tasks/run').set('Cookie', cookie).send({ kind: 'cluster' })).status).toBe(409);
   const done = await waitTask(run.body.run_id);
   expect(done.output).toMatchObject({ pending: 1, assigned: 1, created: 1 });
   const tasks = (await request(srv()).get('/api/admin/tasks').set('Cookie', cookie)).body.items;
@@ -417,11 +416,15 @@ test('tasks cut off by a restart stop showing as running', async () => {
   const db = app.get(ClickHouseService), tasks = app.get(TasksService);
   const old = new Date(Date.now() - 3600_000), boot = new Date(Date.now() - 60_000);
   const row = (run_id: string, started_at: Date) => ({ run_id, kind: 'cluster', status: 'running', trigger: 'schedule', input: '{}', output: '{}', error: '', cost_usd: 0, tokens_in: 0, tokens_out: 0, started_at, finished_at: null, updated_at: started_at });
-  await db.insert('tasks', [row('cluster-orphan', old), row('cluster-live', new Date())]);
+  await db.insert('tasks', [row('cluster-orphan', old), row('cluster-live', new Date()), { ...row('cluster-waiting', old), kind: 'not_in_this_release', status: 'queued' }]);
   expect(await tasks.sweepInterrupted(boot)).toBe(1);
   expect(await tasks.get('cluster-orphan')).toMatchObject({ status: 'failed', error: '进程重启，任务被中断' });
   expect((await tasks.get('cluster-live'))?.status).toBe('running');   // 本进程自己起的任务不能被误杀
   expect(await tasks.sweepInterrupted(boot)).toBe(0);
+  // 排队中的不算被打断；本版本不认识的种类 worker 不认领，留给新版本
+  await claimQueued(app);
+  expect((await tasks.get('cluster-waiting'))?.status).toBe('queued');
+  await db.insert('tasks', [{ ...row('cluster-waiting', old), kind: 'not_in_this_release', status: 'failed', updated_at: new Date() }]);
 });
 
 test('审批列表不附加无消费者的统计查询', async () => {

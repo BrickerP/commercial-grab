@@ -1,6 +1,6 @@
 // 档案、产品与证据共用的标注、来源和核查控件。
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import type { Annotation, Lead } from '@medo-radar/shared';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { isTaskPending, type Annotation, type Lead } from '@medo-radar/shared';
 import { Lock } from 'kubai-icons-react/line';
 import { useState, type ReactNode } from 'react';
 import { api, type AnnotationInput } from '../lib/api';
@@ -131,15 +131,40 @@ export function ReasonDialog({ title, reasons, requireNote, pending, error, onSu
   );
 }
 
-/** 补充来源：贴一个公开链接，后端抓正文存证据并触发该线索重判；抓不到正文的不入库 */
+const REJUDGE_TEXT = {
+  queued: '已保存来源，等待后台重新核查档案，核查完档案自动更新。',
+  running: '已保存来源，正在后台重新核查档案，核查完档案自动更新。',
+  done: '已保存来源并重新核查档案。',
+  failed: '来源已保存，档案未能重新核查。无需重复提交链接。',
+} as const;
+
+/** 补充来源：贴一个公开链接，后端抓正文存证据，再排队重新核查档案（由任务进程调模型）；抓不到正文的不入库 */
 export function AddEvidenceForm({ leadId, disabled, onDone }: { leadId: string; disabled: boolean; onDone?: () => void }) {
   const qc = useQueryClient();
   const [url, setUrl] = useState('');
   const [note, setNote] = useState('');
+  const [round, setRound] = useState(0);
+  const refresh = () => ['lead', 'leads', 'evidence'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
   const mut = useMutation({
     mutationFn: () => api.addEvidence({ lead_id: leadId, url: url.trim(), note: note.trim() }),
-    onSuccess: (data) => { setUrl(''); setNote(''); ['lead', 'leads', 'evidence'].forEach((k) => qc.invalidateQueries({ queryKey: [k] })); if (data.rejudged) onDone?.(); },
+    onSuccess: () => { setUrl(''); setNote(''); setRound((n) => n + 1); refresh(); },
   });
+  // 每次提交成功后轮询这个档案最近一次重新核查，结束时刷新档案
+  const rejudge = useQuery({
+    queryKey: ['lead-rejudge', leadId, round],
+    enabled: round > 0,
+    queryFn: async () => {
+      const { item } = await api.leadRejudge(leadId);
+      if (item && !isTaskPending(item.status)) {
+        refresh();
+        if (item.status === 'done') onDone?.();
+      }
+      return item;
+    },
+    refetchInterval: (q) => q.state.data && isTaskPending(q.state.data.status) ? 3_000 : false,
+    staleTime: Infinity,
+  });
+  const status = rejudge.data?.status ?? 'queued';
   return (
     <form className="grid gap-2" onSubmit={(e) => { e.preventDefault(); mut.mutate(); }}>
       <div className="flex flex-wrap gap-2">
@@ -147,9 +172,10 @@ export function AddEvidenceForm({ leadId, disabled, onDone }: { leadId: string; 
         <button type="submit" className="btn-secondary" disabled={disabled || mut.isPending || !url.trim()} title={disabled ? NO_PERM : undefined}>{mut.isPending ? '抓取中…' : '补充来源'}</button>
       </div>
       <input className="input" placeholder="补充说明（选填）" aria-label="补充说明" value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} disabled={disabled} />
-      {mut.isSuccess && (mut.data.rejudged
-        ? <p role="status" className="text-sm text-success">已保存来源并重新核查档案。</p>
-        : <p role="alert" className="text-sm text-warning">来源已保存，档案未能重新核查。无需重复提交链接。</p>)}
+      {mut.isSuccess && (status === 'failed'
+        ? <p role="alert" className="text-sm text-warning">{REJUDGE_TEXT.failed}</p>
+        : <p role="status" className={`text-sm ${status === 'done' ? 'text-success' : 'text-fg-secondary'}`}>{REJUDGE_TEXT[status]}</p>)}
+      {mut.isSuccess && rejudge.error && <p role="alert" className="text-xs text-danger">暂时读不到核查进度：{errText(rejudge.error)}</p>}
       {mut.error && <p role="alert" className="text-xs text-danger">{errText(mut.error)}</p>}
     </form>
   );
