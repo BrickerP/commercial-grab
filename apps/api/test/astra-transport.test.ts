@@ -63,7 +63,7 @@ function jsonReply() {
 }
 
 test.each(['search_plan','discovery_review','buyer_review'])('%s 完整消费 Astra 流，忽略推理增量，按末帧真实用量只记一笔', async (task) => {
-  const effort = 'max';
+  const effort = task === 'buyer_review' ? 'max' : 'high';
   const { run, sent, llm, state } = scenario(() => events([
     chunk({ role:'assistant', reasoning_content:'内部步骤，不属于结果' }),
     chunk({ content:text.slice(0,13) }), chunk({ content:text.slice(13) }), chunk({},'stop'),
@@ -84,7 +84,7 @@ test.each(['search_plan','discovery_review','buyer_review'])('%s 完整消费 As
 });
 
 test.each([
-  ['buyer_action',astra,'max'], ['buyer_review','gpt-6.2-sol','max'], ['search_plan','gpt-6.2-sol','max'],
+  ['buyer_action',astra,'high'], ['buyer_review','gpt-6.2-sol','max'], ['search_plan','gpt-6.2-sol','high'],
 ])('%s 使用 %s 时保留单次 JSON 传输与对应推理强度', async (task, model, effort) => {
   const { run, sent } = scenario(jsonReply,model);
   expect((await run(task)).value).toEqual(plan);
@@ -154,7 +154,7 @@ test('调查不接受被截断的动作，第二次必须补全输出约束并�
   });
   expect((await run('buyer_action')).value).toEqual(plan);
   expect(sent).toHaveLength(2);
-  expect(sent.every((r) => r.model === astra && r.reasoning_effort === 'max')).toBe(true);
+  expect(sent.every((r) => r.model === astra && r.reasoning_effort === 'high')).toBe(true);
   expect(JSON.stringify(sent[1].messages)).toContain('字段不得超长、增补或改名');
   expect(state.calls.map((v) => v.outcome)).toEqual(['error','ok']);
 });

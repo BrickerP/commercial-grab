@@ -27,7 +27,10 @@ test('损坏或缺失的调查结果显示待核对，不能把上次队列当�
   expect(queueSummary([manual, ended('outreach', { remaining: 5 })])?.remaining).toBe(5);
   expect(queueSummary([{ ...ok, status: 'failed', error: 'timeout' }, ok])).toBeNull();
   expect(taskState({ ...ok, status: 'running' })).toBe('运行中');
+  expect(taskState({ ...ok, status: 'queued' })).toBe('排队中');
   expect(taskState({ ...ok, status: 'failed' })).toBe('失败');
+  // 排队中的调查还没开始，不能当成这一轮的结果
+  expect(queueSummary([{ ...ok, status: 'queued', output: '{}' }, ended('outreach', { remaining: 5 })])?.remaining).toBe(5);
 });
 
 test('按请求回执核算探索成本与独立试抓，排除补证、共享和没有回执的请求', () => {

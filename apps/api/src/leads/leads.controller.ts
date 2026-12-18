@@ -1,4 +1,5 @@
 // /api/leads、/api/annotations、/api/evidence：档案核查、原文证据、人工标注。都要成员登录，写操作按 PERMISSIONS 校验角色。
+// 补充来源后的重新核查要调模型，这里只排队，由 worker 执行。
 import { Body, Controller, Get, HttpCode, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { AnnotationBody, EvidenceAddBody, LeadListQuery, LeadMergeBody, LeadValidityBody, LeadSuppressBody } from '@medo-radar/shared';
 import type { z } from 'zod';
@@ -16,6 +17,10 @@ export class LeadsController {
 
   @Get('leads/:id')
   detail(@Param('id') id: string) { return this.leads.detail(id); }
+
+  /** 补充来源后重新核查的进度，补充来源的表单提交后轮询它。 */
+  @Get('leads/:id/rejudge')
+  rejudge(@Param('id') id: string) { return this.leads.rejudgeStatus(id); }
 
   @Post('leads/merge') @HttpCode(200) @RequirePermission('lead_write')
   async merge(@Body(new ZodPipe(LeadMergeBody)) b: z.infer<typeof LeadMergeBody>, @CurrentMember() m: MemberCtx) {

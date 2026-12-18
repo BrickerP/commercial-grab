@@ -1,16 +1,17 @@
 // 历史档案的重判、草稿、人工状态、锁和屏蔽。自动商机与原文幂等由 discovery 和 outreach 套件验证。
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
-import { apiApp, FakeLlm } from './helpers';
+import { apiApp, claimQueued, FakeLlm } from './helpers';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
 import { SessionService } from '../src/http/session.service';
-import type { Lead } from '@medo-radar/shared';
+import { isTaskPending, type Lead } from '@medo-radar/shared';
 import { LeadJudgeService, blankLead } from '../src/leads/lead-judge.service';
 import { urlHash } from '../src/leads/lead-rules';
 import { LeadStore } from '../src/leads/lead.store';
 import { LeadsService } from '../src/leads/leads.service';
 import { StoreService } from '../src/mentions/store.service';
 import { label, mention } from '../src/mentions/types';
+import { TasksService } from '../src/tasks/tasks.service';
 
 const DB = 'radar_test_leads';
 let app: INestApplication;
@@ -121,11 +122,26 @@ it('判定 → 复核 → 历史档案 → 标记和撤销无效 → 标注锁�
   expect(ann.annotation).toMatchObject({ model_value: '高', human_value: '低', model_tier: 'heavy', prompt_version: 'lead_judge_v1', track: 'live_avatar', user_type: 'b2b', annotator_email: 'sales@x.com' });
   expect((await request(srv()).post('/api/annotations').set('Cookie', sales).send({ target_type: 'lead', target_id: id, field: 'fit', human_value: '很高' })).status).toBe(400);
 
-  // 补充来源后立即重判：模型仍判意向高，人工锁定的「低」不被覆盖；撤销无效后的状态仍受保护
+  // 补充来源后排队重新核查，由 worker 调模型：模型仍判意向高，人工锁定的「低」不被覆盖；撤销无效后的状态仍受保护
   nextIntent = '高';
   app.get(LeadsService).fetcher = async () => ({ title: 'Acme Live Studio — Agency live streaming Shopee', text: 'Kami adalah agency live streaming untuk brand di Shopee Indonesia. Hubungi partner@acme-live.co.id untuk kerja sama.' });
-  const added = (await request(srv()).post('/api/evidence').set('Cookie', sales).send({ lead_id: id, url: 'https://acme-live.co.id/about' })).body;
-  expect(added).toMatchObject({ ok: true, rejudged: true, evidence: { added_by: 'sales@x.com', title: 'Acme Live Studio — Agency live streaming Shopee' } });
+  const calls = llm.calls.length;
+  const addEvidence = async () => (await request(srv()).post('/api/evidence').set('Cookie', sales).send({ lead_id: id, url: 'https://acme-live.co.id/about' }).expect(200)).body;
+  const added = await addEvidence();
+  expect(added).toMatchObject({ ok: true, evidence: { added_by: 'sales@x.com', title: 'Acme Live Studio — Agency live streaming Shopee' } });
+  expect(llm.calls.length).toBe(calls);
+  const rejudge = async () => (await request(srv()).get(`/api/leads/${id}/rejudge`).set('Cookie', sales).expect(200)).body.item;
+  expect(await rejudge()).toEqual({ status: 'queued', finished_at: null });
+  // 还在排队时再补一次，开始时会读到全部证据，不重复排
+  await addEvidence();
+  const queued = (await app.get(TasksService).list(50, 'lead_rejudge')).filter((t) => JSON.parse(t.input).lead_id === id);
+  expect(queued.map((t) => [t.status, t.trigger])).toEqual([['queued', 'manual:sales@x.com']]);
+  for (let i = 0; i < 600 && isTaskPending((await rejudge())?.status); i++) {
+    await claimQueued(app);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  expect(await rejudge()).toMatchObject({ status: 'done', finished_at: expect.any(String) });
+  expect(llm.calls.length).toBeGreaterThan(calls);
   detail = (await request(srv()).get(`/api/leads/${id}`).set('Cookie', sales)).body;
   expect(detail.lead).toMatchObject({ intent: '低', queue: 'nurture', status: '销售待领取', locked_fields: ['status', 'intent'] });
   expect(detail.evidence).toHaveLength(2);

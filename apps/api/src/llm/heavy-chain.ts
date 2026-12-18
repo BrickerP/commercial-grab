@@ -2,9 +2,11 @@
 // 统一走公司 OneAPI（OpenAI 兼容协议）的 response_format: json_object + 宽松 JSON 解析，也支持显式配置的旧模型链。
 // 约束：
 // 1) 仅在 429 / 5xx / 超时 / 网络错误 / 连续 schema 失败时按序切下一级；401/402/403 鉴权错直接停止，不切链。
+//    Key 额度用完的 403 在 gateway.ts 里换 Key 重发，所有 Key 都用完才会作为鉴权错误交到这里。
 // 2) MiniMax-M4 不支持 reasoning_effort: "none"（报 HTTP 400），关思考时自动改为 "low"。
 // 3) 调用结果如实返回实际命中的 model 名，写入 llm_calls / leads.judged_by，保证统计和回放按真实模型可拆分。
 import { createDeepSeek } from '@ai-sdk/deepseek';
+import { modelFetch, parseKeys } from './gateway';
 import type { LlmEffort, LlmProvider } from './providers';
 import type { LlmErrKind, LlmPrice } from './llm.service';
 
@@ -67,7 +69,7 @@ export const unifiedOpenAiGatewayFetch: typeof fetch = async (input, init) => {
       body = JSON.stringify(req);
     } catch { /* 非 JSON 请求体原样透传 */ }
   }
-  const res = await fetch(input, { ...init, body });
+  const res = await modelFetch(input, { ...init, body });
   if (!res.ok || !(res.headers.get('content-type') ?? '').includes('json')) return res;
   const data = await res.json() as {
     usage?: Record<string, unknown> & {
@@ -120,7 +122,10 @@ export function buildOpenAiCompatProvider(opts: {
   };
 }
 
-/** 构造重活档完整降级链；重活 Key/Endpoint 缺省时自动复用快速档的 OneAPI Key/Endpoint。 */
+/**
+ * 构造重活档完整降级链；重活 Key/Endpoint 缺省时自动复用快速档的 OneAPI Key/Endpoint。
+ * 配了多个 Key 时 SDK 只拿第一个当占位，实际用哪个由 fetchImpl 里的 Key 池按请求决定（gateway.ts）。
+ */
 export function buildHeavyChain(cfg: {
   MEDO_RADAR_LLM_API_KEY: string;
   MEDO_RADAR_LLM_ENDPOINT: string;
@@ -129,7 +134,7 @@ export function buildHeavyChain(cfg: {
   MEDO_RADAR_LLM_HEAVY_MODELS?: string;
   MEDO_RADAR_LLM_HEAVY_MODEL?: string;
 }, fetchImpl?: typeof fetch): LlmProvider[] {
-  const apiKey = cfg.MEDO_RADAR_LLM_HEAVY_API_KEY || cfg.MEDO_RADAR_LLM_API_KEY;
+  const apiKey = parseKeys(cfg.MEDO_RADAR_LLM_HEAVY_API_KEY || cfg.MEDO_RADAR_LLM_API_KEY)[0];
   const baseURL = cfg.MEDO_RADAR_LLM_HEAVY_ENDPOINT || cfg.MEDO_RADAR_LLM_ENDPOINT;
   if (!apiKey || !baseURL) return [];
   const raw = cfg.MEDO_RADAR_LLM_HEAVY_MODELS?.trim() || (cfg.MEDO_RADAR_LLM_HEAVY_MODEL && !/opus/i.test(cfg.MEDO_RADAR_LLM_HEAVY_MODEL) ? cfg.MEDO_RADAR_LLM_HEAVY_MODEL : '');

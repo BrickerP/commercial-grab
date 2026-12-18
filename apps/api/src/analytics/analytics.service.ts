@@ -142,7 +142,7 @@ export class AnalyticsService {
       else if (s.cost === 0) s.cost_per_useful = 0;
     }
     // 失败的源不记用量，只写在采集任务的输出里（{x|pages|…: {sources: {id: {error}}}}）：汇总出来，否则源断了在统计里只是一片空白
-    const runs = await this.db.query<Row>(`SELECT argMax(output, updated_at) AS output, min(started_at) AS started FROM ${d}.tasks
+    const runs = await this.db.query<Row>(`SELECT argMax(output, updated_at) AS output, argMax(started_at, updated_at) AS started FROM ${d}.tasks
       WHERE kind IN (${COLLECT_KINDS}) AND started_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY run_id ORDER BY started`);
     for (const r of runs) {
       let o: unknown;
@@ -192,7 +192,7 @@ export class AnalyticsService {
    * 同一个步骤在不同流水线里跑（例如 x 在每小时和每日都有），按步骤名合并：最近一次执行成功了就不该还挂着报错。
    */
   async pipelineErrors(days = 7): Promise<{ step: string; failed_runs: number; last_error: string; last_error_at: string; failing_now: boolean }[]> {
-    const runs = await this.db.query<Row>(`SELECT argMax(output, updated_at) AS output, min(started_at) AS started FROM ${this.d}.tasks
+    const runs = await this.db.query<Row>(`SELECT argMax(output, updated_at) AS output, argMax(started_at, updated_at) AS started FROM ${this.d}.tasks
       WHERE kind IN ('collect_hourly', 'collect_community', 'collect_daily', 'collect_reddit') AND started_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY run_id ORDER BY started`);
     const acc = new Map<string, { step: string; failed_runs: number; last_error: string; last_error_at: string }>();
     const lastRan = new Map<string, string>();

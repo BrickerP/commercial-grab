@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import type { ModelTier } from '@medo-radar/shared';
 import type { AppConfig } from '../config/config';
+import { KeyPool, modelFetch, parseKeys, pooledFetch } from './gateway';
 import { buildHeavyChain, buildOpenAiCompatProvider, parseModelChain, unifiedOpenAiGatewayFetch } from './heavy-chain';
 
 /** 思考档位。off 是关掉思考；其余是业务环节要的强度。 */
@@ -28,7 +29,7 @@ const anthropicThinking: LlmProvider['thinking'] = (effort) => effort === 'off'
   : { level: effort, providerOptions: { anthropic: { thinking: { type: 'adaptive' }, effort, structuredOutputMode: 'outputFormat' } } };
 
 export const anthropicGatewayFetch: typeof fetch = async (input, init) => {
-  const res = await fetch(input, init);
+  const res = await modelFetch(input, init);
   if (!res.ok || !(res.headers.get('content-type') ?? '').includes('json')) return res;
   const data = await res.json() as { content?: { type?: string; signature?: unknown }[] };
   for (const c of data?.content ?? []) if (c.type === 'thinking' && typeof c.signature !== 'string') c.signature = '';
@@ -39,15 +40,19 @@ export const anthropicGatewayFetch: typeof fetch = async (input, init) => {
 };
 
 export function buildProviderChains(cfg: AppConfig): Record<ModelTier, LlmProvider[]> {
-  const { MEDO_RADAR_LLM_API_KEY: apiKey, MEDO_RADAR_LLM_ENDPOINT: baseURL, MEDO_RADAR_LLM_MODEL: primary } = cfg;
+  const { MEDO_RADAR_LLM_ENDPOINT: baseURL, MEDO_RADAR_LLM_MODEL: primary } = cfg;
+  const keys = parseKeys(cfg.MEDO_RADAR_LLM_API_KEY);
+  // 快速档和同一网关上的重活档共用一个 Key 池：按请求轮流使用，某个 Key 额度用完时两档一起避开它。
+  // SDK 只拿第一个 Key 当占位，实际请求用哪个由 Key 池决定。
+  const fetchImpl = pooledFetch(new KeyPool(keys), unifiedOpenAiGatewayFetch);
   const backups = parseModelChain(cfg.MEDO_RADAR_LLM_LABEL_FALLBACK_MODELS, []).filter((m) => m !== primary);
-  const fast = apiKey && baseURL && primary
-    ? [primary, ...backups].map((model) => buildOpenAiCompatProvider({ tier: 'fast', model, apiKey, baseURL }))
+  const fast = keys.length && baseURL && primary
+    ? [primary, ...backups].map((model) => buildOpenAiCompatProvider({ tier: 'fast', model, apiKey: keys[0], baseURL, fetchImpl }))
     : [];
-  return { fast, heavy: buildHeavyProviders(cfg) };
+  return { fast, heavy: buildHeavyProviders(cfg, fetchImpl) };
 }
 
-function buildHeavyProviders(cfg: AppConfig): LlmProvider[] {
+function buildHeavyProviders(cfg: AppConfig, fastFetch: typeof fetch): LlmProvider[] {
   // 仅当显式配了独立重活 Key + 端点 + 单模型名为 Claude/Opus 且没配降级链时，走 Anthropic 适配（兼容旧测试/回退）
   const explicitModels = (cfg.MEDO_RADAR_LLM_HEAVY_MODELS ?? '').trim();
   const singleModel = (cfg.MEDO_RADAR_LLM_HEAVY_MODEL ?? '').trim();
@@ -63,6 +68,12 @@ function buildHeavyProviders(cfg: AppConfig): LlmProvider[] {
   const hasHeavyCred = Boolean(cfg.MEDO_RADAR_LLM_HEAVY_API_KEY && cfg.MEDO_RADAR_LLM_HEAVY_ENDPOINT);
   const hasFastCred = Boolean(cfg.MEDO_RADAR_LLM_API_KEY && cfg.MEDO_RADAR_LLM_ENDPOINT);
   if (!hasHeavyCred && !hasFastCred) return [];
+  // 没配独立的重活 Key、端点也相同时复用快速档的 Key 池；独立配置的 Key 或端点另建一个池。
+  const own = cfg.MEDO_RADAR_LLM_HEAVY_API_KEY;
+  const endpoint = cfg.MEDO_RADAR_LLM_HEAVY_ENDPOINT;
+  const fetchImpl = !own && (!endpoint || endpoint === cfg.MEDO_RADAR_LLM_ENDPOINT)
+    ? fastFetch
+    : pooledFetch(new KeyPool(parseKeys(own || cfg.MEDO_RADAR_LLM_API_KEY)), unifiedOpenAiGatewayFetch);
   return buildHeavyChain({
     MEDO_RADAR_LLM_API_KEY: cfg.MEDO_RADAR_LLM_API_KEY,
     MEDO_RADAR_LLM_ENDPOINT: cfg.MEDO_RADAR_LLM_ENDPOINT,
@@ -70,5 +81,5 @@ function buildHeavyProviders(cfg: AppConfig): LlmProvider[] {
     MEDO_RADAR_LLM_HEAVY_ENDPOINT: cfg.MEDO_RADAR_LLM_HEAVY_ENDPOINT,
     MEDO_RADAR_LLM_HEAVY_MODELS: explicitModels || undefined,
     MEDO_RADAR_LLM_HEAVY_MODEL: singleModel || undefined,
-  });
+  }, fetchImpl);
 }

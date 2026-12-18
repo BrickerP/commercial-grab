@@ -2,7 +2,7 @@
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { ClickHouseService } from '../src/clickhouse/clickhouse.service';
-import { ADMIN, apiApp, FakeLlm, login, memberCookie } from './helpers';
+import { ADMIN, apiApp, FakeLlm, login, memberCookie, waitForTask } from './helpers';
 
 const DB = 'radar_test_weekly_api';
 let app: INestApplication;
@@ -20,14 +20,7 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app.get(ClickHouseService).command(`DROP DATABASE IF EXISTS ${DB}`); await app.close(); });
 
-async function waitTask(runId: string) {
-  for (let i = 0; i < 600; i++) {
-    const t = (await request(srv()).get(`/api/admin/tasks/${runId}`).set('Cookie', cookie)).body;
-    if (t.status && t.status !== 'running') return { ...t, output: typeof t.output === 'string' ? JSON.parse(t.output) : t.output };
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  throw new Error('任务没结束');
-}
+const waitTask = (runId: string) => waitForTask(app, cookie, runId);
 
 test('成员按期查看与下载，管理员按任务回执重新生成并回读历史版本', async () => {
   expect((await request(srv()).get('/api/weekly')).status).toBe(401);

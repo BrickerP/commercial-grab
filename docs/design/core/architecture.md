@@ -10,7 +10,18 @@ status: active
 
 ## 运行拓扑
 
-本页以 GitHub Wizstar 分支为准。服务在办公网 Mac 上以单进程提供 React 网页、NestJS API 和定时任务，使用本机 ClickHouse。网页 `/api` 的成员身份与对外只读数据 API `/v1` 的密钥授权分开。程序只在允许的范围内通过 Monid 和公开页面查证材料。云端编译与本机部署是独立操作，本机的进程、目录与发版回滚见 `docs/reference/operations.md`「本机部署」「本机发版与回滚」。
+本页以 GitHub Wizstar 分支为准。服务在办公网 Mac 上用同一个运行包跑两个进程，共用本机 ClickHouse：
+
+| 进程 | 入口 | 做什么 |
+| --- | --- | --- |
+| API | `apps/api/src/main.ts` | React 网页、成员接口 `/api`、对外只读数据 API `/v1`；启动时执行 DDL。不调度、不执行任务，不调模型，不发付费请求 |
+| worker | `apps/api/src/worker.ts` | 调度并执行全部任务，所有模型调用和付费的 Monid 调用都在这里；不开 HTTP 端口 |
+
+两个进程不互相调用，只经数据库交互。网页上要跑的任务（手动运行、信源试抓、补充来源后的重新核查）由 API 写成 `tasks` 表里一条 `queued` 记录，worker 每 3 秒认领一次，沿用同一个 `run_id` 执行；排队之后任务的状态和产物只由 worker 写。worker 每 30 秒把版本、启动时刻和是否在等换版写进 `state` 表，任务页据此显示任务进程的状态。两边都会写的策略版本、提案裁决和商机事件，写之前先拿本机文件锁（`apps/api/src/common/file-lock.ts`），命令行进程也受它约束。
+
+发版时 API 立即换到新版本；worker 收到换版信号后不再认领排队的任务，定时任务照常跑，手上没有任务时退出，由 launchd 按新版本拉起，在跑的任务不被打断。所以换版期间新 API 和旧 worker 会同时运行：库结构只加不删（根 `CLAUDE.md`「硬边界」），旧 worker 不认识的任务种类留在排队中，等新版本执行。拆分的原因、代价和要多个 worker 时的条件见 `docs/design/core/api-worker-split-prd.md`。
+
+网页 `/api` 的成员身份与对外只读数据 API `/v1` 的密钥授权分开。程序只在允许的范围内通过 Monid 和公开页面查证材料。云端编译与本机部署是独立操作，本机的进程、目录与发版回滚见 `docs/reference/operations.md`「本机部署」「本机发版与回滚」。
 
 原 MeDo 云端实例使用 EKS 与 ClickHouse Cloud。集群入口、原有公共报告分发和云端变更规程仅对对应服务有效。两个实例不共用业务数据或部署权限。
 
@@ -38,7 +49,7 @@ status: active
 
 ## 定时
 
-调度器运行在 API 进程内，按北京时间检查到期任务。时段和重试的唯一执行定义为 `apps/api/src/tasks/schedule-v2.ts` 的 `PIPELINES_V2`，调用链见 `apps/api/src/tasks/pipeline.service.ts`。
+调度器运行在 worker 进程内，每 30 秒按北京时间检查到期任务。时段和重试的唯一执行定义为 `apps/api/src/tasks/schedule-v2.ts` 的 `PIPELINES_V2`，调用链见 `apps/api/src/tasks/pipeline.service.ts`。
 
 | 时间 | 任务 | 处理 |
 | --- | --- | --- |
@@ -50,11 +61,11 @@ status: active
 | 周一 09:00 | `weekly` | 等待正在执行的日报后汇总上一完整自然周 |
 | 周日 22:00 | `review` | 生成治理改进提案，交管理员审批 |
 
-同类任务由进程内锁防止并发写入。商机调查被占用时由等待方按新时段接手。定时历史复核与人工、增量和回采共用同一把 `outreach` 锁，不并发派发；每轮完成后已落库的终局判定与回执不会再次付费，失败批次当天不自动重发。重启打断的任务核对明细后按断点恢复。常规漏跑只补当日最近的时段。单步运行、回放与隔离观察都不能冒充生产自然调度。隔离验证关闭 `MEDO_RADAR_SCHEDULER`。
+同类任务由 worker 进程内的锁防止并发写入；命令行在自己的进程里跑任务，看不到这把锁。网页提交手动任务时，库里同类任务正在运行或排队就拒绝再提交；信源试抓和补充来源后的重新核查可以连续提交，按提交顺序逐个执行。商机调查被占用时由等待方按新时段接手。定时历史复核与人工、增量和回采共用同一把 `outreach` 锁，不并发派发；每轮完成后已落库的终局判定与回执不会再次付费，失败批次当天不自动重发。发版不打断任务（见「运行拓扑」）。worker 被强杀、崩溃或断电时，下次启动把还标着运行中的任务记为被打断，被打断的流水线随后从第一步重跑，outreach 与 discovery 重跑时沿用已有断点。常规漏跑只补当日最近的时段。单步运行、回放与隔离观察都不能冒充生产自然调度。隔离验证关闭 `MEDO_RADAR_SCHEDULER`。
 
 ## 数据表
 
-DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动时自动执行（`MEDO_RADAR_AUTO_DDL`，默认开）；实际引擎以相应实例的 DDL 渲染结果为准。
+DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，API 进程启动时自动执行（`MEDO_RADAR_AUTO_DDL`，默认开）；实际引擎以相应实例的 DDL 渲染结果为准。
 
 | 表 | 存什么 |
 | --- | --- |
@@ -71,7 +82,7 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 | `members` / `annotations` | 成员与人工纠偏 |
 | `weekly_reports` | 周报，每次成功生成追加一版，保留历史记录（`docs/design/features/reports.md`「周报」） |
 | `strategy_versions` / `proposals` | 策略快照与提案（`docs/design/features/strategy.md`） |
-| `tasks` / `llm_calls` / `usage` | 任务运行、每次模型调用、按来源与数据集的费用 |
+| `tasks` / `llm_calls` / `usage` | 任务运行（`status` 为 `queued`、`running`、`done`、`failed`；网页提交的先记一行 `queued`，`started_at` 是提交时刻，worker 认领后写成开始执行的时刻）、每次模型调用、按来源与数据集的费用 |
 | `source_stats` | 信源运行状态，每天重算 |
 | `state` | 采集游标与各类小状态（下表） |
 | `feedback` | 历史反馈与处理结果 |
@@ -92,6 +103,7 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 | `source_hit` / `discovery_*` / `buyer_decision_v2` | 原始命中、检索与调查断点、每条原文最新的决定 |
 | `intel` / `intel_cards` | 产品建议与能力对照游标；已经送入卡片模型的原文输入指纹，用于避免同一批已判内容在日采、社区轮和手动任务中重复生成 |
 | `observation*` | 隔离运行的封存、时段、缺口及验收摘要 |
+| `worker` | worker 的心跳（key `status`）：运行包的提交、启动时刻、最近一次心跳和是否在等换版。超过 `WORKER_STALE_MS`（`packages/shared/src/index.ts`）没更新，任务页提示 worker 不在运行 |
 
 - 规则写的标签用 `rule/` 开头的模型名（`rule/no-term` 规则预筛判无关、`rule/duplicate` 重复折叠、`rule/release-noise` 发布噪音、`rule/model-missing` 模型漏判占位），算有用率与停抓提案时不计入。
 - `usage` 排序键是 `(dt, provider, source, brand, run_id)`：同一轮里多个源必须各带唯一 `run_id`，否则合并后费用偏小。
@@ -106,7 +118,10 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 - 网关和 DeepSeek 官方接口有两处不一样，适配器在请求与返回上改过来（`gatewayFetch`，2026-12-09 实测）：网关不认 `thinking` 开关，关思考要发 `reasoning_effort: "none"`；缓存命中数放在 `prompt_tokens_details.cached_tokens`，SDK 只读官方的 `prompt_cache_hit_tokens`，不补上缓存就永远记 0、费用高估。
 - 网关不认严格 `json_schema`：实际发 `json_object`，schema 注入 system，截断 JSON 有宽松解析兜底。
 - 打标启用了备用链时，每个模型只请求一次。遇到网络错误、超时、429、5xx、无法解析输出或整批无匹配编号时才切换。鉴权错误、其他无效请求和明确的内容过滤都会停止切换。指定模型的评测只用指定模型，其他快速任务沿用原模型重试策略。
-- 打标的思考档位由 `LABEL_EFFORT` 指定为 off；DeepSeek 请求 `reasoning_effort: "none"`，适配器对 MiniMax 改用 low。其他任务的配置见 `PROMPT_EFFORT` 及各调用点。
+- 模型请求走 `apps/api/src/llm/gateway.ts` 的 HTTP/1.1 连接池，每个在途请求一条连接。Node 26 自带的 fetch 默认和网关协商 HTTP/2，并发的模型请求会在一条连接上逐个执行，长思考请求在跑时短请求也排队到超时（2026-12-18 实测）。同时打到网关的请求数由档位并发上限控制。
+- `MEDO_RADAR_LLM_API_KEY` 可以写多个 Key（逗号分隔），按请求轮流使用。某个 Key 所属账号的额度用完（网关返回 403 `insufficient_user_quota`）时暂停它 30 分钟，同一请求立即换下一个 Key 重发，不计入重试次数；所有 Key 都用完时按鉴权错误停止。没有单独配重活 Key 且端点相同时，重活档和快速档共用一个 Key 池。
+- 打标的思考档位由 `LABEL_EFFORT` 指定为 off；DeepSeek 请求 `reasoning_effort: "none"`，适配器对 MiniMax 改用 low。其他任务默认用中位档 `EFFORT_MID`，商机链的档位见 `PROMPT_EFFORT`。
+- DeepSeek 的思考 token 计入 `max_tokens`，各调用点的输出额度按实测的思考加结果长度留出余量。网关对非流式响应约 300 秒断开（HTTP 504）；2026-12-18 回放 DeepSeek-V4.1-Flash-1214 约每秒输出 160 token，单次非流式调用写不出超过约 4.5 万 token，额度再往上加没有用。
 - 打标的批量、超时和输出额度见 `docs/design/features/labeling-and-topics.md`「打标」。`llm_calls` 按实际模型记账，备用模型采用 `defaultPriceForModel` 的参考价。
 - `llm_calls` 每次调用一行（模型、档位、提示词 sha1、第几次尝试、结果、缓存命中与思考 token、耗时、SDK warning），排查模型问题先查它。
   `transport` 列保存从上游错误安全提取并截断的 `status` / `code` / `type` / `requestId` JSON，
@@ -122,7 +137,7 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 
 - 预算默认值见 `apps/api/src/strategy/defaults.ts` 的 `DEFAULT_BUDGET`，以生效策略为准。日预算与月上限按数据集核对，探索还须经过单独的授权与路径合同。预算统计日以 UTC 切换，商机业务日按北京时间。核账时不可混用日期。
 - 真实 Monid 采集费用按供应商回执写入。未知计费禁止重买。模型金额由实际调用的输入、输出、缓存用量和相应模型单价估算，失败但有用量的尝试也要归集。没有用量时保留 `usage_not_reported`，不能用已知估算代表最终实付。
-- 调查阶段在任务内按调用留存明细。任务收尾核算总账，重启时只补有明细且缺少对应任务总账的记录。恢复不重新发起原始已付请求。
+- 所有任务在每次模型调用之后就把明细写进 `llm_calls`。任务收尾核算总账；worker 重启收尾被打断的任务时，只补有明细且缺少对应任务总账的记录，记到任务所属的数据集。恢复不重新发起原始已付请求。
 - 费用记账、预算闸门和用量统计仍由后端维护；管理员在「运行与预算」核对各数据集额度、预算状态并调整预算、估算单价与并发等处理能力，网页不展示费用明细。跨轮积压看实际最新余量，不能把每轮余量相加。
 
 ## 决策记录
@@ -144,3 +159,5 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，服务启动
 
 - 2026-12-15　Wizstar 采用单一项目判断，由授权的商机主链生成可行动结果。产品打标与档案历史单独处理。
 - 2026-12-17：打标关闭思考。同一批40条真实待打标内容、同一模型与提示词，单并发时 off/low/high/max 均返回40条；8并发时 off 8批全部返回（319/320条），low 5批返回、3批100秒超时，high与max各只1批返回、7批超时。先恢复标签有效产出，其他角色不据此统一降档。
+- 2026-12-18：思考档位回到中位规则：`EFFORT_MID` 取 high，商机链只有最终商业复核用 max。取代 2026-12-17 起所有任务用 max 的配置：DeepSeek 的思考 token 计入 `max_tokens`，max 档常在输出额度内还没写出结果就被截断，或超过网关对非流式响应的 300 秒上限（当日线上流水与回放）。同日模型请求改走 HTTP/1.1 多连接。上一条打标测量时请求还在 HTTP/2 单连接上串行，超时可能来自排队；打标档位计划在 HTTP/1.1 下复测后再定。
+- 2026-12-18：网页接口和任务拆成 API 与 worker 两个进程，只经数据库交互，worker 在空闲时跟随发版换版本。原因：打断任务的是进程重启，发版和改配置都要重启（`docs/design/core/api-worker-split-prd.md`「为什么拆」）。

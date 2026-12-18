@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileDown, FileText, Image, RotateCw } from 'kubai-icons-react/line';
 import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { WEEKLY_CSS, weeklyArticle, weeklyReceipt } from '@medo-radar/shared';
+import { WEEKLY_CSS, isTaskPending, weeklyArticle, weeklyReceipt } from '@medo-radar/shared';
 import { Empty, ErrorBox, Loading, Select } from '../components/ui';
 import { api, type WeeklyMeta } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -48,11 +48,11 @@ function useRegenerate(admin: boolean) {
       if (result.status === 'done') await qc.invalidateQueries({queryKey:['weekly']});
       return result;
     },
-    refetchInterval: (q) => !q.state.error && q.state.data?.status === 'running' ? REGEN_POLL_MS : false,
+    refetchInterval: (q) => !q.state.error && isTaskPending(q.state.data?.status) ? REGEN_POLL_MS : false,
     staleTime: Infinity,
     retry: false,
   });
-  const busy = start.isPending || Boolean(runId && (!receipt.data || receipt.data.status === 'running'));
+  const busy = start.isPending || Boolean(runId && (!receipt.data || isTaskPending(receipt.data.status)));
   return { start, target, receipt, busy };
 }
 
@@ -63,6 +63,7 @@ function GenerationNotice({ generation }: { generation: ReturnType<typeof useReg
   const pending = receipt.error || result?.status === 'invalid';
   const message = start.error || start.isSuccess && !start.data.run_id ? '未取得任务编号，尚未确认提交成功。'
     : pending ? '暂未核实任务结果，原周报仍可查看。'
+    : result?.status === 'queued' ? '已提交，等任务进程开始生成，完成后自动刷新。'
     : busy ? '正在生成，完成后自动刷新。'
     : result?.status === 'done' ? '已生成第 ' + result.version + ' 版。'
     : result?.status === 'skipped' ? '本次没有生成新版本。'

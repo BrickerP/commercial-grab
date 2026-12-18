@@ -126,13 +126,16 @@ Wizstar Radar is configured entirely through environment variables. The main gro
 | Members & sessions | `MEDO_RADAR_ADMIN_USER`, `MEDO_RADAR_ADMIN_PASSWORD`, `MEDO_RADAR_SESSION_SECRET` |
 | Runtime | `PORT`, `MEDO_RADAR_HOST`, `MEDO_RADAR_SCHEDULER`, `MEDO_RADAR_AUTO_DDL` |
 
-Start the local ClickHouse container, export the settings you need, then run the API and web console in separate terminals:
+Start the local ClickHouse container, export the settings you need, then run the API, the worker, and the web console in separate terminals. The API serves the console and never runs tasks itself; tasks started from the console wait in the queue until a worker picks them up.
 
 ```bash
 # Terminal 1 — API (Vite proxies /api to 127.0.0.1:8791)
 PORT=8791 pnpm dev:api
 
-# Terminal 2 — React console with hot reload
+# Terminal 2 — worker: runs queued tasks; MEDO_RADAR_SCHEDULER=0 skips the timed schedule
+MEDO_RADAR_SCHEDULER=0 pnpm dev:worker
+
+# Terminal 3 — React console with hot reload
 pnpm dev:web               # http://localhost:5180
 ```
 
@@ -143,7 +146,7 @@ All configuration and defaults live in [`apps/api/src/config/config.ts`](apps/ap
 ```text
 commercial-grab/
 ├── apps/
-│   ├── api/                 NestJS API · collectors · AI pipeline · scheduler · CLI
+│   ├── api/                 NestJS API · worker · collectors · AI pipeline · CLI
 │   │   ├── src/             services, controllers, providers, domain rules
 │   │   ├── prompts/         versioned prompts for labeling, discovery, review, digest
 │   │   ├── evals/           golden fixtures and evaluation notes
@@ -172,7 +175,7 @@ commercial-grab/
 
 | Path | Responsibility |
 | --- | --- |
-| [`apps/api`](apps/api) | NestJS service, in-process scheduler, command-line tools, collectors, investigation pipeline, and read-only data API. |
+| [`apps/api`](apps/api) | Two processes from one build: the API (web console and read-only data API) and the worker (scheduler and all task execution), plus command-line tools, collectors, and the investigation pipeline. |
 | [`apps/web`](apps/web) | React web console for customer outreach, product intelligence, dossiers, and role-based administration. |
 | [`packages/shared`](packages/shared) | Shared contracts, validation rules, datasets, and pure domain logic. |
 | [`apps/api/prompts`](apps/api/prompts) | Versioned prompts. Behavior changes are evaluated before rollout. |

@@ -1,14 +1,15 @@
 // /api/admin/* 管理接口（策略、提案、任务、预算、标签与话题），只给管理员；登录与成员在 auth/auth.controller.ts。
 import { BadRequestException, Body, Controller, ConflictException, Get, HttpCode, NotFoundException, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
-import { FeedbackDecisionSchema, OverrideSchema, ProposalDecisionSchema, RunTaskSchema, TASK_KINDS, SourceTestSchema, StrategyPutSchema, StrategyRollbackSchema, TopicUpdateSchema, type Change, type Source, type TaskKind, type StrategyEdit } from '@medo-radar/shared';
+import { FeedbackDecisionSchema, OverrideSchema, ProposalDecisionSchema, RunTaskSchema, SourceTestSchema, StrategyPutSchema, StrategyRollbackSchema, TopicUpdateSchema, type Change, type Source, type TaskKind, type StrategyEdit } from '@medo-radar/shared';
 import { RawLedgerService } from '../analytics/raw-ledger.service';
 import { ClickHouseService } from '../clickhouse/clickhouse.service';
 import { FeedbackService } from '../feedback/feedback.service';
 import { ReviewService } from '../review/review.service';
 import { DiscoveryService } from '../discovery/discovery.service';
 import { StrategyService } from '../strategy/strategy.service';
-import { PipelineService } from '../tasks/pipeline.service';
-import { TaskBusyError, TasksService } from '../tasks/tasks.service';
+import { checkRunParams, previewLimit, previewSource } from '../tasks/pipeline.service';
+import { TasksService } from '../tasks/tasks.service';
+import { WorkerService } from '../tasks/worker.service';
 import { TopicsService } from '../topics/topics.service';
 import { CurrentMember, MemberGuard, RequirePermission, type MemberCtx } from './roles';
 import { ZodPipe } from './zod.pipe';
@@ -18,7 +19,7 @@ import { LeadsService } from '../leads/leads.service';
 @Controller('api/admin')
 @UseGuards(MemberGuard) @RequirePermission('admin')
 export class AdminController {
-  constructor(private readonly db: ClickHouseService, private readonly strategy: StrategyService, private readonly topics: TopicsService, private readonly pipeline: PipelineService,
+  constructor(private readonly db: ClickHouseService, private readonly strategy: StrategyService, private readonly topics: TopicsService, private readonly worker: WorkerService,
     private readonly rawLedger: RawLedgerService, private readonly tasks: TasksService, private readonly review: ReviewService, private readonly feedback: FeedbackService,
     private readonly purse: PurseService, private readonly discovery: DiscoveryService, private readonly leads: LeadsService) {}
 
@@ -53,12 +54,12 @@ export class AdminController {
   async preview(@Body() body: { changes: Change[] }) {
     try { return await this.strategy.preview(Array.isArray(body?.changes) ? body.changes : []); } catch (e) { throw new BadRequestException((e as Error).message); }
   }
+  /** 试抓排进队列，由 worker 去抓（付费调用只在 worker）；页面按 run_id 轮询任务，结果在任务输出里。 */
   @Post('source-test') @HttpCode(200)
-  async sourceTest(@Body(new ZodPipe(SourceTestSchema)) body: { source: Pick<Source,'type'|'dataset'|'params'|'cap'|'product'|'language'> }) {
-    const s: Source = { id: 'test', name: 'test', enabled: true, schedule: 'daily', note: '', added_by: '', added_at: '', ...body.source };
+  async sourceTest(@Body(new ZodPipe(SourceTestSchema)) body: { source: Pick<Source,'type'|'dataset'|'params'|'cap'|'product'|'language'> }, @CurrentMember() { email: user }: MemberCtx) {
     try {
-      const { items, costUsd } = await this.pipeline.sampleSource(s);
-      return { costUsd, items: items.map((m) => ({ platform: m.platform, external_id: m.external_id, title: m.title, text: m.text.slice(0, 400), url: m.url, author: m.author, community: m.community, published_at: m.published_at, metrics: m.metrics })) };
+      previewLimit(previewSource(body.source));
+      return { run_id: await this.tasks.submit('source_test', `manual:${user}`, { source: body.source }) };
     } catch (e) { throw new BadRequestException((e as Error).message); }
   }
 
@@ -77,13 +78,18 @@ export class AdminController {
   @Get('raw-ledger')
   rawLedgerReport() { return this.rawLedger.report(); }
 
+  /** running、queued：库里正在跑、排队中的任务种类。 */
   @Get('tasks')
   async tasksList(@Query() q: Record<string, string>) {
     const limit = Math.min(500, Math.max(1, Number(q.limit) || 60));
-    return { items: await this.tasks.list(limit, q.kind ?? ''), running: TASK_KINDS.filter((k) => this.tasks.isRunning(k)) };
+    const [items, pending] = await Promise.all([this.tasks.list(limit, q.kind ?? ''), this.tasks.pendingKinds()]);
+    return { items, ...pending };
   }
   @Get('tasks/:id')
   async task(@Param('id') id: string) { const t = await this.tasks.get(id); if (!t) throw new NotFoundException('task not found'); return t; }
+  /** worker 的版本、最近一次心跳和是否在等换版。 */
+  @Get('worker')
+  workerStatus() { return this.worker.status(); }
 
   // ---------- 访客建议 ----------
   @Get('feedback')
@@ -118,12 +124,14 @@ export class AdminController {
   }
 
   // ---------- 任务 ----------
+  /** 写一条排队记录，立即返回 run_id，由 worker 几秒内认领执行；页面按 run_id 轮询看结果。 */
   @Post('tasks/run') @HttpCode(200)
   async runTask(@Body(new ZodPipe(RunTaskSchema)) body: { kind: TaskKind; params: Record<string, unknown> }, @CurrentMember() { email: user }: MemberCtx) {
-    // 后台跑，立即返回 run_id；页面按任务列表轮询看结果（同步等会被 Ingress 超时切断）
-    try { return await this.pipeline.runOne(body.kind, user, body.params, { detached: true }); } catch (e) {
-      if (e instanceof TaskBusyError) throw new ConflictException(e.message);
-      throw new BadRequestException((e as Error).message);
-    }
+    try { checkRunParams(body.kind, body.params); } catch (e) { throw new BadRequestException((e as Error).message); }
+    const { running, queued } = await this.tasks.pendingKinds();
+    if (running.includes(body.kind) || queued.includes(body.kind)) throw new ConflictException(`任务 ${body.kind} 正在运行或排队`);
+    try {
+      return { run_id: await this.tasks.submit(body.kind, `manual:${user}`, body.params), status: 'queued' };
+    } catch (e) { throw new BadRequestException((e as Error).message); }
   }
 }

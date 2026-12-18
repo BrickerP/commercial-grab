@@ -10,7 +10,7 @@ status: active
 
 ## 策略
 
-- 策略包含信息源、产品、提示词、预算、经验、探索合同和检索路径。整份快照存 `strategy_versions`，每次改动一个新版本，可回滚；版本写入与提案裁决在进程内串行化。
+- 策略包含信息源、产品、提示词、预算、经验、探索合同和检索路径。整份快照存 `strategy_versions`，每次改动一个新版本，可回滚；版本写入与提案裁决各用一把本机文件锁串行化，API、worker 和命令行进程之间也有效（`docs/design/core/api-worker-split-prd.md`「两边的状态」）。
 - 每个信息源属于一个数据集（`docs/design/core/architecture.md`「数据集」）；产品治理和商机路径的复盘分别执行。
 - 提示词只保存被改过的；没动过的继续跟随仓库默认文件（`docs/reference/prompts-and-evals.md`「提示词放在哪」）。
 - 预算里只认出厂默认有的键，废弃的键不再出现在当前策略里。

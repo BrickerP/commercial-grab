@@ -30,10 +30,10 @@ Wizstar 使用本机受控配置。读取与默认值在 `apps/api/src/config/co
 | `MEDO_MONID_API_KEY` | Monid 的 Key：X、Reddit 与竞品广告的付费采集 |
 | `MEDO_RADAR_READER_USER` `MEDO_RADAR_READER_PASS` | `/v1/sql` 用的只读账号；不配则 SQL 接口返回 503 |
 | `MEDO_RADAR_OFFICE_HOSTS` | 允许匿名读 `/v1` 的主机名（逗号分隔），默认空：`/v1` 一律要 Key |
-| `MEDO_RADAR_LLM_API_KEY` `MEDO_RADAR_LLM_ENDPOINT` | 模型服务（企业模型平台 Databricks AI Gateway）的 Key 与 OpenAI 兼容端点（带 `/v1`）；为空时调用模型直接报错。工作区域名不进仓库 |
-| `MEDO_RADAR_LLM_MODEL` | 快速档主模型，默认 `system.ai.deepseek-v4-1-flash-1017` |
+| `MEDO_RADAR_LLM_API_KEY` `MEDO_RADAR_LLM_ENDPOINT` | 模型服务（企业模型平台 Databricks AI Gateway）的 Key 与 OpenAI 兼容端点（带 `/v1`）；为空时调用模型直接报错。工作区域名不进仓库。Key 可以写多个（逗号分隔），按请求轮流使用，额度用完的 Key 自动暂停，见 `docs/design/core/architecture.md`「模型服务」 |
+| `MEDO_RADAR_LLM_MODEL` | 快速档主模型，默认值见 `apps/api/src/config/config.ts` |
 | `MEDO_RADAR_LLM_HEAVY_MODEL` `MEDO_RADAR_LLM_HEAVY_MODELS` | 重活模型与可用顺序，商机调查的模型选择见 `docs/design/core/architecture.md`「模型服务」 |
-| `MEDO_RADAR_LLM_HEAVY_API_KEY` `MEDO_RADAR_LLM_HEAVY_ENDPOINT` | 重活档使用独立受控配置 |
+| `MEDO_RADAR_LLM_HEAVY_API_KEY` `MEDO_RADAR_LLM_HEAVY_ENDPOINT` | 重活档单独的 Key 与端点，Key 同样可以写多个。不配 Key 时复用快速档的 Key 池 |
 | `MEDO_RADAR_DIGEST_TOKEN` | 数字员工读取日报与周报的受限令牌 |
 | `MEDO_RADAR_LLM_LABEL_FALLBACK_MODELS` | 打标备用模型，按顺序用逗号分隔。显式置空关闭备用链，默认值见 `apps/api/src/config/config.ts` |
 | `MEDO_RADAR_ADMIN_USER` `MEDO_RADAR_ADMIN_PASSWORD` | 首个管理员的邮箱与密码：`members` 表里没有启用的管理员时启动建号，之后改密码在页面上做，不再读这两项 |
@@ -41,11 +41,11 @@ Wizstar 使用本机受控配置。读取与默认值在 `apps/api/src/config/co
 | `MEDO_RADAR_TRUST_PROXY` | Express 的 `trust proxy`，默认关；前面没有反向代理时开着，伪造 `X-Forwarded-For` 就能绕过登录锁定 |
 | `MEDO_RADAR_CLIENT_IP_HEADER` | 隧道写入的客户端地址头（如 `cf-connecting-ip`），只在连接来自本机回环时采信，用于登录锁定与限流；默认空，只认连接地址 |
 | `MEDO_RADAR_HOST` | 监听地址，默认 `0.0.0.0`；只让本机隧道进来时设 `127.0.0.1` |
-| `MEDO_RADAR_SCHEDULER` | 进程内定时任务，默认开；本地与测试设 `0` |
+| `MEDO_RADAR_SCHEDULER` | worker 进程的定时任务，默认开，只有 worker 读；本地与测试设 `0`，网页提交的任务照常执行 |
 | `MEDO_RADAR_OUTREACH_HISTORY_AUTO` | 是否启用每日 04:00 的定时历史复核，默认关。开启时必须同时显式设置下面两项；不新增模型、预算或付费来源 |
 | `MEDO_RADAR_OUTREACH_HISTORY_DAYS` | 定时历史复核的授权窗口（1 至 30 天），未开启可留空；开启后必填 |
 | `MEDO_RADAR_OUTREACH_HISTORY_LIMIT` | 每个定时历史批次的授权条数（1 至 500），未开启可留空；开启后必填 |
-| `MEDO_RADAR_AUTO_DDL` | 启动时执行 DDL，默认开 |
+| `MEDO_RADAR_AUTO_DDL` | API 进程启动时执行 DDL，默认开；worker 不执行 DDL |
 | `MEDO_RADAR_PUBLIC_API_URL` | 对外 API 的公网地址，写进 OpenAPI 描述与文档页，默认 `https://radar-api.dev.medo.dev` |
 | `MEDO_RADAR_EVAL_DIR` | 评测黄金集目录，默认用仓库里的 `apps/api/evals` |
 | `PORT` `MEDO_RADAR_WEB_DIST` `MEDO_RADAR_DDL_DIR` `MEDO_RADAR_PROMPT_DIR` | 镜像里已设好，本地一般不用 |

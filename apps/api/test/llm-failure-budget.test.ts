@@ -3,7 +3,7 @@ import { APICallError, NoObjectGeneratedError } from 'ai';
 import { z } from 'zod';
 import { DispatchDeadline } from '../src/common/dispatch-deadline';
 import { loadConfig } from '../src/config/config';
-import { LlmService, ModelRequestRejected, type GenArgs, type GenResult } from '../src/llm/llm.service';
+import { EFFORT_MID, LlmService, ModelRequestRejected, type GenArgs, type GenResult } from '../src/llm/llm.service';
 import { TaskContext, newRunState } from '../src/tasks/task-context';
 
 const Schema = z.object({ ok: z.boolean() });
@@ -85,25 +85,25 @@ const schemaFailure = () => new NoObjectGeneratedError({ message: 'schema invali
     outputTokenDetails: { textTokens: 0, reasoningTokens: 16000 } } });
 
 const max = { deepseek: { thinking: { type: 'enabled' }, reasoningEffort: 'max' } };
+const high = { deepseek: { thinking: { type: 'enabled' }, reasoningEffort: 'high' } };
 
-test('buyer_scan 结构失败重试不降档：快速档单链也保持 Max，并追加严格结构与字段长度约束', async () => {
+test('buyer_scan 结构失败重试不降档：快速档单链保持调用点的档位，并追加严格结构与字段长度约束', async () => {
   const cfg = loadConfig({ MEDO_RADAR_LLM_API_KEY: 'fixture', MEDO_RADAR_LLM_ENDPOINT: endpoint });
-  const ctx = new TaskContext(), state = newRunState('max-schema-retry', 'outreach'), llm = new Gateway(cfg, ctx);
+  const ctx = new TaskContext(), state = newRunState('scan-schema-retry', 'outreach'), llm = new Gateway(cfg, ctx);
   llm.sleep = jest.fn(async () => {});
   llm.script = async (_input, index) => { if (index < 3) throw schemaFailure(); return ok; };
-  const result = await ctx.run(state, () => llm.object(Schema, 'system', 'facts', { task: 'buyer_scan' }));
+  const result = await ctx.run(state, () => llm.object(Schema, 'system', 'facts', { task: 'buyer_scan', thinking: EFFORT_MID }));
   expect(result.value).toEqual({ ok: true });
   expect(llm.sent.map(modelOf)).toEqual(['DeepSeek-V4.1-Flash-1214', 'DeepSeek-V4.1-Flash-1214', 'DeepSeek-V4.1-Flash-1214']);
-  expect(llm.sent.map((input) => input.providerOptions)).toEqual([max, max, max]);
+  expect(llm.sent.map((input) => input.providerOptions)).toEqual([high, high, high]);
   expect(state.calls.map((call) => [call.model, call.attempt, call.effort, call.outcome])).toEqual([
-    ['DeepSeek-V4.1-Flash-1214', 1, 'max', 'error'], ['DeepSeek-V4.1-Flash-1214', 2, 'max', 'error'], ['DeepSeek-V4.1-Flash-1214', 3, 'max', 'ok'],
+    ['DeepSeek-V4.1-Flash-1214', 1, 'high', 'error'], ['DeepSeek-V4.1-Flash-1214', 2, 'high', 'error'], ['DeepSeek-V4.1-Flash-1214', 3, 'high', 'ok'],
   ]);
   for (const index of [1, 2]) {
     expect(llm.sent[index].prompt).toContain('字段不得超长、增补或改名');
     expect(llm.sent[index].prompt).toContain('JSON 完整闭合');
     expect(llm.sent[index].prompt).toContain('避免任何字段超长');
   }
-  expect(state.calls.every((call) => call.effort === 'max')).toBe(true);
   expect(llm.sleep).not.toHaveBeenCalled();
 });
 
