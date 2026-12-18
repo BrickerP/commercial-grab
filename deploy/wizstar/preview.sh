@@ -1,6 +1,7 @@
 #!/bin/bash
-# 用候选运行包在本机起一个预览进程，连正式库看界面改动：关闭定时任务和启动建表，只监听 127.0.0.1。
-# 预览和正式实例用同一个库，只能用来读：不记跟进进度、不改策略和预算、不手动跑任务。
+# 用候选运行包在本机起一个预览用的 API 进程，连正式库看界面改动：关闭启动建表，只监听 127.0.0.1。
+# 预览不起 worker，不跑任务，也不改正式实例的任务状态。
+# 预览和正式实例用同一个库，只能用来读：不记跟进进度、不改策略和预算、不手动跑任务（排进队列的任务会由正式实例的 worker 执行）。
 # 用法：deploy/wizstar/preview.sh start <解压目录> | stop | status
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -16,9 +17,8 @@ case "${1:-}" in
     [ "$PORT" != 8792 ] || { echo "8792 是正式实例的端口" >&2; exit 1; }
     ! running || { echo "预览已在运行（PID $(cat "$STATE.pid")），先 stop" >&2; exit 1; }
     [ -z "$(lsof -nP -t -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null)" ] || { echo "端口 $PORT 已被占用" >&2; exit 1; }
-    "$HERE/check-idle.sh"
-    WIZSTAR_APP="$APP" PORT="$PORT" MEDO_RADAR_SCHEDULER=0 MEDO_RADAR_AUTO_DDL=0 MEDO_RADAR_COOKIE_SECURE=0 \
-      nohup "$HERE/run-api.sh" >"$STATE.log" 2>&1 &
+    WIZSTAR_APP="$APP" PORT="$PORT" MEDO_RADAR_AUTO_DDL=0 MEDO_RADAR_COOKIE_SECURE=0 \
+      nohup "$HERE/run.sh" api >"$STATE.log" 2>&1 &
     echo "$!" >"$STATE.pid"
     for _ in $(seq 1 30); do
       sleep 1

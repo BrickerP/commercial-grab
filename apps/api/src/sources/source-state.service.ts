@@ -184,7 +184,8 @@ export class SourceStateService {
 
   /** 从采集任务的输出里还原每个源最近的成败：连续失败了几轮、从哪一轮开始、最近一次成功是什么时候。 */
   private async runLog(days: number): Promise<Map<string, { lastOkAt?: Date; consecutiveFailures: number; failingSince?: Date; lastError: string; sawOk: boolean }>> {
-    const runs = await this.db.query<Row>(`SELECT argMax(output, updated_at) AS output, min(started_at) AS started FROM ${this.d}.tasks
+    // 开始时间取最新一行：排队的任务被认领后才真正开始
+    const runs = await this.db.query<Row>(`SELECT argMax(output, updated_at) AS output, argMax(started_at, updated_at) AS started FROM ${this.d}.tasks
       WHERE kind IN (${COLLECT_KINDS}) AND started_at >= now() - INTERVAL ${Math.trunc(days)} DAY GROUP BY run_id ORDER BY started`);
     const out = new Map<string, { lastOkAt?: Date; consecutiveFailures: number; failingSince?: Date; lastError: string; sawOk: boolean }>();
     for (const r of runs) {

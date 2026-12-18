@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
+import { FileLocks, type FileLock } from '../common/file-lock';
 import { esc, newRunId } from '../common/util';
 import { APP_CONFIG, type AppConfig } from '../config/config';
 import { DEFAULT_BUDGET, DEFAULT_PRODUCTS, DEFAULT_SOURCES, WIZSTAR_SOURCES } from './defaults';
@@ -87,8 +88,14 @@ export function validateSource(s: Source): string | null {
 export class StrategyService {
   private readonly promptDir: string;
   private cache?: { at: number; s: Strategy };
-  constructor(private readonly db: ClickHouseService, @Inject(APP_CONFIG) cfg: AppConfig) {
+  // 版本号 = max+1 再插入，两个并发写会拿到同一个号（strategy_versions 按 version 排序，合并后丢一版）。
+  // 成员在 API 里改策略，worker 补出厂名单、发布检索路径，命令行也会写，所以用本机文件锁跨进程串行。提案的批准与驳回同理。
+  private readonly versionLock: FileLock;
+  private readonly decideLock: FileLock;
+  constructor(private readonly db: ClickHouseService, @Inject(APP_CONFIG) cfg: AppConfig, locks: FileLocks) {
     this.promptDir = cfg.MEDO_RADAR_PROMPT_DIR || join(__dirname, '..', '..', 'prompts');
+    this.versionLock = locks.get('strategy');
+    this.decideLock = locks.get('proposals');
   }
   private get d() { return this.db.database; }
 
@@ -219,15 +226,13 @@ export class StrategyService {
     const r = await this.db.query<{ v: number | string }>(`SELECT max(version) AS v FROM ${this.d}.strategy_versions`);
     return Number(r[0]?.v ?? 0) + 1;
   }
-  // 版本号 = max+1 再插入，两个并发写会拿到同一个号（strategy_versions 按 version 排序，合并后丢一版）；单副本进程内串行化即可
-  private versionLock: Promise<unknown> = Promise.resolve();
   private initOnce?: Promise<number>;
-  private decideLock: Promise<unknown> = Promise.resolve();
+  /** 锁内先丢掉缓存：别的进程刚写的版本这个进程还没看到，按旧缓存算新策略会覆盖它。 */
   private serial<T>(which: 'version' | 'decide', fn: () => Promise<T>): Promise<T> {
-    const key = which === 'version' ? 'versionLock' : 'decideLock';
-    const p = this[key].then(fn, fn);
-    this[key] = p.catch(() => undefined);
-    return p;
+    return (which === 'version' ? this.versionLock : this.decideLock).run(() => {
+      this.cache = undefined;
+      return fn();
+    });
   }
   /** 读当前策略、算出新策略、写入新版本，三步都在同一把锁里，避免并发改不同键时后写的覆盖先写的。 */
   private writeAll(by: string, build: () => Promise<{ next: Strategy; keys: readonly StrategyKey[]; reason: string }>,
@@ -320,15 +325,19 @@ export class StrategyService {
    * 产品按 slug 对齐；信息源按「类型 + 规范化后的关键参数」对齐（见 sourceKey），线上已经有的（哪怕 id 不同、被人停用了）不会重复加，也不会被重新启用。
    */
   async seedDefaults(by: string, list: Source[] = WIZSTAR_SOURCES, withProducts = true): Promise<{ version: number | null; products: string[]; sources: string[] }> {
-    const cur = await this.get();
-    const haveP = new Set(cur.products.map((p) => p.name));
-    const haveS = new Set(cur.sources.map(sourceKey)), haveId = new Set(cur.sources.map((s) => s.id));
-    const products = withProducts ? DEFAULT_PRODUCTS.filter((p) => !haveP.has(p.name)) : [];
-    const sources = list.filter((s) => !haveS.has(sourceKey(s)) && !haveId.has(s.id));
-    const added = { products: products.map((p) => p.name), sources: sources.map((s) => s.id) };
-    if (!products.length && !sources.length) return { version: null, ...added };
-    const version = await this.setMany({ products: [...cur.products, ...products], sources: [...cur.sources, ...sources] }, by, `补齐出厂名单：新增 ${products.length} 个产品、${sources.length} 个信息源`);
-    return { version, ...added };
+    // 在锁里读当前名单再追加，成员同时改的信息源不会被这一版盖掉
+    return this.serial('version', async () => {
+      const cur = await this.get();
+      const haveP = new Set(cur.products.map((p) => p.name));
+      const haveS = new Set(cur.sources.map(sourceKey)), haveId = new Set(cur.sources.map((s) => s.id));
+      const products = withProducts ? DEFAULT_PRODUCTS.filter((p) => !haveP.has(p.name)) : [];
+      const sources = list.filter((s) => !haveS.has(sourceKey(s)) && !haveId.has(s.id));
+      const added = { products: products.map((p) => p.name), sources: sources.map((s) => s.id) };
+      if (!products.length && !sources.length) return { version: null, ...added };
+      const next = { ...cur, products: this.validate('products', [...cur.products, ...products]), sources: this.validate('sources', [...cur.sources, ...sources]) } as Strategy;
+      const version = await this.insertVersion(next, by, `补齐出厂名单：新增 ${products.length} 个产品、${sources.length} 个信息源`, ['products', 'sources']);
+      return { version, ...added };
+    });
   }
 
   /** 把一组改动套到当前策略上（不落库），供预览与批准共用。 */

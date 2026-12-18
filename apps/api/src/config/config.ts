@@ -54,7 +54,7 @@ export const ConfigSchema = z.object({
   // SQL 接口用的只读账号：只授权了内容、标签、话题与去掉花费的报告，写不了库，也看不到花费与模型调用记录。不配就关掉 SQL 接口
   MEDO_RADAR_READER_USER: z.string().default(''),
   MEDO_RADAR_READER_PASS: z.string().default(''),
-  MEDO_RADAR_SCHEDULER: bool(true),        // 进程内定时任务；本地开发 / 测试设 0
+  MEDO_RADAR_SCHEDULER: bool(true),        // worker 的定时任务，API 进程不读；设 0 时 worker 只执行排队任务（本地开发 / 测试）
   MEDO_RADAR_AUTO_DDL: bool(true),         // 启动时执行幂等 DDL
   // 定时历史复核：默认关闭；开启时须显式给出本次授权的天数与条数，使用现有模型和付费额度，不新增预算。
   MEDO_RADAR_OUTREACH_HISTORY_AUTO: bool(false),

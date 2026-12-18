@@ -24,18 +24,21 @@ status: active
 
 ### 本机部署
 
-正式实例运行在一台 Mac 的当前用户下，下面的路径都在 `$HOME` 里。`deploy/wizstar/` 存放 launchd 作业、启动脚本和 ClickHouse 备份盘配置的模板，以及下面发版、回滚、预览用的脚本。三个模板装在本机的副本不随合并更新，改了模板要手动同步，目前没有检查；脚本直接在仓库检出目录里运行。
+正式实例运行在一台 Mac 的当前用户下，下面的路径都在 `$HOME` 里。`deploy/wizstar/` 存放两个 launchd 作业、启动脚本和 ClickHouse 备份盘配置的模板，以及下面发版、回滚、预览用的脚本。这四个模板装在本机的副本不随合并更新，改了模板要手动同步，目前没有检查；脚本直接在仓库检出目录里运行。两个进程各做什么见 `docs/design/core/architecture.md`「运行拓扑」。
 
 | 组成 | 现状 |
 | --- | --- |
-| API 进程 | launchd 作业 `com.wizstar.radar.api`（模板 `deploy/wizstar/com.wizstar.radar.api.plist`，装在 `~/Library/LaunchAgents/`）登录后启动，退出后重新拉起，两次启动至少间隔 15 秒。作业执行 `~/.config/wizstar-radar/run-api.sh`（模板 `deploy/wizstar/run-api.sh`），进程监听 `127.0.0.1:8792`，开启定时任务和启动时建表。输出追加到 `~/.local/share/wizstar-radar/logs/api.log`，不轮转 |
+| API 进程 | launchd 作业 `com.wizstar.radar.api`（模板 `deploy/wizstar/com.wizstar.radar.api.plist`）执行 `~/.config/wizstar-radar/run.sh api`，监听 `127.0.0.1:8792`，启动时建表，不跑任务。输出追加到 `~/.local/share/wizstar-radar/logs/api.log`，不轮转 |
+| worker 进程 | launchd 作业 `com.wizstar.radar.worker`（模板 `deploy/wizstar/com.wizstar.radar.worker.plist`）执行 `~/.config/wizstar-radar/run.sh worker`，跑定时任务和网页排进队列的任务，不监听端口。输出追加到 `~/.local/share/wizstar-radar/logs/worker.log`，不轮转 |
+| 作业与启动脚本 | 两个作业装在 `~/Library/LaunchAgents/`，登录后启动，退出后重新拉起，两次启动至少间隔 15 秒。启动脚本 `~/.config/wizstar-radar/run.sh`（模板 `deploy/wizstar/run.sh`）按启动那一刻 `app` 链接指向的版本运行；进程起来之后再切换链接，它仍用原来版本的文件 |
+| 文件锁 | 策略版本、提案裁决和商机事件写之前要拿的锁在 `~/.local/state/medo-radar/locks/`，按 ClickHouse 地址和库名分文件。持锁的进程退出或被杀时由系统释放，不用手动清理 |
 | 运行包 | `~/.local/share/wizstar-radar/releases/<提交>` 是解压后的 CI 运行包，`~/.local/share/wizstar-radar/app` 是指向当前版本的软链接 |
 | 凭据与模型 | 启动脚本把 `~/.config/medo-radar/local.env`（Monid 与模型的 Key、端点）和 `~/.config/wizstar-radar/prod.env`（ClickHouse 连接、会话签名、首个管理员、日报令牌）读进进程环境，变量含义见 `docs/reference/development.md`「环境变量」。本机副本另从模型网关的配置文件取重活档的 Key（端点与快速档相同），并在脚本里写定模型：2026-12-17 核对时快速档与重活档的主模型都是 DeepSeek-V4.1-Flash-1214，重活档和打标的备用模型是 MiniMax-M4 |
 | ClickHouse | Colima 虚拟机里的 Docker 容器 `wizstar-ch`，`--restart unless-stopped`，只映射 `127.0.0.1:18125`（容器内 HTTP 8123）。`~/.local/share/wizstar-radar/` 下的 `ch-data`、`ch-logs`、`backups` 分别挂成数据、日志和 `/backups` 目录，`ch-backup.xml`（模板 `deploy/wizstar/ch-backup.xml`）声明备份盘。镜像用 `latest` 标签，2026-12-17 运行的是 26.11.15.10 版 |
 | 备份 | 每天 03:00 备份到 `backups`，再复制一份到 `backups-copy`，两份在同一块盘上 |
 | 公网入口 | 本机 cloudflared 隧道（由它自己的 LaunchAgent 常驻）里有一条 ingress 指向 `http://127.0.0.1:8792`。隧道配置和凭据在 `~/.cloudflared`，不进仓库 |
 
-2026-12-17 核对时，和 `docs/design/core/wizstar-radar-prd.md`「部署」的要求还差两处：Colima 不随登录自启，Mac 重启后要先手动 `colima start`，在这之前 API 连不上库；`pmset -g` 显示 `sleep 30`，要求是 `sleep 0`。
+2026-12-17 核对时，和 `docs/design/core/wizstar-radar-prd.md`「部署」的要求还差两处：Colima 不随登录自启，Mac 重启后要先手动 `colima start`，在这之前 API 和 worker 都连不上库；`pmset -g` 显示 `sleep 30`，要求是 `sleep 0`。
 
 重建 `wizstar-ch` 时把镜像固定到正式在用的版本：恢复演练要求版本一致，`latest` 会拉到新版本。账号用 `prod.env` 里 API 连库的那一组：
 
@@ -51,31 +54,33 @@ status: active
     clickhouse/clickhouse-server:<正式在用的版本> )
 ```
 
-在新机器上首次安装：建好 `~/.local/share/wizstar-radar/` 下的 `releases` 与 `logs`，把 `deploy/wizstar/run-api.sh` 复制到 `~/.config/wizstar-radar/`，把模板 plist 里的 `__HOME__` 换成实际路径后放进 `~/Library/LaunchAgents/`，执行 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.wizstar.radar.api.plist`，再用 `FORCE=1 deploy/wizstar/deploy.sh <提交> <运行包>` 装第一个版本（这时还没有能查任务的实例）。
+在新机器上首次安装：建好 `~/.local/share/wizstar-radar/` 下的 `releases` 与 `logs`，把 `deploy/wizstar/run.sh` 复制到 `~/.config/wizstar-radar/`，把两个模板 plist 里的 `__HOME__` 换成实际路径后放进 `~/Library/LaunchAgents/`，对两个文件各执行一次 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<文件名>`，再用 `deploy/wizstar/deploy.sh <提交> <运行包>` 装第一个版本。装好版本之前两个作业都起不来，launchd 每 15 秒重试一次，日志里这段时间的启动错误不用管。
 
 ### 本机发版与回滚
 
 合入 `master` 不会自动发布。push 触发的 `Wizstar Radar CI`（`.github/workflows/ci.yml`）通过后产出 `wizstar-radar` 运行包，由维护者在这台 Mac 上切换版本。只改文档或运维脚本的合入不需要发版。命令在仓库检出目录执行，需要已登录的 `gh`。
 
 1. `deploy/wizstar/fetch-artifact.sh <运行编号>`：确认运行成功，用签名地址分段下载运行包，按 GitHub 记录的 SHA-256 校验后解压，打印 `wizstar-radar.tar.gz` 的路径和包内 `COMMIT`。`gh run download` 在这台机器的网络下会卡住，所以不用它。
-2. `deploy/wizstar/deploy.sh <提交> <wizstar-radar.tar.gz>`：确认提交在 `master` 上、包内 `COMMIT` 一致、正式实例没有在跑的任务，然后解压到 `releases/<提交>`，原子替换 `app` 软链接，`launchctl kickstart -k` 重启作业，等新进程的 `/api/health` 返回 200，并核对首页引用的脚本来自新版本。
-3. 登录网页看一眼日报，查看 `~/.local/share/wizstar-radar/logs/api.log` 末尾有没有启动错误。
+2. `deploy/wizstar/deploy.sh <提交> <wizstar-radar.tar.gz>`：确认 worker 作业已装、提交在 `master` 上、包内 `COMMIT` 一致、包里有 API、worker 和网页的产物，然后解压到 `releases/<提交>`，原子替换 `app` 软链接。接着 `launchctl kickstart -k` 重启 API 作业（新版本的 DDL 在这时执行），等新进程的 `/api/health` 返回 200 并核对首页引用的脚本来自新版本，最后给 worker 发 SIGHUP。
+3. 登录网页看一眼日报，查看 `~/.local/share/wizstar-radar/logs/api.log` 末尾有没有启动错误。worker 换到新版本后，「运行与预算」的「任务进程」一行显示新版本；迟迟没换过来时看 `~/.local/share/wizstar-radar/logs/worker.log`。
 
-- 重启会打断在跑的任务：新进程启动时把库里仍标着运行中的任务记为失败（`apps/api/src/tasks/tasks.service.ts` 的 `sweepInterrupted`）。`deploy.sh` 遇到在跑的任务会停下，确实要打断时加 `FORCE=1`。定时任务的时间见 `docs/design/core/architecture.md`「定时」，发版避开这些时段。
-- 改了本机启动脚本或配置要重启时，同样用 `deploy/wizstar/deploy.sh <当前版本>`，`<当前版本>` 是 `app` 链接指向的 `releases/` 子目录名。目录已在，脚本只切换链接并重启，也会先查空闲。不要直接 `launchctl kickstart`；目前没有检查拦住它。拆成两个进程、发版不再等空闲的计划见 `docs/design/core/api-worker-split-prd.md`。
-- 回滚：`deploy/wizstar/deploy.sh <上一版提交>`，发版成功时脚本会打印这条命令。版本目录还在时不需要运行包，只切换链接并重启；正式实例起不来、查不了任务时加 `FORCE=1`。DDL 只增不删，旧版本能读新表结构，数据不随回滚退回。
-- `releases/` 不自动清理，清理时至少保留当前和上一个版本。
+- 发版不打断任务，不用避开定时任务的时段。worker 收到 SIGHUP 后不再认领排队的任务，定时任务照常跑，手上没有任务时退出，由 launchd 按新版本拉起。等待期间新 API 和旧 worker 同时运行，网页上新提交的任务留在排队中，「任务进程」一行显示在等换版；碰上每日流水线时要等十几个小时（`docs/design/core/api-worker-split-prd.md`「代价」）。
+- 急着让任务代码生效时可以 `launchctl kickstart -k gui/$(id -u)/com.wizstar.radar.worker` 强制重启 worker，代价是在跑的任务被打断：新进程启动时把它们记为失败（`apps/api/src/tasks/tasks.service.ts` 的 `sweepInterrupted`），被打断的流水线从第一步重跑。
+- 改了本机启动脚本或配置要重启时，同样用 `deploy/wizstar/deploy.sh <当前版本>`，`<当前版本>` 是 `app` 链接指向的 `releases/` 子目录名。目录已在，脚本只切换链接、重启 API，并让 worker 空闲时重启。改了作业的 plist 要对那个作业先 `launchctl bootout` 再 `launchctl bootstrap`，`kickstart` 不会重新读取 plist。
+- 回滚：`deploy/wizstar/deploy.sh <上一版提交>`，发版成功时脚本会打印这条命令。版本目录还在时不需要运行包，只切换链接并重启，worker 同样等空闲时换回。DDL 只增不删，旧版本能读新表结构，数据不随回滚退回；只有新版本才有的任务种类留在排队中，旧版本的 worker 不执行。
+- `releases/` 不自动清理，清理时至少保留当前和上一个版本，以及「任务进程」一行显示的 worker 正在用的版本。
+- 网页上提交的任务一直排队中：看「任务进程」一行。提示 worker 不在运行时，查 `worker.log` 和 `launchctl print gui/$(id -u)/com.wizstar.radar.worker`；显示在等换版时，排队的任务等换版后执行；同类任务正在运行时，排队的等它结束。
 
 ### 本机预览候选版本
 
 网页改动在合入前可以用 PR 的运行包对着正式数据看效果：
 
 1. `deploy/wizstar/fetch-artifact.sh <PR 的运行编号>`。PR 运行的 `COMMIT` 是 GitHub 生成的预合并提交，不是分支上的提交。
-2. `deploy/wizstar/preview.sh start <解压目录>`：确认正式实例没有在跑的任务，再用 `deploy/wizstar/run-api.sh` 在 `127.0.0.1:8794` 起第二个进程，关闭定时任务和启动建表，Cookie 不加 Secure（本机走 http）。
+2. `deploy/wizstar/preview.sh start <解压目录>`：用 `deploy/wizstar/run.sh api` 在 `127.0.0.1:8794` 起一个 API 进程，关闭启动建表，Cookie 不加 Secure（本机走 http）。预览不起 worker。
 3. 打开 `http://127.0.0.1:8794`，用正式账号登录；看完执行 `deploy/wizstar/preview.sh stop`。
 
-- 预览进程和正式实例用同一个库，只能用来读：不记跟进进度、不改策略和预算、不手动跑任务。目前没有技术限制，靠操作的人遵守；要验证写入或新 DDL，用下面的「隔离观察」。
-- 预览进程启动时同样会清理运行中的任务（见上一节），所以 `preview.sh` 先确认正式实例空闲；起来之后不再改动任务状态。
+- 预览进程和正式实例用同一个库，只能用来读：不记跟进进度、不改策略和预算、不手动跑任务（预览上提交的任务会由正式实例的 worker 执行）。目前没有技术限制，靠操作的人遵守；要验证写入或新 DDL，用下面的「隔离观察」。
+- API 进程启动时不改动任务状态，预览随时可以起，不用等正式实例空闲。
 
 ### 商机主链和只读核对
 
@@ -89,7 +94,7 @@ status: active
 
 ### 隔离观察
 
-使用 GitHub Actions 的 `wizstar-radar` 产物，核对归档摘要、`COMMIT`、预合并提交的父提交及文件树。准备独立的本机 ClickHouse，绑定回环地址并验证容器 ID、端口、凭据和挂载。库名使用 `autonomy_` 前缀并关闭 HTTP 调度。仅在新库应用 DDL、初始化官方基线及用户批准的采集合同。隔离验证不启用原有采集任务，正式服务的既有来源原样保留。
+使用 GitHub Actions 的 `wizstar-radar` 产物，核对归档摘要、`COMMIT`、预合并提交的父提交及文件树。准备独立的本机 ClickHouse，绑定回环地址并验证容器 ID、端口、凭据和挂载。库名使用 `autonomy_` 前缀，不对它起开着调度的 worker（`MEDO_RADAR_SCHEDULER=0`）。仅在新库应用 DDL、初始化官方基线及用户批准的采集合同。隔离验证不启用原有采集任务，正式服务的既有来源原样保留。
 
 在试验前从历史库、已见过的试验、人工校准样本和回归记录生成本地 JSON。`keys` 存原始 ID 和规范化链接，`hosts` 存原主体域名，`actors` 存账号，`names` 存规范化组织名，`subjects` 存历史主体键，`texts` 存规范化正文的前 450 个字符，`communities` 存已知社区。各项只存原值的 SHA-256 小写十六进制摘要。摘要只用于验收排重，不用作检索或资格筛选。不得上传基线、私密配置、原文详情或客户清单。
 
@@ -133,7 +138,7 @@ SELECT id, status, total_size, error FROM system.backups WHERE id = '<operation-
 
 ## 发版
 
-**以下各节属于原 MeDo 云端部署。** Wizstar 用上文「本机发版与回滚」，不能把本仓库的合并当作云端或本机已发布。
+**以下各节属于原 MeDo 云端部署。** Wizstar 用上文「本机发版与回滚」，不能把本仓库的合并当作云端或本机已发布。本仓库的 `Dockerfile` 和 `deploy/kubernetes.yaml` 只起 API 进程（`dist/main.js`），没有 worker，用它们部署本分支时任务不会执行。
 
 MeDo 的 master 合入后 iPipe 流水线 `aws-ecr`（空间 `baidu/miaoda/medo-radar`）自动跑四步：
 

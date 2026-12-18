@@ -41,11 +41,11 @@ Wizstar 使用本机受控配置。读取与默认值在 `apps/api/src/config/co
 | `MEDO_RADAR_TRUST_PROXY` | Express 的 `trust proxy`，默认关；前面没有反向代理时开着，伪造 `X-Forwarded-For` 就能绕过登录锁定 |
 | `MEDO_RADAR_CLIENT_IP_HEADER` | 隧道写入的客户端地址头（如 `cf-connecting-ip`），只在连接来自本机回环时采信，用于登录锁定与限流；默认空，只认连接地址 |
 | `MEDO_RADAR_HOST` | 监听地址，默认 `0.0.0.0`；只让本机隧道进来时设 `127.0.0.1` |
-| `MEDO_RADAR_SCHEDULER` | 进程内定时任务，默认开；本地与测试设 `0` |
+| `MEDO_RADAR_SCHEDULER` | worker 进程的定时任务，默认开，只有 worker 读；本地与测试设 `0`，网页提交的任务照常执行 |
 | `MEDO_RADAR_OUTREACH_HISTORY_AUTO` | 是否启用每日 04:00 的定时历史复核，默认关。开启时必须同时显式设置下面两项；不新增模型、预算或付费来源 |
 | `MEDO_RADAR_OUTREACH_HISTORY_DAYS` | 定时历史复核的授权窗口（1 至 30 天），未开启可留空；开启后必填 |
 | `MEDO_RADAR_OUTREACH_HISTORY_LIMIT` | 每个定时历史批次的授权条数（1 至 500），未开启可留空；开启后必填 |
-| `MEDO_RADAR_AUTO_DDL` | 启动时执行 DDL，默认开 |
+| `MEDO_RADAR_AUTO_DDL` | API 进程启动时执行 DDL，默认开；worker 不执行 DDL |
 | `MEDO_RADAR_PUBLIC_API_URL` | 对外 API 的公网地址，写进 OpenAPI 描述与文档页，默认 `https://radar-api.dev.medo.dev` |
 | `MEDO_RADAR_EVAL_DIR` | 评测黄金集目录，默认用仓库里的 `apps/api/evals` |
 | `PORT` `MEDO_RADAR_WEB_DIST` `MEDO_RADAR_DDL_DIR` `MEDO_RADAR_PROMPT_DIR` | 镜像里已设好，本地一般不用 |

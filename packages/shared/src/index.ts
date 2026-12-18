@@ -74,17 +74,21 @@ export const TASK_KINDS = ['collect_daily', 'collect_reddit', 'label', 'cluster'
   'collect_community', 'outreach', 'discovery_search', 'discovery_review', 'lead_merge', 'lead_enrich', 'lessons_distill', 'cards', 'suggest', 'capability_diff', 'backup', 'backfill',
   'pipe_daily', 'pipe_community', 'pipe_digest'] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
+/** 由各自的接口提交、不在手动运行列表里的任务：信源试抓、补充来源后重新核查档案。和手动运行一样排队，由 worker 执行。 */
+export const INTERNAL_TASK_KINDS = ['source_test', 'lead_rejudge'] as const;
+export type InternalTaskKind = (typeof INTERNAL_TASK_KINDS)[number];
 /**
- * 任务属于哪个数据集：模型费用按它记到 usage.dataset。'' = 平台级任务（重算信源状态、补出厂名单），不调模型。
+ * 任务属于哪个数据集：模型费用按它记到 usage.dataset。'' = 平台级任务（重算信源状态、补出厂名单、试抓），不调模型。
  * 采集费用由实际信源单独记账。任务停用时不覆盖历史记录。
  */
-export const TASK_DATASET: Record<TaskKind, DatasetId | ''> = {
+export const TASK_DATASET: Record<TaskKind | InternalTaskKind, DatasetId | ''> = {
   collect_daily: 'product_intel', collect_reddit: 'product_intel', label: 'product_intel', cluster: 'product_intel', consolidate: 'product_intel',
   digest: 'product_intel', weekly_report: 'product_intel', review: 'product_intel', audit: 'product_intel', recluster: 'product_intel', pipeline: 'product_intel',
   source_state: '', seed_defaults: '',
   collect_community: 'product_intel', outreach: 'leads', discovery_search: 'leads', discovery_review: 'leads', lead_merge: 'leads', lead_enrich: 'leads', lessons_distill: 'leads', cards: 'product_intel', suggest: 'product_suggestions', capability_diff: 'product_intel', backup: '', backfill: '',
   // 整条定时流水线的外层任务：自己不调模型，费用记在里面各步上
   pipe_daily: '', pipe_community: '', pipe_digest: '',
+  source_test: '', lead_rejudge: 'leads',
 };
 /** 提示词文件名（apps/api/prompts/<file>.md）。改版本只改这里：打标的重洗游标 PROMPT_VERSION 由它派生。 */
 export const PROMPT_FILES: Record<(typeof PROMPT_NAMES)[number], string> = {
@@ -241,10 +245,20 @@ export type Topic = {
   mention_count: number; author_count: number; products: string[]; platforms: string[]; first_seen: string; last_seen: string; sample_ids: string[];
   daily: { dt: string; c: number }[]; new_7d: number; prev_7d: number; updated_by: string; updated_at: string;
 };
+/**
+ * status：queued（网页提交后排队，等 worker 认领）/ running / done / failed。
+ * started_at 是开始执行的时刻；还在排队的任务是提交时刻。
+ */
 export type Task = {
   run_id: string; kind: string; status: string; trigger: string; input: string; output: string; error: string;
   cost_usd: number; tokens_in: number; tokens_out: number; started_at: string; finished_at: string | null;
 };
+/** worker 每 30 秒写一次心跳，超过这么久没更新就当它不在运行。 */
+export const WORKER_STALE_MS = 120_000;
+/** 任务页显示的 worker 状态。version、apiVersion 是 worker 与网页进程运行包的提交，本地开发为空串。 */
+export type WorkerStatus = { version: string; apiVersion: string; startedAt: string | null; beatAt: string | null; draining: boolean; stale: boolean };
+/** 补充来源后重新核查档案的进度，取这个档案最近一次的任务。 */
+export type LeadRejudgeView = { status: 'queued' | 'running' | 'done' | 'failed'; finished_at: string | null };
 export type Report = { report_type: 'daily' | 'weekly'; period_start: string; period_end: string; summary_md: string; stats: string; built_at: string };
 /** 质检结果：热点里「只读标题会误解原文」的疑似条目，管理员可以一键采纳改写。 */
 export type AuditSuspect = { id: string; platform: string; external_id: string; url: string; topic: string; problem: string; fix: string; source_role: string };

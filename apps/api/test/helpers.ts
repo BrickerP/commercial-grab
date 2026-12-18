@@ -13,7 +13,8 @@ import { APP_CONFIG, type AppConfig } from '../src/config/config';
 import { LlmService, type LlmApi, type LlmOpts, type LlmResult } from '../src/llm/llm.service';
 import { configureApp } from '../src/main';
 import { TaskContext } from '../src/tasks/task-context';
-import type { Source, SourceType } from '@medo-radar/shared';
+import { WorkerService } from '../src/tasks/worker.service';
+import { isTaskPending, type Source, type SourceType } from '@medo-radar/shared';
 import type { StrategyService } from '../src/strategy/strategy.service';
 
 /** 采集与信源状态测试用的固定信源（沿用 MeDo 时期的名字与 id），不依赖出厂名单 */
@@ -104,6 +105,21 @@ export async function apiApp(dbName: string, llm?: FakeLlm, env: Record<string, 
   await db.applyDdl();
   await app.get(MembersService).ensureFirstAdmin();
   return app;
+}
+
+/** 测试里没有 worker 进程：替它认领一轮排队的任务。认领后任务在后台跑。 */
+export const claimQueued = (app: INestApplication) => app.get(WorkerService).claim();
+
+export type TaskRecord = { run_id: string; kind: string; status: string; trigger: string; error: string; tokens_in: number; output: Record<string, unknown> };
+/** 等网页提交的任务结束：每轮先认领排队的任务，再读任务记录。 */
+export async function waitForTask(app: INestApplication, cookie: string, runId: string): Promise<TaskRecord> {
+  for (let i = 0; i < 600; i++) {
+    await claimQueued(app);
+    const t = (await request(app.getHttpServer()).get(`/api/admin/tasks/${runId}`).set('Cookie', cookie)).body;
+    if (t.status && !isTaskPending(t.status)) return { ...t, output: typeof t.output === 'string' ? JSON.parse(t.output) : t.output };
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error('任务没结束');
 }
 
 /** 登录拿会话 cookie（「radar_session=…」）。 */

@@ -1,6 +1,7 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import type { ContactExplanation, ContactInbox, ContactOpportunity, Lead, OutreachStage, PlatformPolicy } from '@medo-radar/shared';
 import { ClickHouseService, type Row } from '../clickhouse/clickhouse.service';
+import { FileLocks, type FileLock } from '../common/file-lock';
 import { esc, newRunId, parseDate, sha1 } from '../common/util';
 import type { MemberCtx } from '../http/roles';
 import { LeadStore } from './lead.store';
@@ -189,19 +190,22 @@ export function opportunityId(subject: string, data: Approved, original: Materia
 
 @Injectable()
 export class OutreachStore {
-  constructor(private readonly db: ClickHouseService, private readonly leads: LeadStore) {}
+  private readonly lock: FileLock;
+  constructor(private readonly db: ClickHouseService, private readonly leads: LeadStore, locks: FileLocks) {
+    this.lock = locks.get('outreach');
+  }
   private last = 0;
-  private serial: Promise<unknown> = Promise.resolve();
   private get table() { return `${this.db.database}.outreach_events`; }
   private stamp() {
     this.last = Math.max(this.last + 1, Date.now());
     return new Date(this.last);
   }
-  /** 服务是单副本；相同版本的并发操作只能成功一次。 */
+  /**
+   * 先读后写都在锁里：成员在 API 里改进度，worker 写推荐、核对和撤回，相同版本的并发操作只能成功一次。
+   * 锁跨进程：后拿到锁的一方先读库再写，写下的事件时间晚于上一方，重放顺序不乱。
+   */
   private write<T>(fn: () => Promise<T>): Promise<T> {
-    const job = this.serial.then(fn);
-    this.serial = job.catch(() => undefined);
-    return job;
+    return this.lock.run(fn);
   }
 
   private async rows(id?: string) {

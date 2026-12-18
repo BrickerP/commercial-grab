@@ -17,7 +17,7 @@ status: active
 | 档案 `/dossiers` | 第三个主视图，页头在档案与证据之间切换（`?tab=evidence`），切换时两边的筛选和已加载的内容都保留。档案按主体类型筛选（全部档案 / 企业与团队 / 个人用户 / 待归类）并可搜索，点开一行就地展开只读的公开事实、公开页面与证据；证据范围保留重点依据 / 档案证据 / 有用原文 / 相关原文 / 全部抓取，可搜索、打开出处，原文直接完整展示。工作台不再显示人工补充、日报引用、纠偏或核查工作量等内部标签，只读浏览 | `GET /api/leads`、`GET /api/leads/:id`、`GET /api/evidence`。旧的 `/profiles` 进入档案，`/evidence` 进入证据。原有人工标注、合并、屏蔽、补充来源接口继续服务内部管理，不再出现在这三个主工作视图。 |
 | 采集与判断 `/discovery` | 核对信源及最近结果、跟踪产品、判断规则和版本记录。管理员能试抓、核对变更影响、处理提案与历史反馈、回滚 | `GET /api/strategy`、`GET /api/strategy/versions/:v`，管理员使用策略预演、审批和试抓接口。信源和产品只提交当前项，版本冲突时重新核对。试抓可能产生费用，详见 [试抓与归属](collection.md#试抓与归属) |
 | 能力与政策 `/standards` | 分别核对 Wizstar 能力与平台政策的适用条件、出处和冲突，原地维护并处理变更建议 | `/api/capabilities`、`/api/policies`、`/api/change-proposals` |
-| 运行与预算 `/operations` | 任务运行区分运行中、待续、报错和已完成，在本页区分本轮未结、全库未结和历史复核，按需核对平台与检索回执。手工触发后按运行编号回读结果。预算视图只核对各数据集额度、预算状态并调整预算、估算单价与并发等处理能力，不展示费用明细。展开按日核查可区分派发前被拦、已发未结与空结果 | `/api/admin/tasks`、`/api/admin/raw-ledger`、`/api/admin/discovery`、`/api/admin/budget-status`、`/api/strategy`、`/api/admin/strategy` |
+| 运行与预算 `/operations` | 任务运行区分排队中、运行中、待续、报错和已完成，在本页区分本轮未结、全库未结和历史复核，按需核对平台与检索回执。手工触发的任务先排队，由 worker 执行，按运行编号回读结果；同类任务正在运行或排队时不能再提交。「任务进程」一行显示 worker 的版本和最近心跳，提示心跳过期、正在等换版（这期间排队的任务换版后才执行）或与网页版本不同。预算视图只核对各数据集额度、预算状态并调整预算、估算单价与并发等处理能力，不展示费用明细。展开按日核查可区分派发前被拦、已发未结与空结果 | `/api/admin/tasks`、`/api/admin/worker`、`/api/admin/raw-ledger`、`/api/admin/discovery`、`/api/admin/budget-status`、`/api/strategy`、`/api/admin/strategy` |
 | 访问管理 `/access` | 搜索、维护成员与角色，重置密码。发放和吊销对外密钥，核对权限、限额和使用情况 | `/api/admin/members`、`/api/admin/api-keys`。密钥原文仅创建时可见 |
 
 ## 成员与跟进
