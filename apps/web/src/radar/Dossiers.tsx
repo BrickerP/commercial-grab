@@ -3,7 +3,7 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { ArrowUpRight, ChevronRight, Search } from 'kubai-icons-react/line';
 import { useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Empty, ErrorBox, Loading, Page, Section, Tabs } from '../components/ui';
+import { Empty, ErrorBox, Loading, Page, Section } from '../components/ui';
 import { api } from '../lib/api';
 import { platformName, timeAgo, trackName } from '../lib/format';
 import { hostOf, safeHttpUrl, stamp } from './shared';
@@ -220,14 +220,12 @@ function EvidenceList() {
     );
 }
 
-/** 第三个主视图：档案与原文证据各占一页，用页头的切换在两者之间走；两边的筛选与已加载的内容在切换时保留。 */
+/** 第三个主视图：档案与原文证据各占一页，用外壳顶部的 tab 在两者之间走；两边的筛选与已加载的内容在切换时保留。 */
 export function Dossiers() {
-    const [sp, setSp] = useSearchParams();
+    const [sp] = useSearchParams();
     const tab = sp.get('tab') === 'evidence' ? 'evidence' : 'dossiers';
     return (
-        <Page eyebrow="档案与证据" title="档案库" intro="查阅公开主体资料与原始证据，了解谁在做什么、正在解决什么问题。"
-            actions={<Tabs label="档案库视图" value={tab} onChange={(v) => setSp(v === 'evidence' ? { tab: 'evidence' } : {}, { replace: true })}
-                items={[{ value: 'dossiers', label: '档案' }, { value: 'evidence', label: '证据' }]} />}>
+        <Page eyebrow="档案与证据" title="档案库" intro="查阅公开主体资料与原始证据，了解谁在做什么、正在解决什么问题。">
             <div hidden={tab !== 'dossiers'}><DossierList /></div>
             <div hidden={tab !== 'evidence'}><EvidenceList /></div>
         </Page>

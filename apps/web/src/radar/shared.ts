@@ -1,7 +1,7 @@
 /** 工作台共用的小工具：地址、平台、北京时间。 */
 
 /** 产品情报里仍由旧版情报工作区承载的视图（`/intel?view=…`）。 */
-export const LEGACY_INTEL_VIEWS = ['signals', 'topics', 'market', 'ads'];
+export const LEGACY_INTEL_VIEWS = ['signals', 'topics', 'timeline', 'competitors', 'newcomers', 'ads'];
 
 export function hostOf(url: string): string {
     try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; }

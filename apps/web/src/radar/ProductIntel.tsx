@@ -8,7 +8,7 @@ import { api, type IntelEvidence } from '../lib/api';
 import { platformName, trackName } from '../lib/format';
 import { bjDay, hostOf, LEGACY_INTEL_VIEWS, monthDay, pad2, parseTime, platformOf, queryString, safeHttpUrl, sourceGroups, stamp, weekday } from './shared';
 
-// 旧版情报工作区只在显式选择 signals/topics/market/ads 时加载，简报页不携带它的代码。
+// 旧版情报工作区只在显式选择 LEGACY_INTEL_VIEWS 里的视图时加载，简报页不携带它的代码。
 const IntelLibrary = lazy(() => import('../pages/Intel').then((m) => ({ default: m.Intel })));
 
 type ChangeType = Suggestion['change_type'];
