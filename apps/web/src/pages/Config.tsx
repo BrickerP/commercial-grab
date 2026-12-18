@@ -3,7 +3,7 @@ import { ROLES, ROLE_LABEL, type Member, type Role } from '@medo-radar/shared';
 import { useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Baseline } from '../components/baseline';
-import { Empty, ErrorBox, Loading, Modal, Page, Select, Tabs } from '../components/ui';
+import { Empty, ErrorBox, Loading, Modal, Page, Select } from '../components/ui';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { errText, fmtDateTime } from '../lib/format';
@@ -18,18 +18,18 @@ function Workspace({ title, views, adminOnly, children }: {
   title: string; views: View[]; adminOnly?: boolean; children: (view: string, admin: boolean) => ReactNode;
 }) {
   const { can } = useAuth();
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
   const admin = can('admin');
   if (!can('baseline_write') || (adminOnly && !admin)) return <Page title={title}><Empty text="当前角色无权访问" /></Page>;
   const available = views.filter((v) => !v.admin || admin);
   const chosen = params.get('view') || available[0].value;
+  const current = available.find((v) => v.value === chosen);
   return (
-    <Page title={title}>
+    <Page eyebrow={'设置 · ' + title} title={current?.label ?? title}>
       <div className="manage">
-        <Tabs label={title} value={chosen} items={available} onChange={(view) => setParams(view === available[0].value ? {} : { view })} />
-        {available.some((v) => v.value === chosen)
-          ? <div className="mt-6" key={chosen}>{children(chosen, admin)}</div>
-          : <div className="mt-6"><Empty text="此视图不可用" hint="请从上方选择一个视图。" /></div>}
+        {current
+          ? <div key={chosen}>{children(chosen, admin)}</div>
+          : <Empty text="此视图不可用" hint="请从上方选择一个视图。" />}
       </div>
     </Page>
   );

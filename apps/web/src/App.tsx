@@ -12,16 +12,17 @@ type Area = { label: string; short: string; icon: KubaiIconComponent; tabs: Tab[
 /** 首页只有客户联系；其余内容收在「内部工作台」里，每个区域一排 tab，一个 tab 一种内容、一个地址。 */
 const AREAS: Area[] = [
   { label: '产品情报', short: '情报', icon: Lightbulb, tabs: [
-    { to: '/intel', label: '今日简报' }, { to: '/intel?view=review', label: '建议评审' }, { to: '/intel?view=signals', label: '产品信号' },
-    { to: '/intel?view=topics', label: '用户话题' }, { to: '/intel?view=market', label: '竞品动态' }, { to: '/intel?view=ads', label: '广告观察' },
+    { to: '/intel', label: '今日简报' }, { to: '/intel?view=signals', label: '产品信号' }, { to: '/intel?view=topics', label: '用户话题' },
+    { to: '/intel?view=timeline', label: '竞品动态' }, { to: '/intel?view=competitors', label: '竞品档案' },
+    { to: '/intel?view=newcomers', label: '新品观察' }, { to: '/intel?view=ads', label: '在投广告' },
   ] },
-  { label: '档案与证据', short: '档案', icon: FolderUser, tabs: [
-    { to: '/dossiers', label: '全部档案' }, { to: '/dossiers?subject=b2b', label: '企业与团队' }, { to: '/dossiers?subject=individual', label: '个人用户' },
-    { to: '/dossiers?subject=undetermined', label: '待归类' }, { to: '/dossiers?tab=evidence', label: '证据' },
-  ] },
+  { label: '档案与证据', short: '档案', icon: FolderUser, tabs: [{ to: '/dossiers', label: '档案' }, { to: '/dossiers?tab=evidence', label: '证据' }] },
   { label: '设置', short: '设置', icon: Sliders, manage: true, tabs: [
-    { to: '/discovery', label: '采集与判断' }, { to: '/standards', label: '能力与政策' },
-    { to: '/operations', label: '运行与预算', admin: true }, { to: '/access', label: '访问管理', admin: true },
+    { to: '/discovery', label: '信息源' }, { to: '/discovery?view=products', label: '跟踪产品' }, { to: '/discovery?view=rules', label: '判断规则' },
+    { to: '/discovery?view=review', label: '变更审批', admin: true }, { to: '/discovery?view=history', label: '版本记录' },
+    { to: '/standards', label: 'Wizstar 能力' }, { to: '/standards?view=policies', label: '平台政策' },
+    { to: '/operations', label: '任务运行', admin: true }, { to: '/operations?view=budget', label: '预算与处理能力', admin: true },
+    { to: '/access', label: '团队成员', admin: true }, { to: '/access?view=keys', label: '接口密钥', admin: true },
   ] },
 ];
 /** 旧地址由路由表直接转到档案库，外壳放行。 */

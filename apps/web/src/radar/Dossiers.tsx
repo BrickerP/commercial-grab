@@ -165,8 +165,7 @@ function EvidenceRow({ item }: { item: EvidenceItem }) {
 }
 
 function DossierList() {
-    const [sp] = useSearchParams();
-    const subject = SUBJECT_FILTERS.find((f) => f.value === sp.get('subject'))?.value ?? '';
+    const [subject, setSubject] = useState('');
     const [term, setTerm] = useState('');
     const [draft, setDraft] = useState('');
     const [expanded, setExpanded] = useState('');
@@ -178,10 +177,11 @@ function DossierList() {
     const rows = [...new Map((leads.data?.pages.flatMap((page) => page.items) ?? []).map((item) => [item.lead_id, item])).values()];
     const total = leads.data?.pages[0]?.total ?? 0;
     function submit(e: FormEvent) { e.preventDefault(); setTerm(draft.trim()); setExpanded(''); }
-    function reset() { setTerm(''); setDraft(''); setExpanded(''); }
+    function reset() { setTerm(''); setDraft(''); setSubject(''); setExpanded(''); }
     return (
-        <Section title={SUBJECT_FILTERS.find((f) => f.value === subject)?.label ?? '档案'} kicker={total ? total.toLocaleString('zh-CN') + ' 份公开主体 · 最近信号在前' : '公开主体目录'}>
-            <div className="mb-4 flex flex-wrap items-center justify-end gap-3">
+        <Section title="档案" kicker={total ? total.toLocaleString('zh-CN') + ' 份公开主体 · 最近信号在前' : '公开主体目录'}>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <Chips label="按主体类型筛选" options={SUBJECT_FILTERS} value={subject} onChange={(v) => { setSubject(v); setExpanded(''); }} />
                 <SearchForm label="搜索档案" placeholder="搜索名称、域名或业务场景" value={draft} onChange={setDraft} onSubmit={submit} />
             </div>
             {leads.error && <RetryError what="档案" error={leads.error} onRetry={() => void leads.refetch()} />}
@@ -220,7 +220,7 @@ function EvidenceList() {
     );
 }
 
-/** 第三个主视图：档案与原文证据各占一页，用页头的切换在两者之间走；两边的筛选与已加载的内容在切换时保留。 */
+/** 第三个主视图：档案与原文证据各占一页，用外壳顶部的 tab 在两者之间走；两边的筛选与已加载的内容在切换时保留。 */
 export function Dossiers() {
     const [sp] = useSearchParams();
     const tab = sp.get('tab') === 'evidence' ? 'evidence' : 'dossiers';
