@@ -3,7 +3,7 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { ArrowUpRight, ChevronRight, Search } from 'kubai-icons-react/line';
 import { useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Empty, ErrorBox, Loading, Page, Section, Tabs } from '../components/ui';
+import { Empty, ErrorBox, Loading, Page, Section } from '../components/ui';
 import { api } from '../lib/api';
 import { platformName, timeAgo, trackName } from '../lib/format';
 import { hostOf, safeHttpUrl, stamp } from './shared';
@@ -165,7 +165,8 @@ function EvidenceRow({ item }: { item: EvidenceItem }) {
 }
 
 function DossierList() {
-    const [subject, setSubject] = useState('');
+    const [sp] = useSearchParams();
+    const subject = SUBJECT_FILTERS.find((f) => f.value === sp.get('subject'))?.value ?? '';
     const [term, setTerm] = useState('');
     const [draft, setDraft] = useState('');
     const [expanded, setExpanded] = useState('');
@@ -177,11 +178,10 @@ function DossierList() {
     const rows = [...new Map((leads.data?.pages.flatMap((page) => page.items) ?? []).map((item) => [item.lead_id, item])).values()];
     const total = leads.data?.pages[0]?.total ?? 0;
     function submit(e: FormEvent) { e.preventDefault(); setTerm(draft.trim()); setExpanded(''); }
-    function reset() { setTerm(''); setDraft(''); setSubject(''); setExpanded(''); }
+    function reset() { setTerm(''); setDraft(''); setExpanded(''); }
     return (
-        <Section title="档案" kicker={total ? total.toLocaleString('zh-CN') + ' 份公开主体 · 最近信号在前' : '公开主体目录'}>
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                <Chips label="按主体类型筛选" options={SUBJECT_FILTERS} value={subject} onChange={(v) => { setSubject(v); setExpanded(''); }} />
+        <Section title={SUBJECT_FILTERS.find((f) => f.value === subject)?.label ?? '档案'} kicker={total ? total.toLocaleString('zh-CN') + ' 份公开主体 · 最近信号在前' : '公开主体目录'}>
+            <div className="mb-4 flex flex-wrap items-center justify-end gap-3">
                 <SearchForm label="搜索档案" placeholder="搜索名称、域名或业务场景" value={draft} onChange={setDraft} onSubmit={submit} />
             </div>
             {leads.error && <RetryError what="档案" error={leads.error} onRetry={() => void leads.refetch()} />}
@@ -222,12 +222,10 @@ function EvidenceList() {
 
 /** 第三个主视图：档案与原文证据各占一页，用页头的切换在两者之间走；两边的筛选与已加载的内容在切换时保留。 */
 export function Dossiers() {
-    const [sp, setSp] = useSearchParams();
+    const [sp] = useSearchParams();
     const tab = sp.get('tab') === 'evidence' ? 'evidence' : 'dossiers';
     return (
-        <Page eyebrow="档案与证据" title="档案库" intro="查阅公开主体资料与原始证据，了解谁在做什么、正在解决什么问题。"
-            actions={<Tabs label="档案库视图" value={tab} onChange={(v) => setSp(v === 'evidence' ? { tab: 'evidence' } : {}, { replace: true })}
-                items={[{ value: 'dossiers', label: '档案' }, { value: 'evidence', label: '证据' }]} />}>
+        <Page eyebrow="档案与证据" title="档案库" intro="查阅公开主体资料与原始证据，了解谁在做什么、正在解决什么问题。">
             <div hidden={tab !== 'dossiers'}><DossierList /></div>
             <div hidden={tab !== 'evidence'}><EvidenceList /></div>
         </Page>

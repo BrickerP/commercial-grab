@@ -1,37 +1,38 @@
-import { Activity, Appearance, ContactRound, FolderUser, KeyRound, Lightbulb, Menu, Moon, Shield, Sliders, Sun, TrendingUp, X, type KubaiIconComponent } from 'kubai-icons-react/line';
-import { useEffect, useRef, useState } from 'react';
+import { Appearance, ArrowLeft, ChevronRight, ContactRound, FolderUser, Lightbulb, Moon, Sliders, Sun, type KubaiIconComponent } from 'kubai-icons-react/line';
+import { useEffect, useState } from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
 import { AccountMenu } from './components/AccountMenu';
 import { LoginForm } from './components/LoginForm';
 import { BRAND, LogoMark } from './components/Logo';
 import { ErrorBox, Loading } from './components/ui';
 import { useAuth } from './lib/auth';
-import { LEGACY_INTEL_VIEWS } from './radar/shared';
 
-type NavItem = { to: string; label: string; short: string; icon: KubaiIconComponent; admin?: boolean };
-/** 工作台三个主视图，所有成员可见；手机底栏常驻。 */
-const WORK: NavItem[] = [
-  { to: '/', label: '客户联系', short: '客户', icon: ContactRound },
-  { to: '/intel', label: '产品情报', short: '情报', icon: Lightbulb },
-  { to: '/dossiers', label: '档案与证据', short: '档案', icon: FolderUser },
-];
-/** 管理入口：销售不可见，带 admin 的只对管理员显示。服务端照样按角色鉴权，这里只是不展示。 */
-const MANAGE: NavItem[] = [
-  { to: '/discovery', label: '采集与判断', short: '采集', icon: Sliders },
-  { to: '/standards', label: '能力与政策', short: '能力', icon: Shield },
-  { to: '/intel?view=signals', label: '产品信号与话题', short: '信号', icon: TrendingUp },
-  { to: '/operations', label: '运行与预算', short: '运行', icon: Activity, admin: true },
-  { to: '/access', label: '访问管理', short: '访问', icon: KeyRound, admin: true },
+type Tab = { to: string; label: string; admin?: boolean };
+type Area = { label: string; short: string; icon: KubaiIconComponent; tabs: Tab[]; manage?: boolean };
+/** 首页只有客户联系；其余内容收在「内部工作台」里，每个区域一排 tab，一个 tab 一种内容、一个地址。 */
+const AREAS: Area[] = [
+  { label: '产品情报', short: '情报', icon: Lightbulb, tabs: [
+    { to: '/intel', label: '今日简报' }, { to: '/intel?view=review', label: '建议评审' }, { to: '/intel?view=signals', label: '产品信号' },
+    { to: '/intel?view=topics', label: '用户话题' }, { to: '/intel?view=market', label: '竞品动态' }, { to: '/intel?view=ads', label: '广告观察' },
+  ] },
+  { label: '档案与证据', short: '档案', icon: FolderUser, tabs: [
+    { to: '/dossiers', label: '全部档案' }, { to: '/dossiers?subject=b2b', label: '企业与团队' }, { to: '/dossiers?subject=individual', label: '个人用户' },
+    { to: '/dossiers?subject=undetermined', label: '待归类' }, { to: '/dossiers?tab=evidence', label: '证据' },
+  ] },
+  { label: '设置', short: '设置', icon: Sliders, manage: true, tabs: [
+    { to: '/discovery', label: '采集与判断' }, { to: '/standards', label: '能力与政策' },
+    { to: '/operations', label: '运行与预算', admin: true }, { to: '/access', label: '访问管理', admin: true },
+  ] },
 ];
 /** 旧地址由路由表直接转到档案库，外壳放行。 */
 const REDIRECTS = ['/profiles', '/evidence'];
 
-/** 当前地址落在哪个导航项：产品情报与旧版信号工作区同一路径，按 view 参数区分。 */
-function isCurrent(to: string, path: string, search: URLSearchParams) {
-  const legacy = LEGACY_INTEL_VIEWS.includes(search.get('view') ?? '');
-  if (to === '/intel') return path === '/intel' && !legacy;
-  if (to.startsWith('/intel?')) return path === '/intel' && legacy;
-  return path === to;
+const pathOf = (to: string) => to.split('?')[0];
+/** 地址参数全部吻合的 tab 里取最具体的一个；没有参数的 tab 兜住同一路径下的其他地址（如建议详情）。 */
+function currentTab(tabs: Tab[], path: string, search: URLSearchParams) {
+  return tabs
+    .filter((t) => pathOf(t.to) === path && [...new URLSearchParams(t.to.split('?')[1] ?? '')].every(([k, v]) => search.get(k) === v))
+    .sort((a, b) => b.to.length - a.to.length)[0];
 }
 
 function useTheme() {
@@ -70,63 +71,17 @@ function LoginScreen() {
   );
 }
 
-function NavGroups({ groups, path, search }: { groups: { id: string; label: string; items: NavItem[] }[]; path: string; search: URLSearchParams }) {
-  return <>
-    {groups.map((g) => (
-      <div key={g.id} className="mt-4 first:mt-0">
-        <div className="kicker px-3 pb-1.5 pt-1" id={`nav-${g.id}`}>{g.label}</div>
-        <ul aria-labelledby={`nav-${g.id}`} className="flex flex-col gap-0.5">
-          {g.items.map((n) => {
-            const active = isCurrent(n.to, path, search);
-            return <li key={n.to}><Link to={n.to} aria-current={active ? 'page' : undefined}
-              className={`nav-link ${active ? 'bg-button-secondary text-fg-primary' : 'text-fg-secondary hover:bg-button-ghost-hover hover:text-fg-primary'}`}>
-              <n.icon size={18} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />{n.label}
-            </Link></li>;
-          })}
-        </ul>
-      </div>
-    ))}
-  </>;
-}
-
-/**
- * 手机「更多」：列出管理入口。点链接、按 Esc（焦点还给按钮）或点外面都会关上；
- * 打开状态记的是打开时所在的地址，换了页面自然就是关着的。
- */
-function MoreMenu({ items, path, search }: { items: NavItem[]; path: string; search: URLSearchParams }) {
-  const loc = useLocation();
-  const at = loc.pathname + loc.search;
-  const [openAt, setOpenAt] = useState<string | null>(null);
-  const open = openAt === at;
-  const box = useRef<HTMLDivElement>(null);
-  const btn = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpenAt(null); };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { setOpenAt(null); btn.current?.focus(); } };
-    document.addEventListener('pointerdown', onDown); document.addEventListener('keydown', onKey);
-    return () => { document.removeEventListener('pointerdown', onDown); document.removeEventListener('keydown', onKey); };
-  }, [open]);
-  const inMore = items.some((n) => isCurrent(n.to, path, search));
+function TabStrip({ area, active }: { area: Area; active?: Tab }) {
   return (
-    <div ref={box} className="contents">
-      <button ref={btn} type="button" aria-expanded={open} aria-controls={open ? 'more-menu' : undefined} aria-current={inMore ? 'page' : undefined} onClick={() => setOpenAt(open ? null : at)}
-        className={`flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] ${inMore ? 'font-semibold' : 'font-medium'} ${open || inMore ? 'text-fg-primary' : 'text-fg-tertiary'}`}>
-        {open ? <X size={20} strokeWidth={2} aria-hidden="true" /> : <Menu size={20} strokeWidth={inMore ? 2.2 : 1.8} aria-hidden="true" />}更多
-      </button>
-      {open && (
-        <div id="more-menu" className="fixed inset-x-2 bottom-[calc(3.5rem+env(safe-area-inset-bottom)+0.5rem)] z-40 max-h-[70dvh] overflow-y-auto overscroll-contain rounded-2xl border border-border-l1 bg-surface-elevated p-2 shadow-[var(--shadow-pop)]">
-          <div className="kicker px-3 pb-1 pt-1.5" id="more-manage">管理</div>
-          <ul aria-labelledby="more-manage" className="grid grid-cols-2 gap-0.5">
-            {items.map((n) => {
-              const active = isCurrent(n.to, path, search);
-              return <li key={n.to}><Link to={n.to} onClick={() => setOpenAt(null)} aria-current={active ? 'page' : undefined}
-                className={`nav-link ${active ? 'bg-button-secondary text-fg-primary' : 'text-fg-secondary'}`}><n.icon size={18} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />{n.label}</Link></li>;
-            })}
-          </ul>
-        </div>
-      )}
-    </div>
+    <nav aria-label={area.label} className="sticky top-14 z-20 border-b border-border-l1 bg-surface-base/90 backdrop-blur-md md:top-0">
+      <div className="mx-auto flex w-full max-w-[1180px] gap-1 overflow-x-auto px-4 sm:px-6 lg:px-10">
+        {area.tabs.map((t) => {
+          const on = t === active;
+          return <Link key={t.to} to={t.to} aria-current={on ? 'page' : undefined}
+            className={`-mb-px whitespace-nowrap border-b-2 px-3 py-3 text-sm font-medium transition-colors ${on ? 'border-accent text-fg-primary' : 'border-transparent text-fg-secondary hover:text-fg-primary'}`}>{t.label}</Link>;
+        })}
+      </div>
+    </nav>
   );
 }
 
@@ -137,24 +92,51 @@ export default function App() {
   if (loading) return <main className="mx-auto max-w-sm px-4 pt-24"><Loading /></main>;
   if (error) return <main className="mx-auto max-w-sm px-4 pt-24"><ErrorBox error={error} /><button type="button" className="btn-secondary mt-3" onClick={() => window.location.reload()}>重试</button></main>;
   if (!user) return <LoginScreen />;
-  const search = new URLSearchParams(rawSearch);
-  const manage = role === 'sales' ? [] : MANAGE.filter((n) => !n.admin || role === 'admin');
-  const groups = [{ id: 'work', label: '工作台', items: WORK }, { id: 'manage', label: '管理', items: manage }].filter((g) => g.items.length > 0);
   const path = pathname.replace(/\/+$/, '') || '/';
-  const known = [...WORK, ...manage].some((n) => n.to.split('?')[0] === path) || REDIRECTS.includes(path);
-  const denied = !known && MANAGE.some((n) => n.to === path);
+
+  if (path === '/') return (
+    <div className="min-h-dvh [overflow-wrap:anywhere]">
+      <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-surface-elevated focus:px-3 focus:py-2 focus:text-sm">跳到正文</a>
+      <header className="sticky top-0 z-30 border-b border-border-l1 bg-surface-base/85 backdrop-blur-md">
+        <div className="mx-auto flex h-14 w-full max-w-[1180px] items-center justify-between px-4 sm:px-6 lg:px-10">
+          <Link to="/" className="flex items-center gap-2.5 font-semibold tracking-tight" aria-label={`${BRAND} 首页`}><LogoMark size={30} />{BRAND}</Link>
+          <div className="flex items-center gap-1">
+            <Link to={AREAS[0].tabs[0].to} className="btn-secondary mr-1">内部工作台<ChevronRight size={16} strokeWidth={1.8} aria-hidden="true" /></Link>
+            <ThemeButton /><AccountMenu compact />
+          </div>
+        </div>
+      </header>
+      <main id="main"><Outlet /></main>
+    </div>
+  );
+
+  const search = new URLSearchParams(rawSearch);
+  const areas = AREAS
+    .filter((a) => !a.manage || role !== 'sales')
+    .map((a) => ({ ...a, tabs: a.tabs.filter((t) => !t.admin || role === 'admin') }));
+  const area = areas.find((a) => a.tabs.some((t) => pathOf(t.to) === path));
+  const known = !!area || REDIRECTS.includes(path);
+  const denied = !known && AREAS.some((a) => a.tabs.some((t) => pathOf(t.to) === path));
+  const active = area && currentTab(area.tabs, path, search);
+  const side = (on: boolean) => `nav-link ${on ? 'bg-button-secondary text-fg-primary' : 'text-fg-secondary hover:bg-button-ghost-hover hover:text-fg-primary'}`;
   return (
-    <div className="min-h-dvh [overflow-wrap:anywhere] md:grid md:grid-cols-[15rem_minmax(0,1fr)]">
+    <div className="min-h-dvh [overflow-wrap:anywhere] md:grid md:grid-cols-[13rem_minmax(0,1fr)]">
       <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-surface-elevated focus:px-3 focus:py-2 focus:text-sm">跳到正文</a>
 
       {/* 桌面：左侧栏 */}
       <aside className="sticky top-0 hidden h-dvh flex-col border-r border-border-l1 bg-surface-inset/60 md:flex">
         <Link to="/" className="mx-3 mt-4 flex items-center gap-2.5 rounded-xl px-2 py-1.5" aria-label={`${BRAND} 首页`}>
           <LogoMark size={32} />
-          <span className="leading-tight"><span className="block text-[15px] font-semibold tracking-tight">{BRAND}</span><span className="block text-xs text-fg-tertiary">每日商机与产品情报</span></span>
+          <span className="leading-tight"><span className="block text-[15px] font-semibold tracking-tight">{BRAND}</span><span className="block text-xs text-fg-tertiary">内部工作台</span></span>
         </Link>
         <nav aria-label="主导航" className="mt-5 min-h-0 flex-1 overflow-y-auto px-3 pb-3">
-          <NavGroups groups={groups} path={path} search={search} />
+          <ul className="flex flex-col gap-0.5">
+            <li><Link to="/" className={side(false)}><ArrowLeft size={18} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />返回客户联系</Link></li>
+            <li aria-hidden="true" className="my-2 h-px bg-border-l1" />
+            {areas.map((a) => <li key={a.label}><Link to={a.tabs[0].to} aria-current={a === area ? 'page' : undefined} className={side(a === area)}>
+              <a.icon size={18} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />{a.label}
+            </Link></li>)}
+          </ul>
         </nav>
         <div className="flex shrink-0 items-center gap-1 border-t border-border-l1 px-3 py-3">
           <AccountMenu />
@@ -169,6 +151,7 @@ export default function App() {
       </header>
 
       <main id="main" className="min-w-0">
+        {area && <TabStrip area={area} active={active} />}
         {known ? <Outlet /> : (
           <div className="mx-auto max-w-lg px-5 pt-24">
             <h1 className="mb-5 text-xl font-semibold">{denied ? '当前账号无权访问此页' : '没有找到这个页面'}</h1>
@@ -178,15 +161,17 @@ export default function App() {
       </main>
 
       {/* 手机：底部标签栏 */}
-      <nav aria-label="主导航" className={`fixed inset-x-0 bottom-0 z-30 grid ${manage.length ? 'grid-cols-4' : 'grid-cols-3'} border-t border-border-l1 bg-surface-base/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden`}>
-        {WORK.map((n) => {
-          const active = isCurrent(n.to, path, search);
-          return <Link key={n.to} to={n.to} aria-current={active ? 'page' : undefined}
-            className={`flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] ${active ? 'font-semibold text-fg-primary' : 'font-medium text-fg-tertiary'}`}>
-            <n.icon size={20} strokeWidth={active ? 2.2 : 1.8} aria-hidden="true" />{n.short}
+      <nav aria-label="主导航" className={`fixed inset-x-0 bottom-0 z-30 grid ${areas.length > 2 ? 'grid-cols-4' : 'grid-cols-3'} border-t border-border-l1 bg-surface-base/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden`}>
+        <Link to="/" className="flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-fg-tertiary">
+          <ContactRound size={20} strokeWidth={1.8} aria-hidden="true" />客户
+        </Link>
+        {areas.map((a) => {
+          const on = a === area;
+          return <Link key={a.label} to={a.tabs[0].to} aria-current={on ? 'page' : undefined}
+            className={`flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] ${on ? 'font-semibold text-fg-primary' : 'font-medium text-fg-tertiary'}`}>
+            <a.icon size={20} strokeWidth={on ? 2.2 : 1.8} aria-hidden="true" />{a.short}
           </Link>;
         })}
-        {manage.length > 0 && <MoreMenu items={manage} path={path} search={search} />}
       </nav>
     </div>
   );

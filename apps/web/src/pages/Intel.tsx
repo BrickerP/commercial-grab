@@ -265,15 +265,14 @@ function Ads() {
 }
 
 export function Intel() {
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
   const view = views.find((v) => v.value === params.get('view'))?.value ?? 'review';
   const freshness = useQuery({ queryKey: ['freshness'], queryFn: api.freshness });
   const drawer = params.get('open') ?? '';
   const times = [freshness.data?.community?.label, freshness.data?.daily?.label].filter(Boolean);
   return (
-    <Page title="产品情报">
+    <Page eyebrow="产品情报" title={views.find((v) => v.value === view)?.label ?? '产品情报'}>
       <div className="intel-stack">
-        <Tabs label="产品情报" items={views} value={view} onChange={(v) => setParams(v === 'review' ? {} : { view: v })} />
         {view === 'review' && <Review />}
         {view === 'signals' && <Signals />}
         {view === 'topics' && <TopicsPanel />}
