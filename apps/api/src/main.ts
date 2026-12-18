@@ -6,7 +6,6 @@ import { AppModule } from './app.module';
 import { MembersService } from './auth/members.service';
 import { ClickHouseService } from './clickhouse/clickhouse.service';
 import { APP_CONFIG, type AppConfig } from './config/config';
-import { TasksService } from './tasks/tasks.service';
 
 /** HTTP 中间件与 Express 设置；测试用同一份。 */
 export function configureApp(app: NestExpressApplication, cfg: AppConfig): NestExpressApplication {
@@ -29,19 +28,18 @@ export async function createApp(): Promise<NestExpressApplication> {
   return app;
 }
 
+/** 网页与接口进程（launchd 作业 com.wizstar.radar.api）。任务由 worker 进程执行（apps/api/src/worker.ts），这里只写排队记录。 */
 async function bootstrap() {
-  const startedAt = new Date();
   const app = await createApp();
   const cfg = app.get<AppConfig>(APP_CONFIG);
   if (cfg.MEDO_RADAR_AUTO_DDL) {
-    // DDL 全部幂等（CREATE IF NOT EXISTS / ADD COLUMN IF NOT EXISTS），每次启动跑一遍，发版不需要人工执行迁移
+    // DDL 全部幂等（CREATE IF NOT EXISTS / ADD COLUMN IF NOT EXISTS），每次启动跑一遍，发版不需要人工执行迁移。
+    // 发版先重启 API，新 DDL 在 worker 换到新版本之前执行
     const applied = await app.get(ClickHouseService).applyDdl();
     console.log(`ddl applied: ${applied.length} statements`);
   }
   const admin = await app.get(MembersService).ensureFirstAdmin();
   if (admin) console.log(`first admin created: ${admin}`);
-  const interrupted = await app.get(TasksService).sweepInterrupted(startedAt).catch((e) => { console.warn(`sweep interrupted tasks failed: ${(e as Error).message}`); return 0; });
-  if (interrupted) console.log(`marked ${interrupted} interrupted task(s) as failed`);
   await app.listen(cfg.PORT, cfg.MEDO_RADAR_HOST);
   console.log(`medo-radar api listening on ${cfg.MEDO_RADAR_HOST}:${cfg.PORT}`);
 }

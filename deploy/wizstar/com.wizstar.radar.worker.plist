@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Wizstar 正式实例 worker 的 launchd 作业模板。安装时把 __HOME__ 换成实际的 $HOME，见 docs/reference/operations.md「本机部署」。
+     worker 收到 SIGHUP 后等手上的任务跑完才退出，退出后由 KeepAlive 按 app 链接指向的新版本拉起。 -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.wizstar.radar.worker</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/bash</string>
+		<string>__HOME__/.config/wizstar-radar/run.sh</string>
+		<string>worker</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>15</integer>
+	<key>StandardOutPath</key>
+	<string>__HOME__/.local/share/wizstar-radar/logs/worker.log</string>
+	<key>StandardErrorPath</key>
+	<string>__HOME__/.local/share/wizstar-radar/logs/worker.log</string>
+</dict>
+</plist>

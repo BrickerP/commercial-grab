@@ -1,9 +1,9 @@
-// 进程内定时任务（调度 v2）：MEDO_RADAR_SCHEDULER=0 时不注册（见 app.module）。
+// 定时任务（调度 v2）：只由 worker 入口启动（apps/api/src/worker.ts），MEDO_RADAR_SCHEDULER=0 时不启动。
 // 时刻按北京时间写（固定 UTC+8，没有夏令时），只保留两类定时：
 //   - 按信源类别的采集时刻：00:00 daily、01:00 / 07:00 / 13:00 / 19:00 community（每轮采完直接跑完整条链，不再有 08:00 morning）
 //   - 固定发布与治理时刻：03:00 backup、09:00 digest（直接取库里已有内容，不等采集；失败每 15 分钟重试到 11:00）、周一 09:00 weekly、周日 22:00 review
 // 补跑只认成功记录（status=done/ok）；失败按 15/30/60 分钟退避重试（最多 3 次）；被进程重启打断的立刻重跑。
-import { Inject, Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { APP_CONFIG, type AppConfig } from '../config/config';
 import { PipelineService } from './pipeline.service';
 import { bjAt, bjDayStart } from './schedule';
@@ -16,25 +16,34 @@ export function describePipelinesV2(): string {
 }
 
 @Injectable()
-export class SchedulerService implements OnApplicationBootstrap, OnModuleDestroy {
+export class SchedulerService implements OnModuleDestroy {
   private readonly log = new Logger('scheduler');
   private timer?: NodeJS.Timeout;
   private readonly inflight = new Set<PipelineV2Name>();
   private historyInflight = false;
   private ticking = false;
+  private stopped = false;
   constructor(private readonly pipeline: PipelineService, private readonly tasks: TasksService, @Inject(APP_CONFIG) private readonly cfg: AppConfig) {}
 
-  async onApplicationBootstrap() {
+  /** 先补出厂名单，再检查一次到期任务，之后每 30 秒检查一次。 */
+  async start() {
     await this.pipeline.seedOnce().then((r) => this.log.log(`出厂名单 ${JSON.stringify(r).slice(0, 300)}`)).catch((e) => this.log.error(`出厂名单补齐失败: ${(e as Error).message}`));
     this.log.log(`定时任务已注册（北京时间，调度 v2）：${describePipelinesV2()}`);
     void this.tick(new Date());
     this.timer = setInterval(() => void this.tick(new Date()), 30_000);
     this.timer.unref();
   }
-  onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
+  /** worker 换版前调用：之后不再发起新的定时任务。 */
+  stop() {
+    this.stopped = true;
+    if (this.timer) clearInterval(this.timer);
+  }
+  /** 没有在检查到期，也没有由它发起、还没结束的任务。 */
+  idle(): boolean { return !this.ticking && !this.inflight.size && !this.historyInflight; }
+  onModuleDestroy() { this.stop(); }
 
   async tick(now: Date): Promise<PipelineV2Name[]> {
-    if (this.ticking) return [];
+    if (this.ticking || this.stopped) return [];
     this.ticking = true;
     try {
       const runs = await this.tasks.runsSince(PIPELINES_V2.map((p) => p.kind), bjDayStart(now));

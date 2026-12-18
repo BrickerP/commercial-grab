@@ -1,4 +1,4 @@
-// 命令行：本地开发与排障用。线上由进程内定时任务驱动，同一套 PipelineService。
+// 命令行：本地开发与排障用。线上由 worker 进程的定时任务驱动，同一套 PipelineService；命令行在自己的进程里跑，不经排队。
 import { Command, CommandRunner, Option } from 'nest-commander';
 import { ObserveCommand } from './observe.command';
 import { DATASET_IDS, RunTaskSchema, TASK_KINDS, type DatasetId } from '@medo-radar/shared';

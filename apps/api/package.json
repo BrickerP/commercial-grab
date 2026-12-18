@@ -6,6 +6,7 @@
     "build": "rimraf dist && tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "dev": "NODE_OPTIONS=--max-http-header-size=65536 ts-node -T src/main.ts",
+    "dev:worker": "NODE_OPTIONS=--max-http-header-size=65536 ts-node -T src/worker.ts",
     "start": "node --max-http-header-size=65536 dist/main.js",
     "cli": "NODE_OPTIONS=--max-http-header-size=65536 ts-node -T src/cli.ts",
     "test": "NODE_ENV=test NODE_OPTIONS=--experimental-vm-modules jest --runInBand"

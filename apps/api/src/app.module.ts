@@ -16,8 +16,8 @@ import { MonidCollectService } from './collectors/monid.service';
 import { RedditHistory } from './collectors/reddit-history.service';
 import { RedditService } from './collectors/reddit.service';
 import { XService } from './collectors/x.service';
+import { FileLocks } from './common/file-lock';
 import { AppConfigModule } from './config/config.module';
-import { loadConfig } from './config/config';
 import { BriefController } from './digest/brief.controller';
 import { DigestService } from './digest/digest.service';
 import { EvalService } from './evals/eval.service';
@@ -50,23 +50,22 @@ import { PipelineService } from './tasks/pipeline.service';
 import { SchedulerService } from './tasks/scheduler.service';
 import { TaskContext } from './tasks/task-context';
 import { TasksService } from './tasks/tasks.service';
+import { WorkerService } from './tasks/worker.service';
 import { TopicsService } from './topics/topics.service';
 import { WeeklyService } from './weekly/weekly.service';
 
-export const CORE_PROVIDERS = [TaskContext, StrategyService, StoreService, WebHydrationService, AnalyticsService, RawLedgerService, LlmService, LabelingService, TopicsService, DigestService, AnnotationReplayService, LessonsService, ReviewService,
-  MonidService, XService, FreeSourcesService, RedditService, RedditHistory, MonidCollectService, BackfillService, SourceStateService, TasksService, PipelineService, SessionService, FeedbackService, EvalService, WeeklyService,
+export const CORE_PROVIDERS = [TaskContext, FileLocks, StrategyService, StoreService, WebHydrationService, AnalyticsService, RawLedgerService, LlmService, LabelingService, TopicsService, DigestService, AnnotationReplayService, LessonsService, ReviewService,
+  MonidService, XService, FreeSourcesService, RedditService, RedditHistory, MonidCollectService, BackfillService, SourceStateService, TasksService, PipelineService, SchedulerService, WorkerService, SessionService, FeedbackService, EvalService, WeeklyService,
   ApiKeysService, RequestLogService, V1Service, SqlService, PurseService, EndpointHealthService, AdsStore, AdsService, MemberGuard, BackupService, ...LEADS_PROVIDERS, ...INTEL_PROVIDERS, ...AUTH_PROVIDERS];
 
-const scheduler = loadConfig().MEDO_RADAR_SCHEDULER && process.env.NODE_ENV !== 'test';
-
-/** HTTP 应用：控制器顺序决定路由优先级，SPA 兜底放最后。定时任务只在这里注册。 */
-@Module({
-  imports: [AppConfigModule, ClickHouseModule],
-  controllers: [V1Controller, BriefController, PublicController, AdsController, AdminController, AdminApiKeysController, WeeklyController, WeeklyAdminController, ...AUTH_CONTROLLERS, ...LEADS_CONTROLLERS, ...INTEL_CONTROLLERS, SpaController],
-  providers: [...CORE_PROVIDERS, ApiAuthGuard, ...(scheduler ? [SchedulerService] : [])],
-})
-export class AppModule {}
-
-/** 命令行 / 测试：没有控制器、没有定时任务。 */
+/** 业务服务：API、worker 与命令行共用。调度器和排队任务的认领只由 worker 入口启动（apps/api/src/worker.ts）。 */
 @Module({ imports: [AppConfigModule, ClickHouseModule], providers: CORE_PROVIDERS, exports: CORE_PROVIDERS })
 export class CoreModule {}
+
+/** 网页与接口进程：控制器顺序决定路由优先级，SPA 兜底放最后。不调度、不执行任务，要跑的任务写成排队记录。 */
+@Module({
+  imports: [AppConfigModule, ClickHouseModule, CoreModule],
+  controllers: [V1Controller, BriefController, PublicController, AdsController, AdminController, AdminApiKeysController, WeeklyController, WeeklyAdminController, ...AUTH_CONTROLLERS, ...LEADS_CONTROLLERS, ...INTEL_CONTROLLERS, SpaController],
+  providers: [ApiAuthGuard],
+})
+export class AppModule {}

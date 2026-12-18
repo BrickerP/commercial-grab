@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { COLLECT_DATASETS, DATASETS, SOURCE_HEALTH_LABEL, SOURCE_PROVIDER, SOURCE_TYPES, SOURCE_TYPE_LABEL, TRACKS, type Source, type SourceHealth } from '@medo-radar/shared';
+import { COLLECT_DATASETS, DATASETS, SOURCE_HEALTH_LABEL, SOURCE_PROVIDER, SOURCE_TYPES, SOURCE_TYPE_LABEL, TRACKS, isTaskPending, type Source, type SourceHealth } from '@medo-radar/shared';
 import { useState } from 'react';
 import { api, type Mention, type StrategyView } from '../lib/api';
 import { fmtDateTime, pct, platformName, trackName } from '../lib/format';
@@ -33,6 +33,14 @@ const sourceHealth = (s: StrategyView, row: Source) => {
   const health = lateError && state?.health !== 'failed' ? 'degraded' : state?.health ?? 'unknown';
   return { state, stats, health, lateError, issue: row.enabled && (lateError || health === 'failed' || health === 'degraded') };
 };
+
+/** 试抓任务的输出是 { costUsd, items }；输出被截断或格式不对时返回 null。 */
+function previewItems(raw: string): Partial<Mention>[] | null {
+  try {
+    const value = JSON.parse(raw);
+    return Array.isArray(value?.items) ? value.items : null;
+  } catch { return null; }
+}
 
 function Preview({ items }: { items: Partial<Mention>[] }) {
   if (!items.length) return <p className="manage-meta">没有找到可展示的原文。</p>;
@@ -78,15 +86,28 @@ function SourceEditor({ original, strategy, onClose, onDone }: {
   const qc = useQueryClient();
   const param = (key: string, value: string) => set({ ...r, params: { ...r.params, [key]: value } });
   const entry = singleField[r.type];
-  const test = useMutation({
+  // 试抓排进队列由任务进程执行：先拿任务编号，再轮询这条任务直到结束
+  const submit = useMutation({
     mutationFn: (draft: Source) => api.sourceTest({
       type: draft.type, dataset: draft.dataset, params: draft.params, cap: draft.cap, product: draft.product, language: draft.language,
     }),
-    onSettled: () => {
-      void qc.invalidateQueries({ queryKey: ['budget-status'] });
-    },
   });
-  const testing = test.isPending || mut.isPending;
+  const runId = submit.data?.run_id;
+  const run = useQuery({
+    queryKey: ['source-test', runId],
+    enabled: Boolean(runId),
+    queryFn: async () => {
+      const task = await api.task(runId!);
+      if (!isTaskPending(task.status)) void qc.invalidateQueries({ queryKey: ['budget-status'] });
+      return task;
+    },
+    refetchInterval: (q) => !q.state.error && (!q.state.data || isTaskPending(q.state.data.status)) ? 1_500 : false,
+  });
+  const task = run.data;
+  const result = task?.status === 'done' ? previewItems(task.output) : null;
+  const testPending = submit.isPending || Boolean(runId && (!task || isTaskPending(task.status)) && !run.error);
+  const testing = testPending || mut.isPending;
+  const resetTest = () => { if (!testPending && (submit.data || submit.error)) submit.reset(); };
   const blocked = !COLLECT_DATASETS.some((key) => key === r.dataset) ||
     r.type === 'monid' && (!r.params.provider || !r.params.endpoint || !r.params.platform);
   const paid = SOURCE_PROVIDER[r.type] === 'glasser' || (r.type === 'changelog' && r.params.role === 'wizstar_official');
@@ -96,7 +117,7 @@ function SourceEditor({ original, strategy, onClose, onDone }: {
       <form className="manage-dialog manage-stack" onSubmit={(e) => {
         e.preventDefault();
         if (!testing) mut.mutate({ original, next: r, reason });
-      }} onChange={() => { if (!test.isPending && !test.isIdle) test.reset(); }}>
+      }} onChange={resetTest}>
         <fieldset className="manage-fields" disabled={testing}>
           <label className="sm:col-span-2">名称<input required maxLength={120} className="input" value={r.name} onChange={(e) => set({ ...r, name: e.target.value })} /></label>
           <label>来源类型
@@ -155,13 +176,16 @@ function SourceEditor({ original, strategy, onClose, onDone }: {
           </span></label>
         </fieldset>
         {r.type !== 'ugc_ads' && <div>
-          <button type="button" disabled={testing || blocked || Boolean(entry && !r.params[entry[0]])} className="btn-secondary btn-sm" onClick={() => test.mutate(r)}>
-            {test.isPending ? '正在试抓…' : '试抓预览'}
+          <button type="button" disabled={testing || blocked || Boolean(entry && !r.params[entry[0]])} className="btn-secondary btn-sm" onClick={() => submit.mutate(r)}>
+            {submit.isPending ? '正在提交…' : task?.status === 'queued' ? '排队中…' : testPending ? '正在试抓…' : '试抓预览'}
           </button>
-          <p className="manage-meta mt-1">只预览一页，最多展示 {Math.min(10, r.cap || 10)} 条，不保存原文。
+          <p className="manage-meta mt-1">只预览一页，最多展示 {Math.min(10, r.cap || 10)} 条。结果只留在这次试抓的任务记录里，不进内容库，也不推进采集进度。
             {paid && '付费渠道按实际请求收费，查不到费用上限时不发起试抓。'}</p>
-          {test.error && <p className="text-sm text-danger" role="alert">{test.error.message}</p>}
-          {test.data && <Preview items={test.data.items} />}
+          {task?.status === 'queued' && <p className="manage-meta">等任务进程认领。它在等换版时，排队的任务要换版后才执行，状态见任务页。</p>}
+          {(submit.error || run.error) && <p className="text-sm text-danger" role="alert">{(submit.error ?? run.error)?.message}</p>}
+          {task?.status === 'failed' && <p className="text-sm text-danger" role="alert">{task.error.replace(/^\w*Error: /, '') || '试抓失败'}</p>}
+          {result && <Preview items={result} />}
+          {task?.status === 'done' && !result && <p className="text-sm text-warning">没有读到这次试抓的结果。</p>}
         </div>}
         <input className="input" aria-label="变更原因" placeholder="变更原因（选填）" maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />
         {mut.error && <p role="alert" className="text-sm text-danger">{mut.error.message}</p>}
