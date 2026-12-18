@@ -605,8 +605,9 @@ export class OutreachService {
       const key = c.attempt + (correction ? ':repair' : ':first');
       const prior = await this.journal.getState<{ value: ReturnType<typeof ReviewBatch.parse>; usage: { model: string }; seq?: number; task: string } | null>('discovery_review_call', key, null);
       if (prior) return prior;
+      // 终审用 max 档，思考 token 计入额度：2026-12-18 回放 max 档终审，思考加结果最多约 3 万 token。
       const response = await this.llm.object(ReviewBatch, ctx.review, JSON.stringify({ ...input, correction }), {
-        tier: 'heavy', task: 'buyer_review', maxOutputTokens: 10000,
+        tier: 'heavy', task: 'buyer_review', maxOutputTokens: 40000,
         // 终审仍受本案、业务时段与模型的共同截止约束，不能在第 180 秒另切一刀。
         deadlineMs: ctx.deadlineMs, beforeRequest:ctx.beforeRequest,
       });
@@ -748,7 +749,8 @@ export class OutreachService {
       let response;
       try {
         response = await this.llm.object(ScanBatch, ctx.scan, JSON.stringify(prompts), {
-          task: 'buyer_scan', tier: 'fast', thinking: EFFORT_MID, maxOutputTokens: 10000, deadlineMs: ctx.deadlineMs,
+          // 思考 token 计入额度：2026-12-18 回放 high 档快筛，思考加结果最多约 1.4 万 token。
+          task: 'buyer_scan', tier: 'fast', thinking: EFFORT_MID, maxOutputTokens: 32000, deadlineMs: ctx.deadlineMs,
         });
       } catch (e) {
         const kind = classifyErr(e);

@@ -5,6 +5,7 @@ import { isPrivateAddress } from '../common/safe-fetch';
 import { sha1 } from '../common/util';
 import { REDDIT_CLOSED } from '../mentions/normalize';
 import { normalizeForPrefilter } from '../labeling/prefilter-v2';
+import { publicText } from '../discovery/paths';
 import { normalizeUrl, normName, normDomain, parseBusinessUrl } from './lead-rules';
 
 export const OPPORTUNITY_KINDS = ['software', 'pain', 'partner', 'service', 'watch', 'exclude'] as const;
@@ -189,8 +190,16 @@ export function subjectKey(m: Material, lead?: Lead): string {
 }
 
 export const normalProof = (text: string) => compactText(text).toLocaleLowerCase().replace(/[“”]/g, '"').replace(/[‘’]/g, "'");
+/**
+ * 引文核对用的文本视图。模型读到的正文经过 publicText（联系方式、网址和账号已隐去，Markdown 链接只剩残缺的括号），引用时还常省掉
+ * 强调记号、括号和表情；原文和引文按同一视图比对，否则照抄输入的引文也会判成失配（2026-12-18 回放 594 条快筛结果，
+ * 失配由 111 条降到 1 条，原来能对上的引文全部仍能对上）。
+ */
+const quoteView = (s: string) => normalProof(publicText(s.replace(/\[([^\]\n]*)\]\([^)\s]*\)/g, '$1'))
+  .replace(/[*_`~[\]()]+|\p{Extended_Pictographic}|\u{FE0F}|\u{200D}|\u{20E3}/gu, ' '));
 export function includesQuote(m: Material, text: string): boolean {
-  return text.trim().length >= 6 && normalProof(articleText(m)).includes(normalProof(text));
+  const quote = quoteView(text).replace(/[\s.,;:!?。，；：！？…]+$/u, '');
+  return quote.length >= 6 && quoteView(articleText(m)).includes(quote);
 }
 
 export function sameOrigin(a: Material, b: Material): boolean {

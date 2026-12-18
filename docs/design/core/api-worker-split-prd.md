@@ -35,7 +35,7 @@ status: active
 
 大多只在一边，不用跨进程：
 
-- 只在 worker 里用：同类任务互斥和调度（`apps/api/src/tasks/tasks.service.ts`、`apps/api/src/tasks/schedule-v2.ts`），模型并发档和冷却（`apps/api/src/llm/concurrency.ts`、`apps/api/src/llm/llm.service.ts`），付费预算的在途占位（`apps/api/src/sources/purse.service.ts`），话题归并互斥（`apps/api/src/topics/topics.service.ts`），探索配额（`apps/api/src/discovery/requests.service.ts`）。前提是模型调用和付费调用都在 worker。命令行（`apps/api/src/commands/commands.ts`）在自己的进程里跑任务，看不到这些进程内的状态。
+- 只在 worker 里用：同类任务互斥和调度（`apps/api/src/tasks/tasks.service.ts`、`apps/api/src/tasks/schedule-v2.ts`），模型并发档、冷却和额度用完的 Key 的暂停（`apps/api/src/llm/concurrency.ts`、`apps/api/src/llm/llm.service.ts`、`apps/api/src/llm/gateway.ts`），付费预算的在途占位（`apps/api/src/sources/purse.service.ts`），话题归并互斥（`apps/api/src/topics/topics.service.ts`），探索配额（`apps/api/src/discovery/requests.service.ts`）。前提是模型调用和付费调用都在 worker。命令行（`apps/api/src/commands/commands.ts`）在自己的进程里跑任务，看不到这些进程内的状态。
 - 只在 API 里用：登录限流（`apps/api/src/common/rate-limit.ts`），成员和 Key 的缓存（`apps/api/src/auth/members.service.ts`、`apps/api/src/open-api/keys.service.ts`）。
 - 有时效的缓存：策略缓存 5 秒，信源状态缓存 30 秒（`apps/api/src/strategy/strategy.service.ts`、`apps/api/src/sources/source-state.service.ts`）。另一个进程的改动最多晚这么久生效。
 

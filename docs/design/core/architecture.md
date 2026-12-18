@@ -118,7 +118,10 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，API 进程�
 - 网关和 DeepSeek 官方接口有两处不一样，适配器在请求与返回上改过来（`gatewayFetch`，2026-12-09 实测）：网关不认 `thinking` 开关，关思考要发 `reasoning_effort: "none"`；缓存命中数放在 `prompt_tokens_details.cached_tokens`，SDK 只读官方的 `prompt_cache_hit_tokens`，不补上缓存就永远记 0、费用高估。
 - 网关不认严格 `json_schema`：实际发 `json_object`，schema 注入 system，截断 JSON 有宽松解析兜底。
 - 打标启用了备用链时，每个模型只请求一次。遇到网络错误、超时、429、5xx、无法解析输出或整批无匹配编号时才切换。鉴权错误、其他无效请求和明确的内容过滤都会停止切换。指定模型的评测只用指定模型，其他快速任务沿用原模型重试策略。
-- 打标的思考档位由 `LABEL_EFFORT` 指定为 off；DeepSeek 请求 `reasoning_effort: "none"`，适配器对 MiniMax 改用 low。其他任务的配置见 `PROMPT_EFFORT` 及各调用点。
+- 模型请求走 `apps/api/src/llm/gateway.ts` 的 HTTP/1.1 连接池，每个在途请求一条连接。Node 26 自带的 fetch 默认和网关协商 HTTP/2，并发的模型请求会在一条连接上逐个执行，长思考请求在跑时短请求也排队到超时（2026-12-18 实测）。同时打到网关的请求数由档位并发上限控制。
+- `MEDO_RADAR_LLM_API_KEY` 可以写多个 Key（逗号分隔），按请求轮流使用。某个 Key 所属账号的额度用完（网关返回 403 `insufficient_user_quota`）时暂停它 30 分钟，同一请求立即换下一个 Key 重发，不计入重试次数；所有 Key 都用完时按鉴权错误停止。没有单独配重活 Key 且端点相同时，重活档和快速档共用一个 Key 池。
+- 打标的思考档位由 `LABEL_EFFORT` 指定为 off；DeepSeek 请求 `reasoning_effort: "none"`，适配器对 MiniMax 改用 low。其他任务默认用中位档 `EFFORT_MID`，商机链的档位见 `PROMPT_EFFORT`。
+- DeepSeek 的思考 token 计入 `max_tokens`，各调用点的输出额度按实测的思考加结果长度留出余量。网关对非流式响应约 300 秒断开（HTTP 504）；2026-12-18 回放 DeepSeek-V4.1-Flash-1214 约每秒输出 160 token，单次非流式调用写不出超过约 4.5 万 token，额度再往上加没有用。
 - 打标的批量、超时和输出额度见 `docs/design/features/labeling-and-topics.md`「打标」。`llm_calls` 按实际模型记账，备用模型采用 `defaultPriceForModel` 的参考价。
 - `llm_calls` 每次调用一行（模型、档位、提示词 sha1、第几次尝试、结果、缓存命中与思考 token、耗时、SDK warning），排查模型问题先查它。
   `transport` 列保存从上游错误安全提取并截断的 `status` / `code` / `type` / `requestId` JSON，
@@ -156,4 +159,5 @@ DDL 在 `apps/api/ddl/`，按编号递增，幂等、只增不删，API 进程�
 
 - 2026-12-15　Wizstar 采用单一项目判断，由授权的商机主链生成可行动结果。产品打标与档案历史单独处理。
 - 2026-12-17：打标关闭思考。同一批40条真实待打标内容、同一模型与提示词，单并发时 off/low/high/max 均返回40条；8并发时 off 8批全部返回（319/320条），low 5批返回、3批100秒超时，high与max各只1批返回、7批超时。先恢复标签有效产出，其他角色不据此统一降档。
+- 2026-12-18：思考档位回到中位规则：`EFFORT_MID` 取 high，商机链只有最终商业复核用 max。取代 2026-12-17 起所有任务用 max 的配置：DeepSeek 的思考 token 计入 `max_tokens`，max 档常在输出额度内还没写出结果就被截断，或超过网关对非流式响应的 300 秒上限（当日线上流水与回放）。同日模型请求改走 HTTP/1.1 多连接。上一条打标测量时请求还在 HTTP/2 单连接上串行，超时可能来自排队；打标档位计划在 HTTP/1.1 下复测后再定。
 - 2026-12-18：网页接口和任务拆成 API 与 worker 两个进程，只经数据库交互，worker 在空闲时跟随发版换版本。原因：打断任务的是进程重启，发版和改配置都要重启（`docs/design/core/api-worker-split-prd.md`「为什么拆」）。

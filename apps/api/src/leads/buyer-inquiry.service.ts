@@ -186,7 +186,8 @@ export class BuyerInquiry {
         question: publicSnippet(s.question, 150), result: publicSnippet(s.result), refs: s.refs })),
     };
     const response = await this.llm.object(Action, ctx.action, JSON.stringify(publicData),
-      { task: 'buyer_action', tier: 'heavy', maxOutputTokens: 3600, timeoutMs: 120000, deadlineMs: ctx.deadlineMs,
+      // 思考 token 计入额度：2026-12-18 回放 high 档单步动作，思考加结果最多约 1400 token。
+      { task: 'buyer_action', tier: 'heavy', maxOutputTokens: 8000, timeoutMs: 120000, deadlineMs: ctx.deadlineMs,
         beforeRequest: ctx.beforeRequest });
     const directive = response.value;
     const chosen = offered.slice(0,25).find((p) => p.ref === directive.ref);
