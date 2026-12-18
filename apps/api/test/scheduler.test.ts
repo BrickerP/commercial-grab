@@ -1,5 +1,5 @@
 // 调度的纯函数：哪个时刻该跑、错过了怎么补跑；备份保留期；简报的清理与数字员工接口的放行规则。全部不连库。
-import { BRIEF_SECTIONS, RunTaskSchema, TASK_DATASET, TASK_KINDS } from '@medo-radar/shared';
+import { BRIEF_SECTIONS, INTERNAL_TASK_KINDS, RunTaskSchema, TASK_DATASET, TASK_KINDS } from '@medo-radar/shared';
 import { sanitizeMarkdownLinks } from '../src/weekly/sanitize';
 import { digestReadAllowed } from '../src/digest/brief.controller';
 import { BRIEF_HIGHLIGHTS_MAX, briefWindow, cleanBrief, renderBriefMarkdown, type BriefCandidate, type BriefInput } from '../src/digest/digest.service';
@@ -22,9 +22,10 @@ describe('时刻表', () => {
   });
 
   test('定时任务有同一份运行与记账定义，历史名称不再入队', () => {
-    expect(Object.keys(TASK_DATASET).sort()).toEqual([...TASK_KINDS].sort());
+    expect(Object.keys(TASK_DATASET).sort()).toEqual([...TASK_KINDS, ...INTERNAL_TASK_KINDS].sort());
     for (const row of PIPELINES_V2) expect(RunTaskSchema.safeParse({ kind: row.kind }).success).toBe(true);
-    for (const kind of ['pipe_morning', 'weekly_digest', 'collect_hourly', 'lead_judge', 'source_test']) {
+    // 历史名称，以及只由各自接口排队的内部任务，都不能从手动运行提交
+    for (const kind of ['pipe_morning', 'weekly_digest', 'collect_hourly', 'lead_judge', ...INTERNAL_TASK_KINDS]) {
       expect(RunTaskSchema.safeParse({ kind }).success).toBe(false);
     }
   });
